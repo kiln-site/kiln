@@ -6,7 +6,6 @@ import {
   Effect,
   Exit,
   Layer,
-  Redacted,
   Scope,
   ScopedCache,
 } from "effect"
@@ -63,11 +62,15 @@ export function databaseClientConfig(
     port: config.port,
     database: config.database,
     username: config.user,
-    password: Redacted.make(config.password),
+    password: config.password,
     maxConnections,
     // Kiln stores times as UTC epoch milliseconds. better-auth's DATETIME
     // columns hold UTC too; mysql2 reads and writes their JS Dates as UTC.
     poolConfig: { connectTimeout: 2_000, timezone: "Z" },
+    // The client puts its host and database name on every query span, after
+    // which these win. They can name the operator's network or install
+    // namespace, so spans carry fixed values instead.
+    spanAttributes: { "server.address": "database", "db.namespace": "kiln" },
   }
 }
 
@@ -75,18 +78,31 @@ const globalDatabase = globalThis as typeof globalThis & {
   kilnDatabaseClient?: Effect.Effect<SqlClient.SqlClient, SqlError>
 }
 
-export const DatabaseLive = Layer.effect(Database)(
+/**
+ * The process's MySQL client, connecting on first use. `Database` runs on it,
+ * and so does the operations engine, so Hearth keeps one pool.
+ */
+export class DatabaseClient extends Context.Service<
+  DatabaseClient,
+  { readonly client: Effect.Effect<SqlClient.SqlClient, SqlError> }
+>()("kiln/DatabaseClient") {}
+
+const DatabaseClientLive = Layer.effect(DatabaseClient)(
   Effect.gen(function* () {
-    if (!import.meta.hot) return makeDatabase(yield* makeDatabaseClient)
+    if (!import.meta.hot) return { client: yield* makeDatabaseClient }
     // Vite program reloads rebuild the app runtime without disposing the old
     // one, so development keeps one pool for the process, like
     // `@/lib/database`.
     globalDatabase.kilnDatabaseClient ??= yield* makeDatabaseClient.pipe(
       Scope.provide(Scope.makeUnsafe())
     )
-    return makeDatabase(globalDatabase.kilnDatabaseClient)
+    return { client: globalDatabase.kilnDatabaseClient }
   })
 ).pipe(Layer.provide(Reactivity.layer))
+
+export const DatabaseLive = Layer.effect(Database)(
+  Effect.map(DatabaseClient, ({ client }) => makeDatabase(client))
+).pipe(Layer.provideMerge(DatabaseClientLive))
 
 // Connects on the first query, so effects that never touch MySQL don't wait
 // on it. A failed connection is retried after a second; MysqlClient doesn't
@@ -174,13 +190,6 @@ export function makeDatabase(
               isSqlError(error)
                 ? DatabaseError.make({ operation, cause: error })
                 : error
-            ),
-            // Effect SQL turns a failed COMMIT into a defect. Keep it typed
-            // so callers can handle it like any query.
-            Effect.catchDefect((defect) =>
-              isSqlError(defect)
-                ? Effect.fail(DatabaseError.make({ operation, cause: defect }))
-                : Effect.die(defect)
             )
           )
       ).pipe(Effect.withSpan(`db.${operation}`)),

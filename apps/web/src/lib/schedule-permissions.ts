@@ -1,3 +1,4 @@
+import { instancePowerPermission } from "@workspace/contracts"
 import {
   scheduleActionAppliesToTarget,
   type ScheduleAction,
@@ -8,6 +9,7 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { AccessGrant } from "@/lib/access-control"
 import { isPlatformAdmin } from "@/lib/access-control"
 import type { AccessPermission } from "@/lib/permissions"
+import { appBackupPermission } from "@/lib/backup-target-permissions"
 import { grantHasPermission } from "@/lib/permissions"
 
 type SchedulePowerAction = Extract<ScheduleAction, { type: "power" }>
@@ -17,12 +19,12 @@ type ScheduleActionPermissionInput =
   | Pick<Exclude<ScheduleAction, { type: "power" }>, "type">
   | Pick<SchedulePowerAction, "action" | "type">
 
-const instancePowerPermissions = [
-  "instance.power.start",
-  "instance.power.stop",
-  "instance.power.restart",
-  "instance.power.kill",
-] as const satisfies ReadonlyArray<AccessPermission>
+const powerActions = ["start", "stop", "restart", "kill"] as const
+
+// The kinds whose power a schedule can change.
+function isPowerTarget(kind: ScheduleTarget["kind"]): boolean {
+  return kind === "instance" || kind === "database" || kind === "app"
+}
 
 export function scheduleActionPermission(
   action: ScheduleActionPermissionInput,
@@ -30,13 +32,23 @@ export function scheduleActionPermission(
 ): AccessPermission | null {
   if (action.type === "wait") return null
   if (action.type === "console_command") {
-    return target.kind === "instance" ? "instance.console.write" : null
-  }
-  if (action.type === "power") {
-    if (target.kind === "instance") return `instance.power.${action.action}`
-    if (target.kind === "database") return "database.power"
+    if (target.kind === "instance") return "instance.console.write"
+    // A database's or an App's command runs in a shell in its container,
+    // as its terminal does.
+    if (target.kind === "database" || target.kind === "app") {
+      return "instance.terminal"
+    }
     return null
   }
+  if (action.type === "power") {
+    // As starting or stopping it by hand does.
+    return isPowerTarget(target.kind)
+      ? instancePowerPermission(action.action)
+      : null
+  }
+  // An App's backups follow its files' permissions, as manual ones do;
+  // stopping it for one takes more, which the server checks.
+  if (target.kind === "app") return appBackupPermission("backup.create")
   return "backup.create"
 }
 
@@ -50,13 +62,18 @@ export function scheduleActionOptionPermissions(
   target: Pick<ScheduleTarget, "kind">
 ): ReadonlyArray<AccessPermission> {
   if (type === "power") {
-    if (target.kind === "instance") return instancePowerPermissions
-    return target.kind === "database" ? ["database.power"] : []
+    return isPowerTarget(target.kind)
+      ? powerActions.map(instancePowerPermission)
+      : []
   }
   const permission = scheduleActionPermission({ type }, target)
   return permission === null ? [] : [permission]
 }
 
+/**
+ * Whether grants allow a permission on a target: a grant on its Relay, or
+ * on the target itself. For an App that is what `hasAppPermission` checks.
+ */
 export function hasScheduleTargetPermission(input: {
   grants: ReadonlyArray<AccessGrant>
   permission: AccessPermission

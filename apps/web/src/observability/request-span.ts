@@ -7,9 +7,7 @@ export function requestSpanName(
   pathname: string,
   serverFn?: { readonly filename: string; readonly name: string }
 ): string {
-  if (serverFn) {
-    return `${serverFn.filename.split("/").at(-1)}:${serverFn.name}`
-  }
+  if (serverFn) return serverFunctionName(serverFn)
   const path = pathname
     .split("/")
     .map((segment) => (isIdentifierSegment(segment) ? ":id" : segment))
@@ -23,4 +21,16 @@ function isIdentifierSegment(segment: string): boolean {
     (segment.length >= 8 && /\d/u.test(segment)) ||
     segment.length > 32
   )
+}
+
+/**
+ * A server function's stable name: its file and the variable it's assigned
+ * to, as `relays.ts:getRelays`. One per server function, so it's safe as a
+ * metric attribute.
+ */
+export function serverFunctionName(serverFn: {
+  readonly filename: string
+  readonly name: string
+}): string {
+  return `${serverFn.filename.split("/").at(-1)}:${serverFn.name}`
 }

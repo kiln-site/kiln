@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto"
-import { Clock, Effect } from "effect"
+import { Clock, Effect, Option, Redacted } from "effect"
 import type {
   PoolConnection,
   ResultSetHeader,
@@ -19,9 +19,13 @@ import { databaseTable, databaseTablePrefix } from "@/lib/database-config"
 import { displayNameFromEmail, parseDisplayName } from "@/lib/display-name"
 import { emailDeliveryConfig, publicSignupEnabled } from "@/lib/environment"
 import { kilnFavorite } from "@/lib/instance-favorites"
+import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
 const emailSchema = z.email().transform((value) => value.trim().toLowerCase())
 const FIRST_USER_LOCK = `${databaseTablePrefix()}:first-user`
+// Named locks are shared by every database on a server and limited to 64
+// characters. Hearths in different databases don't share a first user.
+const firstUserLockName = "LEFT(SHA2(CONCAT(DATABASE(), '.', ?), 256), 64)"
 
 interface UserCountRow extends RowDataPacket {
   user_count: number
@@ -42,8 +46,15 @@ interface PendingCredentialRow extends RowDataPacket {
 let configuredSuperUserPromise: Promise<void> | null = null
 
 export async function ensureConfiguredSuperUser(): Promise<void> {
-  const email = process.env.KILN_SUPER_USER_EMAIL?.trim()
-  const password = process.env.KILN_SUPER_USER_PASSWORD
+  const email = Option.getOrUndefined(
+    readHearthSetting(hearthSettings.superUserEmail)
+  )
+  const password = Option.getOrUndefined(
+    Option.map(
+      readHearthSetting(hearthSettings.superUserPassword),
+      Redacted.value
+    )
+  )
   if (!email && !password) return
   if (!email || !password) {
     throw new Error(
@@ -86,7 +97,9 @@ export async function installationState(): Promise<{
  * whoever finds it first.
  */
 function configuredSetupToken(): string | null {
-  return process.env.KILN_SETUP_TOKEN?.trim() || null
+  return Option.getOrNull(
+    Option.map(readHearthSetting(hearthSettings.setupToken), Redacted.value)
+  )
 }
 
 function setupTokenMatches(expected: string, provided: string | undefined) {
@@ -397,7 +410,7 @@ function withFirstUserLock<TResult>(
         Effect.gen(function* () {
           const [rows] = yield* promiseEffect(() =>
             resource.connection.query<Array<RowDataPacket>>(
-              "SELECT GET_LOCK(?, 10) AS acquired",
+              `SELECT GET_LOCK(${firstUserLockName}, 10) AS acquired`,
               [FIRST_USER_LOCK]
             )
           )
@@ -409,9 +422,10 @@ function withFirstUserLock<TResult>(
       (resource) =>
         (resource.locked
           ? promiseEffect(() =>
-              resource.connection.query("SELECT RELEASE_LOCK(?)", [
-                FIRST_USER_LOCK,
-              ])
+              resource.connection.query(
+                `SELECT RELEASE_LOCK(${firstUserLockName})`,
+                [FIRST_USER_LOCK]
+              )
             )
           : Effect.succeed(undefined)
         ).pipe(

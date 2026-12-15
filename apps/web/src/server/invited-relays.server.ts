@@ -1,11 +1,9 @@
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
-import type { RelayProcessMemory } from "@workspace/contracts"
 
 import { Database } from "@/effect/database"
 import { attachRelayOwnersEffect } from "@/effect/relay-owners"
 import { databaseTable } from "@/lib/database-config"
-import { relayConnectionNode } from "@/lib/relay-connection"
 
 interface InvitedRelayRow extends RowDataPacket {
   created_by: string | null
@@ -20,9 +18,6 @@ export interface InvitedRelay {
   createdBy: string | null
   hostname: string
   id: string
-  // Undefined while this process has no connection to the Relay, null when
-  // the Relay is too old to report it.
-  memory: RelayProcessMemory | null | undefined
   ownerEmail: string | null
   ownerName: string | null
   port: number
@@ -69,15 +64,9 @@ export const listInvitedRelaysEffect = Effect.fn(
     createdBy: relay.createdBy,
     hostname: relay.hostname,
     id: relay.id,
-    memory: relayMemory(relay.id),
     ownerEmail: relay.ownerEmail,
     ownerName: relay.ownerName,
     port: relay.port,
     useTls: relay.useTls,
   }))
 })
-
-function relayMemory(relayId: string): RelayProcessMemory | null | undefined {
-  const node = relayConnectionNode(relayId)
-  return node ? (node.relayMemory ?? null) : undefined
-}

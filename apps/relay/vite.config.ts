@@ -26,6 +26,11 @@ export default defineConfig({
     define: {
       "import.meta.env.KILN_BUILD_SHA": JSON.stringify(buildCommit),
       "import.meta.env.KILN_VERSION": JSON.stringify(buildVersion),
+      // Release images pass their version; local builds report the bare
+      // release line instead.
+      "import.meta.env.KILN_RELEASE_BUILD": JSON.stringify(
+        Boolean(process.env.KILN_VERSION?.trim())
+      ),
       // Kept out of import.meta.env, matching Hearth, where that object
       // reaches browser bundles.
       __KILN_TELEMETRY_DEFAULTS__: JSON.stringify(
@@ -42,22 +47,36 @@ export default defineConfig({
       // Remove to preserve subpath imports as written (the new default).
       // https://tsdown.dev/options/dependencies#deps-resolvedepsubpath
       resolveDepSubpath: true,
-      // Bundle the workspace packages while production dependencies stay in
-      // the separately cached runtime layer.
+      // Bundle the workspace packages and Effect while the other production
+      // dependencies stay in the separately cached runtime layer. Effect is
+      // written to be tree-shaken: loaded whole from node_modules, its barrel
+      // evaluates every module it re-exports, about 7 MB of code. Its SQLite
+      // driver is bundled with it so nothing loads a second copy of Effect.
       alwaysBundle: [
         "@workspace/contracts",
         "@workspace/contracts/schedules",
+        "@workspace/contracts/settings",
+        "@workspace/operations",
         "@workspace/telemetry",
+        "@workspace/telemetry/process-memory",
+        "effect",
+        /^effect\//,
+        "@effect/sql-sqlite-node",
       ],
-      onlyBundle: ["cron-parser", "luxon"],
+      onlyBundle: ["@effect/sql-sqlite-node", "cron-parser", "effect", "luxon"],
     },
     // Named so outputs keep their dist/src paths: older Relays start
-    // dist/src/updater.mjs from a new image during self-update.
+    // dist/src/updater.mjs from a new image during self-update. The rest
+    // run as roles of src/kiln-relay.
     entry: {
+      "src/kiln-relay": "src/kiln-relay.ts",
       "src/index": "src/index.ts",
       "src/updater": "src/updater.ts",
+      "src/backup-password": "src/backup-password.ts",
+      "src/replace-relay": "src/replace-relay.ts",
       "src/host-files-helper": "src/host-files-helper.ts",
       "src/security-inventory-helper": "src/security-inventory-helper.ts",
+      "src/tar-restore-helper": "src/tar-restore-helper.ts",
       "src/database-browser-worker": "src/database-browser-worker.ts",
     },
     format: "esm",
@@ -83,10 +102,9 @@ export default defineConfig({
           ],
         },
       },
-      test: {
-        command: "vp test run",
-        dependsOn: [{ task: "build", from: "dependencies" }],
-      },
+      // Tests read the workspace packages' source, so nothing is built for
+      // them first.
+      test: "vp test run",
       typecheck: {
         command: "node ../../scripts/typecheck.mjs",
         dependsOn: [{ task: "build", from: "dependencies" }],
@@ -95,6 +113,9 @@ export default defineConfig({
   },
   test: {
     include: ["src/**/*.test.ts"],
+    // Only catches hangs: tests here do real file and archive work, which a
+    // busy box slows many times over.
+    testTimeout: 60_000,
   },
 })
 

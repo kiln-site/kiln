@@ -1,19 +1,6 @@
 import * as React from "react"
 import { Link } from "@tanstack/react-router"
-import {
-  ArrowDown,
-  Axe,
-  Bone,
-  Castle,
-  Cog,
-  Factory,
-  Gem,
-  Globe,
-  Plus,
-  Swords,
-  TreePine,
-  type LucideIcon,
-} from "lucide-react"
+import { ArrowDown, Globe, Plus } from "lucide-react"
 
 import { cn } from "@workspace/ui/lib/utils"
 
@@ -57,7 +44,16 @@ export function KindsSection() {
           title="Apps"
           visual={<DeployFlow />}
         >
-          Kiln builds and deploys on every push with zero downtime.
+          Deploy on every push with zero downtime. See a{" "}
+          <Link
+            to="."
+            hash="kiln-file"
+            resetScroll={false}
+            className="text-foreground underline underline-offset-4"
+          >
+            Kiln file
+          </Link>
+          .
         </Card>
         <Card
           icon={<DatabaseKindIcon className="size-6" />}
@@ -119,25 +115,7 @@ function Card({
   )
 }
 
-type Brick = (typeof officialBricks)[number]
-const bricks = Object.fromEntries(
-  officialBricks.map((brick) => [brick.name, brick])
-) as Record<Brick["name"], Brick>
-
-// Games the wall shows that have no Brick yet. Their marks are stand-ins
-// until each has a Brick and an icon of its own.
-const upcoming = {
-  Rust: { color: "#cd5a3c", icon: Axe },
-  Valheim: { color: "#c9a45c", icon: Swords },
-  ARK: { color: "#5bb3a8", icon: Bone },
-  Terraria: { color: "#8fbf4a", icon: TreePine },
-  Hytale: { color: "#5b9bd5", icon: Castle },
-  Factorio: { color: "#e39827", icon: Cog },
-  Satisfactory: { color: "#e0b43c", icon: Factory },
-  "Core Keeper": { color: "#9b7be0", icon: Gem },
-} satisfies Record<string, { color: string; icon: LucideIcon }>
-
-type WallSlot = Brick["name"] | keyof typeof upcoming | "own" | null
+type WallSlot = keyof typeof officialBricks | "own" | null
 
 // Bricks laid as a wall. Rows alternate seven and six bricks, so centring
 // them offsets each by half a brick, as a wall is. The best-known games sit
@@ -200,8 +178,7 @@ function WallBrick({ name, tint }: { name: WallSlot; tint: string }) {
       </div>
     )
   }
-  const game = name in upcoming ? upcoming[name as keyof typeof upcoming] : null
-  const color = game ? game.color : bricks[name as Brick["name"]].color
+  const { color, icon } = officialBricks[name]
   return (
     <div
       className={cn(base, "border bg-card")}
@@ -210,14 +187,7 @@ function WallBrick({ name, tint }: { name: WallSlot; tint: string }) {
         color,
       }}
     >
-      {game ? (
-        <game.icon className="size-6 shrink-0" />
-      ) : (
-        <BrickMark
-          icon={bricks[name as Brick["name"]].icon}
-          className="size-6"
-        />
-      )}
+      <BrickMark icon={icon} className="size-6" />
       <span className="truncate text-sm font-medium text-foreground">
         {name}
       </span>

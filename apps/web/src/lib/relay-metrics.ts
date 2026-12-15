@@ -2,6 +2,7 @@ import { Cause, Effect, Exit, Fiber, Metric, Predicate } from "effect"
 import type { RelayControlOperation } from "@workspace/contracts"
 
 import { forkAppWorker } from "@/effect/runtime"
+import type { RelayControlDirection } from "@/lib/relay-control-endpoint"
 
 /**
  * Hearth's side of each Relay's control connection: the requests it waits
@@ -42,6 +43,27 @@ const requestDuration = Metric.histogram("hearth.relay.request.duration", {
 })
 
 /**
+ * Each time a Relay's control connection stops reading as connected, and
+ * how long until it's back, so brief drops can be graphed and alerted on.
+ * Which Cloudflare data centre a session went through stays in the logs.
+ */
+const connectionDrops = Metric.counter("hearth.relay.connection.drops", {
+  description: "Times a Relay's control connection dropped",
+  attributes: { unit: "{drop}" },
+  incremental: true,
+})
+
+const connectionDowntime = Metric.histogram(
+  "hearth.relay.connection.downtime",
+  {
+    description:
+      "Time from a Relay's control connection dropping until it was back",
+    attributes: { unit: "s" },
+    boundaries: [0.5, 1, 2, 5, 10, 30, 60, 300, 900, 3600],
+  }
+)
+
+/**
  * What Hearth carries for Relays it passes transfers through to
  * (relay-passthrough-limits.server.ts): those open now, the bytes each way,
  * and those turned away for want of a slot.
@@ -74,6 +96,48 @@ export function countHearthRefusal(relayId: string): Effect.Effect<void> {
       reason: "hearth_limit",
     }),
     1
+  )
+}
+
+/**
+ * Counts a dropped control connection: what closed it, the WebSocket close
+ * code when its socket closed, and which side opened it.
+ */
+export function recordRelayConnectionDrop(
+  relayId: string,
+  closeCause: string,
+  opener: RelayControlDirection,
+  closeCode: number | null
+): void {
+  Effect.runSync(
+    Metric.update(
+      Metric.withAttributes(connectionDrops, {
+        "relay.id": relayId,
+        "kiln.relay.control.close_cause": closeCause,
+        "kiln.relay.control.opener": opener,
+        "websocket.close.code": closeCode === null ? "none" : String(closeCode),
+      }),
+      1
+    )
+  )
+}
+
+/** Records how long a dropped control connection took to come back. */
+export function recordRelayConnectionRestored(
+  relayId: string,
+  closeCause: string,
+  opener: RelayControlDirection,
+  downtimeMs: number
+): void {
+  Effect.runSync(
+    Metric.update(
+      Metric.withAttributes(connectionDowntime, {
+        "relay.id": relayId,
+        "kiln.relay.control.close_cause": closeCause,
+        "kiln.relay.control.opener": opener,
+      }),
+      downtimeMs / 1000
+    )
   )
 }
 

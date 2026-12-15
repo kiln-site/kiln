@@ -1,3 +1,4 @@
+import { scopeTypeSchema } from "@workspace/contracts"
 import { z } from "zod"
 
 const releaseUrlSchema = z.url({ protocol: /^https$/ })
@@ -6,8 +7,17 @@ const notificationResourceSchema = z.object({
   id: z.string(),
   name: z.string(),
   relayId: z.string(),
-  type: z.enum(["relay", "instance", "database", "app"]),
+  type: scopeTypeSchema.exclude(["tunnel"]),
 })
+
+// What was moved or duplicated: an instance, or a volume, which has no page
+// of its own.
+const migratedResourceSchema = notificationResourceSchema.extend({
+  type: z.enum(["instance", "database", "app", "volume"]),
+})
+export type MigratedNotificationResource = z.infer<
+  typeof migratedResourceSchema
+>
 
 const severitySchema = z.enum([
   "critical",
@@ -29,14 +39,25 @@ export const notificationContentSchema = z.discriminatedUnion("kind", [
     url: releaseUrlSchema,
     version: z.string(),
   }),
+  // Kiln moved to a newer version: Hearth, unless `hearth` says otherwise, and
+  // `relays`. Each person has one, showing what they can update. A newer
+  // update replaces it, adding in what it said while it's unread.
   z.object({
+    hearth: z.boolean().optional(),
     kind: z.literal("kiln.updated"),
+    relays: z.array(notificationResourceSchema).optional(),
     // Release names, e.g. "v0.1.0 Nightly #17", when GitHub listed them.
     name: z.string().optional(),
     previousName: z.string().optional(),
     previousVersion: z.string(),
     url: releaseUrlSchema.nullable(),
     version: z.string(),
+  }),
+  // Kiln hasn't been backed up off its machine for a while, or ever. It goes
+  // away once it has.
+  z.object({
+    kind: z.literal("kiln.backup-overdue"),
+    lastAt: z.number().nullable(),
   }),
   z.object({
     actorName: z.string(),
@@ -54,25 +75,41 @@ export const notificationContentSchema = z.discriminatedUnion("kind", [
     resource: notificationResourceSchema,
   }),
   // An instance's data outgrew its disk limit. Instances that keep running
-  // past it, such as databases, warn this way.
+  // past it, such as databases, warn this way. `usedBytes` stays current, and
+  // it goes away once the data fits again.
   z.object({
     kind: z.literal("resource.disk-limit"),
     limitBytes: z.number(),
     resource: notificationResourceSchema,
     usedBytes: z.number(),
   }),
-  // An image app's tag names a newer image than the one it runs. What
-  // happens next, deploying it or not, is on the app's page.
+  // An instance's image tag names a newer image than the one it runs: an
+  // App's, a database's, a game server's. What happens next, deploying it
+  // or not, is on its page.
   z.object({
     digest: z.string(),
     image: z.string(),
-    kind: z.literal("app.image-update"),
+    kind: z.literal("instance.image-update"),
     resource: notificationResourceSchema,
   }),
-  // An app finished deploying when someone else, or Kiln itself, started
-  // it. `update` marks an image update, which says the app was updated.
+  // The Brick an instance was installed from has a newer revision of its
+  // recipe. Taking it, or not, is on the instance's page.
   z.object({
+    brickName: z.string(),
+    // Older rows lack lineage and cannot safely merge on display name.
+    revisionKey: z.string().optional(),
+    kind: z.literal("instance.brick-update"),
+    resource: notificationResourceSchema,
+    revision: z.number().int().positive(),
+  }),
+  // An app finished deploying when someone else, or Kiln itself, started
+  // it. `update` marks an image update, which says the app was updated. The
+  // newest deployment replaces the App's last one, and `count` and `failures`
+  // add in what the replaced one said while it was unread.
+  z.object({
+    count: z.number().int().positive().optional(),
     deploymentId: z.string(),
+    failures: z.number().int().positive().optional(),
     kind: z.literal("app.deployed"),
     resource: notificationResourceSchema,
     status: z.enum(["succeeded", "failed"]),
@@ -88,18 +125,18 @@ export const notificationContentSchema = z.discriminatedUnion("kind", [
     resources: z.array(notificationResourceSchema).min(1),
     severity: severitySchema,
   }),
-  // A game server finished copying to a new one, as a duplicate or a move to
-  // another Relay. A finished move offers to delete the server it left;
+  // A resource finished copying to a new one, as a duplicate or a move to
+  // another Relay. A finished move offers to delete the one it left;
   // `sourceDeleting` marks one the move deletes itself after a final backup,
   // and `sourceDeleted` one that's gone.
   z.object({
-    destination: notificationResourceSchema,
+    destination: migratedResourceSchema,
     error: z.string().optional(),
-    kind: z.literal("server.migration"),
+    kind: z.literal("resource.migration"),
     migrationId: z.string(),
     mode: z.enum(["duplicate", "migrate"]),
     outcome: z.enum(["completed", "failed", "cancelled"]),
-    source: notificationResourceSchema,
+    source: migratedResourceSchema,
     sourceDeleted: z.boolean().optional(),
     sourceDeleting: z.boolean().optional(),
   }),
@@ -128,10 +165,29 @@ const legacyVulnerabilitiesSchema = z
     })
   )
 
+// Relay updates had a notification of their own, one per Relay. Ones still
+// stored read as a Kiln update of their Relay.
+const legacyRelayUpdatedSchema = z
+  .object({
+    kind: z.literal("relay.updated"),
+    previousVersion: z.string(),
+    resource: notificationResourceSchema,
+    version: z.string(),
+  })
+  .transform(({ previousVersion, resource, version }): NotificationContent => ({
+    hearth: false,
+    kind: "kiln.updated",
+    previousVersion,
+    relays: [resource],
+    url: null,
+    version,
+  }))
+
 /** A stored notification's content, including kinds a newer one replaced. */
 export const storedNotificationContentSchema = z.union([
   notificationContentSchema,
   legacyVulnerabilitiesSchema,
+  legacyRelayUpdatedSchema,
 ])
 
 /**
@@ -140,6 +196,8 @@ export const storedNotificationContentSchema = z.union([
 export const formerNotificationKinds: Partial<
   Record<NotificationKind, ReadonlyArray<string>>
 > = {
+  "instance.image-update": ["app.image-update"],
+  "kiln.updated": ["relay.updated"],
   "security.report": ["security.vulnerabilities"],
 }
 
@@ -147,6 +205,15 @@ export type NotificationResource = z.infer<typeof notificationResourceSchema>
 export type InvitationOutcome = NonNullable<
   Extract<NotificationContent, { kind: "access.invited" }>["outcome"]
 >
+
+/** Names a resource in a person's notification settings. */
+export function notificationResourceKey({
+  id,
+  relayId,
+  type,
+}: Pick<NotificationResource, "id" | "relayId" | "type">) {
+  return `${type}:${relayId}:${id}`
+}
 
 export interface KilnNotification {
   content: NotificationContent

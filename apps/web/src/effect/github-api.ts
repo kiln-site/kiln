@@ -1,6 +1,6 @@
 import { createSign } from "node:crypto"
 
-import { Cause, Clock, Effect, Schedule, Schema } from "effect"
+import { Cause, Clock, Effect, Option, Schedule, Schema } from "effect"
 import {
   FetchHttpClient,
   HttpClient,
@@ -116,6 +116,29 @@ const FileContentSchema = Schema.Struct({
   type: Schema.Literal("file"),
 })
 
+const UserSchema = Schema.Struct({
+  avatar_url: Schema.optionalKey(Schema.String),
+  id: Schema.Number,
+  login: Schema.String,
+  type: Schema.String,
+})
+
+// What an account may do in a repository: admin, maintain, write, triage,
+// read, or a custom role's name.
+const RepositoryPermissionSchema = Schema.Struct({
+  role_name: Schema.String,
+  user: Schema.NullOr(Schema.Struct({ id: Schema.Number })),
+})
+
+// A push, merge, or other change to a branch, and who made it.
+const ActivitySchema = Schema.Struct({
+  activity_type: Schema.String,
+  actor: Schema.NullOr(
+    Schema.Struct({ id: Schema.Number, login: Schema.String })
+  ),
+  after: Schema.String,
+})
+
 const ErrorBodySchema = Schema.Struct({ message: Schema.String })
 const decodeErrorBody = Schema.decodeUnknownOption(ErrorBodySchema)
 
@@ -123,6 +146,7 @@ export type GitHubManifestConversion = typeof ManifestConversionSchema.Type
 export type GitHubInstallation = typeof InstallationSchema.Type
 export type GitHubRepository = typeof RepositorySchema.Type
 export type GitHubTree = typeof TreeSchema.Type
+export type GitHubUser = typeof UserSchema.Type
 
 export interface GitHubAppCredentials {
   appId: number
@@ -220,6 +244,10 @@ export const githubInstallationTokenEffect = Effect.fn(
  * A token that reads one repository's contents and nothing else, for a
  * Relay to download a commit with. Never cached or reused: each deployment
  * gets its own, which expires within the hour.
+ *
+ * GitHub gives one only for a repository the installation includes. Any
+ * installation's own token reads a public repository, included or not, so
+ * this is what says whether the installation can deploy one.
  */
 export const githubRepositoryReadTokenEffect = Effect.fn(
   "github.app.repositoryToken"
@@ -238,6 +266,16 @@ export const githubRepositoryReadTokenEffect = Effect.fn(
         permissions: { contents: "read" },
         repository_ids: [repositoryId],
       },
+      // GitHub answers 422 for a repository outside the installation, and
+      // for a request it can't take for another reason: only the first,
+      // which names the repository, is marked.
+      refused: (status, message) =>
+        status === 422 && message?.toLowerCase().includes("repositor")
+          ? {
+              message: "The GitHub App isn't installed on this repository",
+              refusal: "not_included",
+            }
+          : undefined,
       token: jwt,
     }
   )
@@ -263,6 +301,74 @@ export const getGitHubCommitEffect = Effect.fn("github.commit.get")(function* (
     sha: commit.sha,
   }
 })
+
+/** A user or organization, by its login. */
+export const getGitHubUserEffect = Effect.fn("github.user.get")(function* (
+  token: string,
+  login: string
+) {
+  return yield* githubRequest(
+    "GET",
+    `/users/${encodeURIComponent(login)}`,
+    UserSchema,
+    { token }
+  )
+})
+
+/** A user or organization, by the ID it keeps across renames. */
+export const getGitHubUserByIdEffect = Effect.fn("github.user.getById")(
+  function* (token: string, id: string) {
+    return yield* githubRequest(
+      "GET",
+      `/user/${encodeURIComponent(id)}`,
+      UserSchema,
+      { token }
+    )
+  }
+)
+
+/**
+ * The role an account has in a repository, "none" without one, and the ID
+ * of the account its login names now, which a rename may have changed.
+ */
+export const getGitHubRepositoryRoleEffect = Effect.fn(
+  "github.repository.role"
+)(function* (token: string, repository: string, login: string) {
+  const permission = yield* githubRequest(
+    "GET",
+    `/repos/${pathSegments(repository)}/collaborators/${encodeURIComponent(login)}/permission`,
+    RepositoryPermissionSchema,
+    { token }
+  )
+  return { role: permission.role_name, userId: permission.user?.id ?? null }
+})
+
+/**
+ * Who made a commit its branch's head: the person who pushed it, merged
+ * the pull request that made it, or queued that merge. Only the branch's
+ * newest change counts, since a branch can return to a commit someone else
+ * made its head before; None until GitHub lists that change, and Some(null)
+ * when it names no one.
+ */
+export const findGitHubBranchActorEffect = Effect.fn("github.branch.actor")(
+  function* (token: string, repository: string, branch: string, sha: string) {
+    const [activity] = yield* githubRequest(
+      "GET",
+      `/repos/${pathSegments(repository)}/activity?ref=${encodeURIComponent(branch)}&per_page=1`,
+      Schema.Array(ActivitySchema),
+      { token }
+    )
+    return activity?.after === sha &&
+      activity.activity_type !== "branch_deletion"
+      ? Option.some(
+          activity.actor && {
+            id: activity.actor.id,
+            login: activity.actor.login,
+          }
+        )
+      : Option.none()
+  }
+)
 
 export function forgetGitHubInstallationToken(installationId: number) {
   installationTokens.delete(installationId)
@@ -355,6 +461,25 @@ export const getGitHubTreeEffect = Effect.fn("github.tree.get")(function* (
   )
 })
 
+/**
+ * The files at the top of a repository, at a branch or commit, by name.
+ */
+export const listGitHubTopFilesEffect = Effect.fn("github.tree.top")(function* (
+  token: string,
+  repository: string,
+  ref: string
+) {
+  const top = yield* githubRequest(
+    "GET",
+    `/repos/${pathSegments(repository)}/git/trees/${encodeURIComponent(ref)}`,
+    TreeSchema,
+    { token }
+  )
+  return top.tree.flatMap((entry) =>
+    entry.type === "blob" ? [entry.path] : []
+  )
+})
+
 /** A file's bytes, by its blob SHA. */
 export const getGitHubBlobEffect = Effect.fn("github.blob.get")(function* (
   token: string,
@@ -376,8 +501,8 @@ export const getGitHubBlobEffect = Effect.fn("github.blob.get")(function* (
   return Buffer.from(blob.content.replace(/\s+/gu, ""), "base64")
 })
 
-/** A file's text at a branch or commit, refused past `maxBytes`. */
-export const getGitHubFileEffect = Effect.fn("github.file.get")(function* (
+// A file's bytes at a branch or commit, refused past `maxBytes`.
+const githubFileBytes = Effect.fnUntraced(function* (
   token: string,
   repository: string,
   path: string,
@@ -393,12 +518,52 @@ export const getGitHubFileEffect = Effect.fn("github.file.get")(function* (
   if (file.size > maxBytes || file.encoding !== "base64") {
     return yield* ExternalServiceError.make({
       message: `${path} is too large to show`,
+      refusal: "too_large",
       service: "GitHub",
     })
   }
-  return Buffer.from(file.content.replace(/\s+/gu, ""), "base64").toString(
-    "utf8"
-  )
+  return Buffer.from(file.content.replace(/\s+/gu, ""), "base64")
+})
+
+/** A file's text at a branch or commit, refused past `maxBytes`. */
+export const getGitHubFileEffect = Effect.fn("github.file.get")(function* (
+  token: string,
+  repository: string,
+  path: string,
+  ref: string,
+  maxBytes: number
+) {
+  const bytes = yield* githubFileBytes(token, repository, path, ref, maxBytes)
+  return bytes.toString("utf8")
+})
+
+/** A file that was asked for as text, and isn't UTF-8. */
+export class GitHubFileNotTextError extends Schema.TaggedError<GitHubFileNotTextError>()(
+  "GitHubFileNotTextError",
+  { message: Schema.String, path: Schema.String }
+) {}
+
+/**
+ * A file's text at a branch or commit, for keeping: refused past
+ * `maxBytes`, and when it isn't UTF-8 text, which would be kept changed.
+ */
+export const getGitHubTextFileEffect = Effect.fn("github.file.text")(function* (
+  token: string,
+  repository: string,
+  path: string,
+  ref: string,
+  maxBytes: number
+) {
+  const bytes = yield* githubFileBytes(token, repository, path, ref, maxBytes)
+  return yield* Effect.try({
+    try: () =>
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
+    catch: () =>
+      new GitHubFileNotTextError({
+        message: `${path} isn't UTF-8 text`,
+        path,
+      }),
+  })
 })
 
 // Branch names can hold slashes, which GitHub's paths take as they are.
@@ -447,7 +612,15 @@ function githubRequest<S extends Schema.Constraint>(
   method: "DELETE" | "GET" | "POST",
   path: string,
   schema: S,
-  options: { body?: unknown; token?: string } = {}
+  options: {
+    body?: unknown
+    /** What a refusal means for this request alone, when it means something. */
+    refused?: (
+      status: number,
+      message: string | null
+    ) => StatusFailure | undefined
+    token?: string
+  } = {}
 ) {
   return Effect.gen(function* () {
     const client = yield* HttpClient.HttpClient
@@ -475,11 +648,10 @@ function githubRequest<S extends Schema.Constraint>(
           value._tag === "Some" ? decodeErrorBody(value.value) : value
         )
       )
+      const said = body._tag === "Some" ? body.value.message : null
       return yield* ExternalServiceError.make({
-        message: githubStatusMessage(
-          response.status,
-          body._tag === "Some" ? body.value.message : null
-        ),
+        ...(options.refused?.(response.status, said) ??
+          githubStatusFailure(response.status, said)),
         service: "GitHub",
       })
     }
@@ -505,13 +677,38 @@ function githubRequest<S extends Schema.Constraint>(
   )
 }
 
-function githubStatusMessage(status: number, message: string | null) {
-  if (status === 401) return "GitHub rejected Kiln's app credentials"
-  if (status === 403 || status === 429)
-    return message?.toLowerCase().includes("rate limit")
-      ? "GitHub's rate limit was reached; try again in a few minutes"
-      : "The GitHub App doesn't have access to this"
-  if (status === 404)
-    return "GitHub couldn't find it, or the app can't access it"
-  return message ? `GitHub: ${message}` : `GitHub returned HTTP ${status}`
+type StatusFailure = Pick<ExternalServiceError, "message" | "refusal">
+
+// What a refused request comes to. A refusal Hearth has its own words for
+// is marked as one; anything else carries GitHub's message, which stays on
+// Hearth's pages.
+function githubStatusFailure(
+  status: number,
+  message: string | null
+): StatusFailure {
+  if (status === 401) {
+    return { message: "GitHub rejected Kiln's app credentials" }
+  }
+  // A 429 is a rate limit whatever it says; a 403 is one when it says so.
+  if (status === 403 || status === 429) {
+    return status === 429 || message?.toLowerCase().includes("rate limit")
+      ? {
+          message:
+            "GitHub's rate limit was reached; try again in a few minutes",
+          refusal: "rate_limited",
+        }
+      : {
+          message: "The GitHub App doesn't have access to this",
+          refusal: "forbidden",
+        }
+  }
+  if (status === 404) {
+    return {
+      message: "GitHub couldn't find it, or the app can't access it",
+      refusal: "not_found",
+    }
+  }
+  return {
+    message: message ? `GitHub: ${message}` : `GitHub returned HTTP ${status}`,
+  }
 }

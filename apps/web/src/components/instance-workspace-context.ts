@@ -7,15 +7,19 @@ export interface InstanceWorkspacePermissions {
   consoleWrite: boolean
   copyServer: boolean
   deleteServer: boolean
+  deploy: boolean
+  filesDelete: boolean
   filesWrite: boolean
   networkRead: boolean
   networkPublicPortWrite: boolean
+  tunnelRename: boolean
   networkWrite: boolean
   powerStart: boolean
   powerRestart: boolean
   configurationRead: boolean
   configurationWrite: boolean
   limitsWrite: boolean
+  logsRead: boolean
   shareLogs: boolean
 }
 

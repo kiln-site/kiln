@@ -1,28 +1,25 @@
-// Each pairing error has a section in the docs saying how to fix it.
-const RELAY_PAIRING_DOCS_HREF = "https://kiln.site/docs/relays"
+export const RELAY_PAIRING_DOCS_HREF = "https://kiln.site/docs/troubleshooting#relay-offline"
 
 export const PAIRING_EDGE_MESSAGES = {
   untrustedTls:
     "Hostname TLS is untrusted. Check that DNS points at your Relay.",
   tlsHandshake: "TLS handshake failed for this hostname.",
-  cloudflareOriginCert: "Cloudflare rejected the origin certificate (526).",
+  cloudflareOriginCert:
+    "Cloudflare rejected the origin certificate (526).",
   cloudflareHandshake:
     "Cloudflare could not complete the TLS handshake with the origin (525).",
   redirect:
     "Relay URL redirected instead of pairing. Check reverse-proxy SSL settings.",
 } as const
 
-const pairingEdgeDocsAnchors: Record<string, string> = {
-  [PAIRING_EDGE_MESSAGES.untrustedTls]: "hostname-tls-is-untrusted",
-  [PAIRING_EDGE_MESSAGES.tlsHandshake]: "tls-handshake-failed",
-  [PAIRING_EDGE_MESSAGES.cloudflareOriginCert]: "cloudflare-errors-525-and-526",
-  [PAIRING_EDGE_MESSAGES.cloudflareHandshake]: "cloudflare-errors-525-and-526",
-  [PAIRING_EDGE_MESSAGES.redirect]: "relay-url-redirected",
-}
+const pairingEdgeMessageSet = new Set<string>(
+  Object.values(PAIRING_EDGE_MESSAGES)
+)
 
 export function pairingEdgeDocsHref(message: string): string | undefined {
-  const anchor = pairingEdgeDocsAnchors[message]
-  return anchor ? `${RELAY_PAIRING_DOCS_HREF}#${anchor}` : undefined
+  return pairingEdgeMessageSet.has(message)
+    ? RELAY_PAIRING_DOCS_HREF
+    : undefined
 }
 
 export function pairingFeedbackFrom(

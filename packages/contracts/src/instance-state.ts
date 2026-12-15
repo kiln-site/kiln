@@ -1,13 +1,15 @@
 import { Schema } from "effect"
 
+import { InstanceId } from "./instance-id.js"
+import { InstanceKind } from "./instance-kind.js"
+
 export const InstanceReferenceSchema = Schema.Struct({
-  kind: Schema.Literals(["server", "database", "app", "relay"]),
-  relayId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(43)),
+  kind: InstanceKind,
+  relayId: InstanceId,
   id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
 })
 
 export type InstanceReference = typeof InstanceReferenceSchema.Type
-export type InstanceKind = InstanceReference["kind"]
 
 export const InstanceObservedStateSchema = Schema.Literals([
   "provisioning",

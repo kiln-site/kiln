@@ -4,12 +4,23 @@ import { Link } from "@tanstack/react-router"
 import {
   ArrowRight,
   CircleAlert,
+  LoaderCircle,
   ScrollText,
   ShieldCheck,
   TerminalSquare,
   Zap,
 } from "lucide-react"
 import type { RelayPlatformStatus } from "@workspace/contracts"
+
+import { Button } from "@workspace/ui/components/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@workspace/ui/components/dialog"
 
 import { HearthMark } from "@/components/hearth-mark"
 import {
@@ -38,6 +49,8 @@ import {
   useKilnHost,
   type KilnContainer,
 } from "@/components/kiln/kiln-presentation"
+import { KilnUnreported } from "@/components/kiln/kiln-workspace"
+import { useRestoreKiln } from "@/components/kiln/use-restore-kiln"
 import { OwnerCard } from "@/components/owner-card"
 import {
   RelayNodeCard,
@@ -55,10 +68,7 @@ import {
   relaySnapshotQueryOptions,
   relaysQueryOptions,
 } from "@/lib/query-options"
-import {
-  relayRouteIdentifier,
-  type RelayDirectoryEntry,
-} from "@/lib/relay-route"
+import type { RelayDirectoryEntry } from "@/lib/relay-route"
 import { kilnFavorite } from "@/lib/instance-favorites"
 import { selectSidebarInstanceCount } from "@/lib/relay-selectors"
 import {
@@ -71,7 +81,7 @@ import type { KilnPlatformHost } from "@/server/platform"
 // the Relay's host, and a rail summing up the installation.
 export function KilnInfoPage() {
   const host = useKilnHost()
-  if (!host) return null
+  if (!host) return <KilnUnreported />
   const status = host.status
   return (
     <InfoPage rail={<KilnInfoRail host={host} />}>
@@ -91,7 +101,7 @@ export function KilnInfoPage() {
                   host={host}
                 />
               ))}
-              {/* Older Relays don't report the proxy at all. */}
+              {/* No Traefik was found in front of Hearth. */}
               {status.proxy === null ? (
                 <NoProxySection status={status} />
               ) : null}
@@ -333,7 +343,7 @@ function KilnCommandsSection({
                 <Link
                   aria-label={`Run ${command.label.toLowerCase()} in ${relay.name}'s terminal`}
                   className="type-control-sm ml-1.5 flex h-7 shrink-0 items-center gap-1 border-l border-border/60 pl-3 text-muted-foreground transition-colors outline-none hover:text-primary-ink focus-visible:text-primary-ink"
-                  params={{ relayId: relay.routeId }}
+                  params={{ relayId: relay.id }}
                   to="/relay/$relayId/terminal"
                   onClick={() =>
                     queueTerminalInput(relayTerminalInputKey(relayId), line)
@@ -359,7 +369,7 @@ function useRelayEntry(relayId: string) {
         ? {
             entry: relay,
             name: relay.name,
-            routeId: relayRouteIdentifier(relays, relay),
+            id: relay.id,
           }
         : null
     },
@@ -372,7 +382,6 @@ const commands = [
   { args: "status", label: "Status" },
   { args: "repair", label: "Repair" },
   { args: "setup-url", label: "Setup link" },
-  { args: "export-kit > kiln-recovery.json", label: "Recovery kit" },
 ] as const
 
 function KilnInfoRail({ host }: { host: KilnPlatformHost }) {
@@ -386,7 +395,7 @@ function KilnInfoRail({ host }: { host: KilnPlatformHost }) {
         <InfoRailLink leading={<ScrollText />} to="/kiln/logs">
           Logs
         </InfoRailLink>
-        {status?.canManage && host.v2 ? (
+        {status?.canManage ? (
           <InfoRailLink leading={<TerminalSquare />} to="/kiln/terminal">
             Terminal
           </InfoRailLink>
@@ -445,9 +454,90 @@ function KilnInfoRail({ host }: { host: KilnPlatformHost }) {
             <span className="text-muted-foreground">—</span>
           )}
         </InfoFact>
+        {status?.restored ? (
+          <KilnRestored relayId={host.relayId} restored={status.restored} />
+        ) : null}
       </InfoRailCard>
       {relay ? <KilnNodeCard relay={relay.entry} /> : null}
     </>
+  )
+}
+
+// How Kiln was last restored, and a way back.
+function KilnRestored({
+  relayId,
+  restored,
+}: {
+  relayId: string
+  restored: NonNullable<RelayPlatformStatus["restored"]>
+}) {
+  const [confirming, setConfirming] = React.useState(false)
+  const { error, restore, restoring } = useRestoreKiln()
+  return (
+    <InfoFact label={restored.error ? "Restore failed" : "Restored"}>
+      <span>
+        <RelativeTime timestamp={Date.parse(restored.at)} />
+        <span className="text-muted-foreground"> from a backup made </span>
+        <RelativeTime timestamp={Date.parse(restored.backupCreatedAt)} />
+        {restored.error ? (
+          <span className="block text-destructive">
+            {restored.error}. What was here was put back.
+          </span>
+        ) : null}
+        {restored.undo ? (
+          <button
+            type="button"
+            className="ml-1.5 underline underline-offset-2 hover:text-foreground"
+            onClick={() => setConfirming(true)}
+          >
+            Undo
+          </button>
+        ) : null}
+      </span>
+      {confirming ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !restoring) setConfirming(false)
+          }}
+        >
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>Undo the restore</DialogTitle>
+              <DialogDescription>
+                Kiln goes back to how it was before it was restored. It&apos;s
+                down for about a minute, then everyone signs in again.
+              </DialogDescription>
+            </DialogHeader>
+            {restoring ? (
+              <p className="type-meta text-muted-foreground">
+                Restoring. This page opens Kiln again once it&apos;s back.
+              </p>
+            ) : null}
+            {error ? <p className="text-xs text-destructive">{error}</p> : null}
+            <DialogFooter>
+              <Button
+                disabled={restoring}
+                type="button"
+                variant="ghost"
+                onClick={() => setConfirming(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                disabled={restoring}
+                type="button"
+                variant="destructive"
+                onClick={() => restore({ backupId: null, relayId })}
+              >
+                {restoring ? <LoaderCircle className="animate-spin" /> : null}
+                Undo
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
+    </InfoFact>
   )
 }
 

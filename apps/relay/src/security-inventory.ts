@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { availableParallelism, hostname, loadavg } from "node:os"
-import { dirname, extname, join, relative } from "node:path"
+import { join, relative } from "node:path"
 import { promisify } from "node:util"
 import {
   relaySecurityInventoryChunkBytes,
@@ -28,18 +28,11 @@ import {
 import { Effect, Semaphore } from "effect"
 
 import type { RelayConfig } from "./config.js"
-import {
-  containerName,
-  DockerEngine,
-  type DockerContainerInspect,
-} from "./docker-engine.js"
+import { DockerEngine, type DockerContainerInspect } from "./docker-engine.js"
 import { promiseEffect, recoverPromise } from "./effect/promise.js"
-import { PLATFORM_ROLE_LABEL } from "./platform.js"
-import {
-  relayOwnerLabels,
-  relayOwnsLabels,
-  relayResourceNames,
-} from "./relay-resources.js"
+import { kilnContainerOwner } from "./kiln-containers.js"
+import { relayRoleCommand } from "./relay-executable.js"
+import { relayOwnerLabels, relayOwnsLabels } from "./relay-resources.js"
 
 // Inventories the software on the Relay's host and in the images its
 // containers run, with Syft, for Hearth to check against known
@@ -119,6 +112,9 @@ export class SecurityInventory {
   // One inventory at a time; requests for others wait their turn.
   readonly #permit = Semaphore.makeUnsafe(1)
   #scanner: Promise<string | null> | null = null
+  // Counts cancellations: an inventory asked for before the latest one
+  // doesn't start, or stops where it is.
+  #generation = 0
 
   constructor(config: SecurityInventoryConfig) {
     this.#config = config
@@ -127,7 +123,9 @@ export class SecurityInventory {
   }
 
   /** The host, and every container on it that's Kiln's, with its image. */
-  async targets(): Promise<RelaySecurityTargets> {
+  async targets(): Promise<
+    Omit<RelaySecurityTargets, "hostPackagesUpdatedAt">
+  > {
     const [listed, info, scanner] = await Promise.all([
       Effect.runPromise(this.#engine.listContainers({ all: true })),
       recoverPromise(
@@ -140,7 +138,7 @@ export class SecurityInventory {
     for (const container of listed) {
       const imageId = securityImageIdSchema.safeParse(container.ImageID)
       if (!imageId.success) continue
-      const owner = this.#owner(containerName(container), container)
+      const owner = kilnContainerOwner(this.#config, container)
       if (!owner) continue
       containers.push({
         ...owner,
@@ -165,6 +163,8 @@ export class SecurityInventory {
   async inventory(
     input: RelaySecurityInventoryRequest
   ): Promise<RelaySecurityInventoryResponse> {
+    // Before anything is awaited, so a cancel during the reads below counts.
+    const generation = this.#generation
     const paths = this.#paths(input.target)
     let meta = await this.#meta(paths.meta)
     const stale =
@@ -176,15 +176,18 @@ export class SecurityInventory {
       const collected = await recoverPromise(
         () =>
           this.#enqueue(() =>
-            this.#collect(input.target, paths, input.collectedAfter)
+            this.#collect(input.target, paths, input.collectedAfter, generation)
           ),
-        (cause) => ({
-          error: (cause instanceof Error ? cause.message : String(cause)).slice(
-            0,
-            1_000
-          ),
-          status: "failed" as const,
-        })
+        (cause) =>
+          generation !== this.#generation
+            ? cancelledInventory
+            : {
+                error: (cause instanceof Error
+                  ? cause.message
+                  : String(cause)
+                ).slice(0, 1_000),
+                status: "failed" as const,
+              }
       )
       if (collected.status !== "ready") return collected
       meta = collected.meta
@@ -222,56 +225,6 @@ export class SecurityInventory {
   // Who a container belongs to: the Relay, for itself and Kiln's services
   // beside it, or the game server, database, or app it runs. Others' are
   // left out.
-  #owner(
-    name: string,
-    container: {
-      readonly Id: string
-      readonly Labels: Readonly<Record<string, string>> | null
-    }
-  ): Pick<RelaySecurityContainer, "component" | "resource"> | null {
-    const relay = (component: string) => ({
-      component,
-      resource: { id: "relay", type: "relay" as const },
-    })
-    const self = this.#config.selfContainer ?? hostname()
-    if (name === self || container.Id.startsWith(self)) return relay("Relay")
-    const labels = container.Labels ?? {}
-    if (!relayOwnsLabels(this.#config, labels)) return null
-    const appId = labels["kiln.app.id"]
-    if (appId) {
-      return {
-        component: labels["kiln.app.service"] ?? null,
-        resource: { id: appId, type: "app" },
-      }
-    }
-    const databaseId = labels["kiln.database.id"]
-    if (databaseId) {
-      return { component: null, resource: { id: databaseId, type: "database" } }
-    }
-    const serverId = labels[this.#config.serverIdLabel]
-    if (serverId && labels["kiln.relay.managed"] === "true") {
-      return {
-        component: null,
-        resource: { id: serverId.toLowerCase(), type: "instance" },
-      }
-    }
-    const names = relayResourceNames(this.#config)
-    const service = new Map([
-      [names.traefikContainer, "Traefik"],
-      [names.coreDnsContainer, "CoreDNS"],
-      [names.tailscaleContainer, "Tailscale"],
-      [names.limboContainer, "Limbo"],
-    ]).get(name)
-    if (service) return relay(service)
-    const role = labels[PLATFORM_ROLE_LABEL]
-    if (this.#config.mode === "platform" && role) {
-      const platform = { cache: "Valkey", database: "MySQL", hearth: "Hearth" }
-      const component = platform[role as keyof typeof platform]
-      if (component) return relay(component)
-    }
-    return null
-  }
-
   #paths(target: RelaySecurityTarget): InventoryPaths {
     const key = target.kind === "host" ? "host" : target.imageId
     const name = createHash("sha256").update(key).digest("hex").slice(0, 32)
@@ -315,14 +268,43 @@ export class SecurityInventory {
     return this.#scanner
   }
 
+  /**
+   * Stops the inventory running now, removing its helper, and those waiting
+   * their turn. Hearth asks when someone pauses scans.
+   */
+  async cancel(): Promise<{ readonly cancelled: number }> {
+    this.#generation += 1
+    const helpers = await Effect.runPromise(
+      this.#engine.listContainers({
+        all: true,
+        filters: { label: [`${HELPER_LABEL}=true`] },
+      })
+    )
+    let cancelled = 0
+    for (const helper of helpers) {
+      if (!relayOwnsLabels(this.#config, helper.Labels)) continue
+      const removed = await Effect.runPromise(
+        this.#engine.removeContainer(helper.Id, { force: true }).pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false))
+        )
+      )
+      if (removed) cancelled += 1
+    }
+    return { cancelled }
+  }
+
   async #collect(
     target: RelaySecurityTarget,
     paths: InventoryPaths,
-    collectedAfter: number | null
+    collectedAfter: number | null,
+    generation: number
   ): Promise<
     | { readonly meta: InventoryMeta; readonly status: "ready" }
     | Exclude<RelaySecurityInventoryResponse, { status: "ready" }>
   > {
+    const cancelled = () => generation !== this.#generation
+    if (cancelled()) return cancelledInventory
     // A request that waited its turn may find another collected it.
     const existing = await this.#meta(paths.meta)
     if (
@@ -377,75 +359,81 @@ export class SecurityInventory {
           )
         )
       )
-    // Beside the Relay's own entry, which is TypeScript in development.
-    const main = process.argv[1] ?? ""
-    const development = extname(main) === ".ts"
-    const entry = join(
-      dirname(main),
-      `security-inventory-helper${extname(main)}`
-    )
+    // Node's heap stays within the helper's memory. This replaces the
+    // Relay's own options, so they come along.
+    const helperNodeOptions = [
+      process.env.NODE_OPTIONS,
+      `--max-old-space-size=${HELPER_HEAP_MEGABYTES}`,
+    ]
+      .filter(Boolean)
+      .join(" ")
     const scan = async (): Promise<
       | { readonly meta: InventoryMeta; readonly status: "ready" }
       | Exclude<RelaySecurityInventoryResponse, { status: "ready" }>
     > => {
-      const helper = await Effect.runPromise(
-        this.#engine.createContainer(helperName, {
-          Image: relay.Image,
-          // Node from the Relay's own image runs Syft, then slims its
-          // output, both within the helper's caps.
-          Entrypoint: [process.execPath],
-          Cmd: [
-            ...(development ? ["--import", "tsx"] : []),
-            `--max-old-space-size=${HELPER_HEAP_MEGABYTES}`,
-            entry,
-            "scan",
-            target.kind === "host"
-              ? `dir:${HOST_ROOT}`
-              : `docker:${target.imageId}`,
-            ...(target.kind === "host"
-              ? ["--override-default-catalogers", "os"]
-              : []),
-            "--source-name",
-            target.kind === "host"
-              ? this.#config.nodeName || "host"
-              : target.image || target.imageId,
-          ],
-          WorkingDir: process.cwd(),
-          Env: [
-            "SYFT_CHECK_FOR_APP_UPDATE=false",
-            // Packages, not every file's digest.
-            "SYFT_FILE_METADATA_SELECTION=none",
-            `DOCKER_HOST=unix://${this.#config.dockerSocket}`,
-            `KILN_SECURITY_HOST=${target.kind === "host" ? "1" : ""}`,
-            `KILN_SECURITY_MAX_BYTES=${relaySecurityInventoryMaxBytes}`,
-            `KILN_SECURITY_OUTPUT=${output}`,
-            `KILN_SECURITY_SYFT=${this.#config.syftPath}`,
-          ],
-          Healthcheck: { Test: ["NONE"] },
-          Labels: { [HELPER_LABEL]: "true", ...relayOwnerLabels(this.#config) },
-          HostConfig: {
-            AutoRemove: false,
-            BlkioWeight: 10,
-            CpuShares: 2,
-            Memory: HELPER_MEMORY_BYTES,
-            MemorySwap: HELPER_MEMORY_BYTES,
-            Mounts: source ?? [],
-            NanoCpus: 1_000_000_000,
-            NetworkMode: "none",
-            OomScoreAdj: 1000,
-            PidsLimit: 512,
-            SecurityOpt: [
-              "no-new-privileges",
-              // SELinux would keep the helper from reading host files.
-              ...(source && securityOptions.has("selinux")
-                ? ["label=disable"]
+      if (cancelled()) return cancelledInventory
+      const create = (ioWeight: { readonly BlkioWeight?: number }) =>
+        Effect.runPromise(
+          this.#engine.createContainer(helperName, {
+            Image: relay.Image,
+            // The Relay's own image runs Syft, then slims its output, both
+            // within the helper's caps.
+            ...relayRoleCommand("security-inventory-helper", [
+              "scan",
+              target.kind === "host"
+                ? `dir:${HOST_ROOT}`
+                : `docker:${target.imageId}`,
+              ...(target.kind === "host"
+                ? ["--override-default-catalogers", "os"]
                 : []),
+              "--source-name",
+              target.kind === "host"
+                ? this.#config.nodeName || "host"
+                : target.image || target.imageId,
+            ]),
+            WorkingDir: process.cwd(),
+            Env: [
+              `NODE_OPTIONS=${helperNodeOptions}`,
+              "SYFT_CHECK_FOR_APP_UPDATE=false",
+              // Packages, not every file's digest.
+              "SYFT_FILE_METADATA_SELECTION=none",
+              `DOCKER_HOST=unix://${this.#config.dockerSocket}`,
+              `KILN_SECURITY_HOST=${target.kind === "host" ? "1" : ""}`,
+              `KILN_SECURITY_MAX_BYTES=${relaySecurityInventoryMaxBytes}`,
+              `KILN_SECURITY_OUTPUT=${output}`,
+              `KILN_SECURITY_SYFT=${this.#config.syftPath}`,
             ],
-            VolumesFrom: [relay.Id],
-          },
-        })
-      )
-      await Effect.runPromise(this.#engine.startContainer(helper.Id))
+            Healthcheck: { Test: ["NONE"] },
+            Labels: {
+              [HELPER_LABEL]: "true",
+              ...relayOwnerLabels(this.#config),
+            },
+            HostConfig: {
+              AutoRemove: false,
+              ...ioWeight,
+              CpuShares: 2,
+              Memory: HELPER_MEMORY_BYTES,
+              MemorySwap: HELPER_MEMORY_BYTES,
+              Mounts: source ?? [],
+              NanoCpus: 1_000_000_000,
+              NetworkMode: "none",
+              OomScoreAdj: 1000,
+              PidsLimit: 512,
+              SecurityOpt: [
+                "no-new-privileges",
+                // SELinux would keep the helper from reading host files.
+                ...(source && securityOptions.has("selinux")
+                  ? ["label=disable"]
+                  : []),
+              ],
+              VolumesFrom: [relay.Id],
+            },
+          })
+        )
+      const helper = await this.#startHelper(helperName, create)
+      // A cancel while Docker created the helper found none to remove; the
+      // cleanup below removes it.
+      if (cancelled()) return cancelledInventory
       const exitCode = await Effect.runPromise(
         this.#engine.waitContainer(helper.Id, "not-running").pipe(
           Effect.timeoutOrElse({
@@ -454,6 +442,7 @@ export class SecurityInventory {
           })
         )
       )
+      if (cancelled()) return cancelledInventory
       if (exitCode !== 0) {
         return {
           error: await this.#failure(helper.Id, exitCode),
@@ -477,6 +466,31 @@ export class SecurityInventory {
       return { meta, status: "ready" }
     }
     return Effect.runPromise(promiseEffect(scan).pipe(Effect.ensuring(cleanup)))
+  }
+
+  // Starts the helper with the lowest I/O weight. Some kernels have no
+  // `io.weight`, which Docker can't tell beforehand and refuses to start the
+  // container over; the weight is a courtesy, so it goes without one there.
+  async #startHelper(
+    name: string,
+    create: (ioWeight: {
+      readonly BlkioWeight?: number
+    }) => Promise<{ readonly Id: string }>
+  ): Promise<{ readonly Id: string }> {
+    const helper = await create({ BlkioWeight: 10 })
+    const refused = await recoverPromise(
+      async () => {
+        await Effect.runPromise(this.#engine.startContainer(helper.Id))
+        return null
+      },
+      (cause) => cause
+    )
+    if (refused === null) return helper
+    if (!/(io|blkio)\.weight/u.test(String(refused))) throw refused
+    await Effect.runPromise(this.#engine.removeContainer(name, { force: true }))
+    const unweighted = await create({})
+    await Effect.runPromise(this.#engine.startContainer(unweighted.Id))
+    return unweighted
   }
 
   // Each host path the OS catalogers read that exists, mounted read-only
@@ -609,6 +623,11 @@ export class SecurityInventory {
     )
   }
 }
+
+const cancelledInventory = {
+  error: "The inventory was cancelled",
+  status: "failed",
+} as const
 
 // As provisioning judges it: a load average of one per core or more.
 function busy(): boolean {

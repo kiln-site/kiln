@@ -1,153 +1,447 @@
+import { createReadStream } from "node:fs"
+import { stat } from "node:fs/promises"
 import { basename } from "node:path"
 
 import {
   CPU_LIMIT_MILLIS_PER_CORE,
+  APP_ENVIRONMENT_NAME_PATTERN,
+  appEnvironmentReserved,
+  sourceReference,
+  isContext,
+  CliSourceId,
+  CliFilePath,
+  CliKilnDatabaseKey,
+  CliVariableName,
+  isInstanceId,
   MINIMUM_CPU_LIMIT_MILLIS,
   MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
   MINIMUM_MEMORY_LIMIT_BYTES,
 } from "@workspace/contracts"
-import { Result } from "effect"
+import * as NodeStream from "@effect/platform-node/NodeStream"
+import { Effect, Option, Result, Schema, Stdio, Stream } from "effect"
+import { Flag } from "effect/cli"
 
-import { commandError } from "./errors.js"
+import {
+  type CliCommandError,
+  commandError,
+  exitCodes,
+  usageError,
+} from "./errors.js"
+
+// What the changing commands take beyond IDs and paths: limits, Brick
+// variables, where a backup goes, and text from standard input. Each is
+// refused before any request when it can't be valid, as a usage error.
 
 const NO_LIMIT = "none"
 
-/** Bytes, `null` for `none`, or `undefined` when the flag wasn't given. */
-export function parseDiskBytes(
-  value: string | undefined
-): number | null | undefined {
-  if (value === undefined) return undefined
+// A parser's refusal: what it expected, which the usage error shows.
+class Refused extends Error {}
+
+const refusedMessage = (error: unknown) =>
+  error instanceof Refused ? error.message : "is invalid"
+
+const diskExpectation =
+  "a size with a unit of at least 0.1GiB, such as 25GiB, or none"
+const memoryExpectation =
+  "a size with a unit of at least 64MiB, such as 4GiB, or none"
+
+/** Bytes, or null for `none`. */
+function parseDiskBytes(value: string): number | null {
   if (value.trim().toLowerCase() === NO_LIMIT) return null
   const bytes = parseSize(value)
-  if (bytes === null) {
-    throw invalidInput(
-      "--disk must be a positive size with a unit, such as 25GiB, or none."
-    )
-  }
-  if (bytes < MINIMUM_INSTANCE_DISK_LIMIT_BYTES) {
-    throw invalidInput("--disk must be at least 0.1GiB.")
+  if (bytes === null || bytes < MINIMUM_INSTANCE_DISK_LIMIT_BYTES) {
+    throw new Refused(diskExpectation)
   }
   return bytes
 }
 
-export function parseMemoryBytes(
-  value: string | undefined
-): number | null | undefined {
-  if (value === undefined) return undefined
+/** Bytes, or null for `none`. */
+function parseMemoryBytes(value: string): number | null {
   if (value.trim().toLowerCase() === NO_LIMIT) return null
   // Docker's shorthand, as in 4096M or 4G, means binary units.
-  const bytes = parseSize(value.trim().replace(/^(\d+(?:\.\d+)?)\s*([MG])$/iu, "$1$2iB"))
-  if (bytes === null) {
-    throw invalidInput(
-      "--memory must be a positive size with a unit, such as 4GiB, or none."
-    )
-  }
-  if (bytes < MINIMUM_MEMORY_LIMIT_BYTES) {
-    throw invalidInput("--memory must be at least 64MiB.")
+  const bytes = parseSize(
+    value.trim().replace(/^(\d+(?:\.\d+)?)\s*([MG])$/iu, "$1$2iB")
+  )
+  if (bytes === null || bytes < MINIMUM_MEMORY_LIMIT_BYTES) {
+    throw new Refused(memoryExpectation)
   }
   return bytes
 }
 
-/** Thousandths of a core, so 1.5 cores is 1500. */
-export function parseCpuMillis(
-  value: string | undefined
-): number | null | undefined {
-  if (value === undefined) return undefined
+/** Thousandths of a core, so 1.5 cores is 1500, or null for `none`. */
+function parseCpuMillis(value: string): number | null {
   if (value.trim().toLowerCase() === NO_LIMIT) return null
-  const cores = Number(value.trim())
-  const millis = Math.round(cores * CPU_LIMIT_MILLIS_PER_CORE)
-  if (!/^\d+(?:\.\d+)?$/u.test(value.trim()) || millis < MINIMUM_CPU_LIMIT_MILLIS) {
-    throw invalidInput(
-      "--cpu must be a number of cores of at least 0.1, such as 1.5, or none."
-    )
+  const millis = Math.round(Number(value.trim()) * CPU_LIMIT_MILLIS_PER_CORE)
+  if (
+    !/^\d+(?:\.\d+)?$/u.test(value.trim()) ||
+    millis < MINIMUM_CPU_LIMIT_MILLIS
+  ) {
+    throw new Refused("a number of cores of at least 0.1, such as 1.5, or none")
   }
   return millis
+}
+
+const units: Record<string, number> = {
+  B: 1,
+  KB: 1_000,
+  MB: 1_000 ** 2,
+  GB: 1_000 ** 3,
+  TB: 1_000 ** 4,
+  KIB: 1_024,
+  MIB: 1_024 ** 2,
+  GIB: 1_024 ** 3,
+  TIB: 1_024 ** 4,
 }
 
 function parseSize(value: string): number | null {
   const match = /^(\d+(?:\.\d+)?)\s*(B|KIB|MIB|GIB|TIB|KB|MB|GB|TB)$/iu.exec(
     value.trim()
   )
-  const amount = Number(match?.[1])
-  const unit = match?.[2]?.toUpperCase()
-  const multiplier =
-    unit === "B"
-      ? 1
-      : unit === "KB"
-        ? 1_000
-        : unit === "MB"
-          ? 1_000 ** 2
-          : unit === "GB"
-            ? 1_000 ** 3
-            : unit === "TB"
-              ? 1_000 ** 4
-              : unit === "KIB"
-                ? 1_024
-                : unit === "MIB"
-                  ? 1_024 ** 2
-                  : unit === "GIB"
-                    ? 1_024 ** 3
-                    : unit === "TIB"
-                      ? 1_024 ** 4
-                      : 0
-  const bytes = Math.round(amount * multiplier)
-  return match && Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null
-}
-
-export function parseVariableAssignments(
-  assignments: ReadonlyArray<string>
-): Record<string, string | number | boolean> {
-  const variables: Record<string, string | number | boolean> = {}
-  for (const assignment of assignments) {
-    const separator = assignment.indexOf("=")
-    const name = assignment.slice(0, separator).trim()
-    const input = assignment.slice(separator + 1)
-    if (separator <= 0 || !/^[A-Za-z][A-Za-z\d_]{0,119}$/u.test(name)) {
-      throw invalidInput(
-        "--variable values use name=value with an alphanumeric or underscore name."
-      )
-    }
-    variables[name] = input.startsWith("json:")
-      ? parseJsonVariable(name, input.slice(5))
-      : input
-  }
-  return variables
-}
-
-export function remoteFileBasename(source: string): string | null {
-  return Result.try(() => {
-    const url = new URL(source)
-    if (url.protocol !== "https:" && url.protocol !== "http:") return null
-    const name = basename(decodeURIComponent(url.pathname))
-    return name && name !== "/" ? name : null
-  }).pipe(Result.getOrNull)
-}
-
-function parseJsonVariable(
-  name: string,
-  value: string
-): string | number | boolean {
-  const parsed: unknown = Result.try(() => JSON.parse(value)).pipe(
-    Result.getOrThrowWith(() =>
-      invalidInput(`--variable ${name} contains invalid JSON.`)
-    )
+  if (!match) return null
+  const bytes = Math.round(
+    Number(match[1]) * (units[match[2]!.toUpperCase()] ?? 0)
   )
-  if (
-    typeof parsed !== "string" &&
-    typeof parsed !== "number" &&
-    typeof parsed !== "boolean"
-  ) {
-    throw invalidInput(
-      `--variable ${name} JSON must be a string, number, or boolean.`
-    )
-  }
-  return parsed
+  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null
 }
 
-function invalidInput(message: string) {
-  return commandError({
-    code: "invalid_arguments",
-    exitCode: 2,
-    message,
-  })
+const limitFlag = (
+  name: string,
+  description: string,
+  parse: (value: string) => number | null
+) =>
+  Flag.String(name).pipe(
+    Flag.withDescription(description),
+    Flag.mapTryCatch(parse, refusedMessage),
+    Flag.optional
+  )
+
+/**
+ * `--memory`, `--cpu` and `--disk`: each left out stays as it is, and
+ * `none` is no limit.
+ */
+export const limitFlags = {
+  memory: limitFlag(
+    "memory",
+    "Memory limit, such as 4GiB (at least 64MiB), or none",
+    parseMemoryBytes
+  ),
+  cpu: limitFlag(
+    "cpu",
+    "CPU limit in cores, such as 1.5 (at least 0.1), or none",
+    parseCpuMillis
+  ),
+  disk: limitFlag(
+    "disk",
+    "Disk limit, such as 25GiB (at least 0.1GiB), or none",
+    parseDiskBytes
+  ),
 }
+
+type LimitInput = {
+  readonly [K in keyof typeof limitFlags]: Option.Option<number | null>
+}
+
+/** The limits a command changes, as the CLI API's patch; empty for none. */
+export function limitsPatch(input: LimitInput) {
+  return {
+    ...Option.match(input.memory, {
+      onNone: () => ({}),
+      onSome: (memoryBytes) => ({ memoryBytes }),
+    }),
+    ...Option.match(input.cpu, {
+      onNone: () => ({}),
+      onSome: (cpuMillis) => ({ cpuMillis }),
+    }),
+    ...Option.match(input.disk, {
+      onNone: () => ({}),
+      onSome: (diskBytes) => ({ diskBytes }),
+    }),
+  }
+}
+
+// A name as the CLI API takes it, which is a Brick input's key.
+const isVariableName = Schema.is(CliVariableName)
+
+/**
+ * `name=value` pairs. The value is everything after the first `=`, so it may
+ * hold `=` itself, and is sent as the text it is: Hearth reads it as its
+ * Brick's input holds it, a number or a boolean where that is what it asks.
+ */
+const parseVariableAssignments = assignmentsOf(
+  (name) => isVariableName(name),
+  "name=value, with the name a Brick gives the variable (lowercase letters, digits and underscores, up to 48), such as max_players=20"
+)
+
+const isKilnDatabaseKey = Schema.is(CliKilnDatabaseKey)
+
+// `key=database-id` pairs: a database a Kiln file names, and the one on
+// the Relay used for it.
+const parseKilnDatabases = assignmentsOf(
+  (key, id) => isKilnDatabaseKey(key) && isInstanceId(id),
+  "key=database-id, with the key the Kiln file gives the database and its full 12-character ID, such as main=a1b2c3d4e5f6"
+)
+
+/**
+ * Reads `name=value` pairs, each one `valid` takes, refusing any other
+ * with `refusal`.
+ */
+function assignmentsOf(
+  valid: (name: string, value: string) => boolean,
+  refusal: string
+) {
+  return (assignments: ReadonlyArray<string>): Record<string, string> => {
+    const read: Record<string, string> = {}
+    for (const assignment of assignments) {
+      const separator = assignment.indexOf("=")
+      const name = assignment.slice(0, separator).trim()
+      const value = assignment.slice(separator + 1)
+      if (separator <= 0 || !valid(name, value)) throw new Refused(refusal)
+      read[name] = value
+    }
+    return read
+  }
+}
+
+/** `--kiln-database key=id`, repeatable: a Kiln file's databases. */
+export const kilnDatabaseFlag = Flag.String("kiln-database").pipe(
+  Flag.withDescription(
+    "With --kiln-file, use a database already on its Relay for one the file names, key=database-id; the file's other databases are made"
+  ),
+  Flag.atLeast(0),
+  Flag.mapTryCatch(parseKilnDatabases, refusedMessage)
+)
+
+/** `--variable name=value`, repeatable: a Brick's inputs. */
+export const variableFlag = Flag.String("variable").pipe(
+  Flag.withDescription("Set a Brick variable, name=value"),
+  Flag.atLeast(0),
+  Flag.mapTryCatch(parseVariableAssignments, refusedMessage)
+)
+
+/**
+ * A game server's startup as flags: `--variable`, and the two that name a
+ * variable of their own, which win over a `--variable` of it.
+ */
+export const variableFlags = {
+  variable: variableFlag,
+  gameVersion: Flag.String("game-version").pipe(
+    Flag.withDescription("Set the Brick's version variable"),
+    Flag.optional
+  ),
+  javaVersion: Flag.String("java-version").pipe(
+    Flag.withDescription("Set the Brick's java_version variable"),
+    Flag.optional
+  ),
+}
+
+export function variablesOf(input: {
+  readonly variable: Record<string, string>
+  readonly gameVersion: Option.Option<string>
+  readonly javaVersion: Option.Option<string>
+}): Record<string, string> {
+  return {
+    ...input.variable,
+    ...Option.match(input.javaVersion, {
+      onNone: () => ({}),
+      onSome: (java_version) => ({ java_version }),
+    }),
+    ...Option.match(input.gameVersion, {
+      onNone: () => ({}),
+      onSome: (version) => ({ version }),
+    }),
+  }
+}
+
+/** `--storage local|<destination-id>`: null for the Relay's own disk. */
+export const storageFlag = Flag.String("storage").pipe(
+  Flag.withDescription(
+    "Where the backup goes: local for the Relay, or a destination's ID"
+  ),
+  Flag.filterMap(
+    (value: string): Option.Option<string | null> =>
+      value === "local"
+        ? Option.some(null)
+        : isInstanceId(value)
+          ? Option.some(value)
+          : Option.none(),
+    () => "local, or a destination's 12-character ID"
+  ),
+  Flag.optional
+)
+
+const isFilePath = Schema.is(CliFilePath)
+
+/**
+ * Where a file goes in an instance's files when the command names none:
+ * the local file's name, or the URL's decoded last segment.
+ */
+export function defaultRemotePath(source: string, url: URL | null) {
+  const name = url
+    ? Result.try(() => basename(decodeURIComponent(url.pathname))).pipe(
+        Result.getOrElse(() => "")
+      )
+    : basename(source)
+  return name !== "" && name !== "/" && name !== "." && isFilePath(name)
+    ? Effect.succeed(name)
+    : Effect.fail(
+        usageError(
+          url
+            ? "The URL has no file name to save it as. Name the destination after it."
+            : `${source} has no file name to save it as. Name the destination after it.`
+        )
+      )
+}
+
+// Text read from `input`, refused once it passes `maximumBytes` without
+// reading the rest.
+const boundedText = (
+  input: Stream.Stream<Uint8Array, CliCommandError>,
+  maximumBytes: number,
+  tooLarge: string
+) =>
+  Effect.gen(function* () {
+    const chunks: Array<Uint8Array> = []
+    let size = 0
+    yield* Stream.runForEach(input, (chunk) => {
+      size += chunk.byteLength
+      if (size > maximumBytes) {
+        return Effect.fail(
+          commandError({
+            code: "input_too_large",
+            exitCode: exitCodes.usage,
+            message: tooLarge,
+          })
+        )
+      }
+      chunks.push(chunk)
+      return Effect.void
+    })
+    // Refused rather than sent with what doesn't decode replaced.
+    return yield* Effect.try({
+      try: () => utf8.decode(Buffer.concat(chunks)),
+      catch: () =>
+        commandError({
+          code: "invalid_input",
+          exitCode: exitCodes.usage,
+          message: "This isn't UTF-8 text, which is all this takes.",
+        }),
+    })
+  })
+
+// Its byte order mark, if any, is kept: the text is sent as it is.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+
+/**
+ * Standard input as text, refused once it passes `maximumBytes` without
+ * reading the rest.
+ */
+export const readStdin = Effect.fn("cli.stdin.read")(function* (
+  maximumBytes: number,
+  tooLarge: string
+) {
+  const stdio = yield* Stdio.Stdio
+  return yield* boundedText(
+    stdio.stdin.pipe(
+      Stream.mapError((cause) =>
+        commandError({
+          cause,
+          code: "stdin_failed",
+          exitCode: exitCodes.usage,
+          message: "Could not read standard input.",
+        })
+      )
+    ),
+    maximumBytes,
+    tooLarge
+  )
+})
+
+const localFailure = (cause: unknown, path: string) =>
+  commandError({
+    cause,
+    code: "local_file_unavailable",
+    exitCode: exitCodes.usage,
+    message: `Could not read ${path}.`,
+  })
+
+/**
+ * The text of a local file, or of standard input for `-`, refused once it
+ * passes `maximumBytes`. A file that large is refused before it is read,
+ * and one that grows past it while it is read is refused there.
+ */
+export const readText = Effect.fn("cli.text.read")(function* (
+  source: string,
+  maximumBytes: number,
+  tooLarge: string
+) {
+  if (source === "-") return yield* readStdin(maximumBytes, tooLarge)
+  const details = yield* Effect.tryPromise({
+    try: () => stat(source),
+    catch: (cause) => localFailure(cause, source),
+  })
+  if (!details.isFile()) {
+    return yield* usageError(`${source} is not a regular file.`)
+  }
+  if (details.size > maximumBytes) return yield* usageError(tooLarge)
+  return yield* boundedText(
+    NodeStream.fromReadable<Uint8Array, CliCommandError>({
+      evaluate: () => createReadStream(source),
+      onError: (cause) => localFailure(cause, source),
+    }),
+    maximumBytes,
+    tooLarge
+  )
+})
+
+// Include the field as well as its destination so a recipe changing
+// between review and creation can't substitute a password.
+export const bindFlag = Flag.String("bind").pipe(
+  Flag.withDescription(
+    "Approve an instance field for an App, e.g. DB_HOST=mysql.host@a1b2c3d4e5f6"
+  ),
+  Flag.atLeast(0),
+  Flag.mapTryCatch((values) => {
+    const seen = new Set<string>()
+    return values.map((text) => {
+      const [name, value, extra] = text.split("=")
+      const [field, id, more] = value?.split("@") ?? []
+      const ref = sourceReference("{{ " + field + " }}")
+      if (
+        !name ||
+        !APP_ENVIRONMENT_NAME_PATTERN.test(name) ||
+        appEnvironmentReserved(name) ||
+        seen.has(name) ||
+        extra !== undefined ||
+        more !== undefined ||
+        !ref ||
+        isContext(ref.key) ||
+        !id ||
+        !isInstanceId(id)
+      )
+        throw new Refused(
+          "Use NAME=alias.field@instance-id once per environment variable."
+        )
+      seen.add(name)
+      return { name, alias: ref.key, field: ref.field, sourceId: id }
+    })
+  }, refusedMessage)
+)
+export const sharedVariableFlag = Flag.String("shared-variable").pipe(
+  Flag.withDescription(
+    "Approve an App input by shared variable ID, NAME=variable-id"
+  ),
+  Flag.atLeast(0),
+  Flag.mapTryCatch(
+    assignmentsOf(
+      (name, id) =>
+        APP_ENVIRONMENT_NAME_PATTERN.test(name) &&
+        !appEnvironmentReserved(name) &&
+        Schema.is(CliSourceId)(id),
+      "Use NAME=variable-id."
+    ),
+    refusedMessage
+  ),
+  Flag.map((entries) =>
+    Object.entries(entries).map(([name, sourceId]) => ({ name, sourceId }))
+  )
+)

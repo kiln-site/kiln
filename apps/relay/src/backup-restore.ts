@@ -21,16 +21,16 @@ import { openPromise, type Entry, type ZipFile } from "yauzl"
 
 import {
   backupArchiveManifestSchema,
-  brickRecipeSchema,
   type BackupArchiveManifest,
   type BackupRestoreTaskInput,
 } from "@workspace/contracts"
 
-import { brickSnapshotDirectory, saveBrickSnapshot } from "./bricks.js"
+import { brickSnapshotDirectory, saveRecordedBrickSnapshot } from "./bricks.js"
 import type { RelayConfig, RelayInstanceConfig } from "./config.js"
 import { writeFileAtomic } from "./effect/atomic-file.js"
 import { RelayBackupError } from "./effect/errors.js"
 import { isPublicRemoteAddress, secureRemoteLookup } from "./source-policy.js"
+import { currentId } from "./instance-keys.js"
 
 const ARCHIVE_MANIFEST_PATH = ".kiln-backup/manifest.json"
 const MAX_ARCHIVE_ENTRIES = 100_000
@@ -244,8 +244,12 @@ async function extractBackupArchive(
               manifest.backupId !==
                 (input.archive?.backupId ?? input.backupId) ||
               manifest.target.kind !== "instance" ||
-              manifest.target.id !==
-                (input.archive?.targetId ?? input.target.id)
+              // An archive made before instance IDs names its server by
+              // the old ID.
+              (currentId(manifest.target.id) !==
+                currentId(input.archive?.targetId ?? input.target.id) &&
+                (input.archive?.legacyTargetId === undefined ||
+                  manifest.target.id !== input.archive.legacyTargetId))
             ) {
               throw restoreError(
                 "manifest_mismatch",
@@ -261,9 +265,9 @@ async function extractBackupArchive(
           manifest?.formatVersion === 3 &&
           manifest.server.brick.recipe !== null
         ) {
-          const snapshotSha256 = await saveBrickSnapshot(
+          const snapshotSha256 = await saveRecordedBrickSnapshot(
             brickSnapshotDirectory(config.dataDirectory),
-            brickRecipeSchema.parse(manifest.server.brick.recipe)
+            manifest.server.brick.recipe
           )
           if (
             manifest.server.brick.snapshotSha256 &&
@@ -389,7 +393,7 @@ async function readManifest(zip: ZipFile, entry: Entry) {
 
 export async function materializeBackupArtifact(
   config: RelayConfig,
-  input: BackupRestoreTaskInput,
+  input: Pick<BackupRestoreTaskInput, "archive" | "backupId" | "source">,
   destination: string
 ): Promise<string> {
   await mkdir(restoreDirectoryPath(config), { mode: 0o700, recursive: true })
@@ -414,7 +418,7 @@ export async function materializeBackupArtifact(
 
 async function downloadRestoreArtifact(
   destination: string,
-  input: BackupRestoreTaskInput
+  input: Pick<BackupRestoreTaskInput, "source">
 ): Promise<string> {
   const source = input.source
   if (source.kind !== "remote") return destination

@@ -9,7 +9,8 @@ import type { RelayDialBinding } from "@workspace/contracts"
 import { Effect, Fiber, Option, Schema } from "effect"
 import { WebSocket } from "ws"
 
-import type { RelayStateStore } from "./effect/state.js"
+import { listenForDialWake } from "./dial-wake.js"
+import type { RelayClientRecord, RelayStateStore } from "./effect/state.js"
 
 // Dialing: besides answering the control connections Hearth opens, a Relay
 // opens one to each Hearth that asked it to (`auth.response`'s `dial`, or
@@ -34,6 +35,9 @@ const DUPLICATE_RETRY_MS = 2 * 60_000
 // saved it.
 const REFUSED_RETRY_MS = 30 * 60_000
 const REFUSALS_BEFORE_WAITING = 5
+// Hearth is opening its own connection to this Relay, and takes a dial once
+// that fails.
+const HEARTH_CONNECTING_CODE = 1013
 
 const decodeHello = Schema.decodeUnknownOption(
   Schema.fromJsonString(RelayDialHelloSchema)
@@ -44,9 +48,16 @@ export interface ControlDialOptions {
   readonly adopt: (
     socket: WebSocket,
     binding: RelayDialBinding,
-    peerAddress: string | undefined
+    peerAddress: string | undefined,
+    // The `cf-ray` header Hearth's answer came with, through Cloudflare.
+    cfRay: string | undefined
   ) => void
   readonly state: RelayStateStore["Service"]
+  /**
+   * The local socket another process, such as `kiln-relay pair join`, opens
+   * to have the Relay dial a Hearth it just saved (dial-wake.ts).
+   */
+  readonly wakePath?: string
 }
 
 export interface ControlDials {
@@ -55,6 +66,11 @@ export interface ControlDials {
   readonly save: (clientId: string, url: string | null) => void
   /** Where the Relay dials a Hearth client, as a WebSocket URL, if it does. */
   readonly urlFor: (clientId: string) => Promise<URL | null>
+  /**
+   * Dials any Hearth saved since the last pass now, without the spread a
+   * pass gives new dials: one that just paired is waiting for it.
+   */
+  readonly wake: () => void
 }
 
 /**
@@ -80,20 +96,27 @@ export function relayDialUrl(value: string): URL | null {
 }
 
 interface Dial {
+  // Whether the log says when it first reaches Hearth, as for a Relay that
+  // just joined.
+  announce: boolean
   fiber: Fiber.Fiber<void> | null
   // While a session it opened is open, which ends on its own once Hearth no
   // longer wants it.
   inSession: boolean
+  // Whether the log already says Hearth can't be reached, once a streak, so
+  // it says when Hearth is reached again.
+  unreachable: boolean
   readonly url: string
 }
 
 /**
  * Saves where to dial a Hearth client, as the Relay's dialer reads it: a
  * running Relay picks it up within its next pass, even when another
- * process, such as `kiln-relay pair join`, saved it.
+ * process, such as `kiln-relay pair join`, saved it, or at once when that
+ * process wakes it (`ControlDials.wake`).
  */
 export const saveControlDial = (
-  state: RelayStateStore["Service"],
+  state: Pick<RelayStateStore["Service"], "setMetadata">,
   clientId: string,
   url: string | null
 ) =>
@@ -102,46 +125,110 @@ export const saveControlDial = (
     url && relayDialUrl(url) ? url : ""
   )
 
+/**
+ * Follows a Hearth of the Relay's installation to Kiln's new address: where
+ * its pages open terminals and files from, and where the Relay dials it.
+ * Each only where it was Kiln's old address, so a dial address set apart
+ * from Kiln's stays. Pages at the old address are still accepted, since
+ * Hearth is there until it restarts.
+ */
+export const followKilnAddress = Effect.fn("Relay.controlDial.follow")(
+  function* (
+    state: Pick<
+      RelayStateStore["Service"],
+      "getMetadata" | "setClientOrigins" | "setMetadata"
+    >,
+    client: Pick<RelayClientRecord, "id" | "origins">,
+    from: string,
+    to: string
+  ) {
+    if (from === to) return
+    if (client.origins.includes(from)) {
+      yield* state.setClientOrigins(client.id, [to, from])
+    }
+    const dial = yield* state.getMetadata(`${DIAL_METADATA_PREFIX}${client.id}`)
+    if (dial && URL.canParse(dial) && new URL(dial).origin === from) {
+      yield* saveControlDial(
+        state,
+        client.id,
+        new URL(relayControlDialPath, to).href
+      )
+    }
+  }
+)
+
 export function startControlDials(options: ControlDialOptions): ControlDials {
   const dials = new Map<string, Dial>()
   let closed = false
 
-  const reconcile = Effect.gen(function* () {
-    const clients = yield* options.state.listClients()
-    const wanted = new Map<string, string>()
-    for (const client of clients) {
-      const saved = yield* options.state.getMetadata(
-        `${DIAL_METADATA_PREFIX}${client.id}`
+  const reconcile = (woken: boolean) =>
+    Effect.gen(function* () {
+      const clients = yield* options.state.listClients()
+      const wanted = new Map<string, string>()
+      for (const client of clients) {
+        const saved = yield* options.state.getMetadata(
+          `${DIAL_METADATA_PREFIX}${client.id}`
+        )
+        const url = saved ? relayDialUrl(saved) : null
+        if (url) wanted.set(client.id, url.href)
+      }
+      if (closed) return
+      for (const [clientId, dial] of dials) {
+        if (wanted.get(clientId) === dial.url) continue
+        dials.delete(clientId)
+        if (!dial.inSession && dial.fiber) yield* Fiber.interrupt(dial.fiber)
+      }
+      for (const [clientId, url] of wanted) {
+        if (dials.has(clientId)) continue
+        const dial: Dial = {
+          announce: woken,
+          fiber: null,
+          inSession: false,
+          unreachable: false,
+          url,
+        }
+        dials.set(clientId, dial)
+        dial.fiber = Effect.runFork(
+          dialLoop(
+            options,
+            clientId,
+            dial,
+            () => dials.get(clientId) === dial,
+            woken
+          )
+        )
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Couldn't read which Hearths to dial", cause)
       )
-      const url = saved ? relayDialUrl(saved) : null
-      if (url) wanted.set(client.id, url.href)
-    }
-    if (closed) return
-    for (const [clientId, dial] of dials) {
-      if (wanted.get(clientId) === dial.url) continue
-      dials.delete(clientId)
-      if (!dial.inSession && dial.fiber) yield* Fiber.interrupt(dial.fiber)
-    }
-    for (const [clientId, url] of wanted) {
-      if (dials.has(clientId)) continue
-      const dial: Dial = { fiber: null, inSession: false, url }
-      dials.set(clientId, dial)
-      dial.fiber = Effect.runFork(
-        dialLoop(options, clientId, dial, () => dials.get(clientId) === dial)
-      )
-    }
-  }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning("Couldn't read which Hearths to dial", cause)
     )
-  )
 
   const reconcileFiber = Effect.runFork(
-    reconcile.pipe(
+    reconcile(false).pipe(
       Effect.andThen(Effect.sleep(RECONCILE_INTERVAL_MS)),
       Effect.forever
     )
   )
+
+  const wake = () => {
+    if (!closed) Effect.runFork(reconcile(true))
+  }
+  // Listens for as long as the dialer runs.
+  const wakeFiber = options.wakePath
+    ? Effect.runFork(
+        listenForDialWake(options.wakePath, wake).pipe(
+          Effect.andThen(Effect.never),
+          Effect.scoped,
+          Effect.catch((error) =>
+            Effect.logWarning(
+              "Couldn't listen for joins finishing, so the Relay finds them within 15 seconds instead",
+              error
+            )
+          )
+        )
+      )
+    : null
 
   return {
     close: () =>
@@ -150,6 +237,7 @@ export function startControlDials(options: ControlDialOptions): ControlDials {
           closed = true
           const fibers = [
             reconcileFiber,
+            ...(wakeFiber ? [wakeFiber] : []),
             ...[...dials.values()].flatMap((dial) =>
               dial.fiber ? [dial.fiber] : []
             ),
@@ -173,7 +261,7 @@ export function startControlDials(options: ControlDialOptions): ControlDials {
             (saved ?? "") === value
               ? Effect.void
               : saveControlDial(options.state, clientId, value).pipe(
-                  Effect.andThen(reconcile)
+                  Effect.andThen(reconcile(false))
                 )
           ),
           Effect.catchCause((cause) =>
@@ -182,6 +270,7 @@ export function startControlDials(options: ControlDialOptions): ControlDials {
         )
       )
     },
+    wake,
   }
 }
 
@@ -191,25 +280,30 @@ const dialLoop = (
   options: ControlDialOptions,
   clientId: string,
   dial: Dial,
-  wanted: () => boolean
+  wanted: () => boolean,
+  woken: boolean
 ) =>
   Effect.gen(function* () {
     let failures = 0
     let refusals = 0
-    // Whether the log already says Hearth can't be reached, once a streak.
-    let reported = false
     const origin = hearthOrigin(dial.url)
-    // Spread out, so Relays don't all arrive at once after Hearth restarts.
-    yield* Effect.sleep(Math.floor(Math.random() * 2_000))
+    // Spread out, so Relays don't all arrive at once after Hearth restarts;
+    // not one that was woken, which Hearth is waiting for.
+    if (!woken) yield* Effect.sleep(Math.floor(Math.random() * 2_000))
     while (wanted()) {
       const startedAt = Date.now()
       const ended = yield* dialOnce(options, clientId, dial)
       if (!wanted()) return
-      if (ended.reached) {
-        if (reported) console.log(`Reached Hearth at ${origin} again.`)
-        reported = false
-      } else if (!reported) {
-        reported = true
+      // Hearth answered but kept its own connection, as it does while that
+      // one holds: the dial stands by, which isn't Hearth being unreachable.
+      const standingBy =
+        ended.code === relayDialCloseCodes.duplicate ||
+        ended.code === HEARTH_CONNECTING_CODE
+      if (standingBy && dial.unreachable) {
+        dial.unreachable = false
+        console.log(`Reached Hearth at ${origin} again.`)
+      } else if (!ended.reached && !standingBy && !dial.unreachable) {
+        dial.unreachable = true
         console.log(
           `Couldn't reach Hearth at ${origin}: ${ended.error ?? "no answer"}. Trying again.`
         )
@@ -252,10 +346,16 @@ const dialOnce = (options: ControlDialOptions, clientId: string, dial: Dial) =>
   }>((resume) => {
     let adopted = false
     let error: string | null = null
+    let cfRay: string | undefined
     const socket = new WebSocket(dial.url, relayControlProtocol, {
       handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
       maxPayload: relayControlMaxFrameBytes,
       perMessageDeflate: false,
+    })
+    // Names the Cloudflare request the session went through, if it did.
+    socket.once("upgrade", (response) => {
+      const ray = response.headers["cf-ray"]
+      cfRay = typeof ray === "string" ? ray : undefined
     })
     const helloTimer = setTimeout(() => {
       socket.close(4408, "Hearth didn't say hello")
@@ -270,6 +370,13 @@ const dialOnce = (options: ControlDialOptions, clientId: string, dial: Dial) =>
       }
       adopted = true
       dial.inSession = true
+      if (dial.announce) {
+        dial.announce = false
+        console.log(`Connected to Hearth at ${hearthOrigin(dial.url)}.`)
+      } else if (dial.unreachable) {
+        console.log(`Reached Hearth at ${hearthOrigin(dial.url)} again.`)
+      }
+      dial.unreachable = false
       options.adopt(
         socket,
         {
@@ -278,19 +385,26 @@ const dialOnce = (options: ControlDialOptions, clientId: string, dial: Dial) =>
           hearthOrigin: hearthOrigin(dial.url),
         },
         (socket as WebSocket & { _socket?: { remoteAddress?: string } })._socket
-          ?.remoteAddress
+          ?.remoteAddress,
+        cfRay
       )
     })
     socket.on("error", (cause) => {
       error ??= cause.message
     })
-    socket.once("close", (code) => {
+    socket.once("close", (code, reason) => {
       clearTimeout(helloTimer)
       dial.inSession = false
+      const closed = adopted || code !== 1006 ? code : null
       resume(
         Effect.succeed({
-          code: adopted || code !== 1006 ? code : null,
-          error,
+          code: closed,
+          // It opened and then closed: say how, rather than "no answer".
+          error:
+            error ??
+            (closed === null
+              ? null
+              : `connection closed (${closed}${reason.length ? `: ${reason.toString()}` : ""})`),
           reached: adopted,
         })
       )

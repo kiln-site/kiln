@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vite-plus/test"
-import { projectRelayInstanceOverview, relayInstanceSchema } from "./index"
+import {
+  httpsBrickSource,
+  projectRelayInstanceOverview,
+  relayInstanceSchema,
+} from "./index"
 
 const instance = relayInstanceSchema.parse({
   connectAddress: "server.test",
@@ -7,13 +11,12 @@ const instance = relayInstanceSchema.parse({
   desiredState: "running",
   directory: "a".repeat(40),
   game: "Minecraft",
-  id: "a".repeat(40),
+  id: "a".repeat(12),
   implementation: "Paper",
   javaVersion: "21",
   name: "Server",
   observedState: "running",
   service: "server",
-  shortId: "aaaaaaaa",
   status: "running",
   version: "1.21.11",
   variables: { password: "startup-secret", public_setting: "also-config" },
@@ -31,9 +34,18 @@ describe("public instance projection", () => {
     expect(instance.variables?.password).toBe("startup-secret")
     expect(relayInstanceSchema.safeParse(projected).success).toBe(true)
   })
-  it("omits malformed source values instead of exposing them", () => {
+})
+
+// A database's directory and `kiln info` show its stored source to anyone
+// who can read it.
+describe("shown Brick source", () => {
+  it("keeps a signed recipe URL's token and a catalog's local path out", () => {
     expect(
-      projectRelayInstanceOverview({ ...instance, brickSource: "secret token" })
-    ).not.toHaveProperty("brickSource")
+      httpsBrickSource(
+        "https://user:password@example.com/recipe.yml?token=secret#secret"
+      )
+    ).toBe("https://example.com/recipe.yml")
+    expect(httpsBrickSource("file:///srv/kiln/bricks/mysql.yml")).toBeNull()
+    expect(httpsBrickSource("/srv/kiln/bricks/mysql.yml")).toBeNull()
   })
 })

@@ -2,77 +2,84 @@ import { createServerFn } from "@tanstack/react-start"
 import { getRequest } from "@tanstack/react-start/server"
 import { z } from "zod"
 
-import { backupTargetSchema, relayIdSchema } from "@workspace/contracts"
+import {
+  appIdSchema,
+  backupConsistencySchema,
+  backupDownloadFormatSchema,
+  backupTargetSchema,
+  relayIdSchema,
+  instanceIdSchema,
+} from "@workspace/contracts"
 
 import {
   backupRunsQuerySchema,
   type BackupRun,
   type BackupRunsPage,
 } from "@/lib/backup-runs"
+import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import {
-  cancelBackupHandler,
-  copyBackupToDestinationHandler,
-  createDatabaseBackupHandler,
-  createInstanceBackupHandler,
-  createPlatformBackupHandler,
-  deleteBackupHandler,
-  getBackupDownloadUrlHandler,
+  backUpTargets,
+  cancelBackup as cancelBackupOperation,
+  changeBackupExcludes,
+  changeBackupLimits,
+  copyBackup,
+  downloadBackup,
+  removeBackup,
+  renameBackup as renameBackupOperation,
+  resolveRestore,
+  restoreDatabase,
+  restoreInstance,
+  restoreResource,
+  syncBackups,
+} from "@/server/backup-operations.server"
+import {
+  getBackupExportStateHandler,
   getBackupPolicyHandler,
   getBackupUsageHandler,
   getBackupRunForQueryHandler,
   getBackupRunsPageHandler,
-  renameBackupHandler,
-  restoreDatabaseBackupHandler,
-  restoreInstanceBackupHandler,
-  syncBackupRunsHandler,
-  updateBackupExcludesHandler,
-  updateBackupLimitsHandler,
 } from "@/server/backups.server"
 
-const instanceBackupInputSchema = z.strictObject({
-  instanceId: z.string().min(1).max(120),
-  maxBytes: z
-    .number()
-    .int()
-    .positive()
-    .max(Number.MAX_SAFE_INTEGER)
-    .nullable()
-    .optional(),
+const appBackupsInputSchema = z.strictObject({
+  appId: appIdSchema,
+  relayId: relayIdSchema,
+})
+
+// Several things chosen together: each a backup of its own, as one run.
+const backupRunInputSchema = z.strictObject({
+  // For the volumes among them.
+  consistency: backupConsistencySchema.default("live"),
+  // For those among them that can be incremental.
   mode: z.enum(["full", "incremental"]).optional(),
   name: z.string().trim().min(1).max(120),
-  relayId: relayIdSchema,
-  storageId: z.uuid().nullable().optional(),
-  storageIds: z.array(z.uuid().nullable()).min(1).max(16).optional(),
+  storageIds: z.array(instanceIdSchema.nullable()).min(1).max(16),
+  targets: z
+    .array(
+      z.strictObject({
+        id: z.string().min(1).max(120),
+        kind: z.enum(["database", "instance", "platform", "volume"]),
+        relayId: relayIdSchema,
+      })
+    )
+    .min(1)
+    .max(64)
+    .refine(
+      (targets) =>
+        new Set(
+          targets.map(({ id, kind, relayId }) =>
+            // Kiln's own is one target on a Relay, whatever it is called.
+            [relayId, kind, kind === "platform" ? "" : id].join("\u0000")
+          )
+        ).size === targets.length,
+      { message: "Choose each target once" }
+    ),
 })
 
-const databaseBackupInputSchema = z.strictObject({
-  databaseId: z.string().min(1).max(120),
-  maxBytes: z
-    .number()
-    .int()
-    .positive()
-    .max(Number.MAX_SAFE_INTEGER)
-    .nullable()
-    .optional(),
-  name: z.string().trim().min(1).max(120),
+const resolveRestoreInputSchema = z.strictObject({
+  action: z.enum(["abandon", "finish"]),
   relayId: relayIdSchema,
-  storageId: z.uuid().nullable().optional(),
-  storageIds: z.array(z.uuid().nullable()).min(1).max(16).optional(),
-})
-
-const platformBackupInputSchema = z.strictObject({
-  maxBytes: z
-    .number()
-    .int()
-    .positive()
-    .max(Number.MAX_SAFE_INTEGER)
-    .nullable()
-    .optional(),
-  name: z.string().trim().min(1).max(120),
-  relayId: relayIdSchema,
-  storageId: z.uuid().nullable().optional(),
-  storageIds: z.array(z.uuid().nullable()).min(1).max(16).optional(),
+  taskId: z.uuid(),
 })
 
 const backupIdInputSchema = z.strictObject({ backupId: z.uuid() })
@@ -92,25 +99,34 @@ const renameBackupInputSchema = z.strictObject({
 
 const copyBackupInputSchema = z.strictObject({
   backupId: z.uuid(),
-  storageId: z.uuid(),
+  storageId: instanceIdSchema,
 })
 
 const backupDownloadInputSchema = z.strictObject({
+  // Asked again once a snapshot's export was seen ready: its link takes
+  // whatever time the export has left, rather than needing a fresh one.
+  afterExport: z.boolean().default(false),
   artifactId: z.uuid().optional(),
   backupId: z.uuid(),
+  // An incremental backup's; left out, its target's usual one.
+  format: backupDownloadFormatSchema.optional(),
   expiresInSeconds: z
     .number()
     .int()
     .min(60)
     .max(7 * 24 * 60 * 60)
     .default(300),
-  poll: z.boolean().default(false),
   preview: z.boolean().default(true),
 })
 
 const backupRestoreInputSchema = z.strictObject({
   backupId: z.uuid(),
+  // Another Relay, for a backup kept in a bucket; omitted, its own.
+  relayId: relayIdSchema.optional(),
   safetyBackup: z.boolean().default(true),
+  // Another resource of the backup's kind to restore into, as when its own
+  // is gone; omitted, the backup's own.
+  targetId: backupTargetSchema.shape.id.optional(),
 })
 
 // A target's retention: the most backups it keeps, the most space they take,
@@ -147,9 +163,13 @@ const backupPolicyInputSchema = z.strictObject({
   target: backupTargetSchema,
 })
 
-export type InstanceBackupInput = z.infer<typeof instanceBackupInputSchema>
-export type DatabaseBackupInput = z.infer<typeof databaseBackupInputSchema>
-export type PlatformBackupInput = z.infer<typeof platformBackupInputSchema>
+const backupExportStateInputSchema = backupIdInputSchema.extend({
+  format: backupDownloadFormatSchema,
+})
+
+export type BackupExportStateInput = z.infer<
+  typeof backupExportStateInputSchema
+>
 export type BackupIdInput = z.infer<typeof backupIdInputSchema>
 export type BackupRunForQueryInput = z.infer<typeof backupRunForQuerySchema>
 export type BackupRemovalInput = z.infer<typeof backupRemovalInputSchema>
@@ -164,22 +184,41 @@ export type BackupPolicyInput = z.infer<typeof backupPolicyInputSchema>
 // Each server function authenticates, then hands the user to its handler in
 // ./backups.server.
 
-export const createInstanceBackup = createServerFn({ method: "POST" })
-  .validator(instanceBackupInputSchema)
+// An App's backup settings: the volumes its Compose project
+// owns, each with its newest backup, and what it mounts that isn't covered.
+export const getAppBackups = createServerFn({ method: "GET" })
+  .validator(appBackupsInputSchema)
+  .handler(async ({ data }) => {
+    const user = await requireEligibleResourceUser()
+    const { getAppBackupsHandler } = await import("@/server/app-backups.server")
+    return getAppBackupsHandler(user, data)
+  })
+
+// Backs up everything chosen as one run, each a backup of its own.
+export const createBackupRun = createServerFn({ method: "POST" })
+  .validator(backupRunInputSchema)
   .handler(async ({ data }) =>
-    createInstanceBackupHandler(await requireEligibleResourceUser(), data)
+    runOperationPromise(backUpTargets, data, {
+      user: await requireEligibleResourceUser(),
+    })
   )
 
-export const createDatabaseBackup = createServerFn({ method: "POST" })
-  .validator(databaseBackupInputSchema)
-  .handler(async ({ data }) =>
-    createDatabaseBackupHandler(await requireEligibleResourceUser(), data)
-  )
+// Restores whose swap didn't finish, which fence their targets.
+export const getUnfinishedRestores = createServerFn({ method: "GET" }).handler(
+  async () => {
+    const user = await requireEligibleResourceUser()
+    const { listUnfinishedRestoresHandler } =
+      await import("@/server/app-backups.server")
+    return listUnfinishedRestoresHandler(user)
+  }
+)
 
-export const createPlatformBackup = createServerFn({ method: "POST" })
-  .validator(platformBackupInputSchema)
+export const resolveUnfinishedRestore = createServerFn({ method: "POST" })
+  .validator(resolveRestoreInputSchema)
   .handler(async ({ data }) =>
-    createPlatformBackupHandler(await requireEligibleResourceUser(), data)
+    runOperationPromise(resolveRestore, data, {
+      user: await requireEligibleResourceUser(),
+    })
   )
 
 export const getBackupRunsPage = createServerFn({ method: "GET" })
@@ -199,7 +238,10 @@ export const getBackupRunForQuery = createServerFn({ method: "GET" })
   })
 
 export const syncBackupRuns = createServerFn({ method: "POST" }).handler(
-  async () => syncBackupRunsHandler(await requireEligibleResourceUser())
+  async () =>
+    runOperationPromise(syncBackups, undefined, {
+      user: await requireEligibleResourceUser(),
+    })
 )
 
 export const getBackupPolicy = createServerFn({ method: "GET" })
@@ -217,25 +259,33 @@ export const getBackupUsage = createServerFn({ method: "GET" })
 export const cancelBackup = createServerFn({ method: "POST" })
   .validator(backupIdInputSchema)
   .handler(async ({ data }) =>
-    cancelBackupHandler(await requireEligibleResourceUser(), data)
+    runOperationPromise(cancelBackupOperation, data, {
+      user: await requireEligibleResourceUser(),
+    })
   )
 
 export const deleteBackup = createServerFn({ method: "POST" })
   .validator(backupRemovalInputSchema)
   .handler(async ({ data }) =>
-    deleteBackupHandler(await requireEligibleResourceUser(), data)
+    runOperationPromise(removeBackup, data, {
+      user: await requireEligibleResourceUser(),
+    })
   )
 
 export const renameBackup = createServerFn({ method: "POST" })
   .validator(renameBackupInputSchema)
   .handler(async ({ data }) =>
-    renameBackupHandler(await requireEligibleResourceUser(), data)
+    runOperationPromise(renameBackupOperation, data, {
+      user: await requireEligibleResourceUser(),
+    })
   )
 
 export const copyBackupToDestination = createServerFn({ method: "POST" })
   .validator(copyBackupInputSchema)
   .handler(async ({ data }) =>
-    copyBackupToDestinationHandler(await requireEligibleResourceUser(), data)
+    runOperationPromise(copyBackup, data, {
+      user: await requireEligibleResourceUser(),
+    })
   )
 
 export const getBackupDownloadUrl = createServerFn({ method: "POST" })
@@ -243,30 +293,55 @@ export const getBackupDownloadUrl = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { setResponseHeader } = await import("@tanstack/react-start/server")
     setResponseHeader("Cache-Control", "no-store")
-    const user = await requireEligibleResourceUser()
-    return getBackupDownloadUrlHandler(user, data)
+    return runOperationPromise(downloadBackup, data, {
+      user: await requireEligibleResourceUser(),
+    })
   })
+
+// How a snapshot's export for download is coming along, polled while it's
+// prepared; downloading it once ready is getBackupDownloadUrl again.
+export const getBackupExportState = createServerFn({ method: "GET" })
+  .validator(backupExportStateInputSchema)
+  .handler(async ({ data }) =>
+    getBackupExportStateHandler(await requireEligibleResourceUser(), data)
+  )
 
 export const restoreInstanceBackup = createServerFn({ method: "POST" })
   .validator(backupRestoreInputSchema)
   .handler(async ({ data }) =>
-    restoreInstanceBackupHandler(await requireEligibleResourceUser(), data)
+    runOperationPromise(restoreInstance, data, {
+      user: await requireEligibleResourceUser(),
+    })
   )
 
 export const restoreDatabaseBackup = createServerFn({ method: "POST" })
   .validator(backupRestoreInputSchema)
   .handler(async ({ data }) =>
-    restoreDatabaseBackupHandler(await requireEligibleResourceUser(), data)
+    runOperationPromise(restoreDatabase, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+export const restoreResourceBackup = createServerFn({ method: "POST" })
+  .validator(backupRestoreInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(restoreResource, data, {
+      user: await requireEligibleResourceUser(),
+    })
   )
 
 export const updateBackupLimits = createServerFn({ method: "POST" })
   .validator(backupLimitsInputSchema)
   .handler(async ({ data }) =>
-    updateBackupLimitsHandler(await requireEligibleResourceUser(), data)
+    runOperationPromise(changeBackupLimits, data, {
+      user: await requireEligibleResourceUser(),
+    })
   )
 
 export const updateBackupExcludes = createServerFn({ method: "POST" })
   .validator(backupExcludesInputSchema)
   .handler(async ({ data }) =>
-    updateBackupExcludesHandler(await requireEligibleResourceUser(), data)
+    runOperationPromise(changeBackupExcludes, data, {
+      user: await requireEligibleResourceUser(),
+    })
   )

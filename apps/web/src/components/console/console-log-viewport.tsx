@@ -7,10 +7,11 @@ import { Button } from "@workspace/ui/components/button"
 
 import {
   ConsoleLogRow,
+  consoleRowHeights,
+  type ConsoleAppearance,
   type ConsoleDisplayLine,
 } from "@/components/console/console-log-row"
 import type {
-  ConsoleService,
   ConsoleStreamSnapshot,
   ConsoleStreamStore,
   ConsoleUiStore,
@@ -25,11 +26,17 @@ import { redactSensitiveTextWithRanges } from "@/lib/redaction"
 export const ConsoleLogViewportController = React.memo(
   function ConsoleLogViewportController({
     active,
+    appearance = "console",
+    elapsedFrom = null,
     loadTiming,
     streamStore,
     uiStore,
   }: {
     active: boolean
+    appearance?: ConsoleAppearance
+    // When the output began; otherwise elapsed time counts from its first
+    // line.
+    elapsedFrom?: string | null
     loadTiming?: ConsoleLoadTiming
     streamStore: ConsoleStreamStore
     uiStore: ConsoleUiStore
@@ -50,23 +57,8 @@ export const ConsoleLogViewportController = React.memo(
       const filtered: Array<ConsoleDisplayLine> = []
       for (const line of consoleData?.lines ?? []) {
         const prepared = prepareLine(line, filters.redactSensitive)
-        const source = line as RelayConsoleLine & {
-          relayId?: string
-          service?: ConsoleService
-        }
-        const relayMatches =
-          filters.relayIds === null ||
-          !source.relayId ||
-          filters.relayIds.has(source.relayId)
-        const service = consoleLineService(source)
-        const serviceMatches =
-          filters.services === null ||
-          service === null ||
-          filters.services.has(service)
         if (
           filters.levels.has(line.level) &&
-          relayMatches &&
-          serviceMatches &&
           (!normalizedQuery || prepared.searchText.includes(normalizedQuery))
         ) {
           filtered.push(prepared.display)
@@ -106,7 +98,9 @@ export const ConsoleLogViewportController = React.memo(
     return (
       <ConsoleLogViewport
         active={active}
+        appearance={appearance}
         consoleData={consoleData}
+        elapsedFrom={elapsedFrom}
         filteredLines={filteredLines}
         snapshot={snapshot}
         streamStore={streamStore}
@@ -145,18 +139,11 @@ function prepareLine(line: RelayConsoleLine, redact: boolean): PreparedLine {
   return prepared
 }
 
-function consoleLineService(
-  line: RelayConsoleLine & { service?: ConsoleService }
-): ConsoleService | null {
-  if (line.service) return line.service
-  if (line.text.startsWith("[tailscale] ")) return "tailscale"
-  if (line.text.startsWith("[coredns] ")) return "coredns"
-  return null
-}
-
 interface ConsoleLogViewportProps {
   active: boolean
+  appearance: ConsoleAppearance
   consoleData: RelayConsole | null
+  elapsedFrom: string | null
   filteredLines: Array<ConsoleDisplayLine>
   snapshot: ConsoleStreamSnapshot
   streamStore: ConsoleStreamStore
@@ -165,7 +152,9 @@ interface ConsoleLogViewportProps {
 
 function ConsoleLogViewport({
   active,
+  appearance,
   consoleData,
+  elapsedFrom,
   filteredLines,
   snapshot,
   streamStore,
@@ -179,11 +168,16 @@ function ConsoleLogViewport({
     uiStore.getQuerySnapshot,
     uiStore.getQuerySnapshot
   )
-  const showTimestamps = React.useSyncExternalStore(
+  const timeMode = React.useSyncExternalStore(
     uiStore.subscribe,
-    uiStore.getShowTimestampsSnapshot,
-    uiStore.getShowTimestampsSnapshot
+    uiStore.getTimeModeSnapshot,
+    uiStore.getTimeModeSnapshot
   )
+  const firstTimestamp = consoleData?.lines[0]?.timestamp ?? null
+  const elapsedOrigin = React.useMemo(() => {
+    const origin = elapsedFrom ?? firstTimestamp
+    return origin ? Date.parse(origin) : null
+  }, [elapsedFrom, firstTimestamp])
   const wrapLines = React.useSyncExternalStore(
     uiStore.subscribe,
     uiStore.getWrapLinesSnapshot,
@@ -198,7 +192,7 @@ function ConsoleLogViewport({
   const rowVirtualizer = useVirtualizer({
     count: filteredLines.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => 30,
+    estimateSize: () => consoleRowHeights[appearance],
     getItemKey,
     overscan: 18,
     anchorTo: "end",
@@ -264,12 +258,14 @@ function ConsoleLogViewport({
             return (
               <ConsoleLogRow
                 key={line.id}
+                appearance={appearance}
+                elapsedFrom={elapsedOrigin}
                 index={virtualRow.index}
                 line={line}
                 measureElement={measureRow}
                 query={query}
-                showTimestamps={showTimestamps}
                 start={virtualRow.start}
+                timeMode={timeMode}
                 uiStore={uiStore}
                 wrapLines={wrapLines}
               />

@@ -1,3 +1,8 @@
+import {
+  Tooltip,
+  TooltipTrigger,
+  TooltipContent,
+} from "@workspace/ui/components/tooltip"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useVirtualizer } from "@tanstack/react-virtual"
@@ -5,12 +10,15 @@ import { Link } from "@tanstack/react-router"
 import {
   ArrowRight,
   Check,
+  Cloud,
   Layers,
   ListFilter,
   LoaderCircle,
   Minus,
   Search,
   Star,
+  Variable,
+  X,
 } from "lucide-react"
 import type { LucideProps } from "lucide-react"
 
@@ -31,14 +39,18 @@ import {
 import { cn } from "@workspace/ui/lib/utils"
 
 import { useDrawerPopoverIsDrawer } from "@/components/drawer-popover"
+import { GroupPickerCard } from "@/components/group-picker-card"
 import { useInstanceFavoriteKeys } from "@/components/instance-favorite"
 import { HearthMark } from "@/components/hearth-mark"
 import { InstanceCard, isKilnIdentity } from "@/components/instance-card"
 import {
   AppKindIcon,
   DatabaseKindIcon,
+  GroupKindIcon,
   RelayKindIcon,
   ServerKindIcon,
+  TunnelKindIcon,
+  VolumeKindIcon,
 } from "@/components/instance-kind-icon"
 import { instanceFavoriteKey, kilnFavorite } from "@/lib/instance-favorites"
 import {
@@ -50,28 +62,49 @@ import {
   instancePickerFilterIdsSnapshot,
   subscribeInstancePickerFilterIds,
   writeInstancePickerFilterIds,
+  type AnyPickerItem,
   type InstancePickerFilter,
   type InstancePickerItem,
   type InstancePickerKind,
+  type PickerIdentity,
 } from "@/lib/instance-picker-filters"
 import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
 
-export type { InstancePickerItem } from "@/lib/instance-picker-filters"
+export type {
+  InstancePickerItem,
+  VolumePickerIdentity,
+} from "@/lib/instance-picker-filters"
 
 /** A whole type of instance, including ones added later. */
 export type InstancePickerGroup = "all" | InstancePickerKind
 
-interface InstancePickerContentProps {
+interface InstancePickerContentProps<Item extends AnyPickerItem> {
   ariaLabel?: string
   emptyMessage?: string
   /** Shows the "Show favorites only" filter. Off ignores a saved choice. */
   favoritesFilter?: boolean
-  items: ReadonlyArray<InstancePickerItem>
+  /**
+   * Shows the bar saying which filters apply and how many rows they leave.
+   * Off suits a list too short to need it; the filter buttons still show
+   * what's on.
+   */
+  filterBar?: boolean
+  /** Form choices shouldn't inherit filters from navigation or change them. */
+  filters?: "shared" | "local" | "none"
+  /** Stays below the list, whatever it's searched for or filtered by. */
+  footer?: React.ReactNode
+  /** Off when another field above the picker should take focus first. */
+  focusSearch?: boolean
+  /** Stays above the list, whatever it's searched for or filtered by. */
+  header?: React.ReactNode
+  items: ReadonlyArray<Item>
   /** Multi-select shows checkboxes and keeps the picker open on select. */
   multiple?: boolean
   /** Called after the footer link navigates, usually to close the popover. */
   onNavigate?: () => void
-  onSelect: (item: InstancePickerItem) => void
+  onSelect: (item: Item) => void
+  /** Text pasted into search, which can act on it and cancel the paste. */
+  onSearchPaste?: (event: React.ClipboardEvent<HTMLInputElement>) => void
   /**
    * Enables the split "All game servers | All databases | All Relays" row. Unlike
    * selecting every row, a group also covers instances added later.
@@ -85,6 +118,13 @@ interface InstancePickerContentProps {
   includeKindGroups?: boolean
   /** Row being saved; shows a spinner and locks every row until it settles. */
   pendingKey?: string
+  /**
+   * A row made from what's typed, such as creating what it names, listed
+   * after the matches so Enter reaches it once none are left.
+   */
+  searchItem?: (search: string) => Item | null
+  /** In place of "Search <ariaLabel>". */
+  searchPlaceholder?: string
   selectedGroups?: ReadonlySet<InstancePickerGroup>
   selectedKeys: ReadonlySet<string>
   /** Shows a "View all" footer that follows the active type filter. */
@@ -93,8 +133,8 @@ interface InstancePickerContentProps {
 
 // Kind `server` is shown to users as "Game Server". See AGENTS.md Naming.
 const kindPresentation: Record<
-  InstancePickerKind,
-  { Icon: typeof ServerKindIcon; label: string; plural: string }
+  AnyPickerItem["identity"]["kind"],
+  { Icon: React.ComponentType<LucideProps>; label: string; plural: string }
 > = {
   app: { Icon: AppKindIcon, label: "App", plural: "apps" },
   database: {
@@ -108,39 +148,60 @@ const kindPresentation: Record<
     label: "Game Server",
     plural: "game servers",
   },
+  tunnel: { Icon: TunnelKindIcon, label: "Tunnel", plural: "tunnels" },
+  group: { Icon: GroupKindIcon, label: "Group", plural: "groups" },
+  endpoint: { Icon: Cloud, label: "Endpoint", plural: "endpoints" },
+  variable: { Icon: Variable, label: "Variable", plural: "variables" },
+  volume: { Icon: VolumeKindIcon, label: "Volume", plural: "volumes" },
 }
 
 const kindOrder: ReadonlyArray<InstancePickerKind> = [
   "server",
   "database",
   "app",
+  "tunnel",
   "relay",
 ]
 const emptyGroups: ReadonlySet<InstancePickerGroup> = new Set()
 const emptyGroupList: ReadonlyArray<InstancePickerGroup> = []
 const emptyFilterList: ReadonlyArray<InstancePickerFilter> = []
 
-export const InstancePickerContent = React.memo(function InstancePickerContent({
+function InstancePickerContentView<
+  Item extends AnyPickerItem = InstancePickerItem,
+>({
   ariaLabel = "Instances",
   emptyMessage = "No instances found",
   favoritesFilter = true,
+  filterBar: showFilterBar = true,
+  filters: filterMode = "shared",
+  focusSearch = true,
+  footer,
+  header,
   includeAllGroup = false,
   includeKindGroups = true,
   items: sourceItems,
   multiple = false,
   onNavigate,
+  onSearchPaste,
   onSelect,
   onSelectGroup,
   onSelectMany,
   pendingKey,
+  searchItem,
+  searchPlaceholder,
   selectedGroups = emptyGroups,
   selectedKeys,
   viewAll = false,
-}: InstancePickerContentProps) {
+}: InstancePickerContentProps<Item>) {
   const listId = React.useId()
+  const searchInputRef = React.useRef<HTMLInputElement>(null)
   const [search, setSearch] = React.useState("")
   const [activeIndex, setActiveIndex] = React.useState(-1)
-  const { filterIds, setFilterIds } = useInstancePickerFilterIds()
+  const sharedFilters = useInstancePickerFilterIds()
+  const [localIds, setLocalIds] = React.useState<ReadonlyArray<string>>([])
+  const filterIds = filterMode === "shared" ? sharedFilters.filterIds : localIds
+  const setFilterIds =
+    filterMode === "shared" ? sharedFilters.setFilterIds : setLocalIds
   const favoriteKeys = useInstanceFavoriteKeys()
   const items = React.useMemo(
     () =>
@@ -154,11 +215,12 @@ export const InstancePickerContent = React.memo(function InstancePickerContent({
     [favoriteKeys, sourceItems]
   )
   const availableFilters = React.useMemo(() => {
+    if (filterMode === "none") return emptyFilterList
     const filters = availableInstancePickerFilters(items)
     return favoritesFilter
       ? filters
       : filters.filter((filter) => filter !== favoriteInstancePickerFilter)
-  }, [favoritesFilter, items])
+  }, [favoritesFilter, items, filterMode])
   const typeFilters = React.useMemo(
     () => availableFilters.filter((filter) => filter.group === "type"),
     [availableFilters]
@@ -179,13 +241,15 @@ export const InstancePickerContent = React.memo(function InstancePickerContent({
   const noFavorites =
     appliedFilters.includes(favoriteInstancePickerFilter) &&
     !items.some((item) => item.favorite === true)
-  const visibleItems = React.useMemo(
-    () =>
-      query
-        ? items.filter((item) => matchesInstancePickerSearch(item, query))
-        : filterInstancePickerItems(items, activeFilters),
-    [activeFilters, items, query]
-  )
+  const typedSearch = search.trim()
+  const visibleItems = React.useMemo(() => {
+    if (!query) return filterInstancePickerItems(items, activeFilters)
+    const matches = items.filter((item) =>
+      matchesInstancePickerSearch(item, query)
+    )
+    const typed = searchItem?.(typedSearch)
+    return typed ? [...matches, typed] : matches
+  }, [activeFilters, items, query, searchItem, typedSearch])
   const selectableIndexes = React.useMemo(
     () => visibleItems.flatMap((item, index) => (item.disabled ? [] : [index])),
     [visibleItems]
@@ -214,6 +278,22 @@ export const InstancePickerContent = React.memo(function InstancePickerContent({
     [filterIds, setFilterIds, typeFilters]
   )
   const clearFilters = React.useCallback(() => setFilterIds([]), [setFilterIds])
+  // A filter bar button unmounts once its filter is gone, so focus that was
+  // on it returns to the search field rather than falling to the page.
+  const removeFilter = React.useCallback(
+    (filterId: string, hadFocus: boolean) => {
+      toggleFilter(filterId, false)
+      if (hadFocus) searchInputRef.current?.focus()
+    },
+    [toggleFilter]
+  )
+  const clearFiltersFromBar = React.useCallback(
+    (hadFocus: boolean) => {
+      clearFilters()
+      if (hadFocus) searchInputRef.current?.focus()
+    },
+    [clearFilters]
+  )
   const groups = React.useMemo(() => {
     if (!onSelectGroup) return emptyGroupList
     const kinds = includeKindGroups
@@ -287,19 +367,28 @@ export const InstancePickerContent = React.memo(function InstancePickerContent({
   )
 
   const selectableVisibleKeys = React.useMemo(
-    () => visibleItems.flatMap((item) => (item.disabled ? [] : [item.key])),
+    () =>
+      // A row that stands for others is chosen through them.
+      visibleItems.flatMap((item) =>
+        item.disabled || item.stands ? [] : [item.key]
+      ),
     [visibleItems]
   )
+  const onlyTypeId =
+    activeTypeFilters.length === 1 ? activeTypeFilters[0]?.id : undefined
+  // Volumes are a type to filter by, with no list of their own to view.
   const filteredKind =
-    activeTypeFilters.length === 1
-      ? (activeTypeFilters[0]?.id as InstancePickerKind)
-      : undefined
+    onlyTypeId === undefined ||
+    onlyTypeId === "volume" ||
+    onlyTypeId === "variable" ||
+    onlyTypeId === "group"
+      ? undefined
+      : (onlyTypeId as InstancePickerKind)
   // Search results span every type, so a type filter can't name them.
   const activeKind = query ? undefined : filteredKind
   // "View all" follows the top search result, then the type filter.
   const viewAllKind = query
-    ? (visibleItems.find((item) => !isKilnIdentity(item.identity))?.identity
-        .kind ?? filteredKind)
+    ? (visibleItems.flatMap(listableKind)[0] ?? filteredKind)
     : filteredKind
   const activeItem = visibleItems[activeItemIndex]
   // In a phone drawer the search field sits last, next to the keyboard, and
@@ -319,8 +408,9 @@ export const InstancePickerContent = React.memo(function InstancePickerContent({
           aria-hidden="true"
         />
         <Input
+          ref={searchInputRef}
           // On phones, wait for a tap so the keyboard doesn't cover the list.
-          autoFocus={!searchAtBottom}
+          autoFocus={focusSearch && !searchAtBottom}
           type="search"
           role="combobox"
           aria-autocomplete="list"
@@ -334,7 +424,10 @@ export const InstancePickerContent = React.memo(function InstancePickerContent({
           value={search}
           onChange={handleSearchChange}
           onKeyDown={handleSearchKeyDown}
-          placeholder={`Search ${ariaLabel.toLocaleLowerCase()}`}
+          onPaste={onSearchPaste}
+          placeholder={
+            searchPlaceholder ?? `Search ${ariaLabel.toLocaleLowerCase()}`
+          }
           aria-label={`Search ${ariaLabel.toLocaleLowerCase()}`}
           className={cn(
             "bg-input/14 pr-2 pl-8",
@@ -342,7 +435,7 @@ export const InstancePickerContent = React.memo(function InstancePickerContent({
           )}
         />
       </div>
-      {favoritesFilter ? (
+      {favoritesFilter && filterMode !== "none" ? (
         <InstancePickerToolButton
           active={favoritesOnly}
           label="Show favorites only"
@@ -371,9 +464,25 @@ export const InstancePickerContent = React.memo(function InstancePickerContent({
     </div>
   )
 
+  // Saved filters carry across pickers, so the bar always says what's
+  // applied, even when nothing is, and that a search looks past them.
+  const filterBar =
+    showFilterBar && items.length > 0 ? (
+      <InstancePickerFilterBar
+        activeFilters={activeFilters}
+        atBottom={searchAtBottom}
+        searching={query.length > 0}
+        shown={visibleItems.length}
+        total={items.length}
+        onClear={clearFiltersFromBar}
+        onRemove={removeFilter}
+      />
+    ) : null
+
   return (
     <>
       {searchAtBottom ? null : searchBar}
+      {searchAtBottom ? null : filterBar}
       {multiple && onSelectMany ? (
         <InstancePickerBulkBar
           itemKeys={selectableVisibleKeys}
@@ -389,6 +498,7 @@ export const InstancePickerContent = React.memo(function InstancePickerContent({
           onSelect={onSelectGroup}
         />
       ) : null}
+      {header}
       {visibleItems.length > 0 ? (
         <div
           ref={scrollElementRef}
@@ -427,9 +537,9 @@ export const InstancePickerContent = React.memo(function InstancePickerContent({
                     locked={pendingKey !== undefined}
                     multiple={multiple}
                     pending={pendingKey === item.key}
-                    selected={selectedKeys.has(item.key)}
+                    checked={rowChecked(item, selectedKeys)}
                     showKind={showKind}
-                    onSelect={onSelect}
+                    onSelect={onSelect as (item: AnyPickerItem) => void}
                   />
                 </div>
               )
@@ -453,10 +563,16 @@ export const InstancePickerContent = React.memo(function InstancePickerContent({
           onNavigate={onNavigate}
         />
       ) : null}
+      {footer}
+      {searchAtBottom ? filterBar : null}
       {searchAtBottom ? searchBar : null}
     </>
   )
-})
+}
+
+export const InstancePickerContent = React.memo(
+  InstancePickerContentView
+) as typeof InstancePickerContentView
 
 function useInstancePickerFilterIds() {
   const { data: userId } = useQuery({
@@ -490,14 +606,34 @@ function useInstancePickerFilterIds() {
 
 const kilnFavoriteKey = instanceFavoriteKey(kilnFavorite)
 
-function instancePickerFavoriteKey(item: InstancePickerItem): string {
-  return isKilnIdentity(item.identity)
+function isInstance(identity: PickerIdentity) {
+  return (
+    identity.kind !== "volume" &&
+    identity.kind !== "group" &&
+    identity.kind !== "variable" &&
+    identity.kind !== "endpoint"
+  )
+}
+
+function instancePickerFavoriteKey(item: AnyPickerItem): string {
+  const { identity } = item
+  if (!isInstance(identity) || identity.kind === "tunnel") return ""
+  return isKilnIdentity(identity)
     ? kilnFavoriteKey
-    : instanceFavoriteKey(item.identity)
+    : instanceFavoriteKey(identity)
+}
+
+/** What "View all" can list this row under; Kiln isn't a Relay to list. */
+function listableKind({
+  identity,
+}: AnyPickerItem): ReadonlyArray<InstancePickerKind> {
+  return !isInstance(identity) || isKilnIdentity(identity)
+    ? []
+    : [identity.kind]
 }
 
 function matchesInstancePickerSearch(
-  item: InstancePickerItem,
+  item: AnyPickerItem,
   query: string
 ): boolean {
   return `${item.name} ${item.meta} ${item.searchText ?? ""}`
@@ -538,12 +674,11 @@ const InstancePickerToolButton = React.memo(function InstancePickerToolButton({
   /** Touch-sized, and leaves the search field focused. */
   touch: boolean
 }) {
-  return (
+  const button = (
     <button
       type="button"
       aria-label={label}
       aria-pressed={active}
-      title={label}
       className={cn(
         toolButtonClassName,
         toolButtonSize(touch),
@@ -554,6 +689,16 @@ const InstancePickerToolButton = React.memo(function InstancePickerToolButton({
     >
       {children}
     </button>
+  )
+  return touch ? (
+    button
+  ) : (
+    <Tooltip delayDuration={350}>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent className="z-[90]" sideOffset={6}>
+        {label}
+      </TooltipContent>
+    </Tooltip>
   )
 })
 
@@ -585,7 +730,6 @@ const InstancePickerTypeMenu = React.memo(function InstancePickerTypeMenu({
               .join(" and ")}`
           : "Filter by type"
       }
-      title="Filter by type"
       className={cn(
         toolButtonClassName,
         toolButtonSize(touch),
@@ -654,7 +798,14 @@ const InstancePickerTypeMenu = React.memo(function InstancePickerTypeMenu({
 
   return (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+      <Tooltip delayDuration={350}>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent className="z-[90]" sideOffset={6}>
+          Filter by type
+        </TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="end" className="z-[80] w-44 p-1">
         {filters.map((filter) => {
           const { Icon } = kindPresentation[filter.id as InstancePickerKind]
@@ -686,6 +837,131 @@ const InstancePickerTypeMenu = React.memo(function InstancePickerTypeMenu({
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+})
+
+const InstancePickerFilterBar = React.memo(function InstancePickerFilterBar({
+  activeFilters,
+  atBottom,
+  onClear,
+  onRemove,
+  searching,
+  shown,
+  total,
+}: {
+  activeFilters: ReadonlyArray<InstancePickerFilter>
+  /** Sits above a phone's search field: touch-sized, keeps it focused. */
+  atBottom: boolean
+  onClear: (hadFocus: boolean) => void
+  onRemove: (filterId: string, hadFocus: boolean) => void
+  searching: boolean
+  shown: number
+  total: number
+}) {
+  const filtered = activeFilters.length > 0
+  const barRef = React.useRef<HTMLDivElement>(null)
+  // Removing filters can unmount whichever bar control holds focus, not just
+  // the one pressed, so any focus inside the bar goes back to search.
+  const focusInBar = () =>
+    barRef.current?.contains(document.activeElement) ?? false
+  const removeChip = React.useCallback(
+    (filterId: string) => onRemove(filterId, focusInBar()),
+    [onRemove]
+  )
+  return (
+    <div
+      ref={barRef}
+      className={cn(
+        "flex min-h-9 shrink-0 items-center gap-1.5 border-border/70 bg-muted/25 px-2 py-1",
+        atBottom ? "border-t" : "border-b"
+      )}
+    >
+      {searching || !filtered ? (
+        <span className="type-meta flex min-w-0 flex-1 items-center gap-1.5 text-muted-foreground">
+          {searching ? (
+            <Search className="size-3 shrink-0" aria-hidden="true" />
+          ) : (
+            <ListFilter className="size-3 shrink-0" aria-hidden="true" />
+          )}
+          <span className="truncate">
+            {searching
+              ? filtered
+                ? "Searching everything, filters paused"
+                : "Searching everything"
+              : "No filters"}
+          </span>
+        </span>
+      ) : (
+        <div
+          role="group"
+          aria-label="Active filters"
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-1"
+        >
+          {activeFilters.map((filter) => (
+            <InstancePickerFilterChip
+              key={filter.id}
+              filter={filter}
+              touch={atBottom}
+              onRemove={removeChip}
+            />
+          ))}
+        </div>
+      )}
+      <span className="type-meta shrink-0 text-muted-foreground tabular-nums">
+        {shown === total ? `${total} total` : `${shown} of ${total}`}
+      </span>
+      {filtered && !searching ? (
+        <button
+          type="button"
+          className={cn(
+            "type-meta shrink-0 rounded-sm px-1 text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:underline",
+            atBottom && "h-8"
+          )}
+          onClick={() => onClear(focusInBar())}
+          onMouseDown={atBottom ? keepSearchFocus : undefined}
+        >
+          Show all
+        </button>
+      ) : null}
+    </div>
+  )
+})
+
+const InstancePickerFilterChip = React.memo(function InstancePickerFilterChip({
+  filter,
+  onRemove,
+  touch,
+}: {
+  filter: InstancePickerFilter
+  onRemove: (filterId: string) => void
+  touch: boolean
+}) {
+  const Icon =
+    filter.group === "type"
+      ? kindPresentation[filter.id as InstancePickerKind].Icon
+      : Star
+  return (
+    <span
+      className={cn(
+        "type-meta inline-flex items-center gap-1 rounded-md border border-primary/35 bg-primary/8 pl-2 text-primary-ink",
+        touch ? "h-8" : "h-6"
+      )}
+    >
+      <Icon className="size-3 shrink-0" aria-hidden="true" />
+      {filter.label}
+      <button
+        type="button"
+        aria-label={`Remove ${filter.label.toLocaleLowerCase()} filter`}
+        className={cn(
+          "grid place-items-center rounded-sm text-primary-ink/70 outline-none hover:bg-primary/15 hover:text-primary-ink focus-visible:ring-2 focus-visible:ring-ring/40",
+          touch ? "mr-0.5 size-7" : "mr-0.5 size-5"
+        )}
+        onClick={() => onRemove(filter.id)}
+        onMouseDown={touch ? keepSearchFocus : undefined}
+      >
+        <X className="size-3" aria-hidden="true" />
+      </button>
+    </span>
   )
 })
 
@@ -750,20 +1026,25 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
   multiple,
   onSelect,
   pending,
-  selected,
+  checked,
   showKind,
 }: {
   active: boolean
+  /** Chosen, or for a row that stands for others, how many of them are. */
+  checked: "all" | "none" | "some"
   id: string
-  item: InstancePickerItem
+  item: AnyPickerItem
   locked: boolean
   multiple: boolean
-  onSelect: (item: InstancePickerItem) => void
+  onSelect: (item: AnyPickerItem) => void
   pending: boolean
-  selected: boolean
   showKind: boolean
 }) {
-  const kind = kindPresentation[item.identity.kind]
+  const { identity } = item
+  const kind = kindPresentation[identity.kind]
+  const selected = checked === "all"
+  const plain = isInstance(identity)
+  const kiln = plain && isKilnIdentity(identity)
 
   return (
     <button
@@ -783,20 +1064,23 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
       )}
       onClick={() => onSelect(item)}
     >
-      {multiple ? (
-        <InstancePickerCheckbox state={selected ? "all" : "none"} />
-      ) : null}
-      <InstanceCard
-        className="min-w-0 flex-1 gap-2"
-        iconClassName="border-0 bg-muted/55"
-        instance={item.identity}
-        meta={item.meta}
-        metaClassName="font-mono"
-        name={item.name}
-        nameClassName="type-control-sm"
-        status={item.status}
-        statusClassName="ring-popover"
-      />
+      {multiple ? <InstancePickerCheckbox state={checked} /> : null}
+      {item.card ??
+        (identity.kind === "group" ? (
+          <GroupPickerCard meta={item.meta} name={item.name} />
+        ) : !plain ? null : (
+          <InstanceCard
+            className="min-w-0 flex-1 gap-2"
+            iconClassName="border-0 bg-muted/55"
+            instance={identity}
+            meta={item.meta}
+            metaClassName="font-mono"
+            name={item.name}
+            nameClassName="type-control-sm"
+            status={item.status}
+            statusClassName="ring-popover"
+          />
+        ))}
       {pending ? (
         <LoaderCircle
           className="size-3.5 shrink-0 animate-spin text-primary-ink"
@@ -804,19 +1088,27 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
         />
       ) : showKind ? (
         <span className="shrink-0 text-muted-foreground/70 light:text-muted-foreground/85">
-          {isKilnIdentity(item.identity) ? (
+          {kiln ? (
             <HearthMark className="size-3.5 text-current" />
           ) : (
             <kind.Icon className="size-3.5" aria-hidden="true" />
           )}
-          <span className="sr-only">
-            {isKilnIdentity(item.identity) ? "Kiln" : kind.label}
-          </span>
+          <span className="sr-only">{kiln ? "Kiln" : kind.label}</span>
         </span>
       ) : null}
     </button>
   )
 })
+
+// A row is chosen or not; one that stands for others is as chosen as they.
+function rowChecked(
+  item: AnyPickerItem,
+  selectedKeys: ReadonlySet<string>
+): "all" | "none" | "some" {
+  if (!item.stands) return selectedKeys.has(item.key) ? "all" : "none"
+  const chosen = item.stands.filter((key) => selectedKeys.has(key)).length
+  return chosen === 0 ? "none" : chosen === item.stands.length ? "all" : "some"
+}
 
 function InstancePickerCheckbox({ state }: { state: "all" | "none" | "some" }) {
   return (
@@ -845,10 +1137,11 @@ const groupPresentation: Record<
   { Icon: React.ComponentType<LucideProps>; label: string }
 > = {
   all: { Icon: Layers, label: "All instances" },
-  app: { Icon: AppKindIcon, label: "All apps" },
+  app: { Icon: AppKindIcon, label: "All Apps" },
   database: { Icon: DatabaseKindIcon, label: "All databases" },
   relay: { Icon: RelayKindIcon, label: "All Relays" },
   server: { Icon: ServerKindIcon, label: "All game servers" },
+  tunnel: { Icon: TunnelKindIcon, label: "All tunnels" },
 }
 
 const InstancePickerGroupRow = React.memo(function InstancePickerGroupRow({
@@ -932,11 +1225,73 @@ function InstancePickerEmptyState({
   )
 }
 
+const footerRowClassName =
+  "type-control-sm group flex h-9 w-full items-center gap-2 rounded-md bg-muted/45 px-2.5 text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/40"
+
+const footerRowArrowClassName =
+  "ml-auto size-3.5 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-focus-visible:translate-x-0.5"
+
+/** A choice beside the instances, for the picker's `header`. */
+export const InstancePickerHeaderAction = React.memo(
+  function InstancePickerHeaderAction({
+    label,
+    onClick,
+    selected,
+  }: {
+    label: string
+    onClick: () => void
+    selected: boolean
+  }) {
+    return (
+      <div className="border-b border-border/70 p-1.5">
+        <button
+          type="button"
+          aria-pressed={selected}
+          className="type-control-sm flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-foreground transition-colors outline-none hover:bg-muted/55 focus-visible:ring-2 focus-visible:ring-ring/40"
+          onClick={onClick}
+        >
+          <span>{label}</span>
+          {selected ? (
+            <Check
+              className="ml-auto size-3.5 text-primary-ink"
+              aria-hidden="true"
+            />
+          ) : null}
+        </button>
+      </div>
+    )
+  }
+)
+
+/** Something to do instead of choosing, for the picker's `footer`. */
+export const InstancePickerFooterAction = React.memo(
+  function InstancePickerFooterAction({
+    icon: Icon,
+    label,
+    onClick,
+  }: {
+    icon: React.ComponentType<LucideProps>
+    label: string
+    onClick: () => void
+  }) {
+    return (
+      <div className="border-t border-border/70 p-1.5">
+        <button type="button" className={footerRowClassName} onClick={onClick}>
+          <Icon className="size-3.5" aria-hidden="true" />
+          <span>{label}</span>
+          <ArrowRight className={footerRowArrowClassName} aria-hidden="true" />
+        </button>
+      </div>
+    )
+  }
+)
+
 const viewAllDestinations = {
   app: { label: "View all apps", to: "/infra/apps" },
   database: { label: "View all databases", to: "/infra/databases" },
   relay: { label: "View all Relays", to: "/infra/relays" },
   server: { label: "View all servers", to: "/infra/servers" },
+  tunnel: { label: "View all tunnels", to: "/infra/tunnels" },
 } as const
 
 const InstancePickerViewAll = React.memo(function InstancePickerViewAll({
@@ -946,15 +1301,11 @@ const InstancePickerViewAll = React.memo(function InstancePickerViewAll({
   search,
 }: {
   activeKind?: InstancePickerKind
-  items: ReadonlyArray<InstancePickerItem>
+  items: ReadonlyArray<AnyPickerItem>
   onNavigate?: () => void
   search: string
 }) {
-  // Kiln shows as a Relay, but isn't one to list.
-  const kind =
-    activeKind ??
-    items.find((item) => !isKilnIdentity(item.identity))?.identity.kind ??
-    "server"
+  const kind = activeKind ?? items.flatMap(listableKind)[0] ?? "server"
   const destination = viewAllDestinations[kind]
   const { Icon } = kindPresentation[kind]
 
@@ -964,14 +1315,11 @@ const InstancePickerViewAll = React.memo(function InstancePickerViewAll({
         to={destination.to}
         search={search ? { search } : {}}
         onClick={onNavigate}
-        className="type-control-sm group flex h-9 w-full items-center gap-2 rounded-md bg-muted/45 px-2.5 text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/40"
+        className={footerRowClassName}
       >
         <Icon className="size-3.5" aria-hidden="true" />
         <span>{destination.label}</span>
-        <ArrowRight
-          className="ml-auto size-3.5 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-focus-visible:translate-x-0.5"
-          aria-hidden="true"
-        />
+        <ArrowRight className={footerRowArrowClassName} aria-hidden="true" />
       </Link>
     </div>
   )

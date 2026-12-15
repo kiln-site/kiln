@@ -1,4 +1,8 @@
-import { otlpTarget } from "@workspace/telemetry"
+import {
+  deploymentEnvironment,
+  otlpTarget,
+  telemetryInstallationId,
+} from "@workspace/telemetry"
 import type { OtlpTarget } from "@workspace/telemetry"
 import { Effect, Option } from "effect"
 import { z } from "zod"
@@ -9,6 +13,7 @@ import { getAuthenticatedRealtimeIdentityFromHeaders } from "@/lib/auth-session"
 import { keepBrowserTrace } from "@/lib/browser-trace-sampling"
 import { assertRequestRateLimit } from "@/lib/request-rate-limit"
 import { readLimitedText } from "@/lib/request-body"
+import { startedEnvironment } from "@/lib/settings"
 
 const maximumBodyBytes = 256 * 1024
 const requestsPerMinute = 120
@@ -96,7 +101,17 @@ export async function forwardBrowserTelemetry(
     )
   )
 
-  const target = await Effect.runPromise(otlpTarget(signal, telemetryDefaults))
+  const environment = startedEnvironment()
+  const [target, environmentName] = await Effect.runPromise(
+    Effect.all([
+      otlpTarget(signal, telemetryDefaults, environment),
+      deploymentEnvironment(
+        import.meta.env.VITE_KILN_RELEASE_BUILD === true,
+        telemetryDefaults,
+        environment
+      ),
+    ])
+  )
   const installationId = loadedKilnInstallationId()
   const resource = {
     attributes: [
@@ -105,11 +120,15 @@ export async function forwardBrowserTelemetry(
         key: "service.version",
         value: { stringValue: import.meta.env.VITE_KILN_VERSION },
       },
+      {
+        key: "deployment.environment.name",
+        value: { stringValue: environmentName },
+      },
       ...(installationId
         ? [
             {
               key: "kiln.installation_id",
-              value: { stringValue: installationId },
+              value: { stringValue: telemetryInstallationId(installationId) },
             },
           ]
         : []),
@@ -149,6 +168,7 @@ export async function forwardBrowserTelemetry(
   }
 
   const { url, headers } = target.value
+  forwarded = withoutOrigins(forwarded)
   await Effect.runPromise(
     Effect.tryPromise(() =>
       fetch(url, {
@@ -177,11 +197,28 @@ export async function forwardBrowserTelemetry(
   return status(204)
 }
 
-/** The share of browser traces Hearth forwards. */
-export function browserTraceSampleRatio(_target: OtlpTarget): number {
-  // Temporarily keeps every browser trace to baseline instance page opens in
-  // production; restore `_target.sampleRatio` once that is done.
-  return 1
+// Browser stack traces and network errors name the panel's own address in
+// every script and request URL. The path and line stay, the origin goes.
+const originPattern = /\b(?:https?|wss?):\/\/[^\s/"'()<>]+/giu
+
+function withoutOrigins(value: unknown): unknown {
+  if (typeof value === "string") return value.replace(originPattern, "")
+  if (Array.isArray(value)) return value.map(withoutOrigins)
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, withoutOrigins(entry)])
+    )
+  }
+  return value
+}
+
+/**
+ * The share of browser traces Hearth forwards: the one it keeps of its own
+ * (`OTEL_TRACES_SAMPLER_ARG`), so a browser action and the work it starts
+ * are sampled alike.
+ */
+export function browserTraceSampleRatio(target: OtlpTarget): number {
+  return target.sampleRatio
 }
 
 function status(code: number): Response {

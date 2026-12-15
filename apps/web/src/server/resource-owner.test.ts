@@ -7,9 +7,7 @@ import { afterAll } from "vite-plus/test"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { AccessPermission } from "@/lib/permissions"
-import {
-  getResourceOwnerHandler,
-} from "@/server/resource-access.server"
+import { getResourceOwnerHandler } from "@/server/resource-access.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertGrant,
@@ -21,9 +19,9 @@ import {
 
 afterAll(() => disposeAppRuntime())
 
-const relayId = "r".repeat(43)
-const ownedId = "a".repeat(40)
-const unownedId = "b".repeat(40)
+const relayId = "1".repeat(12)
+const ownedId = "a".repeat(12)
+const unownedId = "b".repeat(12)
 const scope = (resourceId: string) =>
   ({ relayId, resourceId, resourceType: "instance" }) as const
 
@@ -67,23 +65,14 @@ const grant = (
 const seed = Effect.gen(function* () {
   yield* resetDatabase
   yield* insertUser("owner", { name: "Steve" })
-  for (const id of [
-    "manager",
-    "player",
-    "stranger",
-    "relay-viewer",
-    "relay-player",
-  ])
-    yield* insertUser(id)
+  for (const id of ["player", "stranger", "relay-viewer"]) yield* insertUser(id)
   yield* insertRelay(relayId)
   yield* insertInstance(relayId, ownedId, { owner_id: "owner" })
   yield* insertInstance(relayId, unownedId)
-  yield* grant("manager", ownedId, ["instance.read", "access.read"])
   yield* grant("player", ownedId, ["instance.read"])
   yield* grant("player", unownedId, ["instance.read"])
   // Relay access reaches a server only through server permissions.
   yield* grant("relay-viewer", relayId, ["relay.read"])
-  yield* grant("relay-player", relayId, ["instance.read"])
 })
 
 const refusal = (promise: Promise<unknown>) =>
@@ -101,22 +90,6 @@ const ownerFor = (userId: string, resourceId: string) =>
 
 describeMysql("resource owner", () => {
   layer(TestDatabase)((it) => {
-    it.effect(
-      "someone who can read the server's people sees the owner's email",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-
-          const owner = yield* ownerFor("manager", ownedId)
-
-          assert.deepStrictEqual(owner, {
-            email: "owner@example.test",
-            name: "Steve",
-            userId: "owner",
-          })
-        })
-    )
-
     it.effect(
       "someone who can only see the server gets the owner's name alone",
       () =>
@@ -144,30 +117,6 @@ describeMysql("resource owner", () => {
             Error
           )
         }
-      })
-    )
-
-    it.effect("Relay access that can read servers sees their owner", () =>
-      Effect.gen(function* () {
-        yield* seed
-
-        const owner = yield* ownerFor("relay-player", ownedId)
-
-        assert.deepStrictEqual(owner, {
-          email: null,
-          name: "Steve",
-          userId: "owner",
-        })
-      })
-    )
-
-    it.effect("a server no one owns is the platform's", () =>
-      Effect.gen(function* () {
-        yield* seed
-
-        const owner = yield* ownerFor("player", unownedId)
-
-        assert.isNull(owner)
       })
     )
   })

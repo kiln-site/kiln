@@ -63,6 +63,7 @@ self.addEventListener("push", (event) => {
         data: { shownAt: Date.now(), url: message.url },
         icon: message.icon,
         tag: message.tag,
+        renotify: message.renotify === true,
       }),
       closeNotifications(message.close).catch(() => undefined),
     ])

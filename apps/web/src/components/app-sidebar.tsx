@@ -1,3 +1,5 @@
+import type { TunnelsResult } from "@/server/tunnels"
+import type { UpdateIndicator } from "@/server/updates"
 import * as React from "react"
 import {
   useQuery,
@@ -6,14 +8,23 @@ import {
 } from "@tanstack/react-query"
 import {
   CalendarClock,
+  Check,
   ChevronsUpDown,
+  CloudDownload,
   ListTodo,
   LoaderCircle,
   LogOut,
   Settings,
   UserRoundCog,
 } from "lucide-react"
-import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
+import {
+  Link,
+  linkOptions,
+  useNavigate,
+  useRouter,
+  useRouterState,
+} from "@tanstack/react-router"
+import type { ResourceKind } from "@workspace/contracts"
 import { forkPromise } from "@/effect/promise"
 
 import {
@@ -30,7 +41,6 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
-  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarSeparator,
@@ -41,6 +51,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
+import { cn } from "@workspace/ui/lib/utils"
 import { AccountAvatar } from "@/components/account-avatar"
 import {
   AccountSwitcherSection,
@@ -88,37 +99,43 @@ import {
   appDirectoryQueryOptions,
   kilnPlatformQueryOptions,
   managedDatabaseDirectoryQueryOptions,
+  tunnelsQueryOptions,
   relaysQueryOptions,
   serverDirectoryQueryOptions,
+  updateIndicatorQueryOptions,
 } from "@/lib/query-options"
 import { kilnReleaseLabel } from "@/lib/release-version"
+import {
+  useInfraUpdateDialogStore,
+  usePrefetchInfraUpdates,
+} from "@/components/infra-update-dialog-provider"
 import type { KilnPlatformHost } from "@/server/platform"
 import { disableDevelopmentBypass } from "@/server/auth"
 import { engineLabel } from "@/components/database/database-presentation"
 import {
-  databaseRouteIdFromSelection,
-  databaseRouteIdentifier,
-  databaseSelectionRouteId,
-  resolveDatabaseRoute,
+  databaseIdFromSelection,
+  databaseSelectionValue,
   type ManagedDatabaseDirectoryEntry,
 } from "@/lib/database-route"
 import type { getManagedDatabaseDirectory } from "@/server/databases"
 import {
-  appRouteIdFromSelection,
-  appRouteIdentifier,
-  appSelectionRouteId,
-  resolveAppRoute,
+  appIdFromSelection,
+  appSelectionValue,
   type AppDirectoryEntry,
 } from "@/lib/app-route"
 import {
-  relayRouteIdFromSelection,
-  relayRouteIdentifier,
-  relaySelectionRouteId,
-  resolveRelayRoute,
+  relayIdFromSelection,
+  relaySelectionValue,
   type RelayDirectoryEntry,
 } from "@/lib/relay-route"
-import { relayInstanceRouteIdentifier } from "@/lib/relay-selectors"
 import type { SidebarInstance } from "@/lib/relay-selectors"
+import { instanceSelection } from "@/lib/instance-selection"
+import {
+  tunnelPermissionsOf,
+  tunnelStatus,
+  useTunnel,
+} from "@/components/tunnel/tunnel-data"
+import type { TunnelWorkspaceValue as TunnelView } from "@/components/tunnel/tunnel-workspace-context"
 import { globalSectionFromRouteId } from "@/lib/route-sections"
 import type { GlobalSection } from "@/lib/route-sections"
 import {
@@ -126,14 +143,17 @@ import {
   accessibleDestinationsForDatabase,
   accessibleDestinationsForRelay,
   accessibleDestinationsForServer,
+  accessibleDestinationsForTunnel,
   accessibleInfrastructureDestinations,
+  appDestinations,
   canAccessActivity,
   canAccessAutomations,
   canAccessBackups,
+  firstAccessibleAppHref,
   kilnDestinations,
   relayDestinations,
   serverDestinations,
-  type AppDestinationId,
+  type AppDestination,
   type DatabaseDestinationId,
   type NavigationAccessCapabilities,
   type RelayDestinationId,
@@ -141,8 +161,8 @@ import {
   type ServerDestinationId,
 } from "@/lib/navigation-destinations"
 import {
-  persistSelectedInstanceRouteId,
-  readSelectedInstanceRouteId,
+  persistSelectedInstance,
+  readSelectedInstance,
 } from "@/lib/ui-preference-cookies"
 import { useSidebarServerNavigation } from "@/lib/use-server-navigation"
 import { warmFileWorkspaceModule } from "@/lib/workspace-module-preloads"
@@ -150,16 +170,17 @@ import { warmFileWorkspaceModule } from "@/lib/workspace-module-preloads"
 export type InstanceTab = ServerDestinationId
 
 interface AppSidebarViewProps {
+  canUpdateRelays: boolean
   capabilities: NavigationAccessCapabilities
   user: AuthenticatedUser
-  initialSelectedInstanceRouteId: string | null
+  initialSelectedInstance: string | null
   relayConfigured: boolean
 }
 
 export const AppSidebar = React.memo(function AppSidebar({
-  initialSelectedInstanceRouteId,
+  initialSelectedInstance,
 }: {
-  initialSelectedInstanceRouteId: string | null
+  initialSelectedInstance: string | null
 }) {
   const { data: capabilities } = useSuspenseQuery(
     accessCapabilitiesQueryOptions()
@@ -168,8 +189,9 @@ export const AppSidebar = React.memo(function AppSidebar({
 
   return (
     <AppSidebarView
+      canUpdateRelays={capabilities.canUpdateRelays}
       capabilities={capabilities}
-      initialSelectedInstanceRouteId={initialSelectedInstanceRouteId}
+      initialSelectedInstance={initialSelectedInstance}
       relayConfigured={relayConfigured}
       user={capabilities.user}
     />
@@ -177,15 +199,16 @@ export const AppSidebar = React.memo(function AppSidebar({
 })
 
 const AppSidebarView = React.memo(function AppSidebarView({
+  canUpdateRelays,
   capabilities,
   user,
-  initialSelectedInstanceRouteId,
+  initialSelectedInstance,
   relayConfigured,
 }: AppSidebarViewProps) {
   return (
     <RouteCommandMenuProvider
       capabilities={capabilities}
-      initialSelectedInstanceRouteId={initialSelectedInstanceRouteId}
+      initialSelectedInstance={initialSelectedInstance}
       relayConfigured={relayConfigured}
     >
       <Sidebar collapsible="icon" className="border-sidebar-border/80">
@@ -193,15 +216,25 @@ const AppSidebarView = React.memo(function AppSidebarView({
           <SidebarMenu>
             <SidebarMenuItem className="flex items-center gap-1">
               <SidebarMenuButton
+                asChild
                 size="lg"
                 className="h-11 min-w-0 flex-1 hover:bg-transparent active:bg-transparent data-[state=open]:bg-transparent"
                 tooltip="Kiln"
               >
-                <HearthMark className="group-data-[collapsible=icon]:size-[40px]!" />
-                <span className="min-w-0 flex-1 truncate font-heading text-2xl font-semibold tracking-[0.04em]">
-                  KILN
-                </span>
+                <Link
+                  aria-label="Kiln home"
+                  preload="intent"
+                  to={firstAccessibleAppHref(capabilities)}
+                >
+                  <HearthMark className="group-data-[collapsible=icon]:size-[40px]!" />
+                  <span className="min-w-0 flex-1 truncate font-heading text-2xl font-semibold tracking-[0.04em]">
+                    KILN
+                  </span>
+                </Link>
               </SidebarMenuButton>
+              {canUpdateRelays ? (
+                <HeaderUpdateButton capabilities={capabilities} />
+              ) : null}
               <HeaderNotificationsBell />
             </SidebarMenuItem>
           </SidebarMenu>
@@ -216,13 +249,13 @@ const AppSidebarView = React.memo(function AppSidebarView({
         <SidebarContent>
           <InfrastructureNavigation
             capabilities={capabilities}
-            initialSelectedInstanceRouteId={initialSelectedInstanceRouteId}
+            initialSelectedInstance={initialSelectedInstance}
             relayConfigured={relayConfigured}
           />
 
           <SidebarInstanceNavigation
             capabilities={capabilities}
-            initialSelectedInstanceRouteId={initialSelectedInstanceRouteId}
+            initialSelectedInstance={initialSelectedInstance}
             relayConfigured={relayConfigured}
           />
         </SidebarContent>
@@ -241,13 +274,133 @@ function HeaderNotificationsBell() {
   return <NotificationsBell className="mr-1" tooltipHidden={isMobile} />
 }
 
+// Shows while a release is out that Hearth or a Relay this person can update
+// hasn't taken, or while one of them is updating, and opens the updater over
+// the infrastructure pages. A finished update shows a check briefly.
+function HeaderUpdateButton({
+  capabilities,
+}: {
+  capabilities: NavigationAccessCapabilities
+}) {
+  const { isMobile, state } = useSidebar()
+  const indicator = useUpdateIndicator()
+  if (indicator === null || (state === "collapsed" && !isMobile)) return null
+  return (
+    <UpdateIndicatorButton
+      capabilities={capabilities}
+      indicator={indicator}
+      tooltipHidden={isMobile}
+    />
+  )
+}
+
+type UpdateIndicatorState = NonNullable<UpdateIndicator> | "updated"
+
+const updatedIndicatorMs = 1_800
+
+function useUpdateIndicator(): UpdateIndicatorState | null {
+  const { data = null } = useQuery(updateIndicatorQueryOptions())
+  const [previous, setPrevious] = React.useState(data)
+  const [updated, setUpdated] = React.useState(false)
+  if (previous !== data) {
+    setPrevious(data)
+    setUpdated(previous === "updating" && data === null)
+  }
+  React.useEffect(() => {
+    if (!updated) return
+    const timer = window.setTimeout(() => setUpdated(false), updatedIndicatorMs)
+    return () => window.clearTimeout(timer)
+  }, [updated])
+  return updated ? "updated" : data
+}
+
+const updateIndicatorLabels = {
+  available: "Update available",
+  updated: "Updated",
+  updating: "Updating…",
+} satisfies Record<UpdateIndicatorState, string>
+
+const UpdateIndicatorButton = React.memo(function UpdateIndicatorButton({
+  capabilities,
+  indicator,
+  tooltipHidden,
+}: {
+  capabilities: NavigationAccessCapabilities
+  indicator: UpdateIndicatorState
+  tooltipHidden: boolean
+}) {
+  const router = useRouter()
+  const store = useInfraUpdateDialogStore()
+  const prefetch = usePrefetchInfraUpdates()
+  const { isMobile, setOpenMobile } = useSidebar()
+  const openUpdater = React.useCallback(() => {
+    // The updater closes away from the infrastructure pages, so it opens
+    // over the one someone is on, or else over the first.
+    if (router.state.location.pathname.startsWith("/infra/")) {
+      // Navigating closes the phone sidebar; staying doesn't, and its sheet
+      // would keep focus from the updater.
+      if (isMobile) setOpenMobile(false)
+      store.open()
+      return
+    }
+    const to =
+      accessibleInfrastructureDestinations(capabilities)[0]?.to ??
+      "/infra/relays"
+    void router.navigate({ to }).then(() => {
+      store.open()
+    })
+  }, [capabilities, isMobile, router, setOpenMobile, store])
+  const label = updateIndicatorLabels[indicator]
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          className={cn(
+            "relative grid size-8 shrink-0 place-items-center transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring/45 focus-visible:outline-none",
+            indicator === "updated"
+              ? "text-emerald-400 light:text-emerald-700"
+              : "text-primary-ink"
+          )}
+          onClick={openUpdater}
+          onFocus={prefetch}
+          onPointerEnter={prefetch}
+        >
+          {indicator === "updating" ? (
+            <LoaderCircle className="size-4 animate-spin" />
+          ) : indicator === "updated" ? (
+            <Check className="size-4" />
+          ) : (
+            <>
+              <CloudDownload className="size-4" />
+              <span className="absolute top-1 right-1 size-1.5 rounded-full bg-primary ring-2 ring-sidebar" />
+            </>
+          )}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent
+        side="bottom"
+        sideOffset={6}
+        align="center"
+        hidden={tooltipHidden}
+      >
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  )
+})
+
+// One row of tiles, each a kind's icon and how many there are, so the
+// section stays a line tall. Their names show on hover; collapsed, the tiles
+// stack like the rest of the sidebar's icons.
 function InfrastructureNavigation({
   capabilities,
-  initialSelectedInstanceRouteId,
+  initialSelectedInstance,
   relayConfigured,
 }: {
   capabilities: NavigationAccessCapabilities
-  initialSelectedInstanceRouteId: string | null
+  initialSelectedInstance: string | null
   relayConfigured: boolean
 }) {
   const destinations = accessibleInfrastructureDestinations(capabilities)
@@ -263,29 +416,62 @@ function InfrastructureNavigation({
   const showApps = destinations.some(
     (destination) => destination.to === "/infra/apps"
   )
-  if (!showRelays && !showServers && !showDatabases && !showApps) return null
+  const shown = [showRelays, showDatabases, showServers, showApps].filter(
+    Boolean
+  ).length
+  if (shown === 0) return null
+  // Alone, a tile has the row to itself, with room for its name.
+  const wide = shown === 1
 
   return (
-    <SidebarGroup className="pt-2">
-      <SidebarGroupLabel className="type-technical-label">
-        Infrastructure
-      </SidebarGroupLabel>
+    <SidebarGroup className="py-2">
       <SidebarGroupContent>
-        <SidebarMenu>
+        <SidebarMenu
+          aria-label="Infrastructure"
+          className="grid auto-cols-fr grid-flow-col gap-1 group-data-[collapsible=icon]:grid-flow-row group-data-[collapsible=icon]:justify-items-center"
+        >
           {showRelays ? (
-            <RelaysNavigationItem relayConfigured={relayConfigured} />
-          ) : null}
-          {showServers ? (
-            <ServersNavigationItem
-              initialSelectedInstanceRouteId={initialSelectedInstanceRouteId}
-              relayConfigured={relayConfigured}
-            />
+            <InfrastructureTile
+              wide={wide}
+              icon={<RelayKindIcon />}
+              label="Relays"
+              to="/infra/relays"
+            >
+              <RelayCount relayConfigured={relayConfigured} />
+            </InfrastructureTile>
           ) : null}
           {showDatabases ? (
-            <DatabasesNavigationItem relayConfigured={relayConfigured} />
+            <InfrastructureTile
+              wide={wide}
+              icon={<DatabaseKindIcon />}
+              label="Databases"
+              kind="database"
+            >
+              <DatabaseCount relayConfigured={relayConfigured} />
+            </InfrastructureTile>
+          ) : null}
+          {showServers ? (
+            <InfrastructureTile
+              wide={wide}
+              icon={<ServerKindIcon />}
+              label="Game Servers"
+              kind="server"
+            >
+              <InfrastructureInstanceCount
+                initialSelectedInstance={initialSelectedInstance}
+                relayConfigured={relayConfigured}
+              />
+            </InfrastructureTile>
           ) : null}
           {showApps ? (
-            <AppsNavigationItem relayConfigured={relayConfigured} />
+            <InfrastructureTile
+              wide={wide}
+              icon={<AppKindIcon />}
+              label="Apps"
+              kind="app"
+            >
+              <AppCount relayConfigured={relayConfigured} />
+            </InfrastructureTile>
           ) : null}
         </SidebarMenu>
       </SidebarGroupContent>
@@ -293,28 +479,110 @@ function InfrastructureNavigation({
   )
 }
 
-function RelaysNavigationItem({
-  relayConfigured,
+// A tile goes to the Relays list, or to the instances list filtered to its
+// kind, and is underlined while that list or filter is open.
+function InfrastructureTile({
+  children,
+  icon,
+  kind,
+  label,
+  to,
+  wide,
 }: {
-  relayConfigured: boolean
+  children: React.ReactNode
+  icon: React.ReactNode
+  label: string
+  wide: boolean
+} & (
+  | { kind: ResourceKind; to?: never }
+  | { kind?: never; to: "/infra/relays" }
+)) {
+  const { isMobile, state } = useSidebar()
+  const collapsed = state === "collapsed" && !isMobile
+  return (
+    <SidebarMenuItem className="min-w-0">
+      <SidebarMenuButton
+        asChild
+        // A wide tile is a row like the sidebar's others, its accent line on
+        // the left. Narrow ones have theirs under them, until the sidebar
+        // collapses and they stack as rows do.
+        className={
+          wide
+            ? "h-9"
+            : "h-9 justify-center gap-1.5 px-1 before:top-auto before:right-2 before:bottom-0 before:left-2 before:h-0.5 before:w-auto group-data-[collapsible=icon]:before:inset-y-1 group-data-[collapsible=icon]:before:right-auto group-data-[collapsible=icon]:before:left-0 group-data-[collapsible=icon]:before:h-auto group-data-[collapsible=icon]:before:w-0.5"
+        }
+        // Narrow tiles show no name, so their tooltip shows open or collapsed.
+        tooltip={
+          wide
+            ? label
+            : isMobile
+              ? undefined
+              : {
+                  children: label,
+                  hidden: false,
+                  side: collapsed ? "right" : "bottom",
+                  sideOffset: 6,
+                }
+        }
+      >
+        {kind ? (
+          <Link
+            to="/infra/instances"
+            search={{ kind }}
+            // Active on the instances list with this kind's filter, whatever
+            // else is filtered or searched there.
+            activeOptions={{ exact: false, includeSearch: true }}
+            activeProps={{ "data-active": true }}
+            preload="intent"
+          >
+            <InfrastructureTileContent icon={icon} label={label} wide={wide}>
+              {children}
+            </InfrastructureTileContent>
+          </Link>
+        ) : (
+          <Link
+            to={to}
+            activeOptions={{ exact: true, includeSearch: false }}
+            activeProps={{ "data-active": true }}
+            preload="intent"
+          >
+            <InfrastructureTileContent icon={icon} label={label} wide={wide}>
+              {children}
+            </InfrastructureTileContent>
+          </Link>
+        )}
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  )
+}
+
+function InfrastructureTileContent({
+  children,
+  icon,
+  label,
+  wide,
+}: {
+  children: React.ReactNode
+  icon: React.ReactNode
+  label: string
+  wide: boolean
 }) {
   return (
-    <SidebarMenuItem>
-      <SidebarMenuButton asChild tooltip="Relays">
-        <Link
-          to="/infra/relays"
-          activeOptions={{ exact: true, includeSearch: false }}
-          activeProps={{ "data-active": true }}
-          preload="intent"
-        >
-          <RelayKindIcon />
-          <span>Relays</span>
-        </Link>
-      </SidebarMenuButton>
-      <SidebarMenuBadge className="text-sidebar-muted-foreground">
-        <RelayCount relayConfigured={relayConfigured} />
-      </SidebarMenuBadge>
-    </SidebarMenuItem>
+    <>
+      {icon}
+      {/* The name stays for screen readers where it isn't shown, and with
+          the count names the link, as "Databases 12". */}
+      <span
+        className={
+          wide ? "flex-1 group-data-[collapsible=icon]:sr-only" : "sr-only"
+        }
+      >
+        {label}
+      </span>
+      <span className="type-label text-sidebar-muted-foreground tabular-nums group-data-[active=true]/menu-button:text-primary-ink group-data-[collapsible=icon]:hidden">
+        {children}
+      </span>
+    </>
   )
 }
 
@@ -332,31 +600,6 @@ const RelayCount = React.memo(function RelayCount({
   return count
 })
 
-function DatabasesNavigationItem({
-  relayConfigured,
-}: {
-  relayConfigured: boolean
-}) {
-  return (
-    <SidebarMenuItem>
-      <SidebarMenuButton asChild tooltip="Databases">
-        <Link
-          to="/infra/databases"
-          activeOptions={{ exact: true, includeSearch: false }}
-          activeProps={{ "data-active": true }}
-          preload="intent"
-        >
-          <DatabaseKindIcon />
-          <span>Databases</span>
-        </Link>
-      </SidebarMenuButton>
-      <SidebarMenuBadge className="text-sidebar-muted-foreground">
-        <DatabaseCount relayConfigured={relayConfigured} />
-      </SidebarMenuBadge>
-    </SidebarMenuItem>
-  )
-}
-
 const DatabaseCount = React.memo(function DatabaseCount({
   relayConfigured,
 }: {
@@ -370,27 +613,6 @@ const DatabaseCount = React.memo(function DatabaseCount({
 
   return count
 })
-
-function AppsNavigationItem({ relayConfigured }: { relayConfigured: boolean }) {
-  return (
-    <SidebarMenuItem>
-      <SidebarMenuButton asChild tooltip="Apps">
-        <Link
-          to="/infra/apps"
-          activeOptions={{ exact: true, includeSearch: false }}
-          activeProps={{ "data-active": true }}
-          preload="intent"
-        >
-          <AppKindIcon />
-          <span>Apps</span>
-        </Link>
-      </SidebarMenuButton>
-      <SidebarMenuBadge className="text-sidebar-muted-foreground">
-        <AppCount relayConfigured={relayConfigured} />
-      </SidebarMenuBadge>
-    </SidebarMenuItem>
-  )
-}
 
 const AppCount = React.memo(function AppCount({
   relayConfigured,
@@ -406,46 +628,16 @@ const AppCount = React.memo(function AppCount({
   return count
 })
 
-function ServersNavigationItem({
-  initialSelectedInstanceRouteId,
-  relayConfigured,
-}: {
-  initialSelectedInstanceRouteId: string | null
-  relayConfigured: boolean
-}) {
-  return (
-    <SidebarMenuItem>
-      <SidebarMenuButton asChild tooltip="Game Servers">
-        <Link
-          to="/infra/servers"
-          activeOptions={{ exact: true, includeSearch: false }}
-          activeProps={{ "data-active": true }}
-          preload="intent"
-        >
-          <ServerKindIcon />
-          <span>Game Servers</span>
-        </Link>
-      </SidebarMenuButton>
-      <SidebarMenuBadge className="text-sidebar-muted-foreground">
-        <InfrastructureInstanceCount
-          initialSelectedInstanceRouteId={initialSelectedInstanceRouteId}
-          relayConfigured={relayConfigured}
-        />
-      </SidebarMenuBadge>
-    </SidebarMenuItem>
-  )
-}
-
 const InfrastructureInstanceCount = React.memo(
   function InfrastructureInstanceCount({
-    initialSelectedInstanceRouteId,
+    initialSelectedInstance,
     relayConfigured,
   }: {
-    initialSelectedInstanceRouteId: string | null
+    initialSelectedInstance: string | null
     relayConfigured: boolean
   }) {
     const { data } = useSidebarServerNavigation(
-      initialSelectedInstanceRouteId,
+      initialSelectedInstance,
       relayConfigured
     )
 
@@ -455,11 +647,11 @@ const InfrastructureInstanceCount = React.memo(
 
 function SidebarInstanceNavigation({
   capabilities,
-  initialSelectedInstanceRouteId,
+  initialSelectedInstance,
   relayConfigured,
 }: {
   capabilities: NavigationAccessCapabilities
-  initialSelectedInstanceRouteId: string | null
+  initialSelectedInstance: string | null
   relayConfigured: boolean
 }) {
   // "server", a database selection ("db:<id>"), an app selection
@@ -477,23 +669,24 @@ function SidebarInstanceNavigation({
             databaseId?: string
             relayId?: string
             serverId?: string
+            tunnelId?: string
           }
         | undefined
-      if (params?.databaseId) return databaseSelectionRouteId(params.databaseId)
-      if (params?.appId) return appSelectionRouteId(params.appId)
-      if (params?.relayId) return relaySelectionRouteId(params.relayId)
+      if (params?.databaseId) return databaseSelectionValue(params.databaseId)
+      if (params?.tunnelId) return tunnelSelection.toSelection(params.tunnelId)
+      if (params?.appId) return appSelectionValue(params.appId)
+      if (params?.relayId) return relaySelectionValue(params.relayId)
       return params?.serverId ? "server" : null
     },
   })
   const selection =
     routeSelection === "server"
       ? null
-      : (routeSelection ??
-        readSelectedInstanceRouteId() ??
-        initialSelectedInstanceRouteId)
-  const databaseRouteId = databaseRouteIdFromSelection(selection)
-  const appRouteId = appRouteIdFromSelection(selection)
-  const relayRouteId = relayRouteIdFromSelection(selection)
+      : (routeSelection ?? readSelectedInstance() ?? initialSelectedInstance)
+  const databaseId = databaseIdFromSelection(selection)
+  const appId = appIdFromSelection(selection)
+  const relayId = relayIdFromSelection(selection)
+  const tunnelId = tunnelSelection.fromSelection(selection)
   const destinations = accessibleInfrastructureDestinations(capabilities)
   const showDatabases =
     relayConfigured &&
@@ -511,14 +704,14 @@ function SidebarInstanceNavigation({
     <SidebarRelayNavigation
       capabilities={capabilities}
       fallback={kilnFallback}
-      relayRouteId={null}
+      relayId={null}
     />
   ) : (
     kilnFallback
   )
   const appFallback = showApps ? (
     <SidebarAppNavigation
-      appRouteId={null}
+      appId={null}
       capabilities={capabilities}
       fallback={relayFallback}
     />
@@ -528,7 +721,7 @@ function SidebarInstanceNavigation({
   const databaseFallback = showDatabases ? (
     <SidebarDatabaseNavigation
       capabilities={capabilities}
-      databaseRouteId={null}
+      databaseId={null}
       fallback={appFallback}
     />
   ) : (
@@ -538,7 +731,7 @@ function SidebarInstanceNavigation({
     <SidebarServerNavigation
       capabilities={capabilities}
       emptyFallback={databaseFallback}
-      initialSelectedInstanceRouteId={initialSelectedInstanceRouteId}
+      initialSelectedInstance={initialSelectedInstance}
       relayConfigured={relayConfigured}
     />
   )
@@ -546,28 +739,92 @@ function SidebarInstanceNavigation({
   if (kilnRoute) {
     return <SidebarKilnNavigation capabilities={capabilities} followServices />
   }
-  return databaseRouteId ? (
+  return databaseId ? (
     <SidebarDatabaseNavigation
       capabilities={capabilities}
-      databaseRouteId={databaseRouteId}
+      databaseId={databaseId}
       fallback={serverNavigation}
     />
-  ) : appRouteId ? (
+  ) : appId ? (
     <SidebarAppNavigation
-      appRouteId={appRouteId}
+      appId={appId}
       capabilities={capabilities}
       fallback={serverNavigation}
     />
-  ) : relayRouteId ? (
+  ) : relayId ? (
     <SidebarRelayNavigation
       capabilities={capabilities}
       fallback={serverNavigation}
-      relayRouteId={relayRouteId}
+      relayId={relayId}
+    />
+  ) : tunnelId ? (
+    <SidebarTunnelNavigation
+      capabilities={capabilities}
+      fallback={serverNavigation}
+      tunnelId={tunnelId}
     />
   ) : (
     serverNavigation
   )
 }
+
+const tunnelSelection = instanceSelection("tunnel")
+
+// A tunnel's pages, while one is open or was last.
+function SidebarTunnelNavigation({
+  capabilities,
+  fallback,
+  tunnelId,
+}: {
+  capabilities: NavigationAccessCapabilities
+  fallback: React.ReactNode
+  tunnelId: string
+}) {
+  const query = useTunnel(tunnelId)
+  const tunnel = query.data
+  const view = React.useMemo(
+    (): TunnelView | null =>
+      tunnel ? { permissions: tunnelPermissionsOf(tunnel), tunnel } : null,
+    [tunnel]
+  )
+  if (!view) return query.isPending ? null : fallback
+  return (
+    <SidebarResourceGroup
+      capabilities={capabilities}
+      selection={{ kind: "tunnel", view }}
+      selectionValue={tunnelSelection.toSelection(view.tunnel.id)}
+    >
+      <TunnelTabNavigation view={view} />
+    </SidebarResourceGroup>
+  )
+}
+
+const TunnelTabNavigation = React.memo(function TunnelTabNavigation({
+  view,
+}: {
+  view: TunnelView
+}) {
+  return accessibleDestinationsForTunnel(view.permissions).map((item) => (
+    <SidebarMenuItem key={item.id}>
+      <SidebarMenuButton asChild tooltip={item.label}>
+        <Link
+          to={item.to}
+          params={{ tunnelId: view.tunnel.id }}
+          activeOptions={{ exact: true, includeSearch: false }}
+          activeProps={{ "data-active": true }}
+          preload="intent"
+        >
+          <item.icon />
+          <span>{item.label}</span>
+        </Link>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  ))
+})
+
+const kilnSidebarDestinations = kilnDestinations.filter(
+  (destination) => !("sidebar" in destination)
+)
 
 // Kiln itself: Hearth and the services beside it, while one of its pages
 // is open, or when an administrator has nothing else to open.
@@ -596,12 +853,13 @@ function SidebarKilnNavigation({
               capabilities={capabilities}
               selection={{ kind: "kiln", host }}
             />
-            {kilnDestinations.map((item) => (
+            {kilnSidebarDestinations.map((item) => (
               <SidebarMenuItem key={item.id}>
                 <SidebarMenuButton asChild tooltip={item.label}>
                   <Link
                     to={item.to}
-                    activeOptions={{ exact: true, includeSearch: false }}
+                    // Info stays lit on its tabs.
+                    activeOptions={{ includeSearch: false }}
                     activeProps={{ "data-active": true }}
                     preload="intent"
                   >
@@ -619,43 +877,31 @@ function SidebarKilnNavigation({
 }
 
 function SidebarAppNavigation({
-  appRouteId,
+  appId,
   capabilities,
   fallback,
 }: {
   // null selects the first app, for users without servers or databases.
-  appRouteId: string | null
+  appId: string | null
   capabilities: NavigationAccessCapabilities
   fallback: React.ReactNode
 }) {
   const select = React.useMemo(
-    () => (apps: Array<AppDirectoryEntry>) => {
-      const resolution = resolveAppRoute(apps, appRouteId)
-      const app =
-        resolution.status === "found"
-          ? resolution.resource
-          : appRouteId === null
-            ? apps[0]
-            : undefined
-      return app ? { app, routeId: appRouteIdentifier(apps, app) } : null
-    },
-    [appRouteId]
+    () => (apps: Array<AppDirectoryEntry>) =>
+      (appId === null ? apps[0] : apps.find((app) => app.id === appId)) ?? null,
+    [appId]
   )
   const query = useQuery({ ...appDirectoryQueryOptions(), select })
-  if (!query.data) return query.isPending ? null : fallback
-  const { app, routeId } = query.data
+  const app = query.data
+  if (!app) return query.isPending ? null : fallback
 
   return (
     <SidebarResourceGroup
       capabilities={capabilities}
       selection={{ kind: "app", app }}
-      selectionRouteId={appSelectionRouteId(routeId)}
+      selectionValue={appSelectionValue(app.id)}
     >
-      <AppTabNavigation
-        app={app}
-        capabilities={capabilities}
-        routeId={routeId}
-      />
+      <AppTabNavigation app={app} capabilities={capabilities} />
     </SidebarResourceGroup>
   )
 }
@@ -665,17 +911,17 @@ function SidebarResourceGroup({
   capabilities,
   children,
   selection,
-  selectionRouteId,
+  selectionValue,
 }: {
   capabilities: NavigationAccessCapabilities
   children: React.ReactNode
   selection: InstanceSelection
   // Remembered so the sidebar reopens on this resource.
-  selectionRouteId: string
+  selectionValue: string
 }) {
   return (
     <>
-      <RememberSelectedInstance instanceRouteId={selectionRouteId} />
+      <RememberSelectedInstance selection={selectionValue} />
       <SidebarSeparator />
       <SidebarGroup>
         <SidebarGroupContent>
@@ -695,19 +941,16 @@ function SidebarResourceGroup({
 const AppTabNavigation = React.memo(function AppTabNavigation({
   app,
   capabilities,
-  routeId,
 }: {
   app: AppDirectoryEntry
   capabilities: NavigationAccessCapabilities
-  routeId: string
 }) {
   return accessibleDestinationsForApp(app, capabilities).map((item) => (
     <SidebarMenuItem key={item.id}>
       <SidebarMenuButton asChild tooltip={item.label}>
         <Link
-          to={appTabRoute(item.id)}
-          params={{ appId: routeId }}
-          activeOptions={{ exact: item.id !== "files" }}
+          {...appTabLink(item, app.id)}
+          activeOptions={{ exact: item.id !== "files", includeSearch: false }}
           activeProps={{ "data-active": true }}
           preload="intent"
         >
@@ -719,61 +962,41 @@ const AppTabNavigation = React.memo(function AppTabNavigation({
   ))
 })
 
-function appTabRoute(tab: AppDestinationId) {
-  switch (tab) {
-    case "files":
-      return "/app/$appId/files/$" as const
-    case "info":
-      return "/app/$appId/info" as const
-    case "logs":
-      return "/app/$appId/logs" as const
-    case "network":
-      return "/app/$appId/network" as const
-    case "terminal":
-      return "/app/$appId/terminal" as const
-  }
+function appTabLink(tab: AppDestination, appId: string) {
+  // An omitted splat inherits the current folder or even a 404's path.
+  return tab.id === "files"
+    ? linkOptions({ to: tab.to, params: { appId, _splat: "" } })
+    : linkOptions({ to: tab.to, params: { appId } })
 }
 
 function SidebarDatabaseNavigation({
   capabilities,
-  databaseRouteId,
+  databaseId,
   fallback,
 }: {
   capabilities: NavigationAccessCapabilities
   // null selects the first database, for users without servers.
-  databaseRouteId: string | null
+  databaseId: string | null
   fallback: React.ReactNode
 }) {
   const select = React.useMemo(
-    () => (databases: Array<ManagedDatabaseDirectoryEntry>) => {
-      const resolution = resolveDatabaseRoute(databases, databaseRouteId)
-      const database =
-        resolution.status === "found"
-          ? resolution.resource
-          : databaseRouteId === null
-            ? databases[0]
-            : undefined
-      return database
-        ? { database, routeId: databaseRouteIdentifier(databases, database) }
-        : null
-    },
-    [databaseRouteId]
+    () => (databases: Array<ManagedDatabaseDirectoryEntry>) =>
+      (databaseId === null
+        ? databases[0]
+        : databases.find((database) => database.id === databaseId)) ?? null,
+    [databaseId]
   )
   const query = useQuery({ ...managedDatabaseDirectoryQueryOptions(), select })
-  if (!query.data) return query.isPending ? null : fallback
-  const { database, routeId } = query.data
+  const database = query.data
+  if (!database) return query.isPending ? null : fallback
 
   return (
     <SidebarResourceGroup
       capabilities={capabilities}
       selection={{ kind: "database", database }}
-      selectionRouteId={databaseSelectionRouteId(routeId)}
+      selectionValue={databaseSelectionValue(database.id)}
     >
-      <DatabaseTabNavigation
-        capabilities={capabilities}
-        database={database}
-        routeId={routeId}
-      />
+      <DatabaseTabNavigation capabilities={capabilities} database={database} />
     </SidebarResourceGroup>
   )
 }
@@ -781,48 +1004,35 @@ function SidebarDatabaseNavigation({
 function SidebarRelayNavigation({
   capabilities,
   fallback,
-  relayRouteId,
+  relayId,
 }: {
   capabilities: NavigationAccessCapabilities
   fallback: React.ReactNode
   // null selects the first Relay with a page the user can open, for users
   // with no other instances.
-  relayRouteId: string | null
+  relayId: string | null
 }) {
   const select = React.useMemo(
-    () => (relays: Array<RelayDirectoryEntry>) => {
-      const resolution = resolveRelayRoute(relays, relayRouteId)
-      const relay =
-        resolution.status === "found"
-          ? resolution.resource
-          : relayRouteId === null
-            ? relays.find(
-                (candidate) =>
-                  accessibleDestinationsForRelay(candidate, capabilities)
-                    .length > 0
-              )
-            : undefined
-      return relay
-        ? { relay, routeId: relayRouteIdentifier(relays, relay) }
-        : null
-    },
-    [capabilities, relayRouteId]
+    () => (relays: Array<RelayDirectoryEntry>) =>
+      (relayId === null
+        ? relays.find(
+            (candidate) =>
+              accessibleDestinationsForRelay(candidate, capabilities).length > 0
+          )
+        : relays.find((relay) => relay.id === relayId)) ?? null,
+    [capabilities, relayId]
   )
   const query = useQuery({ ...relaysQueryOptions(), select })
-  if (!query.data) return query.isPending ? null : fallback
-  const { relay, routeId } = query.data
+  const relay = query.data
+  if (!relay) return query.isPending ? null : fallback
 
   return (
     <SidebarResourceGroup
       capabilities={capabilities}
       selection={{ kind: "relay", relay }}
-      selectionRouteId={relaySelectionRouteId(routeId)}
+      selectionValue={relaySelectionValue(relay.id)}
     >
-      <RelayTabNavigation
-        capabilities={capabilities}
-        relay={relay}
-        routeId={routeId}
-      />
+      <RelayTabNavigation capabilities={capabilities} relay={relay} />
     </SidebarResourceGroup>
   )
 }
@@ -830,18 +1040,16 @@ function SidebarRelayNavigation({
 const RelayTabNavigation = React.memo(function RelayTabNavigation({
   capabilities,
   relay,
-  routeId,
 }: {
   capabilities: NavigationAccessCapabilities
   relay: RelayDirectoryEntry
-  routeId: string
 }) {
   return accessibleDestinationsForRelay(relay, capabilities).map((item) => (
     <SidebarMenuItem key={item.id}>
       <SidebarMenuButton asChild tooltip={item.label}>
         <Link
           to={relayTabRoute(item.id)}
-          params={{ relayId: routeId }}
+          params={{ relayId: relay.id }}
           activeOptions={{ exact: true }}
           activeProps={{ "data-active": true }}
           preload="intent"
@@ -862,6 +1070,8 @@ function relayTabRoute(tab: RelayDestinationId) {
       return "/relay/$relayId/info" as const
     case "terminal":
       return "/relay/$relayId/terminal"
+    case "desktop":
+      return "/relay/$relayId/desktop" as const
     case "logs":
       return "/relay/$relayId/logs" as const
     case "volumes":
@@ -872,11 +1082,9 @@ function relayTabRoute(tab: RelayDestinationId) {
 const DatabaseTabNavigation = React.memo(function DatabaseTabNavigation({
   capabilities,
   database,
-  routeId,
 }: {
   capabilities: NavigationAccessCapabilities
   database: ManagedDatabaseDirectoryEntry
-  routeId: string
 }) {
   return accessibleDestinationsForDatabase(database, capabilities).map(
     (item) => (
@@ -894,7 +1102,7 @@ const DatabaseTabNavigation = React.memo(function DatabaseTabNavigation({
                       ? "/db/$databaseId/network"
                       : "/db/$databaseId/info"
             }
-            params={{ databaseId: routeId }}
+            params={{ databaseId: database.id }}
             activeOptions={{ exact: true }}
             activeProps={{ "data-active": true }}
             preload="intent"
@@ -911,48 +1119,39 @@ const DatabaseTabNavigation = React.memo(function DatabaseTabNavigation({
 function SidebarServerNavigation({
   capabilities,
   emptyFallback,
-  initialSelectedInstanceRouteId,
+  initialSelectedInstance,
   relayConfigured,
 }: {
   capabilities: NavigationAccessCapabilities
   // Shown once the fleet loads without servers.
   emptyFallback: React.ReactNode
-  initialSelectedInstanceRouteId: string | null
+  initialSelectedInstance: string | null
   relayConfigured: boolean
 }) {
-  const { data, isPending, selectedRouteId, serverId } =
-    useSidebarServerNavigation(initialSelectedInstanceRouteId, relayConfigured)
+  const { data, isPending } = useSidebarServerNavigation(
+    initialSelectedInstance,
+    relayConfigured
+  )
   if (!data || data.serverCount === 0) return isPending ? null : emptyFallback
-  const { instance, routeId: instanceRouteId } = data
+  const { instance } = data
 
   return (
     <>
-      {instanceRouteId ? (
-        <RememberSelectedInstance instanceRouteId={instanceRouteId} />
-      ) : null}
+      {instance ? <RememberSelectedInstance selection={instance.id} /> : null}
       <SidebarSeparator />
       <InstanceNavigation
         capabilities={capabilities}
         instance={instance}
-        instanceRouteId={instanceRouteId}
         serverCount={data.serverCount}
-        unresolvedServerId={
-          serverId ??
-          (data.ambiguous ? (selectedRouteId ?? undefined) : undefined)
-        }
       />
     </>
   )
 }
 
-function RememberSelectedInstance({
-  instanceRouteId,
-}: {
-  instanceRouteId: string
-}) {
+function RememberSelectedInstance({ selection }: { selection: string }) {
   React.useEffect(() => {
-    persistSelectedInstanceRouteId(instanceRouteId)
-  }, [instanceRouteId])
+    persistSelectedInstance(selection)
+  }, [selection])
 
   return null
 }
@@ -960,15 +1159,11 @@ function RememberSelectedInstance({
 const InstanceNavigation = React.memo(function InstanceNavigation({
   capabilities,
   instance,
-  instanceRouteId,
   serverCount,
-  unresolvedServerId,
 }: {
   capabilities: NavigationAccessCapabilities
   instance: SidebarInstance | null
-  instanceRouteId: string | null
   serverCount: number
-  unresolvedServerId: string | undefined
 }) {
   const navigate = useNavigate()
 
@@ -1002,6 +1197,20 @@ const InstanceNavigation = React.memo(function InstanceNavigation({
           replace,
         })
       }
+      if (tab === "logs") {
+        return navigate({
+          to: "/server/$serverId/logs",
+          params: { serverId: nextServerId },
+          replace,
+        })
+      }
+      if (tab === "terminal") {
+        return navigate({
+          to: "/server/$serverId/terminal",
+          params: { serverId: nextServerId },
+          replace,
+        })
+      }
       return navigate({
         to: "/server/$serverId/console",
         params: { serverId: nextServerId },
@@ -1027,8 +1236,6 @@ const InstanceNavigation = React.memo(function InstanceNavigation({
           <InstanceTabNavigation
             capabilities={capabilities}
             instance={instance}
-            instanceRouteId={instanceRouteId}
-            unresolvedServerId={unresolvedServerId}
           />
         </SidebarMenu>
       </SidebarGroupContent>
@@ -1036,15 +1243,12 @@ const InstanceNavigation = React.memo(function InstanceNavigation({
   )
 })
 
-function ambiguousServerHref(shortId: string) {
-  return `/infra/servers?search=${encodeURIComponent(shortId)}`
-}
-
 type InstanceSelection =
   | { kind: "server"; instance: SidebarInstance }
   | { kind: "database"; database: ManagedDatabaseDirectoryEntry }
   | { kind: "app"; app: AppDirectoryEntry }
   | { kind: "relay"; relay: RelayDirectoryEntry }
+  | { kind: "tunnel"; view: TunnelView }
   | {
       kind: "kiln"
       host: ReturnType<typeof selectKilnHost>
@@ -1100,98 +1304,86 @@ const InstanceSelector = React.memo(function InstanceSelector({
         return
       }
       if (item.identity.kind === "database") {
-        const databases = queryClient.getQueryData(
-          managedDatabaseDirectoryQueryOptions().queryKey
-        )
-        const routeId = databases
-          ? databaseRouteIdentifier(databases, item.identity)
-          : item.identity.id
+        const databaseId = item.identity.id
         const tab = databaseTabFromPathname(window.location.pathname)
         void navigate(
           tab === "terminal"
             ? {
                 to: "/db/$databaseId/terminal",
-                params: { databaseId: routeId },
+                params: { databaseId },
               }
             : tab === "logs"
               ? {
                   to: "/db/$databaseId/logs",
-                  params: { databaseId: routeId },
+                  params: { databaseId },
                 }
               : tab === "viewer"
                 ? {
                     to: "/db/$databaseId/viewer",
-                    params: { databaseId: routeId },
+                    params: { databaseId },
                   }
                 : tab === "network"
                   ? {
                       to: "/db/$databaseId/network",
-                      params: { databaseId: routeId },
+                      params: { databaseId },
                     }
                   : tab === "info"
                     ? {
                         to: "/db/$databaseId/info",
-                        params: { databaseId: routeId },
+                        params: { databaseId },
                       }
-                    : { to: "/db/$databaseId", params: { databaseId: routeId } }
+                    : { to: "/db/$databaseId", params: { databaseId } }
         )
         return
       }
       if (item.identity.kind === "app") {
-        const apps = queryClient.getQueryData(
-          appDirectoryQueryOptions().queryKey
-        )
-        const routeId = apps
-          ? appRouteIdentifier(apps, item.identity)
-          : item.identity.id
+        const appId = item.identity.id
         const tab = appTabFromPathname(window.location.pathname)
         void navigate(
           tab
-            ? { to: appTabRoute(tab), params: { appId: routeId } }
-            : { to: "/app/$appId", params: { appId: routeId } }
+            ? appTabLink(tab, appId)
+            : { to: "/app/$appId", params: { appId } }
+        )
+        return
+      }
+      if (item.identity.kind === "tunnel") {
+        const tunnelId = item.identity.id
+        const tab = tunnelTabFromPathname(window.location.pathname)
+        void navigate(
+          tab === "connected"
+            ? { to: "/tunnel/$tunnelId/connected", params: { tunnelId } }
+            : tab === "logs"
+              ? { to: "/tunnel/$tunnelId/logs", params: { tunnelId } }
+              : tab === "terminal"
+                ? { to: "/tunnel/$tunnelId/terminal", params: { tunnelId } }
+                : tab === "info"
+                  ? { to: "/tunnel/$tunnelId/info", params: { tunnelId } }
+                  : { to: "/tunnel/$tunnelId", params: { tunnelId } }
         )
         return
       }
       if (item.identity.kind === "relay") {
-        const relays = queryClient.getQueryData(relaysQueryOptions().queryKey)
-        const routeId = relays
-          ? relayRouteIdentifier(relays, { id: item.identity.relayId })
-          : item.identity.relayId
+        const relayId = item.identity.relayId
         const tab = relayTabFromPathname(window.location.pathname)
         void navigate(
           tab
-            ? { to: relayTabRoute(tab), params: { relayId: routeId } }
-            : { to: "/relay/$relayId", params: { relayId: routeId } }
+            ? { to: relayTabRoute(tab), params: { relayId } }
+            : { to: "/relay/$relayId", params: { relayId } }
         )
         return
       }
-      const instances = queryClient.getQueryData(
-        serverDirectoryQueryOptions().queryKey
-      )
-      if (!instances) return
-      const selected = instances.find(
-        (candidate) =>
-          candidate.id === item.identity.id &&
-          candidate.relayId === item.identity.relayId
-      )
-      if (!selected) return
-      const routeIdentifier = relayInstanceRouteIdentifier(instances, selected)
-      if (!routeIdentifier) {
-        void navigate({ href: ambiguousServerHref(selected.shortId) })
-        return
-      }
-
+      const serverId = item.identity.id
       const tab = instanceTabFromPathname(window.location.pathname) ?? "console"
       if (navigateToTab) {
-        navigateToTab(tab, routeIdentifier)
+        navigateToTab(tab, serverId)
         return
       }
       void navigate({
         to: "/server/$serverId/console",
-        params: { serverId: routeIdentifier },
+        params: { serverId },
       })
     },
-    [closePicker, navigate, navigateToTab, queryClient]
+    [closePicker, navigate, navigateToTab]
   )
   const selectedKey =
     selection.kind === "server"
@@ -1212,7 +1404,9 @@ const InstanceSelector = React.memo(function InstanceSelector({
             ? sidebarPickerKey("relay", selection.relay.id, selection.relay.id)
             : selection.kind === "kiln"
               ? kilnPickerKey
-              : null
+              : selection.kind === "tunnel"
+                ? sidebarPickerKey("tunnel", "", selection.view.tunnel.id)
+                : null
   const selectedKeys = React.useMemo(
     () => new Set(selectedKey ? [selectedKey] : []),
     [selectedKey]
@@ -1232,7 +1426,7 @@ const InstanceSelector = React.memo(function InstanceSelector({
                   ? "Switch app"
                   : selection.kind === "relay"
                     ? "Switch Relay"
-                    : selection.kind === "kiln"
+                    : selection.kind === "kiln" || selection.kind === "tunnel"
                       ? "Switch instance"
                       : "Switch game server"
             }
@@ -1275,11 +1469,25 @@ const InstanceSelector = React.memo(function InstanceSelector({
                   relayId: selection.app.relayId,
                 }}
                 label="Switch app."
-                meta={`${selection.app.shortId} · ${selection.app.relayName}`}
+                meta={`${selection.app.id} · ${selection.app.relayName}`}
                 name={selection.app.name}
               />
             ) : selection.kind === "relay" ? (
               <SelectorRelayName relay={selection.relay} />
+            ) : selection.kind === "tunnel" ? (
+              <SelectorInstanceName
+                instance={{
+                  id: selection.view.tunnel.id,
+                  kind: "tunnel",
+                  relayId: "",
+                }}
+                label="Switch instance."
+                meta={`Tunnel · ${selection.view.tunnel.domains
+                  .map((domain) => `.${domain}`)
+                  .join(" ")}`}
+                name={selection.view.tunnel.name}
+                status={tunnelStatus(selection.view.tunnel)}
+              />
             ) : selection.kind === "kiln" ? (
               <SelectorKilnName host={selection.host} />
             ) : (
@@ -1330,12 +1538,15 @@ function SelectorInstanceName({
   label,
   meta,
   name,
+  status,
 }: {
   instance: React.ComponentProps<typeof InstanceCard>["instance"]
   // Read before the name by screen readers, for example "Switch app."
   label: string
   meta: string
   name: string
+  /** A status of its own, for a kind without live instance state. */
+  status?: React.ComponentProps<typeof InstanceCard>["status"]
 }) {
   return (
     <>
@@ -1350,6 +1561,7 @@ function SelectorInstanceName({
         name={name}
         nameClassName="type-control-sm text-sidebar-foreground"
         showFavorite={false}
+        status={status}
         statusClassName="ring-popover"
         textClassName="group-data-[collapsible=icon]:sr-only"
       />
@@ -1396,7 +1608,7 @@ function SelectorRelayName({ relay }: { relay: RelayDirectoryEntry }) {
         relayId: relay.id,
       }}
       label="Switch Relay."
-      meta={`${relay.nodeArch ?? "unknown"} · ${relay.id.slice(0, 8)}`}
+      meta={`${relay.nodeArch ?? "unknown"} · ${relay.id}`}
       name={relay.name}
     />
   )
@@ -1423,6 +1635,9 @@ const SidebarInstancePicker = React.memo(function SidebarInstancePicker({
   const showApps = destinations.some(
     (destination) => destination.to === "/infra/apps"
   )
+  const showTunnels = destinations.some(
+    (destination) => destination.to === "/infra/tunnels"
+  )
   const { data: serverItems = emptyPickerItems } = useQuery({
     ...serverDirectoryQueryOptions(),
     select: selectSidebarServerPickerItems,
@@ -1442,6 +1657,11 @@ const SidebarInstancePicker = React.memo(function SidebarInstancePicker({
     enabled: showApps,
     select: selectSidebarAppPickerItems,
   })
+  const { data: tunnelItems = emptyPickerItems } = useQuery({
+    ...tunnelsQueryOptions(),
+    enabled: showTunnels,
+    select: selectSidebarTunnelPickerItems,
+  })
   // Kiln's own pages follow its services; the picker only names it, so it
   // doesn't poll them.
   const showKiln = capabilities.isPlatformAdmin
@@ -1457,7 +1677,8 @@ const SidebarInstancePicker = React.memo(function SidebarInstancePicker({
       !showKiln &&
       databaseItems.length === 0 &&
       relayItems.length === 0 &&
-      appItems.length === 0
+      appItems.length === 0 &&
+      tunnelItems.length === 0
         ? serverItems
         : [
             // Kiln leads, so a fresh installation's picker isn't empty.
@@ -1467,10 +1688,13 @@ const SidebarInstancePicker = React.memo(function SidebarInstancePicker({
             ...serverItems,
             ...(showDatabases ? databaseItems : emptyPickerItems),
             ...(showApps ? appItems : emptyPickerItems),
+            ...(showTunnels ? tunnelItems : emptyPickerItems),
             ...(showRelays ? relayItems : emptyPickerItems),
           ],
     [
       appItems,
+      showTunnels,
+      tunnelItems,
       databaseItems,
       kilnHost,
       relayItems,
@@ -1539,9 +1763,9 @@ function selectSidebarServerPickerItems(
       relayId: instance.relayId,
     },
     key: sidebarPickerKey("server", instance.relayId, instance.id),
-    meta: `${instance.implementation} ${instance.version} · ${instance.shortId}`,
+    meta: `${instance.implementation} ${instance.version} · ${instance.id}`,
     name: instance.name,
-    searchText: `${instance.routeId} ${instance.relayName}`,
+    searchText: `${instance.id} ${instance.relayName}`,
   }))
 }
 
@@ -1552,9 +1776,7 @@ function selectSidebarRelayPickerItems(
     identity: { id: relay.id, kind: "relay", relayId: relay.id },
     key: sidebarPickerKey("relay", relay.id, relay.id),
     meta: `${relay.nodeArch ?? "unknown"} · ${
-      relay.nodeVersion
-        ? kilnReleaseLabel(relay.nodeVersion)
-        : relay.id.slice(0, 8)
+      relay.nodeVersion ? kilnReleaseLabel(relay.nodeVersion) : relay.id
     }`,
     name: relay.name,
     searchText: `${relay.id} ${relay.nodeVersion ?? ""}`,
@@ -1567,7 +1789,7 @@ function selectSidebarDatabasePickerItems(
   return databases.map((database) => ({
     identity: { id: database.id, kind: "database", relayId: database.relayId },
     key: sidebarPickerKey("database", database.relayId, database.id),
-    meta: `${engineLabel(database.engine)} · ${database.shortId}`,
+    meta: `${engineLabel(database.engine)} · ${database.id}`,
     name: database.name,
     searchText: `${database.id} ${database.relayName}`,
   }))
@@ -1579,22 +1801,32 @@ function selectSidebarAppPickerItems(
   return apps.map((app) => ({
     identity: { id: app.id, kind: "app", relayId: app.relayId },
     key: sidebarPickerKey("app", app.relayId, app.id),
-    meta: `App · ${app.shortId}`,
+    meta: `App · ${app.id}`,
     name: app.name,
     searchText: `${app.id} ${app.relayName}`,
+  }))
+}
+
+function selectSidebarTunnelPickerItems(
+  result: TunnelsResult
+): Array<InstancePickerItem> {
+  return result.tunnels.map((tunnel) => ({
+    identity: { id: tunnel.id, kind: "tunnel", relayId: "" },
+    key: sidebarPickerKey("tunnel", "", tunnel.id),
+    meta: `Tailscale · ${tunnel.id}`,
+    name: tunnel.name,
+    searchText: `${tunnel.id} ${tunnel.domains.join(" ")}`,
+    // The Relays' inventories don't list tunnels; their gateways say.
+    status: tunnelStatus(tunnel),
   }))
 }
 
 const InstanceTabNavigation = React.memo(function InstanceTabNavigation({
   capabilities,
   instance,
-  instanceRouteId,
-  unresolvedServerId,
 }: {
   capabilities: NavigationAccessCapabilities
   instance: SidebarInstance | null
-  instanceRouteId: string | null
-  unresolvedServerId: string | undefined
 }) {
   const items = instance
     ? accessibleDestinationsForServer(instance, capabilities)
@@ -1603,8 +1835,7 @@ const InstanceTabNavigation = React.memo(function InstanceTabNavigation({
     <InstanceTabNavigationItem
       key={item.id}
       item={item}
-      instanceRouteId={instanceRouteId}
-      unresolvedServerId={unresolvedServerId}
+      serverId={instance?.id ?? null}
     />
   ))
 })
@@ -1612,12 +1843,10 @@ const InstanceTabNavigation = React.memo(function InstanceTabNavigation({
 const InstanceTabNavigationItem = React.memo(
   function InstanceTabNavigationItem({
     item,
-    instanceRouteId,
-    unresolvedServerId,
+    serverId,
   }: {
     item: ServerDestination
-    instanceRouteId: string | null
-    unresolvedServerId: string | undefined
+    serverId: string | null
   }) {
     const content = (
       <>
@@ -1629,10 +1858,9 @@ const InstanceTabNavigationItem = React.memo(
     return (
       <SidebarMenuItem>
         <SidebarMenuButton asChild tooltip={item.label}>
-          {!instanceRouteId ? (
+          {!serverId ? (
             <Link
               to="/infra/servers"
-              search={unresolvedServerId ? { search: unresolvedServerId } : {}}
               activeOptions={{ exact: true, includeSearch: false }}
             >
               {content}
@@ -1640,7 +1868,7 @@ const InstanceTabNavigationItem = React.memo(
           ) : item.id === "console" ? (
             <Link
               to="/server/$serverId/console"
-              params={{ serverId: instanceRouteId }}
+              params={{ serverId }}
               activeOptions={{ exact: true }}
               activeProps={{ "data-active": true }}
               // Warming on hover keeps the console quick to open without
@@ -1652,7 +1880,7 @@ const InstanceTabNavigationItem = React.memo(
           ) : item.id === "files" ? (
             <Link
               to="/server/$serverId/files/$"
-              params={{ serverId: instanceRouteId, _splat: "" }}
+              params={{ serverId, _splat: "" }}
               activeProps={{ "data-active": true }}
               preload="intent"
               onFocus={warmFileWorkspaceModule}
@@ -1664,8 +1892,8 @@ const InstanceTabNavigationItem = React.memo(
           ) : item.id === "network" ? (
             <Link
               to="/server/$serverId/network"
-              params={{ serverId: instanceRouteId }}
-              activeOptions={{ exact: true }}
+              params={{ serverId }}
+              activeOptions={{ exact: true, includeSearch: false }}
               activeProps={{ "data-active": true }}
               preload="intent"
             >
@@ -1674,8 +1902,29 @@ const InstanceTabNavigationItem = React.memo(
           ) : item.id === "startup" ? (
             <Link
               to="/server/$serverId/startup"
-              params={{ serverId: instanceRouteId }}
+              params={{ serverId }}
               activeOptions={{ exact: true }}
+              activeProps={{ "data-active": true }}
+              preload="intent"
+            >
+              {content}
+            </Link>
+          ) : item.id === "terminal" ? (
+            <Link
+              to="/server/$serverId/terminal"
+              params={{ serverId }}
+              activeOptions={{ exact: true }}
+              activeProps={{ "data-active": true }}
+              preload="intent"
+            >
+              {content}
+            </Link>
+          ) : item.id === "logs" ? (
+            <Link
+              to="/server/$serverId/logs"
+              params={{ serverId }}
+              // Whichever deployment's log is open.
+              activeOptions={{ exact: true, includeSearch: false }}
               activeProps={{ "data-active": true }}
               preload="intent"
             >
@@ -1684,7 +1933,7 @@ const InstanceTabNavigationItem = React.memo(
           ) : (
             <Link
               to="/server/$serverId/info"
-              params={{ serverId: instanceRouteId }}
+              params={{ serverId }}
               activeOptions={{ exact: true }}
               activeProps={{ "data-active": true }}
               preload="intent"
@@ -1797,7 +2046,6 @@ function AccountNavigation({
 function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
   const [open, setOpen] = React.useState(false)
   const prefetchAccounts = useBrowserAccountsPrefetch(!user.isDevelopmentBypass)
-  const [signingOut, setSigningOut] = React.useState(false)
   const closeMenu = React.useCallback(() => setOpen(false), [])
 
   return (
@@ -1836,26 +2084,7 @@ function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
             <Settings className="size-4" />
             <span>Settings</span>
           </Link>
-          <button
-            type="button"
-            className="flex h-9 w-full items-center gap-2 px-2 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45"
-            aria-label={signingOut ? "Signing out" : "Logout"}
-            disabled={signingOut}
-            onClick={() => {
-              setSigningOut(true)
-              forkPromise(
-                () => signOut(user.isDevelopmentBypass),
-                () => setSigningOut(false)
-              )
-            }}
-          >
-            {signingOut ? (
-              <LoaderCircle className="size-4 animate-spin" />
-            ) : (
-              <LogOut className="size-4" />
-            )}
-            <span>{signingOut ? "Signing out" : "Logout"}</span>
-          </button>
+          <SignOutMenuItem developmentBypass={user.isDevelopmentBypass} />
         </PopoverContent>
       </Popover>
     </CollapsedNotificationsAnchor>
@@ -1896,13 +2125,11 @@ function ExpandedAccountRow({
           className="w-64 p-1"
         >
           <AccountSwitcherSection user={user} onNavigate={closeMenu} />
+          <div className="-mx-1 my-1 h-px bg-border" />
+          <SignOutMenuItem developmentBypass={user.isDevelopmentBypass} />
         </PopoverContent>
       </Popover>
       <SettingsIconButton tooltipHidden={isMobile} />
-      <SignOutButton
-        developmentBypass={user.isDevelopmentBypass}
-        tooltipHidden={isMobile}
-      />
     </div>
   )
 }
@@ -1927,42 +2154,34 @@ function SettingsIconButton({ tooltipHidden }: { tooltipHidden: boolean }) {
   )
 }
 
-function SignOutButton({
+function SignOutMenuItem({
   developmentBypass,
-  tooltipHidden,
 }: {
   developmentBypass: boolean
-  tooltipHidden: boolean
 }) {
   const [signingOut, setSigningOut] = React.useState(false)
 
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          className="ml-auto grid size-7 shrink-0 place-items-center text-sidebar-foreground/55 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/45 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45 light:text-sidebar-foreground/78"
-          aria-label={signingOut ? "Signing out" : "Sign out"}
-          disabled={signingOut}
-          onClick={() => {
-            setSigningOut(true)
-            forkPromise(
-              () => signOut(developmentBypass),
-              () => setSigningOut(false)
-            )
-          }}
-        >
-          {signingOut ? (
-            <LoaderCircle className="size-4 animate-spin" />
-          ) : (
-            <LogOut className="size-4" />
-          )}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="right" align="center" hidden={tooltipHidden}>
-        Logout
-      </TooltipContent>
-    </Tooltip>
+    <button
+      type="button"
+      className="flex h-9 w-full items-center gap-2 px-2 text-left text-sm text-destructive transition-colors hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-destructive/45 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45 dark:hover:bg-destructive/20 light:hover:bg-destructive/20"
+      aria-label={signingOut ? "Signing out" : "Logout"}
+      disabled={signingOut}
+      onClick={() => {
+        setSigningOut(true)
+        forkPromise(
+          () => signOut(developmentBypass),
+          () => setSigningOut(false)
+        )
+      }}
+    >
+      {signingOut ? (
+        <LoaderCircle className="size-4 animate-spin" />
+      ) : (
+        <LogOut className="size-4" />
+      )}
+      <span>{signingOut ? "Signing out" : "Logout"}</span>
+    </button>
   )
 }
 
@@ -2013,15 +2232,24 @@ function instanceTabFromPathname(pathname: string): InstanceTab | null {
   if (/^\/server\/[^/]+\/files(?:\/|$)/.test(pathname)) return "files"
   if (/^\/server\/[^/]+\/startup\/?$/.test(pathname)) return "startup"
   if (/^\/server\/[^/]+\/network\/?$/.test(pathname)) return "network"
+  if (/^\/server\/[^/]+\/logs\/?$/.test(pathname)) return "logs"
   if (/^\/server\/[^/]+\/info\/?$/.test(pathname)) return "info"
   if (/^\/server\/[^/]+\/console\/?$/.test(pathname)) return "console"
+  if (/^\/server\/[^/]+\/terminal\/?$/.test(pathname)) return "terminal"
   return null
 }
 
-function appTabFromPathname(pathname: string): AppDestinationId | null {
-  const match =
-    /^\/app\/[^/]+\/(files|info|logs|network|terminal)(?:\/|$)/.exec(pathname)
-  return match ? (match[1] as AppDestinationId) : null
+function appTabFromPathname(pathname: string) {
+  const segment = /^\/app\/[^/]+\/([^/]+)/.exec(pathname)?.[1]
+  return appDestinations.find((destination) => destination.id === segment)
+}
+
+function tunnelTabFromPathname(pathname: string) {
+  return (
+    /^\/tunnel\/[^/]+\/(connected|info|logs|terminal)\/?$/.exec(
+      pathname
+    )?.[1] ?? null
+  )
 }
 
 function relayTabFromPathname(pathname: string): RelayDestinationId | null {

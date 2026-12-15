@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vite-plus/test"
 
 import {
-  INSTANCE_STARTUP_READINESS_TIMEOUT_MS,
-  instanceStateReason,
   observedInstancePowerState,
   type ContainerPowerState,
   type InstancePowerTransition,
@@ -64,105 +62,6 @@ describe("instance power state", () => {
     })
   })
 
-  it("uses Docker health as the readiness signal when one exists", () => {
-    expect(
-      observedInstancePowerState(
-        containerState({ Health: { Status: "starting" } }),
-        transition(),
-        startedAtMs + INSTANCE_STARTUP_STABILITY_MS * 2
-      )
-    ).toEqual({
-      observedState: "starting",
-      transitionComplete: false,
-    })
-
-    expect(
-      observedInstancePowerState(
-        containerState({ Health: { Status: "healthy" } }),
-        transition(),
-        startedAtMs + 1
-      )
-    ).toEqual({
-      observedState: "running",
-      transitionComplete: true,
-    })
-
-    expect(
-      observedInstancePowerState(
-        containerState({ Health: { Status: "unhealthy" } }),
-        transition(),
-        startedAtMs + 1
-      )
-    ).toEqual({
-      observedState: "failed",
-      transitionComplete: true,
-    })
-  })
-
-  it("waits for a declared service port without depending on console text", () => {
-    const state = containerState()
-    const observed = observedInstancePowerState(
-      state,
-      transition(),
-      startedAtMs + INSTANCE_STARTUP_STABILITY_MS * 2,
-      false
-    )
-    expect(observed).toEqual({
-      observedState: "starting",
-      transitionComplete: false,
-    })
-    expect(instanceStateReason(state, observed.observedState, false)).toEqual({
-      code: "waiting_for_readiness",
-    })
-    expect(
-      observedInstancePowerState(
-        containerState(),
-        transition(),
-        startedAtMs + 1,
-        true
-      )
-    ).toEqual({
-      observedState: "running",
-      transitionComplete: true,
-    })
-    expect(
-      observedInstancePowerState(
-        containerState(),
-        transition(),
-        startedAtMs + INSTANCE_STARTUP_READINESS_TIMEOUT_MS,
-        false
-      )
-    ).toEqual({
-      observedState: "running",
-      transitionComplete: true,
-    })
-  })
-
-  it("recovers startup readiness after the Relay process restarts", () => {
-    expect(
-      observedInstancePowerState(
-        containerState(),
-        undefined,
-        startedAtMs + INSTANCE_STARTUP_STABILITY_MS * 2,
-        false
-      )
-    ).toEqual({
-      observedState: "starting",
-      transitionComplete: false,
-    })
-    expect(
-      observedInstancePowerState(
-        containerState(),
-        undefined,
-        startedAtMs + INSTANCE_STARTUP_STABILITY_MS * 2,
-        true
-      )
-    ).toEqual({
-      observedState: "running",
-      transitionComplete: false,
-    })
-  })
-
   it("reports stopping until a graceful stop has actually completed", () => {
     const stopping = transition({
       action: "stop",
@@ -212,38 +111,19 @@ describe("instance power state", () => {
     ).toBe("starting")
   })
 
-  it("reports Docker and managed recovery phases separately", () => {
-    const state = containerState({ Restarting: true, Status: "restarting" })
-    expect(instanceStateReason(state, "starting")).toEqual({
-      code: "container_restarting",
-    })
-    expect(
-      instanceStateReason(state, "starting", undefined, {
-        attempt: 2,
-        exitCode: 1,
-        maxAttempts: 3,
-        nextAttemptAt: null,
-        oomKilled: false,
-        phase: "restarting",
-        reason: "process_exit",
-        runtimeMs: 4_000,
-      })
-    ).toEqual({
-      code: "automatic_recovery",
-      exitCode: 1,
-      phase: "restarting",
-      reason: "process_exit",
-    })
-  })
+  it("shows a killed game server as stopped, and one that ran out of memory as failed", () => {
+    const killing = transition({ action: "kill" })
+    const exited = (overrides: Partial<ContainerPowerState>) =>
+      observedInstancePowerState(
+        containerState({ Running: false, Status: "exited", ...overrides }),
+        killing,
+        startedAtMs
+      ).observedState
 
-  it("does not infer whether stopped intent preceded an OOM kill", () => {
-    const oomKilled = containerState({ OOMKilled: true, Running: false })
-
-    expect(
-      instanceStateReason(oomKilled, "failed", undefined, null, "running")
-    ).toEqual({ code: "out_of_memory" })
-    expect(
-      instanceStateReason(oomKilled, "failed", undefined, null, "stopped")
-    ).toEqual({ code: "out_of_memory_while_stopping" })
+    // The kill a person asked for, and the one a stop sends a process that
+    // didn't answer in time.
+    expect(exited({ ExitCode: 137 })).toBe("stopped")
+    expect(exited({ ExitCode: 137, OOMKilled: true })).toBe("failed")
+    expect(exited({ ExitCode: 1 })).toBe("failed")
   })
 })

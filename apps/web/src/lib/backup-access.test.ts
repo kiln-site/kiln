@@ -19,6 +19,7 @@ const backup = {
   artifacts: [
     {
       bytes: 1,
+      checking: false,
       checksumSha256: "a".repeat(64),
       error: null,
       errorCode: null,
@@ -61,6 +62,8 @@ const backup = {
   taskStatus: "succeeded",
   taskUpdatedAt: "2026-08-10T00:00:00.000Z",
   warnings: [],
+  batchId: null,
+  consistency: null,
 } satisfies BackupCatalogRecord
 
 describe("backup access", () => {

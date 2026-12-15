@@ -8,10 +8,11 @@ import {
   RelayBrowserRenewSchema,
   relayBrowserProofTranscript,
   relayBrowserConsoleProtocol,
-  relayBrowserConsoleProtocols,
   relayBrowserMaxFrameBytes,
   relayBrowserProtocol,
+  relayAuditSubject,
   relayInstanceLifecycleEventTime as lifecycleEventTime,
+  type ResourceType,
 } from "@workspace/contracts"
 import type {
   RelayBrowserAuthorizationRevision,
@@ -19,7 +20,12 @@ import type {
   RelayConsole,
   RelayConsoleResource,
   RelayConsoleLine,
+  RelayInstance,
   RelayInstanceLifecycleEvent,
+  RelayInstanceResources,
+  RelayWorkloadResourceKind,
+  RelayWorkloadUsage,
+  RelayWorkloadUsageHistory,
 } from "@workspace/contracts"
 import {
   relayConsoleCommandSchema,
@@ -48,11 +54,7 @@ import type { FileRoot, FilesystemDriver } from "./files.js"
 import type { LaneTicket, OperationLanes } from "./operation-lanes.js"
 import { instanceLifecycleLocks } from "./operation-plans.js"
 import type { RelayIdentity } from "./effect/identity.js"
-import {
-  ensuringPromise,
-  forkPromise,
-  recoverPromise,
-} from "./effect/promise.js"
+import { ensuringPromise, forkPromise } from "./effect/promise.js"
 import type { RelayStateStore } from "./effect/state.js"
 import type { RelaySnapshotSample } from "./snapshot-hub.js"
 import type { RelayConfig } from "./config.js"
@@ -63,7 +65,6 @@ import {
 } from "./browser-session-registry.js"
 import { requestUrl } from "./request-url.js"
 import {
-  browserAuthority,
   BrowserPublicKeySchema,
   browserKeyThumbprint,
   capabilityResourceKind,
@@ -72,14 +73,15 @@ import {
   validateCapability,
 } from "./browser-capability.js"
 import { browserFileTransfers } from "./transfers/browser-files.js"
+import type { ConsoleBuffers } from "./relay-capacity.js"
 import { TransferGate } from "./transfers/gate.js"
 import type { Server } from "node:http"
 import type { IncomingMessage, ServerResponse } from "node:http"
 
 const AUTHENTICATION_WINDOW_MS = 10_000
-// Advertised in the browser challenge: messages may follow the auth at once.
-export const BROWSER_EARLY_MESSAGES_FEATURE = "early-messages"
-// A browser has one message to send behind its auth; a few are tolerated.
+// A browser may send its next message, such as a console subscription, right
+// behind its auth instead of waiting for it. It has one to send; a few are
+// tolerated.
 const MAX_EARLY_BROWSER_MESSAGES = 4
 const HEARTBEAT_INTERVAL_MS = 15_000
 const MAX_PENDING_CONSOLE_OPERATIONS_PER_SOCKET = 8
@@ -155,6 +157,11 @@ export interface BrowserSocketOptions {
     readonly filesystem: FilesystemDriver
     readonly root: (appId: string) => Promise<FileRoot>
   }
+  // Serves volumes an App opens, addressed as `app:<appId>:volume:<id>`.
+  readonly appVolumeFiles?: {
+    readonly filesystem: FilesystemDriver
+    readonly root: (rootId: string) => Promise<FileRoot>
+  }
   // Serves databases' dump folders, addressed as `database:<databaseId>`.
   readonly databaseFiles?: {
     readonly filesystem: FilesystemDriver
@@ -173,11 +180,21 @@ export interface BrowserSocketOptions {
   readonly subscribeSnapshots: (
     listener: (sample: RelaySnapshotSample) => void
   ) => () => void
+  /** An App's or database's live usage, sampled on the snapshot loop. */
+  readonly workloadUsage: (
+    kind: RelayWorkloadResourceKind,
+    id: string,
+    history: RelayWorkloadUsageHistory
+  ) => RelayWorkloadUsage
 }
 
 export interface BrowserSocketServer {
   /** Direct file transfers running, across every Hearth. */
   readonly activeTransfers: () => number
+  /** Browser websockets open. */
+  readonly connections: () => number
+  /** Consoles browsers follow and the recent output they keep. */
+  readonly consoleBuffers: () => ConsoleBuffers
   readonly close: () => Promise<void>
   readonly handleRequest: (
     request: IncomingMessage,
@@ -208,9 +225,12 @@ export function attachBrowserSocket(
   )
   const resourceHubs = new ResourceHubRegistry(
     options.docker,
+    options.workloadUsage,
     options.subscribeSnapshots,
     (socket, encoded, kind, action) =>
-      outboxes.get(socket)?.send(encoded, kind, action) ?? false
+      outboxes.get(socket)?.send(encoded, kind, action) ?? false,
+    (socket, bytes) =>
+      outboxes.get(socket)?.whenRoomFor(bytes) ?? Promise.resolve(false)
   )
   const wss = new WebSocketServer({
     clientTracking: false,
@@ -231,9 +251,8 @@ export function attachBrowserSocket(
       request.headers["sec-websocket-protocol"]
     )
     if (
-      !relayBrowserConsoleProtocols.some((protocol) =>
-        requestedProtocols.includes(protocol)
-      )
+      !requestedProtocols.includes(relayBrowserConsoleProtocol) &&
+      !requestedProtocols.includes(relayBrowserProtocol)
     ) {
       socket.write("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n")
       socket.destroy()
@@ -312,6 +331,8 @@ export function attachBrowserSocket(
 
   return {
     activeTransfers: () => gate.active("browser"),
+    connections: () => sockets.size,
+    consoleBuffers: () => hubs.buffers(),
     close: async () => {
       heartbeatFiber.interruptUnsafe()
       registry.close()
@@ -342,11 +363,8 @@ function authenticateBrowser(
 ): void {
   const challenge = {
     expiresAt: Date.now() + AUTHENTICATION_WINDOW_MS,
-    // Browsers that see this may send their next message, such as a console
-    // subscription, right behind their auth instead of waiting for it.
-    features: [BROWSER_EARLY_MESSAGES_FEATURE],
     nonce: randomBytes(32).toString("base64url"),
-    relayId: options.identity.fingerprint,
+    relayId: options.identity.id,
     sessionId: randomUUID(),
     type: "auth.challenge",
     v: 1,
@@ -419,7 +437,7 @@ function authenticateBrowser(
     }
     const renewal = decodeBrowserRenew(value)
     if (Option.isSome(renewal)) {
-      if (authenticationAttempt || capability.version !== 2) {
+      if (authenticationAttempt) {
         socket.close(4400, "Browser renewal is not available")
         return
       }
@@ -456,7 +474,7 @@ function authenticateBrowser(
       )
       if (
         subscription.instanceId !== resource.id ||
-        (capability.version === 2 && capability.operation !== "console") ||
+        capability.operation !== "console" ||
         !registry.isActive(socket, source.readAction)
       ) {
         socket.close(4403, "Console capability does not allow this resource")
@@ -502,16 +520,19 @@ function authenticateBrowser(
     const resourceSubscription = decodeBrowserResourceSubscription(value)
     if (Option.isSome(resourceSubscription)) {
       const subscription = resourceSubscription.value
+      // The capability decides the resource's kind, and the action that
+      // reads it.
+      const kind = capabilityResourceKind(capability)
       if (
-        capabilityResourceKind(capability) !== "instance" ||
+        !isResourceUsageKind(kind) ||
         subscription.instanceId !== capability.instanceId ||
-        (capability.version === 2 && capability.operation !== "resources") ||
-        !registry.isActive(socket, "instance.read")
+        capability.operation !== "resources" ||
+        !registry.isActive(socket, resourceReadActions[kind])
       ) {
         socket.close(4403, "Resource capability does not allow this instance")
         return
       }
-      resourceHubs.subscribe(socket, subscription.instanceId)
+      resourceHubs.subscribe(socket, { id: subscription.instanceId, kind })
       return
     }
     const consoleWrite = decodeBrowserConsoleWrite(value)
@@ -520,7 +541,7 @@ function authenticateBrowser(
       if (
         capabilityResourceKind(capability) !== "instance" ||
         request.instanceId !== capability.instanceId ||
-        (capability.version === 2 && capability.operation !== "console") ||
+        capability.operation !== "console" ||
         !registry.isActive(socket, "instance.console.write")
       ) {
         socket.close(4403, "Console capability does not allow writes")
@@ -550,7 +571,7 @@ function authenticateBrowser(
       if (
         capabilityResourceKind(capability) !== "instance" ||
         request.instanceId !== capability.instanceId ||
-        (capability.version === 2 && capability.operation !== "console") ||
+        capability.operation !== "console" ||
         !registry.isActive(socket, "instance.console.write")
       ) {
         socket.close(4403, "Console capability does not allow completion")
@@ -603,13 +624,7 @@ function authenticateBrowser(
     // stays in order with power changes and other consoles.
     const ticket = options.lanes.admit({
       label: "browser.console",
-      locks: /^[a-f0-9]{40}$/u.test(instanceId)
-        ? instanceLifecycleLocks(instanceId)
-        : recoverPromise(
-            async () =>
-              (await options.docker.findInstance(instanceId))?.id ?? instanceId,
-            () => instanceId
-          ).then(instanceLifecycleLocks),
+      locks: instanceLifecycleLocks(instanceId),
     })
     consoleTickets.add(ticket)
     forkPromise(
@@ -637,13 +652,7 @@ function authenticateBrowser(
       options.state.findClientById(parsed.payload.issuer)
     )
     if (!client) throw new Error("Capability issuer was revoked")
-    validateCapability(
-      parsed,
-      client,
-      origin,
-      options.identity.fingerprint,
-      null
-    )
+    validateCapability(parsed, client, origin, options.identity.id, null)
     if (
       browserKeyThumbprint(auth.publicKeyJwk) !== parsed.payload.keyThumbprint
     ) {
@@ -664,31 +673,34 @@ function authenticateBrowser(
             relayId: challenge.relayId,
             sessionId: challenge.sessionId,
           },
-          socket.protocol === relayBrowserConsoleProtocol
-            ? relayBrowserConsoleProtocol
-            : relayBrowserProtocol
+          socketProtocol(socket)
         )
       ),
       { dsaEncoding: "ieee-p1363", key: browserKey },
       Buffer.from(auth.signature, "base64url")
     )
     if (!validProof) throw new Error("Browser proof is invalid")
-    const authority = browserAuthority(parsed.payload)
-    const current =
-      parsed.payload.version === 2
-        ? await options.runEffect(
-            options.state.browserAuthority({
-              instanceId: serverScopeId(parsed.payload),
-              issuer: parsed.payload.issuer,
-              loginSessionId: parsed.payload.loginSessionId,
-              subject: parsed.payload.subject,
-            })
-          )
-        : { issuerGeneration: 0, minimumRevision: 0 }
-    const nextRenewal =
-      parsed.payload.version === 2
-        ? renewalChallenge(parsed.payload.expiresAt)
-        : undefined
+    // Consoles speak their own subprotocol; usage speaks the first.
+    if (
+      socketProtocol(socket) !==
+      (parsed.payload.operation === "console"
+        ? relayBrowserConsoleProtocol
+        : parsed.payload.operation === "resources"
+          ? relayBrowserProtocol
+          : null)
+    ) {
+      throw new Error("Capability is not for this socket")
+    }
+    const authority = authorityFromCapability(parsed.payload)
+    const current = await options.runEffect(
+      options.state.browserAuthority({
+        instanceId: serverScopeId(parsed.payload),
+        issuer: parsed.payload.issuer,
+        loginSessionId: parsed.payload.loginSessionId,
+        subject: parsed.payload.subject,
+      })
+    )
+    const nextRenewal = renewalChallenge(parsed.payload.expiresAt)
     if (clientConfiguration !== registry.clientConfiguration) {
       throw new Error("Capability issuer changed during authentication")
     }
@@ -715,13 +727,9 @@ function authenticateBrowser(
       JSON.stringify({
         expiresAt: capability.expiresAt,
         instanceId: capability.instanceId,
-        ...(nextRenewal
-          ? {
-              renewalNonce: nextRenewal.nonce,
-              renewalNonceExpiresAt: nextRenewal.nonceExpiresAt,
-              sessionId: challenge.sessionId,
-            }
-          : {}),
+        renewalNonce: nextRenewal.nonce,
+        renewalNonceExpiresAt: nextRenewal.nonceExpiresAt,
+        sessionId: challenge.sessionId,
         type: "auth.ready",
         v: 1,
       }),
@@ -732,7 +740,7 @@ function authenticateBrowser(
   async function renew(
     value: typeof RelayBrowserRenewSchema.Type
   ): Promise<void> {
-    if (!browserKey || !capability || capability.version !== 2) {
+    if (!browserKey || !capability) {
       throw new Error("Browser session cannot renew")
     }
     const renewal = registry.renewalChallenge(socket)
@@ -740,20 +748,11 @@ function authenticateBrowser(
       throw new Error("Browser renewal challenge expired")
     }
     const parsed = decodeCapability(value.capability)
-    if (parsed.payload.version !== 2) {
-      throw new Error("Browser renewal requires capability v2")
-    }
     const client = await options.runEffect(
       options.state.findClientById(parsed.payload.issuer)
     )
     if (!client) throw new Error("Capability issuer was revoked")
-    validateCapability(
-      parsed,
-      client,
-      origin,
-      options.identity.fingerprint,
-      null
-    )
+    validateCapability(parsed, client, origin, options.identity.id, null)
     const validProof = verify(
       "sha256",
       Buffer.from(
@@ -762,12 +761,10 @@ function authenticateBrowser(
             capabilityId: parsed.payload.capabilityId,
             expiresAt: renewal.nonceExpiresAt,
             nonce: renewal.nonce,
-            relayId: options.identity.fingerprint,
+            relayId: options.identity.id,
             sessionId: renewal.sessionId,
           },
-          socket.protocol === relayBrowserConsoleProtocol
-            ? relayBrowserConsoleProtocol
-            : relayBrowserProtocol
+          socketProtocol(socket)
         )
       ),
       { dsaEncoding: "ieee-p1363", key: browserKey },
@@ -890,7 +887,7 @@ async function auditBrowserConsoleWrite(
           details: {
             instanceId,
             permission: "instance.console.write",
-            subject: capability.subject,
+            ...relayAuditSubject(capability.subject),
           },
           event: "browser.console.write",
           id: randomUUID(),
@@ -1077,6 +1074,12 @@ class ConsoleHubRegistry {
     this.#hubs.get(key)?.remove(socket)
   }
 
+  buffers(): ConsoleBuffers {
+    let characters = 0
+    for (const hub of this.#hubs.values()) characters += hub.bufferedCharacters
+    return { buffers: this.#hubs.size, characters }
+  }
+
   close(): void {
     for (const pending of this.#pendingHubs.values()) {
       pending.interruptUnsafe()
@@ -1122,27 +1125,53 @@ class ConsoleHubRegistry {
   }
 }
 
+type ResourceUsageKind = ResourceType
+
+// The action that reads each kind's usage.
+const resourceReadActions = {
+  app: "app.read",
+  database: "database.read",
+  instance: "instance.read",
+} as const satisfies Record<ResourceUsageKind, string>
+
+function isResourceUsageKind(kind: string): kind is ResourceUsageKind {
+  return Object.hasOwn(resourceReadActions, kind)
+}
+
+interface ResourceSubscription {
+  readonly id: string
+  readonly kind: ResourceUsageKind
+}
+
+// Delivers each subscribed resource's usage with every snapshot sample, so
+// game servers', Apps', and databases' arrive on one loop.
 class ResourceHubRegistry {
   readonly #deliver: BrowserDelivery
   readonly #docker: DockerDriver
   readonly #historyDelivered = new Set<WebSocket>()
+  readonly #room: BrowserRoom
   readonly #subscribeSnapshots: BrowserSocketOptions["subscribeSnapshots"]
-  readonly #subscriptions = new Map<WebSocket, string>()
+  readonly #subscriptions = new Map<WebSocket, ResourceSubscription>()
+  readonly #workloadUsage: BrowserSocketOptions["workloadUsage"]
   #lastSample: RelaySnapshotSample | null = null
   #unsubscribe: (() => void) | null = null
 
   constructor(
     docker: DockerDriver,
+    workloadUsage: BrowserSocketOptions["workloadUsage"],
     subscribeSnapshots: BrowserSocketOptions["subscribeSnapshots"],
-    deliver: BrowserDelivery
+    deliver: BrowserDelivery,
+    room: BrowserRoom
   ) {
     this.#docker = docker
+    this.#room = room
+    this.#workloadUsage = workloadUsage
     this.#subscribeSnapshots = subscribeSnapshots
     this.#deliver = deliver
   }
 
-  subscribe(socket: WebSocket, instanceId: string): void {
-    this.#subscriptions.set(socket, instanceId)
+  subscribe(socket: WebSocket, subscription: ResourceSubscription): void {
+    this.#subscriptions.set(socket, subscription)
     if (!this.#unsubscribe) {
       this.#unsubscribe = this.#subscribeSnapshots((sample) => {
         this.#lastSample = sample
@@ -1171,45 +1200,117 @@ class ResourceHubRegistry {
   }
 
   #deliverSample(sample: RelaySnapshotSample, only?: WebSocket): void {
-    const byId = new Map(
-      sample.snapshot.instances.map((instance) => [instance.id, instance])
-    )
-    const groups = new Map<string, Array<WebSocket>>()
-    for (const [subscriber, instanceId] of this.#subscriptions) {
+    const groups = new Map<
+      string,
+      { subscription: ResourceSubscription; sockets: Array<WebSocket> }
+    >()
+    for (const [subscriber, subscription] of this.#subscriptions) {
       if (only && subscriber !== only) continue
-      const sockets = groups.get(instanceId) ?? []
-      sockets.push(subscriber)
-      groups.set(instanceId, sockets)
+      const key = `${subscription.kind}:${subscription.id}`
+      const group = groups.get(key) ?? { sockets: [], subscription }
+      group.sockets.push(subscriber)
+      groups.set(key, group)
     }
-    for (const [instanceId, subscribers] of groups) {
-      const current = byId.get(instanceId)
-      if (!current) continue
-      const instance = projectRelayInstanceOverview(current)
-      const live = JSON.stringify({
-        history: [],
-        instance,
-        sequence: sample.sequence,
-        type: "resource",
-      })
-      let withHistory: string | null = null
-      for (const subscriber of subscribers) {
-        const first = !this.#historyDelivered.has(subscriber)
-        if (first) {
-          withHistory ??= JSON.stringify({
-            history: this.#docker.resourceHistory(instanceId),
-            instance,
-            sequence: sample.sequence,
-            type: "resource",
-          })
-        }
-        this.#deliver(
-          subscriber,
-          first ? (withHistory ?? live) : live,
-          "resource",
-          "instance.read"
+    let instances: ReadonlyMap<string, RelayInstance> | null = null
+    for (const { sockets, subscription } of groups.values()) {
+      let events: {
+        live: string
+        withHistory: () => ReadonlyArray<string>
+      } | null
+      if (subscription.kind === "instance") {
+        instances ??= new Map(
+          sample.snapshot.instances.map((instance) => [instance.id, instance])
         )
-        this.#historyDelivered.add(subscriber)
+        events = this.#instanceEvents(
+          instances,
+          subscription.id,
+          sample.sequence
+        )
+      } else {
+        events = this.#workloadEvents(
+          subscription.kind,
+          subscription.id,
+          sample.sequence
+        )
       }
+      if (!events) continue
+      let withHistory: ReadonlyArray<string> | null = null
+      const action = resourceReadActions[subscription.kind]
+      for (const subscriber of sockets) {
+        if (this.#historyDelivered.has(subscriber)) {
+          // A live sample replaces the one still waiting, as it's older.
+          this.#deliver(subscriber, events.live, "resource", action)
+          continue
+        }
+        this.#historyDelivered.add(subscriber)
+        withHistory ??= events.withHistory()
+        this.#deliverHistory(subscriber, withHistory, action)
+      }
+    }
+  }
+
+  // History queues in order, as console lines do, a frame at a time as the
+  // outbox has room, so a large App's never overflows it and none is lost.
+  #deliverHistory(
+    socket: WebSocket,
+    frames: ReadonlyArray<string>,
+    action: string
+  ): void {
+    const send = Effect.gen({ self: this }, function* () {
+      for (const frame of frames) {
+        const open = yield* Effect.promise(() =>
+          this.#room(socket, Buffer.byteLength(frame))
+        )
+        if (!open || !this.#subscriptions.has(socket)) return
+        this.#deliver(socket, frame, "console", action)
+      }
+    })
+    Effect.runFork(send)
+  }
+
+  #instanceEvents(
+    instances: ReadonlyMap<string, RelayInstance>,
+    instanceId: string,
+    sequence: number
+  ) {
+    const current = instances.get(instanceId)
+    if (!current) return null
+    const instance = projectRelayInstanceOverview(current)
+    const event = (history: ReadonlyArray<RelayInstanceResources>) =>
+      JSON.stringify({ history, instance, sequence, type: "resource" })
+    return {
+      live: event([]),
+      withHistory: () => [event(this.#docker.resourceHistory(instanceId))],
+    }
+  }
+
+  // Each event carries the latest samples. The minutes before follow a new
+  // subscriber in one event per history, the resource's and then each
+  // service's, so no frame holds more than one window of samples.
+  #workloadEvents(
+    kind: RelayWorkloadResourceKind,
+    id: string,
+    sequence: number
+  ) {
+    const event = (history: RelayWorkloadUsageHistory) => {
+      const usage = this.#workloadUsage(kind, id, history)
+      return JSON.stringify({
+        ...usage,
+        id,
+        kind,
+        sequence,
+        type: "resource.usage",
+      })
+    }
+    const live = event("none")
+    return {
+      live,
+      withHistory: () => [
+        event("resource"),
+        ...this.#workloadUsage(kind, id, "none").services.map((service) =>
+          event({ service: service.service })
+        ),
+      ],
     }
   }
 }
@@ -1281,6 +1382,10 @@ class ConsoleHub {
 
   get subscriberCount(): number {
     return this.#subscribers.size
+  }
+
+  get bufferedCharacters(): number {
+    return this.#recentCharacters
   }
 
   add(socket: WebSocket, onSession?: (sent: boolean) => void): void {
@@ -1637,10 +1742,7 @@ class ConsoleHub {
           if (kept.length === 0) return
           // Browsers still being sent history reach these lines in turn.
           for (const socket of this.#subscribers) {
-            if (
-              socket.protocol === relayBrowserConsoleProtocol &&
-              !this.#historyReaders.has(socket)
-            ) {
+            if (!this.#historyReaders.has(socket)) {
               this.#sendHistory(socket, this.#position(kept.length))
             }
           }
@@ -1665,28 +1767,6 @@ class ConsoleHub {
   #deliverSession(socket: WebSocket): void {
     const lifecycle = this.#sessionLifecycle ?? []
     const snapshotStart = Math.max(0, this.#recent.length - 200)
-    if (socket.protocol === relayBrowserProtocol) {
-      this.#deliver(
-        socket,
-        JSON.stringify({
-          type: "ready",
-          instanceId: this.#resourceId,
-          lifecycle,
-        }),
-        "console",
-        this.#source.readAction
-      )
-      for (const line of this.#recent.slice(snapshotStart)) {
-        this.#deliver(
-          socket,
-          encodeConsoleLineFrame(line),
-          "console",
-          this.#source.readAction
-        )
-      }
-      return
-    }
-
     const reset = encodeNewestConsoleBatch(
       {
         type: "reset",
@@ -1906,4 +1986,13 @@ function asError(cause: unknown): Error {
 
 function parseProtocols(value: string | undefined): ReadonlyArray<string> {
   return value?.split(",").map((protocol) => protocol.trim()) ?? []
+}
+
+// The subprotocol the browser and the Relay agreed on for this socket.
+function socketProtocol(
+  socket: WebSocket
+): typeof relayBrowserConsoleProtocol | typeof relayBrowserProtocol {
+  return socket.protocol === relayBrowserConsoleProtocol
+    ? relayBrowserConsoleProtocol
+    : relayBrowserProtocol
 }

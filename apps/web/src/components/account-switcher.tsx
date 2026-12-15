@@ -142,6 +142,7 @@ export const AccountSwitcherSection = React.memo(
               >
                 <UserAvatar
                   name={account.name}
+                  pictureDigest={account.pictureDigest}
                   userId={account.userId}
                 />
                 <span className="min-w-0 flex-1">

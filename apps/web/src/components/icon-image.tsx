@@ -36,20 +36,24 @@ export function useIconUrl(subject: IconSubject | null): string | null {
 /**
  * Where a user's picture loads from, or null when they have none. The index
  * knows the reader's own and, for administrators, everyone's; anyone else's
- * loads by user ID and shows initials until it does, or if there's none.
+ * loads by `knownDigest` when the caller has it, else by user ID, showing
+ * initials until it does, or if there's none.
  */
-export function useUserPictureUrl(userId: string | null | undefined) {
+export function useUserPictureUrl(
+  userId: string | null | undefined,
+  knownDigest?: string | null
+) {
   const select = React.useCallback(
     (index: IconIndex) => {
       if (!userId) return null
       const subject: IconSubject = { kind: "user", id: userId }
       const digest = index.digests[iconSubjectKey(subject)]
       if (digest) return iconUrl(subject, digest)
-      return index.everyone || index.selfId === userId
-        ? null
-        : userPictureUrl(userId)
+      if (index.everyone || index.selfId === userId) return null
+      if (knownDigest === undefined) return userPictureUrl(userId)
+      return knownDigest ? iconUrl(subject, knownDigest) : null
     },
-    [userId]
+    [knownDigest, userId]
   )
   const { data } = useQuery({
     ...iconIndexQueryOptions(),

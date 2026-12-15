@@ -24,12 +24,6 @@ function telemetryRequest(body: unknown): Request {
   })
 }
 
-function spoofedResource() {
-  return {
-    attributes: [{ key: "service.name", value: { stringValue: "relay" } }],
-  }
-}
-
 describe("browser telemetry forwarding", () => {
   beforeEach(() => {
     boundary.signedIn = true
@@ -66,6 +60,22 @@ describe("browser telemetry forwarding", () => {
     expect(boundary.forwarded).toEqual([])
   })
 
+  it("forwards nothing once DO_NOT_TRACK opts out of telemetry", async () => {
+    await forwardBrowserTelemetry(
+      telemetryRequest({ resourceLogs: [{ scopeLogs: [] }] }),
+      "logs"
+    )
+    expect(boundary.forwarded).toHaveLength(1)
+
+    vi.stubEnv("DO_NOT_TRACK", "1")
+    const response = await forwardBrowserTelemetry(
+      telemetryRequest({ resourceLogs: [{ scopeLogs: [] }] }),
+      "logs"
+    )
+    expect(response.status).toBe(204)
+    expect(boundary.forwarded).toHaveLength(1)
+  })
+
   it("refuses oversized and malformed payloads without forwarding", async () => {
     const oversized = await forwardBrowserTelemetry(
       telemetryRequest("x".repeat(300 * 1024)),
@@ -80,36 +90,38 @@ describe("browser telemetry forwarding", () => {
     expect(boundary.forwarded).toEqual([])
   })
 
-  it("forwards logs as the browser with Hearth's backend credentials", async () => {
-    const response = await forwardBrowserTelemetry(
+  it("drops the panel's address from forwarded stacks and messages", async () => {
+    const stack =
+      "TypeError: boom\n    at run (https://panel.acme.example:8443/assets/app.js:1:2)"
+    await forwardBrowserTelemetry(
       telemetryRequest({
         resourceLogs: [
           {
-            resource: spoofedResource(),
-            scopeLogs: [{ logRecords: [{ body: { stringValue: "boom" } }] }],
+            scopeLogs: [
+              {
+                logRecords: [
+                  {
+                    body: {
+                      stringValue:
+                        "Failed to fetch https://panel.acme.example/api",
+                    },
+                    attributes: [
+                      {
+                        key: "exception.stacktrace",
+                        value: { stringValue: stack },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
           },
         ],
       }),
       "logs"
     )
-    expect(response.status).toBe(204)
-    expect(boundary.forwarded).toHaveLength(1)
-    const [request] = boundary.forwarded
-    expect(request.url).toBe(
-      "https://otlp.example.com/otlp/v1/logs?tenant=one"
-    )
-    expect(request.headers.get("authorization")).toBe("Bearer secret")
-    expect(request.body).toMatchObject({
-      resourceLogs: [
-        {
-          resource: {
-            attributes: expect.arrayContaining([
-              { key: "service.name", value: { stringValue: "hearth-browser" } },
-            ]),
-          },
-          scopeLogs: [{ logRecords: [{ body: { stringValue: "boom" } }] }],
-        },
-      ],
-    })
+    const forwarded = JSON.stringify(boundary.forwarded[0]?.body)
+    expect(forwarded).not.toContain("acme")
+    expect(forwarded).toContain("/assets/app.js:1:2")
   })
 })

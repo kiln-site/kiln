@@ -49,9 +49,12 @@ interface FileWorkspaceProps {
   instance: FileWorkspaceInstance
   // Where file paths live in the URL: a server's or an app's files route.
   route: { kind: "app" | "server" | "relay"; id: string }
+  // Where its files are shown to live, when it isn't the route's usual root.
+  rootPath?: string
   active: boolean
   routeFilePath?: string
   canShare: boolean
+  canDelete: boolean
   canWrite: boolean
   relayConnected: boolean
   openTreeOnEntry: boolean
@@ -102,24 +105,31 @@ export function FileWorkspace(props: FileWorkspaceProps) {
       selectionStore.navigate(path)
       if (!props.active) return
 
-      void router.navigate({ ...location, resetScroll: false }).then(() => {
-        if (!path.endsWith("/") || window.location.pathname.endsWith("/")) {
-          return
-        }
-        const canonical = new URL(window.location.href)
-        canonical.pathname = `${canonical.pathname}/`
-        window.history.replaceState(window.history.state, "", canonical)
-      })
+      // Search keeps which root is open, such as one of an App's volumes.
+      const search = true as const
+      void router
+        .navigate({ ...location, resetScroll: false, search })
+        .then(() => {
+          if (!path.endsWith("/") || window.location.pathname.endsWith("/")) {
+            return
+          }
+          const canonical = new URL(window.location.href)
+          canonical.pathname = `${canonical.pathname}/`
+          window.history.replaceState(window.history.state, "", canonical)
+        })
     },
     [props.active, props.route.id, props.route.kind, router, selectionStore]
   )
 
   return (
-    <FileRootPathContext value={props.route.kind === "relay" ? "" : "/data"}>
+    <FileRootPathContext
+      value={props.rootPath ?? (props.route.kind === "relay" ? "" : "/data")}
+    >
       <StableFileWorkspaceSurface
         instance={props.instance}
         selectionStore={selectionStore}
         canShare={props.canShare}
+        canDelete={props.canDelete}
         canWrite={props.canWrite}
         relayConnected={props.relayConnected}
         onPathChange={handlePathChange}
@@ -135,6 +145,7 @@ interface FileWorkspaceSurfaceProps {
   instance: FileWorkspaceInstance
   selectionStore: FileSelectionStore
   canShare: boolean
+  canDelete: boolean
   canWrite: boolean
   relayConnected: boolean
   onPathChange: (path: string) => void
@@ -147,6 +158,7 @@ const StableFileWorkspaceSurface = React.memo(function FileWorkspaceSurface({
   instance,
   selectionStore,
   canShare,
+  canDelete,
   canWrite,
   relayConnected,
   onPathChange,
@@ -257,6 +269,7 @@ const StableFileWorkspaceSurface = React.memo(function FileWorkspaceSurface({
     onRefresh: handleRefresh,
   })
   const fileActions = useFileActions({
+    canDelete: canDelete && relayConnected,
     canWrite: canWrite && relayConnected,
     instance,
     onRefresh: handleRefresh,

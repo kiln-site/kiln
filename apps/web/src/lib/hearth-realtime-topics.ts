@@ -18,17 +18,22 @@ export const hearthRealtimeTopics = [
   "file-activity",
   "github-sync",
   "instance-directory",
+  "instance-groups",
   "instance-web-routes",
+  "kiln-settings",
   "notifications",
   "preferences",
   "relay-health",
   "relay-proxy",
   "relay-volumes",
   "relays",
+  "resource-deletions",
   "schedules",
   "security",
-  "server-migrations",
+  "resource-migrations",
   "tailscale",
+  "updates",
+  "web-certificates",
 ] as const
 
 export const hearthRealtimeTopicSchema = z.enum(hearthRealtimeTopics)

@@ -7,6 +7,9 @@ export const relayBuildCommit = bakedCommit
 /** Release version baked at pack time, or `development` when unavailable. */
 export const relayBuildVersion = bakedVersion || "development"
 
+/** Packed for a release, such as a published image; false from source. */
+export const relayReleaseBuild = import.meta.env?.KILN_RELEASE_BUILD === true
+
 /** Short SHA for display, or `development` when no commit was baked. */
 export function relayBuildLabel(): string {
   return relayBuildVersion === "development"

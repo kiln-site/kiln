@@ -38,13 +38,12 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
-import { builtinTailscaleBrickId } from "@workspace/contracts"
 
 import {
-  AddServerDialogHost,
-  createAddServerDialogStore,
-} from "@/components/add-server-dialog"
-import type { AddServerDialogStore } from "@/components/add-server-dialog"
+  AddInstanceDialogHost,
+  createAddInstanceDialogStore,
+  type AddInstanceDialogStore,
+} from "@/components/add-instance-dialog"
 import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item"
 import {
   FavoritesOnlyButton,
@@ -99,6 +98,7 @@ import {
   type DataTableSource,
 } from "@/lib/data-table-source"
 import type { InstanceFavorite } from "@/lib/instance-favorites"
+import { canCreateGameServers } from "@/lib/navigation-destinations"
 import { grantHasPermission } from "@/lib/permissions"
 import type { getInfraServerDirectory } from "@/server/infra-directory"
 type ServerDirectory = Awaited<
@@ -115,7 +115,7 @@ const serverReference = (server: ServerDirectory) => ({
 const serverTableItemCache = new WeakMap<ServerDirectory, ServerTableItem>()
 
 interface ServerTableItem {
-  routeIdentifier: string
+  serverId: string
   server: InfraServer
 }
 
@@ -123,8 +123,6 @@ const serverTableColumnHelper = createDataTableColumnHelper<ServerTableItem>()
 const serverTableSearchFields = [
   ({ server }: ServerTableItem) => server.name,
   ({ server }: ServerTableItem) => server.id,
-  ({ server }: ServerTableItem) => server.shortId,
-  ({ server }: ServerTableItem) => server.routeId,
   ({ server }: ServerTableItem) => server.game,
   ({ server }: ServerTableItem) => server.implementation,
   ({ server }: ServerTableItem) => server.version,
@@ -143,25 +141,19 @@ interface ServerDeleteAccess {
 export type ServerSearchStore = DataTableSearchStore
 
 export const ServersPage = React.memo(function ServersPage({
-  passwordRequired,
   searchStore,
 }: {
-  passwordRequired: boolean
   searchStore: ServerSearchStore
 }) {
-  const [dialogStore] = React.useState(createAddServerDialogStore)
+  const [dialogStore] = React.useState(() =>
+    createAddInstanceDialogStore("game-server")
+  )
   const [deleteTarget, setDeleteTarget] =
     React.useState<ServerDeleteTarget | null>(null)
   const { data: capabilities } = useSuspenseQuery(
     accessCapabilitiesQueryOptions()
   )
-  const canProvision =
-    capabilities.isPlatformAdmin ||
-    capabilities.grants.some(
-      (grant) =>
-        grant.resourceType === "relay" &&
-        grantHasPermission(grant, "instance.create")
-    )
+  const canProvision = canCreateGameServers(capabilities)
   const deleteAccess = React.useMemo<ServerDeleteAccess>(() => {
     const instances = new Set<string>()
     const relays = new Set<string>()
@@ -234,13 +226,12 @@ export const ServersPage = React.memo(function ServersPage({
           />
         </React.Suspense>
       </DataTableWorkspace>
-      {canProvision ? <AddServerDialogHost store={dialogStore} /> : null}
+      {canProvision ? <AddInstanceDialogHost store={dialogStore} /> : null}
       {deleteTarget ? (
         <ServerDeleteDialog
           key={`${deleteTarget.relayId}:${deleteTarget.id}`}
           open
           target={deleteTarget}
-          passwordRequired={passwordRequired}
           onOpenChange={(open) => {
             if (!open) setDeleteTarget(null)
           }}
@@ -282,7 +273,7 @@ const AddServerButton = React.memo(function AddServerButton({
   dialogStore,
 }: {
   canProvision: boolean
-  dialogStore: AddServerDialogStore
+  dialogStore: AddInstanceDialogStore
 }) {
   if (!canProvision) return null
   return (
@@ -307,7 +298,7 @@ const ServerTableData = React.memo(function ServerTableData({
 }: {
   canProvision: boolean
   deleteAccess: ServerDeleteAccess
-  dialogStore: AddServerDialogStore
+  dialogStore: AddInstanceDialogStore
   onDelete: (target: ServerDeleteTarget) => void
   searchStore: ServerSearchStore
 }) {
@@ -349,7 +340,7 @@ const ServerDataTable = React.memo(function ServerDataTable({
 }: {
   canProvision: boolean
   deleteAccess: ServerDeleteAccess
-  dialogStore: AddServerDialogStore
+  dialogStore: AddInstanceDialogStore
   onDelete: (target: ServerDeleteTarget) => void
   searchStore: ServerSearchStore
   source: DataTableSource<ServerTableItem>
@@ -416,12 +407,12 @@ const ServerDataTable = React.memo(function ServerDataTable({
         header: "Server",
         sortFn: "text",
         cell: ({ row }) => {
-          const { routeIdentifier, server } = row.original
+          const { serverId, server } = row.original
           return (
             <div className="flex w-full min-w-0 items-center">
               <Link
                 to="/server/$serverId/console"
-                params={{ serverId: routeIdentifier }}
+                params={{ serverId }}
                 preload="intent"
                 className={cn(
                   dataTableRowLinkClassName,
@@ -442,7 +433,7 @@ const ServerDataTable = React.memo(function ServerDataTable({
                   meta={
                     [server.game, server.implementation]
                       .filter(Boolean)
-                      .join(" · ") || server.shortId
+                      .join(" · ") || server.id
                   }
                   metaClassName="font-mono"
                   iconFavorite
@@ -518,12 +509,12 @@ const ServerDataTable = React.memo(function ServerDataTable({
         header: () => <span className="sr-only">Actions</span>,
         enableSorting: false,
         cell: ({ row }) => {
-          const { routeIdentifier, server } = row.original
+          const { serverId, server } = row.original
           return (
             <ServerActions
               canDelete={canDeleteServer(deleteAccess, server)}
               onDelete={onDelete}
-              routeIdentifier={routeIdentifier}
+              serverId={serverId}
               server={server}
             />
           )
@@ -584,12 +575,12 @@ const ServerDataTable = React.memo(function ServerDataTable({
 const ServerActions = React.memo(function ServerActions({
   canDelete,
   onDelete,
-  routeIdentifier,
+  serverId,
   server,
 }: {
   canDelete: boolean
   onDelete: (target: ServerDeleteTarget) => void
-  routeIdentifier: string
+  serverId: string
   server: InfraServer
 }) {
   const deleteEnabled =
@@ -611,14 +602,14 @@ const ServerActions = React.memo(function ServerActions({
         <ServerActionLink
           icon={TerminalSquare}
           label={`Open ${server.name} console`}
-          routeIdentifier={routeIdentifier}
+          serverId={serverId}
           tab="console"
           tooltip="Console"
         />
         <ServerActionLink
           icon={Folder}
           label={`Open ${server.name} files`}
-          routeIdentifier={routeIdentifier}
+          serverId={serverId}
           tab="files"
           tooltip="Files"
         />
@@ -662,17 +653,14 @@ const ServerActions = React.memo(function ServerActions({
         >
           <DataTablePhoneMenuItems>
             <DropdownMenuItem asChild>
-              <Link
-                to="/server/$serverId/console"
-                params={{ serverId: routeIdentifier }}
-              >
+              <Link to="/server/$serverId/console" params={{ serverId }}>
                 <TerminalSquare /> Console
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link
                 to="/server/$serverId/files/$"
-                params={{ serverId: routeIdentifier, _splat: "" }}
+                params={{ serverId, _splat: "" }}
               >
                 <Folder /> Files
               </Link>
@@ -710,13 +698,13 @@ const ServerActions = React.memo(function ServerActions({
 const ServerActionLink = React.memo(function ServerActionLink({
   icon: Icon,
   label,
-  routeIdentifier,
+  serverId,
   tab,
   tooltip,
 }: {
   icon: typeof TerminalSquare
   label: string
-  routeIdentifier: string
+  serverId: string
   tab: "console" | "files"
   tooltip: string
 }) {
@@ -724,7 +712,7 @@ const ServerActionLink = React.memo(function ServerActionLink({
     tab === "files" ? (
       <Link
         to="/server/$serverId/files/$"
-        params={{ serverId: routeIdentifier, _splat: "" }}
+        params={{ serverId, _splat: "" }}
         preload="intent"
         aria-label={label}
       >
@@ -733,7 +721,7 @@ const ServerActionLink = React.memo(function ServerActionLink({
     ) : (
       <Link
         to={`/server/$serverId/${tab}`}
-        params={{ serverId: routeIdentifier }}
+        params={{ serverId }}
         preload="intent"
         aria-label={label}
       >
@@ -764,7 +752,6 @@ function canDeleteServer(
   access: ServerDeleteAccess,
   server: ServerDirectory
 ): boolean {
-  if (server.brickId === builtinTailscaleBrickId) return false
   return (
     access.all ||
     access.relays.has(server.relayId) ||
@@ -778,7 +765,7 @@ function EmptyServerTable({
   searchActive,
 }: {
   canProvision: boolean
-  dialogStore: AddServerDialogStore
+  dialogStore: AddInstanceDialogStore
   searchActive: boolean
 }) {
   const awaitingFirstRelay = useAwaitingFirstRelay()
@@ -796,7 +783,7 @@ function EmptyServerTable({
       description={
         <span className="block max-w-sm">
           {searchActive
-            ? "Try a game server name, short ID, Relay, address, game, implementation, or version."
+            ? "Try a game server name, ID, Relay, address, game, implementation, or version."
             : awaitingFirstRelay
               ? "Pair a Relay to start hosting game servers."
               : canProvision
@@ -831,21 +818,10 @@ function serverTableItemFavorite({
 function createServerTableItems(
   servers: Array<InfraServer>
 ): Array<ServerTableItem> {
-  const shortIdCounts = new Map<string, number>()
-  for (const server of servers) {
-    shortIdCounts.set(
-      server.shortId,
-      (shortIdCounts.get(server.shortId) ?? 0) + 1
-    )
-  }
-
   return servers.map((server) => {
-    const routeIdentifier =
-      shortIdCounts.get(server.shortId) === 1 ? server.shortId : server.routeId
     const cached = serverTableItemCache.get(server)
-    if (cached?.routeIdentifier === routeIdentifier) return cached
-
-    const item = { routeIdentifier, server }
+    if (cached) return cached
+    const item = { serverId: server.id, server }
     serverTableItemCache.set(server, item)
     return item
   })

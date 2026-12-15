@@ -14,6 +14,7 @@ export const databaseBrowserEngineSchema = z.enum([
 export const DATABASE_BROWSER_MAX_PAGE_ROWS = 500
 export const DATABASE_BROWSER_MAX_QUERY_ROWS = 1_000
 export const DATABASE_BROWSER_MAX_CHANGES = 500
+export const DATABASE_BROWSER_MAX_QUERY_LENGTH = 100_000
 
 const identifierSchema = z
   .string()
@@ -122,7 +123,7 @@ export const databaseQueryInputSchema = z
   .object({
     action: z.literal("query"),
     maxRows: z.number().int().min(1).max(DATABASE_BROWSER_MAX_QUERY_ROWS),
-    sql: z.string().trim().min(1).max(100_000),
+    sql: z.string().trim().min(1).max(DATABASE_BROWSER_MAX_QUERY_LENGTH),
   })
   .strict()
 

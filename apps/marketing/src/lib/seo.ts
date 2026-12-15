@@ -4,7 +4,7 @@ import type { SiteConfig } from "~/lib/site-config"
 
 export const siteName = "Kiln"
 export const siteDescription =
-  "Kiln is a free, open-source panel for game servers, apps, Docker, and databases, running on machines you own."
+  "Deploy apps from GitHub or Docker, run game servers, and manage databases on your own machines with Kiln’s free, open-source panel and CLI."
 
 // The link preview, 1200 by 480: short and wide.
 const previewImage = {

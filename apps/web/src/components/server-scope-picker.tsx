@@ -1,3 +1,4 @@
+import type { InstanceKind } from "@workspace/contracts"
 import * as React from "react"
 import { ArrowLeftRight, Layers } from "lucide-react"
 
@@ -28,7 +29,7 @@ import {
 } from "@/components/instance-picker"
 import { WorkspaceSummaryCard } from "@/components/workspace-summary-card"
 
-type ScopeKind = "app" | "database" | "relay" | "server"
+type ScopeKind = Exclude<InstanceKind, "tunnel">
 
 /**
  * A scope target: one server, database, or Relay. Pages that can scope to an
@@ -41,6 +42,8 @@ export interface ServerPickerOption<
   disabled?: boolean
   id: string
   kind?: K
+  /** Shown in place of its ID, for an option whose ID means nothing to read. */
+  meta?: string
   name: string
   /** A Relay option that stands for Kiln itself, on that Relay's host. */
   platform?: boolean
@@ -48,9 +51,7 @@ export interface ServerPickerOption<
   relayName: string
 }
 
-export const serverPickerOptionKey = (
-  server: ServerPickerOption<ScopeKind>
-) =>
+export const serverPickerOptionKey = (server: ServerPickerOption<ScopeKind>) =>
   server.kind
     ? `${server.kind}:${server.relayId}:${server.id}`
     : `${server.relayId}:${server.id}`
@@ -59,7 +60,7 @@ const scopeKindPresentation: Record<
   ScopeKind,
   { Icon: typeof ServerKindIcon; label: string; one: string; other: string }
 > = {
-  app: { Icon: AppKindIcon, label: "All apps", one: "app", other: "apps" },
+  app: { Icon: AppKindIcon, label: "All Apps", one: "App", other: "Apps" },
   database: {
     Icon: DatabaseKindIcon,
     label: "All databases",
@@ -168,7 +169,7 @@ function ServerScopePickerView<K extends ScopeKind>({
         .length
     : 0
   const selectionMetadata = selectedServer
-    ? selectedServer.id
+    ? (selectedServer.meta ?? selectedServer.id)
     : kindScope
       ? `${kindCount} accessible ${kindCount === 1 ? kindScope.one : kindScope.other}, including new ones`
       : `${servers.length} accessible ${servers.length === 1 ? "instance" : "instances"}`
@@ -268,11 +269,13 @@ function serverScopePickerItem(
           }
         : { id: server.id, kind, relayId: server.relayId },
     key: serverPickerOptionKey(server),
-    meta: server.platform
-      ? `On ${server.relayName}`
-      : kind === "relay"
-        ? server.relayId.slice(0, 8)
-        : `${server.relayName} · ${server.id.slice(0, 8)}`,
+    meta: server.meta
+      ? server.meta
+      : server.platform
+        ? `On ${server.relayName}`
+        : kind === "relay"
+          ? server.relayId
+          : `${server.relayName} · ${server.id}`,
     name: server.name,
     searchText: `${server.id} ${server.relayName} ${server.relayId}`,
   }

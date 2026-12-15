@@ -1,8 +1,10 @@
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { ArrowRight, Check, Waypoints, X } from "lucide-react"
 import type { RelayProxyDiagnostics } from "@workspace/contracts"
 
+import { Button } from "@workspace/ui/components/button"
+import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
 import {
@@ -12,7 +14,7 @@ import {
   InfoHint,
   InfoSection,
 } from "@/components/info-page"
-import { messageFrom } from "@/components/relay/relay-actions"
+import { messageFrom, showRelayError } from "@/components/relay/relay-actions"
 import {
   proxyModeCoverage,
   type ProxyModeCoverage,
@@ -23,20 +25,50 @@ import {
 import {
   RelayConfigureButton,
   useRelayHostFiles,
+  useRelayPermission,
 } from "@/components/relay/relay-settings"
 import { StatusIndicator } from "@/components/status-indicator"
 import { relayProxyQueryOptions } from "@/lib/query-options"
 import type { RelayDirectoryEntry } from "@/lib/relay-route"
+import { checkRelayPublicRoute } from "@/server/relays"
+
+// Looks for a route of the Relay's own, as Kiln did when it was added; ports
+// forwarded since then count.
+function RelayPublicRouteFact({ relay }: { relay: RelayDirectoryEntry }) {
+  const canConfigure = useRelayPermission(relay.id, "relay.configure")
+  const check = useMutation({
+    mutationFn: () => checkRelayPublicRoute({ data: { id: relay.id } }),
+    onError: (cause) =>
+      showRelayError(cause, "Couldn't check for a public route"),
+    onSuccess: (outcome) =>
+      showToast(
+        outcome.status === "direct"
+          ? {
+              message: "Public route found. The Relay is restarting to use it.",
+              type: "success",
+            }
+          : { message: outcome.reason, type: "info" }
+      ),
+  })
+  if (!canConfigure) return null
+  return (
+    <InfoFact label="Public route">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={check.isPending}
+        onClick={() => check.mutate()}
+      >
+        {check.isPending ? "Checking…" : "Check for a public route"}
+      </Button>
+    </InfoFact>
+  )
+}
 
 // How the Relay publishes web domains: its proxy's settings and whether it's
 // healthy. The bundled Traefik's details only show in that mode.
-export function RelayProxySettings({
-  relay,
-  routeId,
-}: {
-  relay: RelayDirectoryEntry
-  routeId: string
-}) {
+export function RelayProxySettings({ relay }: { relay: RelayDirectoryEntry }) {
   const { connected } = useRelayLiveStatus(relay)
   const { data: proxy, error } = useQuery({
     ...relayProxyQueryOptions(relay.id),
@@ -83,6 +115,9 @@ export function RelayProxySettings({
           <ProxyModeCoverageList coverage={proxyModeCoverage(diagnostics)} />
         </InfoHint>
       </InfoFact>
+      {settings.mode === "hearth" && !diagnostics.webRoutes ? (
+        <RelayPublicRouteFact relay={relay} />
+      ) : null}
       {bundled ? (
         <>
           <InfoFact label="Traefik image">
@@ -90,7 +125,7 @@ export function RelayProxySettings({
               {settings.traefikImage}
             </span>
           </InfoFact>
-          <TraefikConfigLink relay={relay} routeId={routeId} />
+          <TraefikConfigLink relay={relay} />
           <InfoFact label="Certificate email">
             <InfoDetails
               title="Certificate email"
@@ -127,13 +162,7 @@ export function RelayProxySettings({
 
 // Opens the bundled Traefik's config in the Relay's host files, where it's
 // pinned by default and the routes file sits beside it.
-function TraefikConfigLink({
-  relay,
-  routeId,
-}: {
-  relay: RelayDirectoryEntry
-  routeId: string
-}) {
+function TraefikConfigLink({ relay }: { relay: RelayDirectoryEntry }) {
   const files = useRelayHostFiles(relay)
   if (!files?.traefikConfig) return null
   return (
@@ -141,7 +170,7 @@ function TraefikConfigLink({
       <Link
         to="/relay/$relayId/files/$"
         params={{
-          relayId: routeId,
+          relayId: relay.id,
           _splat: files.traefikConfig,
         }}
         className="group flex min-w-0 items-center gap-1.5 font-mono text-xs transition-colors hover:text-primary-ink"

@@ -13,6 +13,7 @@ import {
   relayTunnelProtocol,
   relayTunnelTokenHeader,
 } from "@workspace/contracts"
+import { cloudflareRayAttributes } from "@workspace/telemetry"
 import { Option, Result, Schema } from "effect"
 import { WebSocketServer } from "ws"
 import type { WebSocket } from "ws"
@@ -20,7 +21,11 @@ import type { WebSocket } from "ws"
 import { forkPromise } from "@/effect/promise"
 import { reportAppError } from "@/effect/runtime"
 import { adoptRelayControlSocket } from "@/lib/relay-connection"
-import { loadPersistedRelay } from "@/lib/relay-registry"
+import type { RelayControlIngress } from "@/lib/relay-connection"
+import {
+  loadPersistedRelay,
+  loadPersistedRelayByFingerprint,
+} from "@/lib/relay-registry"
 import {
   acceptRelayTunnel,
   relayTunnelAwaited,
@@ -95,12 +100,12 @@ export function handleRelayControlUpgrade(
     return true
   }
   const forwarded = request.headers["x-forwarded-for"]
-  const address =
+  const peerAddress = request.socket.remoteAddress ?? null
+  const clientAddress =
     (typeof forwarded === "string"
       ? forwarded.split(",")[0]?.trim()
-      : undefined) ||
-    request.socket.remoteAddress ||
-    "unknown"
+      : undefined) || peerAddress
+  const address = clientAddress ?? "unknown"
   const admitted =
     waiting < MAX_WAITING &&
     Result.isSuccess(
@@ -116,7 +121,14 @@ export function handleRelayControlUpgrade(
     refuseUpgrade(socket, "429 Too Many Requests")
     return true
   }
-  server.handleUpgrade(request, socket, head, greet)
+  // Which way the connection came in, for its session's logs: through
+  // Cloudflare, which data centre and request.
+  const ingress: RelayControlIngress = cloudflareRayAttributes(
+    request.headers["cf-ray"]
+  )
+  server.handleUpgrade(request, socket, head, (webSocket) =>
+    greet(webSocket, ingress)
+  )
   return true
 }
 
@@ -140,7 +152,7 @@ function receiveTunnel(socket: WebSocket, token: string): void {
 }
 
 // Says hello and waits for the Relay's challenge, which names the Relay.
-function greet(socket: WebSocket): void {
+function greet(socket: WebSocket, ingress: RelayControlIngress): void {
   // Before anything else: a bad frame is an error on the socket.
   socket.on("error", () => undefined)
   // Not a Relay at all, so it isn't owed a closing handshake.
@@ -173,7 +185,11 @@ function greet(socket: WebSocket): void {
     // It still waits, and counts, until its challenge is checked.
     forkPromise(
       async () => {
-        const relay = await loadPersistedRelay(challenge.value.relayId)
+        // One not yet updated to instance IDs still names itself by its
+        // fingerprint; it connects so Hearth can update it.
+        const relay =
+          (await loadPersistedRelay(challenge.value.relayId)) ??
+          (await loadPersistedRelayByFingerprint(challenge.value.relayId))
         if (!relay) {
           settle()
           socket.close(
@@ -182,7 +198,13 @@ function greet(socket: WebSocket): void {
           )
           return
         }
-        await adoptRelayControlSocket(relay, socket, challenge.value, nonce)
+        await adoptRelayControlSocket(
+          relay,
+          socket,
+          challenge.value,
+          nonce,
+          ingress
+        )
         settle()
       },
       (cause) => {

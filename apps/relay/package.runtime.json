@@ -4,21 +4,27 @@
   "type": "module",
   "packageManager": "pnpm@10.34.6",
   "dependencies": {
-    "@effect/sql-sqlite-node": "4.0.1",
     "@peculiar/x509": "2.1.0",
     "@xterm/addon-serialize": "0.14.0",
     "@xterm/headless": "6.0.0",
-    "effect": "4.0.1",
+    "compress-commons": "7.0.1",
     "minimatch": "10.2.6",
     "mysql2": "3.24.5",
     "pg": "8.23.1",
     "reflect-metadata": "0.2.2",
+    "sharp": "0.35.5",
     "ssh2": "1.17.0",
     "tar-stream": "3.2.2",
     "ws": "8.22.0",
-    "yaml": "2.9.1",
     "yauzl": "3.4.0",
     "zip-stream": "7.0.5",
     "zod": "4.6.5"
+  },
+  "pnpm": {
+    "supportedArchitectures": {
+      "libc": [
+        "glibc"
+      ]
+    }
   }
 }

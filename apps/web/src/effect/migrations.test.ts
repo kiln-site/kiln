@@ -1,25 +1,36 @@
-import { expect, layer } from "@effect/vitest"
-import { Effect, Exit } from "effect"
+import { describe, expect, layer } from "@effect/vitest"
+import { migratedBackupDestinationId } from "@workspace/contracts"
+import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import { vi } from "vite-plus/test"
 
-import { listFileActivityEffect } from "@/lib/file-activity"
+import {
+  decryptWithKeyring,
+  encryptWithKeyring,
+  parseSecretKeyring,
+} from "../../keyring.mjs"
+
+import { databaseTableName } from "@/lib/database-config"
 import { migrations } from "@/migrations"
-import { baseline } from "@/migrations/0001_baseline"
-import { fileActivityRoots } from "@/migrations/0009_file_activity_roots"
-import { incrementalBackupArtifacts } from "@/migrations/0013_incremental_backup_artifacts"
-import { domainZones } from "@/migrations/0015_domain_zones"
-import { securityReports } from "@/migrations/0031_security_reports"
-import { baselineTables } from "@/migrations/baseline-schema"
-import { describeMysql, testDatabaseClient } from "@/test/database"
+import { explicitBackupDestinations } from "@/migrations/0054_explicit_backup_destinations"
+import { backupDestinationIds } from "@/migrations/0092_backup_destination_ids"
+import { expandStoredSelections } from "@/lib/resource-permissions"
+import {
+  describeMysql,
+  dropAllTables,
+  schemaBuildTimeout,
+  testDatabaseClient,
+} from "@/test/database"
 import {
   insertBackup,
+  insertBackupStorage,
+  insertGrant,
   insertInstance,
   insertRelay,
   insertRows,
-  selectRows,
+  insertUser,
 } from "@/test/seed"
 
-import { Database, makeDatabase } from "./database"
 import { applyMigrations } from "./migrations"
 
 const migrationIds = migrations.map((migration) => migration.id)
@@ -27,21 +38,6 @@ const migrationIds = migrations.map((migration) => migration.id)
 describeMysql("database migrations", () => {
   // Drops and rebuilds tables, so it gets a database of its own.
   layer(testDatabaseClient(`${process.env.DB_NAME}_migrations`))((it) => {
-    const dropAllTables = Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient
-      yield* sql.withTransaction(
-        Effect.gen(function* () {
-          const tables = yield* sql<{ name: string }>`
-            SELECT table_name AS name FROM information_schema.tables
-            WHERE table_schema = DATABASE()
-          `
-          yield* sql`SET FOREIGN_KEY_CHECKS = 0`
-          for (const table of tables) yield* sql`DROP TABLE ${sql(table.name)}`
-          yield* sql`SET FOREIGN_KEY_CHECKS = 1`
-        })
-      )
-    })
-
     const ledger = Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const rows = yield* sql<{ id: number }>`
@@ -50,533 +46,656 @@ describeMysql("database migrations", () => {
       return rows.map((row) => row.id)
     })
 
-    const columnTypes = Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient
-      return yield* sql<{ dataType: string }>`
-        SELECT DISTINCT data_type AS dataType
-        FROM information_schema.columns
-        WHERE table_schema = DATABASE()
-          AND data_type IN ('timestamp', 'datetime', 'decimal')
-      `
+    it.effect(
+      "builds the schema on an empty database, and once only",
+      () =>
+        Effect.gen(function* () {
+          yield* dropAllTables
+          yield* applyMigrations(migrations)
+          expect(yield* ledger).toEqual(migrationIds)
+
+          // Every start applies migrations; a built schema stays as it is.
+          yield* applyMigrations(migrations)
+          expect(yield* ledger).toEqual(migrationIds)
+        }),
+      // Building every table takes a while.
+      schemaBuildTimeout
+    )
+
+    it.effect(
+      "settles what leaned on a preferred destination before dropping it",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          yield* dropAllTables
+          yield* applyMigrations(
+            migrations.filter((migration) => migration.id <= 53)
+          )
+          const relay = "r".repeat(43)
+          // In the format destinations take now, which a later migration
+          // moves an older ID to: this one is about who chose it.
+          const storage = "d".repeat(12)
+          const preferred = "a".repeat(40)
+          const unset = "b".repeat(40)
+          const chosen = "c".repeat(40)
+          const options = (deleteSource: unknown, backup: unknown = null) =>
+            JSON.stringify({ backup, deleteSource })
+          const operationInput = (instanceId: string, moved: string) =>
+            JSON.stringify({
+              options: JSON.parse(moved),
+              source: { instanceId, name: "Survival", relayId: relay },
+            })
+
+          yield* sql`SET FOREIGN_KEY_CHECKS = 0`
+          yield* sql`INSERT INTO kiln_backup_storage
+              (id, name, endpoint, region, bucket, access_key_id_ciphertext,
+               secret_access_key_ciphertext, created_at, updated_at)
+            VALUES (${storage}, 'Bucket', 'https://s3.example.test',
+                    'us-east-1', 'backups', 'x', 'x', 0, 0)`
+          yield* sql`INSERT INTO kiln_backup_policy
+              (relay_id, target_kind, target_id, storage_id, exclude_patterns,
+               created_at, updated_at)
+            VALUES (${relay}, 'instance', ${preferred}, ${storage}, '[]', 0, 0)`
+          const moves = [
+            ["preferred", preferred, options({}, {})],
+            ["unset", unset, options({})],
+            ["chosen", chosen, options({ storageId: storage })],
+            ["kept", preferred, options(null)],
+          ] as const
+          for (const [id, instanceId, moved] of moves) {
+            yield* sql`INSERT INTO kiln_server_migration
+                (id, requested_by, actor, mode, source_relay_id,
+                 source_instance_id, source_name, destination_relay_id,
+                 destination_instance_id, destination_name, create_key,
+                 options, state, step, created_at, updated_at)
+              VALUES (${id}, 'someone', '{}', 'migrate', ${relay},
+                      ${instanceId}, 'Survival', ${relay}, ${"d".repeat(40)},
+                      'Copy', ${id}, ${moved}, 'running', 'copy', 0, 0)`
+            yield* sql`INSERT INTO kiln_operation
+                (id, kind, version, input, state, created_at, updated_at)
+              VALUES (${id}, 'server.migration', 1,
+                      ${operationInput(instanceId, moved)}, 'running', 0, 0)`
+          }
+          const step = { destination: { kind: "local" } }
+          yield* sql`INSERT INTO kiln_schedule_action
+              (id, schedule_id, position, action_type, action_config,
+               created_at)
+            VALUES ('saved', 's', 0, 'backup', ${JSON.stringify(step)}, 0),
+                   ('bare', 's', 1, 'backup', '{"name":"Nightly"}', 0),
+                   ('other', 's', 2, 'wait', '{"seconds":5}', 0)`
+          yield* sql`SET FOREIGN_KEY_CHECKS = 1`
+
+          // Up to the schema it knew: a later one renames the copies' table.
+          yield* applyMigrations(
+            migrations.filter((migration) => migration.id < 93)
+          )
+
+          // Stopped after settling, with the column still there and saying
+          // something else now: what was settled stays. Then run once more
+          // with the column gone.
+          yield* sql`ALTER TABLE kiln_backup_policy
+            ADD COLUMN storage_id char(36) DEFAULT NULL`
+          yield* explicitBackupDestinations.run
+          yield* explicitBackupDestinations.run
+
+          const json = (saved: unknown) =>
+            (typeof saved === "string" ? JSON.parse(saved) : saved) as {
+              backup?: { storageId?: string | null } | null
+              deleteSource?: { storageId?: string | null } | null
+              options?: { deleteSource?: { storageId?: string | null } | null }
+            }
+          const rows = yield* sql<{ id: string; options: unknown }>`
+            SELECT id, options FROM kiln_server_migration ORDER BY id
+          `
+          expect(
+            Object.fromEntries(
+              rows.map((row) => [row.id, json(row.options).deleteSource])
+            )
+          ).toEqual({
+            chosen: { storageId: storage },
+            kept: null,
+            preferred: { storageId: storage },
+            unset: { storageId: null },
+          })
+          expect(
+            json(rows.find((row) => row.id === "preferred")?.options).backup
+          ).toEqual({ storageId: storage })
+          // The running steps read the operation's own copy.
+          const operations = yield* sql<{ id: string; input: unknown }>`
+            SELECT id, input FROM kiln_operation
+             WHERE kind = 'server.migration' ORDER BY id
+          `
+          expect(
+            Object.fromEntries(
+              operations.map((row) => [
+                row.id,
+                json(row.input).options?.deleteSource,
+              ])
+            )
+          ).toEqual({
+            chosen: { storageId: storage },
+            kept: null,
+            preferred: { storageId: storage },
+            unset: { storageId: null },
+          })
+
+          const actions = yield* sql<{ id: string; action_config: unknown }>`
+            SELECT id, action_config FROM kiln_schedule_action ORDER BY id
+          `
+          expect(
+            Object.fromEntries(
+              actions.map((row) => [
+                row.id,
+                typeof row.action_config === "string"
+                  ? JSON.parse(row.action_config)
+                  : row.action_config,
+              ])
+            )
+          ).toEqual({
+            bare: { destination: { kind: "local" }, name: "Nightly" },
+            other: { seconds: 5 },
+            saved: step,
+          })
+
+          const [column] = yield* sql<{ count: number }>`
+            SELECT COUNT(*) AS count FROM information_schema.columns
+             WHERE table_schema = DATABASE()
+               AND table_name = 'kiln_backup_policy'
+               AND column_name = 'storage_id'
+          `
+          expect(Number(column?.count)).toBe(0)
+        }),
+      schemaBuildTimeout
+    )
+
+    describe("an update whose migration doesn't finish", () => {
+      // Every table's definition and rows, as Hearth's release finds them.
+      const database = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const tables = yield* sql<{ name: string }>`
+          SELECT table_name AS name FROM information_schema.tables
+          WHERE table_schema = DATABASE() ORDER BY table_name
+        `
+        const state: Record<string, { definition: string; rows: unknown }> = {}
+        for (const { name } of tables) {
+          const [created] = yield* sql.unsafe<Record<string, string>>(
+            `SHOW CREATE TABLE \`${name}\``
+          )
+          state[name] = {
+            definition: created?.["Create Table"] ?? "",
+            rows: yield* sql.unsafe(`SELECT * FROM \`${name}\` ORDER BY 1`),
+          }
+        }
+        return state
+      })
+      const notification = (id: string, kind: string) => ({
+        created_at: 1,
+        data: "{}",
+        id,
+        kind,
+        read_at: null,
+        source_key: `${kind}:${id}`,
+        user_id: "user-a",
+      })
+      // Changes the schema and rows the way a migration can before it
+      // stops: a new column, a new table, rows changed and deleted.
+      const halfDone = (stop: Effect.Effect<never, unknown>) => ({
+        id: migrationIds.at(-1)! + 1,
+        name: "half_done",
+        run: Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`ALTER TABLE kiln_notification ADD COLUMN extra int NULL`
+          yield* sql`CREATE TABLE kiln_half_done (id int PRIMARY KEY)`
+          yield* sql`UPDATE kiln_notification SET kind = 'changed'`
+          yield* sql`DELETE FROM kiln_notification WHERE id = 'b'`
+          return yield* stop
+        }),
+      })
+      const migrated = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* dropAllTables
+        yield* applyMigrations(migrations)
+        yield* sql`INSERT INTO kiln_notification ${sql.insert([
+          notification("a", "app.deployed"),
+          notification("b", "kiln.updated"),
+        ])}`
+        // An expression default, as MySQL marks DEFAULT_GENERATED, keeps
+        // the value it was given.
+        yield* sql`CREATE TABLE kiln_dated (
+          id int PRIMARY KEY,
+          at timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+        )`
+        yield* sql`INSERT INTO kiln_dated VALUES (1, '2020-01-02 03:04:05.000')`
+        return yield* database
+      })
+
+      it.effect(
+        "puts the database back when a migration fails",
+        () =>
+          Effect.gen(function* () {
+            const before = yield* migrated
+
+            const exit = yield* Effect.exit(
+              applyMigrations([
+                ...migrations,
+                halfDone(Effect.fail(new Error("broken migration"))),
+              ])
+            )
+
+            expect(exit._tag).toBe("Failure")
+            expect(yield* database).toEqual(before)
+          }),
+        schemaBuildTimeout
+      )
+
+      it.effect(
+        "puts it back on the next start when the process stopped",
+        () =>
+          Effect.gen(function* () {
+            const before = yield* migrated
+            yield* Effect.exit(
+              applyMigrations([...migrations, halfDone(Effect.interrupt)])
+            )
+
+            // The release it rolled back to starts.
+            yield* applyMigrations(migrations)
+
+            expect(yield* database).toEqual(before)
+          }),
+        schemaBuildTimeout
+      )
     })
 
     it.effect(
-      "creates the schema once and recognizes existing installs",
+      "drops reading the Relay's own state from grants, presets and Relay clients, so they still load",
       () =>
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient
           yield* dropAllTables
-          yield* applyMigrations(migrations)
-          const [{ count }] = yield* sql<{ count: number }>`
-            SELECT COUNT(*) AS count FROM information_schema.tables
-            WHERE table_schema = DATABASE()
-          `
-          // Baseline, the migration ledger, instance favorites, notifications,
-          // Kiln releases with component versions, apps, domain opt-outs,
-          // vanity domain zones, GitHub connections, syncs, and runs, audit
-          // events, apps' GitHub sources and deployments, image apps'
-          // updates, push subscriptions, Relay joins, and the security
-          // checks' targets, inventories, findings, vulnerabilities, and
-          // alerts, game server migrations, and icons.
-          expect(count).toBe(baselineTables.length + 25)
-          expect(yield* ledger).toEqual(migrationIds)
-          // Only better-auth keeps dates, as DATETIME.
-          expect((yield* columnTypes).map((row) => row.dataType)).toEqual([
-            "datetime",
-          ])
-
-          yield* applyMigrations(migrations)
-          expect(yield* ledger).toEqual(migrationIds)
-
-          // A schema that differs is refused and left unrecorded.
-          yield* dropAllTables
-          yield* applyMigrations([baseline])
-          yield* sql`DROP TABLE kiln_schema_migration`
-          yield* sql`ALTER TABLE kiln_setting ADD COLUMN unexpected INT NULL`
-          const exit = yield* Effect.exit(applyMigrations(migrations))
-          expect(Exit.isFailure(exit)).toBe(true)
-          expect(String(exit)).toContain("kiln_setting")
-          expect(yield* ledger).toEqual([])
-
-          // So is one whose columns match by name but not by definition, such
-          // as an enum missing a value the legacy scripts added.
-          yield* sql`ALTER TABLE kiln_setting DROP COLUMN unexpected`
-          yield* sql`
-            ALTER TABLE kiln_schedule_run MODIFY status
-              ENUM('succeeded','partial','failed','noop','interrupted','missed')
-              NOT NULL
-          `
-          const definitionExit = yield* Effect.exit(applyMigrations(migrations))
-          expect(Exit.isFailure(definitionExit)).toBe(true)
-          expect(String(definitionExit)).toContain("kiln_schedule_run (status)")
-          expect(yield* ledger).toEqual([])
-        }),
-      // Rebuilding every table with a time column takes a while.
-      120_000
-    )
-
-    it.effect(
-      "upgrades the latest legacy install to epoch milliseconds",
-      () =>
-        Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient
-          yield* dropAllTables
-          yield* applyMigrations([baseline])
-          // A legacy install has no ledger and wrote times through a
-          // non-UTC session.
-          yield* sql`DROP TABLE kiln_schema_migration`
-          yield* sql.withTransaction(
-            Effect.gen(function* () {
-              yield* sql`SET time_zone = 'America/New_York'`
-              yield* sql`
-                INSERT INTO kiln_setting
-                  (id, setting_key, setting_value, created_at)
-                VALUES ('a', 'k', '{}', FROM_UNIXTIME(1790673560.833))
-              `
+          // As a Hearth left it while the Relay's state had a tab, and a
+          // permission, of its own.
+          yield* applyMigrations(
+            migrations.filter((migration) => migration.id <= 89)
+          )
+          const relayId = "1".repeat(12)
+          yield* insertRelay(relayId, {
+            client_actions: JSON.stringify([
+              "relay.read",
+              "relay.database.read",
+              "relay.files.read",
+            ]),
+            client_role: "custom",
+          })
+          const selections = (
+            owner: Record<string, string>,
+            keys: ReadonlyArray<string>
+          ) =>
+            keys.map((key) => ({
+              ...owner,
+              selection_kind: key.endsWith(".all")
+                ? "collection"
+                : "permission",
+              selection_key: key,
+            }))
+          const grant = Effect.fnUntraced(function* (
+            id: string,
+            keys: ReadonlyArray<string>
+          ) {
+            yield* insertUser(id)
+            yield* insertGrant({
+              id,
+              relayId,
+              resourceId: relayId,
+              resourceType: "relay",
+              userId: id,
             })
+            yield* insertRows(
+              "access_selection",
+              selections({ access_id: id }, keys)
+            )
+          })
+          yield* grant("host", ["relay.database.read", "relay.files.read"])
+          yield* grant("block", ["relay.database.all", "relay.logs.all"])
+          yield* grant("state", ["relay.database.read"])
+          yield* insertRows("permission_preset", {
+            created_at: 1,
+            id: "preset",
+            name: "Relay operator",
+            relay_id: relayId,
+            resource_id: relayId,
+            resource_type: "relay",
+            updated_at: 1,
+          })
+          yield* insertRows(
+            "preset_selection",
+            selections({ preset_id: "preset" }, [
+              "relay.database.read",
+              "relay.terminal",
+            ])
           )
 
           yield* applyMigrations(migrations)
-          const [row] = yield* sql<{ createdAt: number; updatedAt: number }>`
-            SELECT created_at AS createdAt, updated_at AS updatedAt
-            FROM kiln_setting WHERE id = 'a'
+
+          const selected = (table: string, owner: string, id: string) =>
+            sql<{ key: string }>`
+              SELECT selection_key AS \`key\` FROM ${sql(databaseTableName(table))}
+               WHERE ${sql(owner)} = ${id} ORDER BY selection_key
+            `.pipe(Effect.map((rows) => rows.map((row) => row.key)))
+          const granted = (id: string) =>
+            selected("access_selection", "access_id", id)
+          expect(yield* granted("host")).toEqual(["relay.files.read"])
+          expect(yield* granted("block")).toEqual(["relay.logs.all"])
+          expect(yield* granted("state")).toEqual([])
+          expect(
+            yield* selected("preset_selection", "preset_id", "preset")
+          ).toEqual(["relay.terminal"])
+
+          // What was stored now loads, with everything else it allowed.
+          const loaded = (keys: ReadonlyArray<string>) =>
+            expandStoredSelections(
+              keys.map((key) => ({
+                key,
+                kind: key.endsWith(".all") ? "collection" : "permission",
+              })),
+              "relay"
+            )
+          expect(loaded(yield* granted("host"))).toEqual(
+            expect.arrayContaining(["relay.read", "relay.files.read"])
+          )
+          expect(loaded(yield* granted("block"))).toEqual(
+            expect.arrayContaining(["relay.read", "relay.logs.read"])
+          )
+
+          const [relay] = yield* sql<{ actions: unknown }>`
+            SELECT client_actions AS actions
+              FROM ${sql(databaseTableName("relay"))} WHERE id = ${relayId}
           `
-          expect(Number(row.createdAt)).toBe(1790673560833)
-          expect(Number(row.updatedAt)).toBeGreaterThan(1_700_000_000_000)
-          expect(yield* ledger).toEqual(migrationIds)
-          expect((yield* columnTypes).map((row) => row.dataType)).toEqual([
-            "datetime",
-          ])
+          expect(
+            typeof relay?.actions === "string"
+              ? JSON.parse(relay.actions)
+              : relay?.actions
+          ).toEqual(["relay.read", "relay.files.read"])
         }),
-      // Rebuilding every table with a time column takes a while.
-      120_000
+      schemaBuildTimeout
     )
 
+    // An incremental step backed up game servers alone, whatever it named. It
+    // would now take the rest, which no one was checked for when it was saved.
     it.effect(
-      "keeps server file pins and drops each root's with its owner",
+      "keeps an incremental backup step to the game servers it backed up",
       () =>
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient
-          const relayId = "relay-one"
-          const serverId = "a".repeat(40)
-          const appId = "b".repeat(40)
-          const activity = (path: string, row: Record<string, unknown>) => ({
-            relay_id: relayId,
-            path_hash: path.padEnd(64, "0").slice(0, 64),
-            path,
-            pinned: false,
-            last_viewed_at: 1,
-            created_at: 1,
-            updated_at: 1,
-            ...row,
-          })
-          const list = (root: string) =>
-            listFileActivityEffect(relayId, root).pipe(
-              Effect.map((result) =>
-                result.files.map(({ path, pinned }) => ({ path, pinned }))
-              ),
-              Effect.provideService(Database, makeDatabase(Effect.succeed(sql)))
-            )
-
           yield* dropAllTables
           yield* applyMigrations(
-            migrations.filter(
-              (migration) => migration.id < fileActivityRoots.id
+            migrations.filter((migration) => migration.id <= 100)
+          )
+          const relayId = "1".repeat(12)
+          const schedules = { mixed: "5".repeat(36), servers: "6".repeat(36) }
+          const steps = {
+            mixed: "7".repeat(36),
+            named: "8".repeat(36),
+            servers: "9".repeat(36),
+          }
+          const target = (scheduleId: string, kind: string, id: string) =>
+            insertRows("schedule_target", {
+              created_at: 1,
+              relay_id: relayId,
+              schedule_id: scheduleId,
+              target_id: id,
+              target_kind: kind,
+              target_name: kind,
+            })
+          const step = (
+            id: string,
+            scheduleId: string,
+            position: number,
+            config: object
+          ) =>
+            insertRows("schedule_action", {
+              action_config: JSON.stringify({
+                mode: "incremental",
+                type: "backup",
+                ...config,
+              }),
+              action_type: "backup",
+              created_at: 1,
+              id,
+              position,
+              schedule_id: scheduleId,
+            })
+          yield* sql`SET FOREIGN_KEY_CHECKS = 0`
+          yield* target(schedules.mixed, "instance", "a".repeat(12))
+          yield* target(schedules.mixed, "database", "d".repeat(12))
+          yield* target(schedules.servers, "instance", "a".repeat(12))
+          yield* step(steps.mixed, schedules.mixed, 0, {})
+          yield* step(steps.named, schedules.mixed, 1, {
+            targetKeys: [
+              `${relayId}:database:${"d".repeat(12)}`,
+              `${relayId}:instance:${"a".repeat(12)}`,
+            ],
+          })
+          yield* step(steps.servers, schedules.servers, 0, {})
+
+          yield* applyMigrations(migrations)
+
+          yield* sql`SET FOREIGN_KEY_CHECKS = 1`
+          const kept = yield* sql<{ config: unknown; id: string }>`
+            SELECT id, action_config AS config
+              FROM ${sql(databaseTableName("schedule_action"))} ORDER BY id
+          `
+          expect(
+            kept.map(({ config, id }) => [
+              id,
+              (
+                (typeof config === "string" ? JSON.parse(config) : config) as {
+                  targetKeys?: Array<string>
+                }
+              ).targetKeys,
+            ])
+          ).toEqual([
+            [steps.mixed, [`${relayId}:instance:${"a".repeat(12)}`]],
+            [steps.named, [`${relayId}:instance:${"a".repeat(12)}`]],
+            [steps.servers, undefined],
+          ])
+        }),
+      schemaBuildTimeout
+    )
+
+    // A destination's ID is in its backups, the schedules that back up to
+    // it and the keys it is encrypted with. Moving it to a 12-character ID
+    // has to carry all of them, or backups stop finding their bucket.
+    it.effect(
+      "gives a backup destination its 12-character ID everywhere it is named, its keys still readable",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          const secrets = `1:${"k".repeat(32)}`
+          vi.stubEnv("BETTER_AUTH_SECRETS", secrets)
+          const keyring = parseSecretKeyring(secrets)
+          const old = "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9"
+          const next = yield* Effect.promise(() =>
+            migratedBackupDestinationId(old)
+          )
+          const relayId = "a".repeat(12)
+          const backupId = "11111111-1111-4111-8111-111111111111"
+          const purpose = (id: string, field: string) =>
+            `kiln-backup-storage:${id}:${field}`
+          yield* dropAllTables
+          yield* applyMigrations(
+            migrations.filter((migration) => migration.id <= 91)
+          )
+          yield* insertUser("owner")
+          yield* insertRelay(relayId)
+          yield* insertBackupStorage(old, {
+            // A folder someone named after the destination.
+            object_prefix: `team/${old}`,
+            access_key_id_ciphertext: encryptWithKeyring(
+              "AKIAEXAMPLE",
+              keyring,
+              purpose(old, "access-key-id")
+            ),
+            secret_access_key_ciphertext: encryptWithKeyring(
+              "s3-secret",
+              keyring,
+              purpose(old, "secret-access-key")
+            ),
+          })
+          yield* insertBackup(backupId, {
+            object_key: `team/${old}/backup.zip`,
+            relay_id: relayId,
+            storage_id: old,
+          })
+          yield* insertRows("backup_artifact", {
+            backup_id: backupId,
+            created_at: 1,
+            destination_key: old,
+            id: "22222222-2222-4222-8222-222222222222",
+            status: "available",
+            storage_id: old,
+            updated_at: 1,
+          })
+          yield* insertRows("backup_repository", {
+            created_at: 1,
+            id: "33333333-3333-4333-8333-333333333333",
+            object_prefix: `team/${old}/restic/one`,
+            password_ciphertext: "repository-password",
+            relay_id: relayId,
+            storage_id: old,
+            storage_key: old,
+            target_id: "instance-one",
+            target_kind: "instance",
+          })
+          const scheduleId = "44444444-4444-4444-8444-444444444444"
+          yield* insertRows("schedule", {
+            created_at: 1,
+            created_by: "owner",
+            cron_expression: "0 3 * * *",
+            id: scheduleId,
+            name: "Nightly",
+            updated_at: 1,
+          })
+          yield* insertRows("schedule_action", {
+            action_config: JSON.stringify({
+              destination: { kind: "storage", storageId: old },
+              type: "backup",
+            }),
+            action_type: "backup",
+            created_at: 1,
+            id: "55555555-5555-4555-8555-555555555555",
+            position: 0,
+            schedule_id: scheduleId,
+          })
+
+          yield* applyMigrations(migrations)
+          // Again, as after a crash: there is nothing left to move.
+          yield* backupDestinationIds.run
+
+          const one = <T extends object>(name: string) =>
+            Effect.map(
+              sql<T>`SELECT * FROM ${sql(databaseTableName(name))}`,
+              (rows) => rows[0]!
             )
+          const destination = yield* one<{
+            access_key_id_ciphertext: string
+            id: string
+            kind: string
+            secret_access_key_ciphertext: string
+          }>("backup_storage")
+          // Where things are in the bucket stays, even a folder that holds
+          // the old ID: the objects there don't move.
+          expect(destination).toMatchObject({
+            id: next,
+            kind: "s3",
+            object_prefix: `team/${old}`,
+          })
+          expect(next).toMatch(/^[a-f0-9]{12}$/u)
+          expect(
+            decryptWithKeyring(
+              destination.secret_access_key_ciphertext,
+              keyring,
+              purpose(next, "secret-access-key")
+            ).plaintext
+          ).toBe("s3-secret")
+          expect(
+            decryptWithKeyring(
+              destination.access_key_id_ciphertext,
+              keyring,
+              purpose(next, "access-key-id")
+            ).plaintext
+          ).toBe("AKIAEXAMPLE")
+          expect(yield* one("backup")).toMatchObject({
+            object_key: `team/${old}/backup.zip`,
+            storage_id: next,
+          })
+          expect(yield* one("backup_artifact")).toMatchObject({
+            destination_key: next,
+            storage_id: next,
+          })
+          expect(yield* one("backup_repository")).toMatchObject({
+            object_prefix: `team/${old}/restic/one`,
+            storage_id: next,
+            storage_key: next,
+          })
+          const step = yield* one<{ action_config: unknown }>("schedule_action")
+          expect(
+            typeof step.action_config === "string"
+              ? JSON.parse(step.action_config)
+              : step.action_config
+          ).toMatchObject({ destination: { storageId: next } })
+          // Reserved where instances are, so no Relay can come to hold it.
+          expect(
+            yield* sql<{ kind: string; legacy_id: string }>`
+              SELECT kind, legacy_id FROM kiln_instance_id WHERE id = ${next}
+            `
+          ).toEqual([{ kind: "destination", legacy_id: old }])
+          vi.unstubAllEnvs()
+        }),
+      schemaBuildTimeout
+    )
+
+    it.effect(
+      "removes a Relay's own ID from the game servers, and no real one",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          const relayId = "1".repeat(12)
+          const serverId = "a".repeat(12)
+          const file = (rootId: string, instanceId: string | null) => ({
+            created_at: 1,
+            instance_id: instanceId,
+            last_viewed_at: 1,
+            path: "file",
+            path_hash: "f".repeat(64),
+            pinned: true,
+            relay_id: relayId,
+            root_id: rootId,
+            updated_at: 1,
+          })
+          yield* dropAllTables
+          yield* applyMigrations(
+            migrations.filter((migration) => migration.id <= 96)
           )
           yield* insertRelay(relayId)
+          // A server being created has no details yet either.
           yield* insertInstance(relayId, serverId)
+          yield* insertInstance(relayId, relayId)
           yield* insertRows("file_activity", [
-            activity("server.properties", {
-              instance_id: serverId,
-              pinned: true,
-            }),
-            activity("logs/latest.log", { instance_id: serverId }),
+            file(relayId, relayId),
+            file(serverId, serverId),
+            file(`relay:${relayId}`, null),
           ])
 
           yield* applyMigrations(migrations)
-          expect(yield* list(serverId)).toEqual([
-            { path: "server.properties", pinned: true },
-            { path: "logs/latest.log", pinned: false },
-          ])
 
-          yield* insertRows("app", {
-            app_id: appId,
-            relay_id: relayId,
-            name: "app",
-            config_ciphertext: "",
-            created_by: "user",
-            created_at: 1,
-            updated_at: 1,
-          })
-          // Every row names the same columns for one multi-row insert.
-          const root = (
-            rootId: string,
-            instanceId: string | null,
-            app: string | null
-          ) => ({
-            root_id: rootId,
-            instance_id: instanceId,
-            app_id: app,
-          })
-          yield* insertRows("file_activity", [
-            activity("plugins/", root(serverId, serverId, null)),
-            activity("data/", {
-              ...root(`app:${appId}`, null, appId),
-              pinned: true,
-            }),
-            activity("etc/hosts", {
-              ...root(relayId, null, null),
-              pinned: true,
-            }),
-          ])
-          // Only files are recent; directories show only while pinned.
-          expect(yield* list(serverId)).toEqual([
-            { path: "server.properties", pinned: true },
-            { path: "logs/latest.log", pinned: false },
-          ])
-          expect(yield* list(`app:${appId}`)).toEqual([
-            { path: "data/", pinned: true },
-          ])
-
-          const roots = Effect.map(
-            selectRows<{ root_id: string }>("file_activity"),
-            (rows) => [...new Set(rows.map((row) => row.root_id))].sort()
-          )
-          yield* sql`DELETE FROM kiln_instance WHERE instance_id = ${serverId}`
-          expect(yield* roots).toEqual([`app:${appId}`, relayId])
-          yield* sql`DELETE FROM kiln_app WHERE app_id = ${appId}`
-          expect(yield* roots).toEqual([relayId])
-          yield* sql`DELETE FROM kiln_relay WHERE id = ${relayId}`
-          expect(yield* roots).toEqual([])
-        }),
-      120_000
-    )
-    it.effect(
-      "finishes incremental deletes left behind by legacy artifacts",
-      () =>
-        Effect.gen(function* () {
-          const artifact = (
-            id: string,
-            backupId: string,
-            destinationKey: string,
-            createdAt: number
-          ) => ({
-            id,
-            backup_id: backupId,
-            destination_key: destinationKey,
-            status: "available",
-            created_at: createdAt,
-            updated_at: createdAt,
-          })
-          const ids = {
-            forgotten: "10000000-0000-4000-8000-000000000001",
-            kept: "10000000-0000-4000-8000-000000000002",
-            full: "10000000-0000-4000-8000-000000000003",
-            promoted: "10000000-0000-4000-8000-000000000004",
-          }
-
-          yield* dropAllTables
-          yield* applyMigrations(
-            migrations.filter(
-              (migration) => migration.id < incrementalBackupArtifacts.id
-            )
-          )
-          // The legacy copy predates the restic artifact, so a task
-          // dispatched with it first reported only the copy.
-          const incremental = [
-            [ids.forgotten, { status: "deleted", deleted_at: 400 }, {}],
-            [ids.kept, {}, {}],
-            [
-              ids.promoted,
-              { bytes: 512, completed_at: 250 },
-              { status: "queued" },
-            ],
-          ] as const
-          for (const [id, phantom, snapshot] of incremental) {
-            yield* insertBackup(id, {
-              artifact_kind: "restic_snapshot",
-              backup_mode: "incremental",
-            })
-            yield* insertRows("backup_artifact", [
-              {
-                ...artifact(id, id, "local", 1),
-                bytes: null,
-                completed_at: null,
-                deleted_at: null,
-                ...phantom,
-              },
-              {
-                ...artifact(`3${id.slice(1)}`, id, "restic", 2),
-                bytes: null,
-                completed_at: null,
-                deleted_at: null,
-                ...snapshot,
-              },
-            ])
-          }
-          yield* insertBackup(ids.full)
-          yield* insertRows(
-            "backup_artifact",
-            artifact(ids.full, ids.full, "local", 1)
-          )
-          yield* insertRows("backup_task", {
-            id: "20000000-0000-4000-8000-000000000001",
-            backup_id: ids.forgotten,
-            task_kind: "delete",
-            status: "succeeded",
-            finished_at: 400,
-            created_at: 300,
-            updated_at: 400,
-          })
-
-          yield* applyMigrations(migrations)
-
-          const backups = new Map(
-            (yield* selectRows<{
-              deleted_at: number | null
-              id: string
-              status: string
-            }>("backup")).map((row) => [row.id, row])
-          )
-          expect(backups.get(ids.forgotten)?.status).toBe("deleted")
-          expect(Number(backups.get(ids.forgotten)?.deleted_at)).toBe(400)
-          expect(backups.get(ids.kept)?.status).toBe("available")
-          expect(backups.get(ids.promoted)?.status).toBe("available")
-          expect(backups.get(ids.full)?.status).toBe("available")
-          const artifactRows = yield* selectRows<{
-            backup_id: string
-            bytes: number | null
-            destination_key: string
-            status: string
-          }>("backup_artifact")
-          expect(artifactRows).toHaveLength(4)
-          const artifacts = new Map(
-            artifactRows.map((row) => [
-              row.backup_id,
-              [row.destination_key, row.status, Number(row.bytes)],
-            ])
-          )
-          expect(artifacts).toEqual(
-            new Map([
-              [ids.forgotten, ["restic", "deleted", 0]],
-              [ids.kept, ["restic", "available", 0]],
-              [ids.promoted, ["restic", "available", 512]],
-              [ids.full, ["local", "available", 0]],
-            ])
-          )
-        }),
-      120_000
-    )
-
-    it.effect(
-      "keeps a single-domain vanity setup and its game server domains",
-      () =>
-        Effect.gen(function* () {
-          yield* dropAllTables
-          yield* applyMigrations(
-            migrations.filter((migration) => migration.id < domainZones.id)
-          )
-          yield* insertRows("domain_integration", {
-            id: "cloudflare",
-            provider: "cloudflare",
-            domain: "play.kiln.site",
-            zone_id: "a".repeat(32),
-            zone_name: "kiln.site",
-            api_token_ciphertext: "ciphertext",
-            blacklist_patterns: "[]",
-            enabled: true,
-            created_at: 0,
-            updated_at: 0,
-          })
-          yield* insertRows("instance_domain", {
-            relay_id: "relay-one",
-            instance_id: "b".repeat(40),
-            integration_id: "cloudflare",
-            vanity_label: "amber-anvil",
-            domain: "play.kiln.site",
-            public_host: "203.0.113.10",
-            public_port: 25_565,
-            address_record_id: "c".repeat(32),
-            address_record_type: "A",
-            status: "active",
-            created_at: 0,
-            updated_at: 0,
-          })
-
-          yield* applyMigrations(migrations)
-
-          expect(
-            yield* selectRows<{
-              domain: string
-              is_default: number
-              zone_id: string
-              zone_name: string
-            }>("domain_zone")
-          ).toMatchObject([
-            {
-              domain: "play.kiln.site",
-              is_default: 1,
-              zone_id: "a".repeat(32),
-              zone_name: "kiln.site",
-            },
+          expect(yield* sql`SELECT instance_id FROM kiln_instance`).toEqual([
+            { instance_id: serverId },
           ])
           expect(
-            yield* selectRows<{ assignment_strategy: string }>(
-              "domain_integration"
-            )
-          ).toMatchObject([
-            { api_token_ciphertext: "ciphertext", assignment_strategy: "default" },
-          ])
-          const [assignment] = yield* selectRows<{
-            address_record_id: string
-            id: string
-            is_primary: number
-            vanity_label: string
-          }>("instance_domain")
-          expect(assignment).toMatchObject({
-            address_record_id: "c".repeat(32),
-            is_primary: 1,
-            vanity_label: "amber-anvil",
-          })
-          expect(assignment?.id).toMatch(/^[0-9a-f-]{36}$/u)
-          expect(yield* ledger).toEqual(migrationIds)
+            yield* sql`SELECT root_id FROM kiln_file_activity ORDER BY root_id`
+          ).toEqual([{ root_id: serverId }, { root_id: `relay:${relayId}` }])
         }),
-      120_000
-    )
-    it.effect(
-      "folds each person's vulnerability notifications into one report",
-      () =>
-        Effect.gen(function* () {
-          yield* dropAllTables
-          yield* applyMigrations(
-            migrations.filter((migration) => migration.id < securityReports.id)
-          )
-          const resource = (id: string) => ({
-            id,
-            name: `App ${id}`,
-            relayId: "relay-a",
-            type: "app",
-          })
-          const vulnerabilities = (
-            id: string,
-            userId: string,
-            data: Record<string, unknown>,
-            row: Record<string, unknown> = {}
-          ) => ({
-            id,
-            user_id: userId,
-            kind: "security.vulnerabilities",
-            source_key: `security:${id}`,
-            data: JSON.stringify({
-              component: null,
-              fixable: 0,
-              knownExploited: 0,
-              severity: "high",
-              top: {
-                fixedVersion: null,
-                id: "CVE-1",
-                packageName: "openssl",
-                packageVersion: "1",
-              },
-              ...data,
-            }),
-            created_at: 1_000,
-            read_at: null,
-            dismissed_at: null,
-            ...row,
-          })
-          yield* insertRows("notification", [
-            vulnerabilities("a1", "user-a", {
-              count: 2,
-              resource: resource("one"),
-            }),
-            vulnerabilities(
-              "a2",
-              "user-a",
-              {
-                count: 3,
-                knownExploited: 1,
-                resource: resource("two"),
-                severity: "critical",
-              },
-              { created_at: 2_000, read_at: 2_500 }
-            ),
-            vulnerabilities(
-              "a3",
-              "user-a",
-              { count: 1, resource: resource("one") },
-              { created_at: 3_000 }
-            ),
-            // Cleared ones stay cleared and out of the report.
-            vulnerabilities(
-              "a4",
-              "user-a",
-              { count: 9, resource: resource("three") },
-              { read_at: 1_500, dismissed_at: 1_500 }
-            ),
-            vulnerabilities(
-              "b1",
-              "user-b",
-              { count: 1, resource: resource("one") },
-              { read_at: 4_000 }
-            ),
-          ])
-
-          yield* applyMigrations(migrations)
-
-          const rows = yield* selectRows<{
-            created_at: number
-            data: unknown
-            dismissed_at: number | null
-            kind: string
-            read_at: number | null
-            user_id: string
-          }>("notification")
-          expect(
-            rows
-              .filter((row) => row.kind === "security.vulnerabilities")
-              .every((row) => row.dismissed_at !== null)
-          ).toBe(true)
-          const reports = rows
-            .filter((row) => row.kind === "security.report")
-            .map((row) => ({
-              createdAt: Number(row.created_at),
-              data:
-                typeof row.data === "string" ? JSON.parse(row.data) : row.data,
-              dismissedAt: row.dismissed_at,
-              readAt: row.read_at === null ? null : Number(row.read_at),
-              userId: row.user_id,
-            }))
-            .sort((a, b) => a.userId.localeCompare(b.userId))
-          expect(reports).toEqual([
-            {
-              createdAt: 3_000,
-              data: {
-                count: 6,
-                knownExploited: 1,
-                resources: [resource("one"), resource("two")],
-                severity: "critical",
-              },
-              dismissedAt: null,
-              readAt: null,
-              userId: "user-a",
-            },
-            {
-              createdAt: 1_000,
-              data: {
-                count: 1,
-                knownExploited: 0,
-                resources: [resource("one")],
-                severity: "high",
-              },
-              dismissedAt: null,
-              readAt: 4_000,
-              userId: "user-b",
-            },
-          ])
-        }),
-      120_000
+      schemaBuildTimeout
     )
   })
 })

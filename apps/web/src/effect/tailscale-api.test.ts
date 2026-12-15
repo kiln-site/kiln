@@ -1,240 +1,99 @@
 import { Effect } from "effect"
 import { afterEach, describe, expect, it, vi } from "vite-plus/test"
 
-import {
-  findTailscaleDevice,
-  removeTailscaleControlPlaneDeviceEffect,
-  requiredTailscaleOAuthScopes,
-  syncTailscaleControlPlaneEffect,
-  verifyTailscaleOAuthCredentialEffect,
-} from "./tailscale-api"
+import { syncTailscaleControlPlaneEffect } from "./tailscale-api"
 
-describe("Tailscale API integration", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals()
-  })
-
-  it("matches a node by its stable Tailscale address before hostname", () => {
-    const selected = findTailscaleDevice(
-      [
-        {
-          addresses: ["100.64.12.96"],
-          hostname: "renamed-node",
-          id: "device-address",
-        },
-        {
-          addresses: ["100.64.99.99"],
-          hostname: "kiln-network-node",
-          id: "device-hostname",
-        },
-      ],
-      {
-        hostname: "kiln-network-node",
-        status: { ipv4Address: "100.64.12.96" },
-        subnet: "10.187.39.0/24",
+// Tailscale's API is the fake: it answers on the paths Tailscale documents
+// (`/tailnet/-/…` for the tailnet the OAuth client belongs to) and nowhere
+// else, keeping a gateway's device, its routes and the split DNS it was given.
+function fakeTailscale() {
+  const state = {
+    routes: {
+      advertisedRoutes: ["10.100.0.0/24"],
+      enabledRoutes: [] as string[],
+    },
+    splitDns: {} as Record<string, ReadonlyArray<string> | null>,
+  }
+  const json = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      headers: { "Content-Type": "application/json" },
+      status: 200,
+    })
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input)
+    const path = url.pathname.replace("/api/v2", "")
+    const method = init?.method ?? "GET"
+    if (path === "/oauth/token" && method === "POST") {
+      return json({
+        access_token: "token",
+        scope: "auth_keys devices:core devices:routes dns",
+      })
+    }
+    if (path === "/tailnet/-/devices" && method === "GET") {
+      return json({
+        devices: [
+          {
+            hostname: "home-relay",
+            id: "device-1",
+            name: "home-relay.example.ts.net",
+          },
+        ],
+      })
+    }
+    if (path === "/device/device-1/routes") {
+      if (method === "POST") {
+        state.routes.enabledRoutes = (
+          JSON.parse(String(init?.body)) as { routes: string[] }
+        ).routes
       }
-    )
-
-    expect(selected?.id).toBe("device-address")
+      return json(state.routes)
+    }
+    if (path === "/tailnet/-/dns/split-dns" && method === "PATCH") {
+      Object.assign(state.splitDns, JSON.parse(String(init?.body)))
+      return json(
+        Object.fromEntries(
+          Object.entries(state.splitDns).filter(([, value]) => value !== null)
+        )
+      )
+    }
+    return new Response("not found", { status: 404 })
   })
+  return state
+}
 
-  it("falls back to the node's MagicDNS name", () => {
-    const selected = findTailscaleDevice(
-      [
-        {
-          addresses: ["100.64.99.99"],
-          id: "device-hostname",
-          name: "kiln-network-node.example.ts.net",
-        },
-      ],
-      {
-        hostname: "kiln-network-node",
-        status: { ipv4Address: null },
-        subnet: "10.187.39.0/24",
-      }
-    )
+const credential = {
+  clientId: "client",
+  clientSecret: "tskey-client-secret-0123456789",
+  scopes: [],
+  tags: ["tag:kiln"],
+}
 
-    expect(selected?.id).toBe("device-hostname")
-  })
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
-  it("verifies requested scopes and tags without treating the client as an auth key", async () => {
-    vi.stubGlobal("fetch", async () =>
-      Response.json({
-        access_token: "access-token",
-        expires_in: 3_600,
-        scope: requiredTailscaleOAuthScopes.join(" "),
-        token_type: "Bearer",
+describe("Tailscale's API", () => {
+  // A regression: renaming tailnets to tunnels once rewrote Tailscale's own
+  // `/tailnet/-/` paths, and every save failed with HTTP 404.
+  it("approves a gateway's routes and points the tunnel's TLDs at it", async () => {
+    const tailscale = fakeTailscale()
+
+    await Effect.runPromise(
+      syncTailscaleControlPlaneEffect(credential, {
+        domains: ["kiln"],
+        gateways: [
+          {
+            hostname: "home-relay",
+            status: { ipv4Address: "100.64.0.9" },
+            subnet: "10.100.0.0/24",
+          },
+        ],
+        id: "a".repeat(12),
+        name: "Home",
       })
     )
 
-    const verified = await Effect.runPromise(
-      verifyTailscaleOAuthCredentialEffect(
-        "oauth-client",
-        "oauth-client-secret",
-        ["tag:kiln"]
-      )
-    )
-
-    expect(verified).toEqual({
-      clientId: "oauth-client",
-      scopes: [...requiredTailscaleOAuthScopes].sort(),
-      tags: ["tag:kiln"],
-    })
-  })
-
-  it("clears split DNS when a network no longer has deployments", async () => {
-    const fetchMock = vi.fn(
-      async (input: RequestInfo | URL, _init?: RequestInit) => {
-        if (String(input).endsWith("/oauth/token")) {
-          return Response.json({
-            access_token: "access-token",
-            scope: requiredTailscaleOAuthScopes.join(" "),
-          })
-        }
-        return Response.json({})
-      }
-    )
-    vi.stubGlobal("fetch", fetchMock)
-
-    const result = await Effect.runPromise(
-      syncTailscaleControlPlaneEffect(
-        {
-          clientId: "oauth-client",
-          clientSecret: "oauth-client-secret",
-          scopes: [...requiredTailscaleOAuthScopes],
-          tags: ["tag:kiln"],
-        },
-        {
-          deployments: [],
-          domain: "test",
-          id: "a".repeat(40),
-          name: "Test network",
-        }
-      )
-    )
-
-    expect(result).toEqual({ resolvers: [] })
-    const [, init] =
-      fetchMock.mock.calls.find(([input]) =>
-        String(input).endsWith("/dns/split-dns")
-      ) ?? []
-    expect(JSON.parse(String(init?.body))).toEqual({ test: null })
-  })
-
-  it("deletes a leaving node from the Tailnet", async () => {
-    const deleted: Array<string> = []
-    const fetchMock = vi.fn(
-      async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input)
-        if (url.endsWith("/oauth/token")) {
-          return Response.json({
-            access_token: "access-token",
-            scope: requiredTailscaleOAuthScopes.join(" "),
-          })
-        }
-        if (url.includes("/tailnet/-/devices")) {
-          return Response.json({
-            devices: [
-              {
-                addresses: ["100.64.12.96"],
-                hostname: "kiln-network-node",
-                id: "device-id",
-              },
-            ],
-          })
-        }
-        if (init?.method === "DELETE") deleted.push(url)
-        return new Response(null, { status: 204 })
-      }
-    )
-    vi.stubGlobal("fetch", fetchMock)
-
-    await Effect.runPromise(
-      removeTailscaleControlPlaneDeviceEffect(
-        {
-          clientId: "oauth-client",
-          clientSecret: "oauth-client-secret",
-          scopes: [...requiredTailscaleOAuthScopes],
-          tags: ["tag:kiln"],
-        },
-        {
-          hostname: "kiln-network-node",
-          status: { ipv4Address: "100.64.12.96" },
-          subnet: "10.187.39.0/24",
-        }
-      )
-    )
-
-    expect(deleted).toEqual([
-      "https://api.tailscale.com/api/v2/device/device-id",
-    ])
-  })
-
-  it("rejects a subnet already advertised by another Tailnet device", async () => {
-    const fetchMock = vi.fn(
-      async (input: RequestInfo | URL, _init?: RequestInit) => {
-        const url = String(input)
-        if (url.endsWith("/oauth/token")) {
-          return Response.json({
-            access_token: "access-token",
-            scope: requiredTailscaleOAuthScopes.join(" "),
-          })
-        }
-        if (url.includes("/tailnet/-/devices")) {
-          return Response.json({
-            devices: [
-              {
-                addresses: ["100.64.12.96"],
-                hostname: "kiln-network-node",
-                id: "target-device",
-              },
-              {
-                hostname: "existing-router",
-                id: "existing-device",
-              },
-            ],
-          })
-        }
-        if (url.endsWith("/device/target-device/routes")) {
-          return Response.json({
-            advertisedRoutes: ["10.187.39.0/24"],
-            enabledRoutes: [],
-          })
-        }
-        if (url.endsWith("/device/existing-device/routes")) {
-          return Response.json({
-            advertisedRoutes: ["10.187.39.0/24"],
-            enabledRoutes: ["10.187.39.0/24"],
-          })
-        }
-        return Response.json({})
-      }
-    )
-    vi.stubGlobal("fetch", fetchMock)
-
-    await expect(
-      Effect.runPromise(
-        syncTailscaleControlPlaneEffect(
-          {
-            clientId: "oauth-client",
-            clientSecret: "oauth-client-secret",
-            scopes: [...requiredTailscaleOAuthScopes],
-            tags: ["tag:kiln"],
-          },
-          {
-            deployments: [
-              {
-                hostname: "kiln-network-node",
-                status: { ipv4Address: "100.64.12.96" },
-                subnet: "10.187.39.0/24",
-              },
-            ],
-            domain: "test",
-            id: "a".repeat(40),
-            name: "Test network",
-          }
-        )
-      )
-    ).rejects.toThrow("already advertised by existing-router")
+    expect(tailscale.routes.enabledRoutes).toEqual(["10.100.0.0/24"])
+    expect(tailscale.splitDns).toEqual({ kiln: ["100.64.0.9"] })
   })
 })

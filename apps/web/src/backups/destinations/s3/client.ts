@@ -20,13 +20,19 @@ import { Effect, Result, Schedule } from "effect"
 
 import {
   backupArtifactFilename,
+  resticRepositoryFileNameSchema,
   type BackupArtifactKind,
+  type BackupRepositoryAccessReply,
+  type BackupTargetKind,
+  type ResticRepositoryFolder,
 } from "@workspace/contracts"
 
+import { isS3Origin } from "@/lib/s3-endpoint"
 import { BackupStorageError } from "@/effect/errors"
 
 const CONNECTION_TEST_PREFIX = "kiln/connection-tests"
 const PRESIGNED_UPLOAD_SECONDS = 7 * 24 * 60 * 60
+const PRESIGNED_REPOSITORY_SECONDS = 10 * 60
 const DEFAULT_S3_REQUEST_TIMEOUT_MS = 30_000
 const BACKUP_TRANSFER_IDLE_TIMEOUT_MS = 60_000
 const S3_DELETE_PAGE_SIZE = 1_000
@@ -98,14 +104,7 @@ export function normalizeS3Endpoint(value: string): string {
     )
   }
   const endpoint = parsed.success
-  if (
-    endpoint.protocol !== "https:" ||
-    endpoint.username ||
-    endpoint.password ||
-    endpoint.search ||
-    endpoint.hash ||
-    (endpoint.pathname !== "/" && endpoint.pathname !== "")
-  ) {
+  if (!isS3Origin(endpoint)) {
     throw backupStorageError(
       "invalid_endpoint",
       "storage.validate",
@@ -145,7 +144,7 @@ export function backupObjectKey(input: {
   objectPrefix: string
   relayId: string
   targetId: string
-  targetKind: "database" | "instance" | "platform"
+  targetKind: BackupTargetKind
 }): string {
   return [
     backupObjectKeyPrefix(input),
@@ -159,7 +158,7 @@ export function backupObjectKeyPrefix(input: {
   objectPrefix: string
   relayId: string
   targetId: string
-  targetKind: "database" | "instance" | "platform"
+  targetKind: BackupTargetKind
 }): string {
   return [
     input.objectPrefix,
@@ -292,6 +291,19 @@ export function isRetryableS3Failure(error: unknown): boolean {
   return true
 }
 
+/** What the bucket said as it refused a request for good, or null. */
+export function s3Refusal(error: unknown): string | null {
+  if (!(error instanceof BackupStorageError)) return null
+  const status = s3FailureStatus(error.cause)
+  if (status === null || status < 400 || status >= 500 || status === 429) {
+    return null
+  }
+  const { cause } = error
+  return cause instanceof Error
+    ? `${cause.name}: ${cause.message}`
+    : `HTTP ${status}`
+}
+
 export function verifyS3BackupCredential(credential: S3BackupCredential) {
   const objectKey = [
     credential.objectPrefix,
@@ -335,6 +347,53 @@ export function verifyS3BackupCredential(credential: S3BackupCredential) {
         ).pipe(Effect.ignore)
     ).pipe(Effect.asVoid)
   )
+}
+
+/**
+ * What a bucket holds at a key: the object's size, or nothing there. Any
+ * other answer, a refusal included, is an error keeping the bucket's status
+ * (`s3StatusOf`): a bucket can refuse to say whether an object is missing.
+ */
+export function headS3BackupObject(
+  credential: S3BackupCredential,
+  objectKey: string
+) {
+  return withS3Client(credential, (client) =>
+    s3Request("storage.head", (signal) =>
+      client.send(
+        new HeadObjectCommand({ Bucket: credential.bucket, Key: objectKey }),
+        { abortSignal: signal }
+      )
+    ).pipe(
+      Effect.map((output) => ({
+        bytes: output.ContentLength ?? null,
+        kind: "found" as const,
+      })),
+      Effect.catchIf(
+        (error) => s3FailureStatus(error.cause) === 404,
+        () => Effect.succeed({ kind: "missing" as const })
+      ),
+      // However the bucket's connection is set, one look waits so long.
+      Effect.timeoutOrElse({
+        duration: "15 seconds",
+        orElse: () =>
+          Effect.fail(
+            backupStorageError(
+              "s3_request_failed",
+              "storage.head",
+              "The bucket didn't answer in time"
+            )
+          ),
+      })
+    )
+  )
+}
+
+/** The HTTP status a bucket answered a failed request with, if any. */
+export function s3StatusOf(error: unknown): number | null {
+  return error instanceof BackupStorageError
+    ? s3FailureStatus(error.cause)
+    : null
 }
 
 export function putS3BackupObject(
@@ -433,6 +492,79 @@ export function signS3BackupUpload(
         kind: "s3" as const,
         objectKey,
         uploadUrl,
+      }))
+    )
+  )
+}
+
+/**
+ * Signs one request to one file of a restic repository. Files are where
+ * restic's own S3 backend keeps them, packs under their first two characters.
+ */
+export function signS3RepositoryFile(
+  credential: S3BackupCredential,
+  input: {
+    file: string
+    method: "DELETE" | "GET" | "PUT"
+    repositoryPrefix: string
+  }
+) {
+  const object = {
+    Bucket: credential.bucket,
+    Key: `${input.repositoryPrefix}/${input.file.replace(/^data\/(..)/u, "data/$1/$1")}`,
+  }
+  return withS3Client(credential, (client) =>
+    s3Request(`storage.signRepository.${input.method}`, () =>
+      getSignedUrl(
+        client,
+        input.method === "PUT"
+          ? new PutObjectCommand(object)
+          : input.method === "GET"
+            ? new GetObjectCommand(object)
+            : new DeleteObjectCommand(object),
+        { expiresIn: PRESIGNED_REPOSITORY_SECONDS }
+      )
+    ).pipe(
+      Effect.map((url): BackupRepositoryAccessReply => ({
+        allowPrivateNetwork: credential.allowPrivateNetwork,
+        status: "signed",
+        url,
+      }))
+    )
+  )
+}
+
+/** One page of the files in a folder of a restic repository. */
+export function listS3RepositoryFolder(
+  credential: S3BackupCredential,
+  input: {
+    after: string | undefined
+    folder: ResticRepositoryFolder
+    repositoryPrefix: string
+  }
+) {
+  return withS3Client(credential, (client) =>
+    s3Request("storage.listRepository", (signal) =>
+      client.send(
+        new ListObjectsV2Command({
+          Bucket: credential.bucket,
+          ContinuationToken: input.after,
+          Prefix: `${input.repositoryPrefix}/${input.folder}/`,
+        }),
+        { abortSignal: signal }
+      )
+    ).pipe(
+      Effect.map((page): BackupRepositoryAccessReply => ({
+        files: (page.Contents ?? []).flatMap((entry) => {
+          const name = resticRepositoryFileNameSchema.safeParse(
+            entry.Key?.split("/").at(-1)
+          )
+          return name.success
+            ? [{ name: name.data, size: entry.Size ?? 0 }]
+            : []
+        }),
+        next: page.IsTruncated ? (page.NextContinuationToken ?? null) : null,
+        status: "listed",
       }))
     )
   )
@@ -573,7 +705,13 @@ function makeS3Client(
     endpoint,
     forcePathStyle: credential.forcePathStyle,
     region: credential.region,
+    // Only where S3 requires one. By default the SDK signs a CRC32 of the
+    // body into every upload, and a signed URL is made before there is a
+    // body: it carried the checksum of an empty one, which buckets that
+    // check it refuse the archive for.
+    requestChecksumCalculation: "WHEN_REQUIRED",
     requestHandler,
+    responseChecksumValidation: "WHEN_REQUIRED",
   })
 }
 

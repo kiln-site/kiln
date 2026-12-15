@@ -1,4 +1,9 @@
-import { databaseIdSchema, relayIdSchema } from "@workspace/contracts"
+import {
+  databaseIdSchema,
+  relayIdSchema,
+  type DatabaseConnectionMember,
+  type DatabaseConnectionMemberKind,
+} from "@workspace/contracts"
 import { Effect } from "effect"
 
 import type { RelayConfig } from "./config.js"
@@ -9,6 +14,11 @@ import {
   type RelayStoredDatabaseConnection,
 } from "./effect/state.js"
 import { recoverPromise } from "./effect/promise.js"
+import {
+  instanceIdFrom,
+  legacyInstanceId,
+  physicalKey,
+} from "./instance-keys.js"
 import { relayOwnsLabels } from "./relay-resources.js"
 
 export const DATABASE_CONNECTION_LABEL_PREFIX = "kiln.instance.databases."
@@ -60,10 +70,11 @@ function decodeDatabaseConnectionLabels(
       label === VERSION_LABEL
     )
       continue
+    // Labels written before 12-character IDs carry old ones.
     const databaseId = databaseIdSchema.safeParse(
-      label.slice(DATABASE_CONNECTION_LABEL_PREFIX.length)
+      instanceIdFrom(label.slice(DATABASE_CONNECTION_LABEL_PREFIX.length))
     )
-    const relayId = relayIdSchema.safeParse(value)
+    const relayId = relayIdSchema.safeParse(instanceIdFrom(value))
     if (!databaseId.success || !relayId.success) {
       warnings.push(`Invalid database connection label: ${label}`)
       continue
@@ -78,17 +89,92 @@ export interface DatabaseConnectionIssue {
   message: string
 }
 
+/**
+ * A container of a member that joins its databases' networks, under the
+ * aliases it answers to there, if any.
+ */
+export interface DatabaseConnectionTarget {
+  readonly aliases?: ReadonlyArray<string>
+  readonly container: string
+}
+
+/**
+ * A member's containers, or null when the member doesn't exist on this
+ * Relay. A member that exists but has no containers yet, as an App before
+ * its first deploy, has none.
+ */
+export type DatabaseConnectionMemberResolver = (
+  id: string
+) => Promise<ReadonlyArray<DatabaseConnectionTarget> | null>
+
+const memberKey = (member: DatabaseConnectionMember) =>
+  `${member.kind}:${member.id}`
+
+/**
+ * The names a game server or database answers to on the networks of the
+ * databases it's connected to, by its full ID so no two share one: the
+ * name a database has on its own network, and its game server
+ * counterpart. One from before 12-character IDs answers to the name its
+ * old ID gave it too, which configurations may still use. An App's
+ * services keep their names on the App's network.
+ */
+export function databaseMemberAliases(
+  member: DatabaseConnectionMember
+): Array<string> {
+  const prefix =
+    member.kind === "instance"
+      ? "server"
+      : member.kind === "database"
+        ? "database"
+        : null
+  if (!prefix) return []
+  const legacy = legacyInstanceId(member.id)
+  return legacy
+    ? [`${prefix}-${member.id}`, `${prefix}-${legacy}`]
+    : [`${prefix}-${member.id}`]
+}
+
+/**
+ * The Relay's database connections, for every member kind: game servers,
+ * Apps, and databases. The Relay is their one authority. A connection is
+ * kept whether or not its network or member's containers exist now, and
+ * applied whenever the member's containers change.
+ */
 export class DatabaseConnections {
   readonly #saved = new Map<string, ReadonlyArray<DatabaseReference>>()
 
-  saved(instanceId: string): ReadonlyArray<DatabaseReference> {
-    return this.#saved.get(instanceId) ?? []
+  saved(member: DatabaseConnectionMember): ReadonlyArray<DatabaseReference> {
+    return this.#saved.get(memberKey(member)) ?? []
   }
 
   readonly #issues = new Map<string, Array<DatabaseConnectionIssue>>()
 
-  issues(instanceId: string): ReadonlyArray<DatabaseConnectionIssue> {
-    return this.#issues.get(instanceId) ?? []
+  issues(
+    member: DatabaseConnectionMember
+  ): ReadonlyArray<DatabaseConnectionIssue> {
+    return this.#issues.get(memberKey(member)) ?? []
+  }
+
+  readonly #members = new Map<
+    DatabaseConnectionMemberKind,
+    DatabaseConnectionMemberResolver
+  >()
+
+  /** How members of one kind are found, registered by the kind's driver. */
+  useMembers(
+    kind: DatabaseConnectionMemberKind,
+    resolve: DatabaseConnectionMemberResolver
+  ): void {
+    this.#members.set(kind, resolve)
+  }
+
+  /** The member's containers, or null when it doesn't exist. */
+  async resolve(
+    member: DatabaseConnectionMember
+  ): Promise<ReadonlyArray<DatabaseConnectionTarget> | null> {
+    const resolve = this.#members.get(member.kind)
+    if (!resolve) throw new Error(`No ${member.kind} members on this Relay`)
+    return resolve(member.id)
   }
 
   // Names are retained in Docker's old container snapshot even after a network
@@ -101,10 +187,11 @@ export class DatabaseConnections {
     const prefix = this.config.resourceNamespace
       ? `${this.config.resourceNamespace}-kiln-db-`
       : "kiln-db-"
-    return network.startsWith(prefix) &&
-      /^[a-f0-9]{40}-network$/u.test(network.slice(prefix.length))
-      ? network.slice(prefix.length, prefix.length + 40)
-      : null
+    if (!network.startsWith(prefix)) return null
+    const key = /^([a-f0-9]{40}|[a-f0-9]{12})-network$/u.exec(
+      network.slice(prefix.length)
+    )?.[1]
+    return key ? instanceIdFrom(key) : null
   }
 
   readonly #docker: DockerEngine
@@ -120,13 +207,20 @@ export class DatabaseConnections {
     snapshots: ReadonlyArray<DatabaseConnectionSnapshot>
   ): Promise<void> {
     await this.#recover(snapshots)
-    for (const snapshot of snapshots)
-      this.#saved.set(
-        snapshot.instanceId,
-        await Effect.runPromise(
-          this.state.listInstanceDatabaseConnections(snapshot.instanceId)
-        )
-      )
+    const connections = await Effect.runPromise(
+      this.state.listDatabaseConnections()
+    )
+    this.#saved.clear()
+    for (const connection of connections) {
+      const key = memberKey({
+        id: connection.memberId,
+        kind: connection.memberKind,
+      })
+      this.#saved.set(key, [
+        ...(this.#saved.get(key) ?? []),
+        { databaseId: connection.databaseId, relayId: connection.relayId },
+      ])
+    }
   }
 
   async #recover(
@@ -185,23 +279,74 @@ export class DatabaseConnections {
       recovered.push(
         ...connections.map((connection) => ({
           ...connection,
-          instanceId: snapshot.instanceId,
+          memberId: snapshot.instanceId,
+          memberKind: "instance" as const,
         }))
       )
     }
     await Effect.runPromise(this.state.recoverDatabaseConnections(recovered))
   }
 
+  /** A game server's connections, as the labels its container carries. */
   async labels(instanceId: string): Promise<Record<string, string>> {
     return databaseConnectionLabels(
-      await Effect.runPromise(
-        this.state.listInstanceDatabaseConnections(instanceId)
-      )
+      await this.list({ id: instanceId, kind: "instance" })
     )
   }
 
+  /** A member's saved connections, as SQLite has them now. */
+  async list(
+    member: DatabaseConnectionMember
+  ): Promise<ReadonlyArray<DatabaseReference>> {
+    return Effect.runPromise(this.state.listMemberDatabaseConnections(member))
+  }
+
+  /**
+   * Whether anything of a database is left on this Relay. Deleting it takes
+   * its container, its network and its job, and nothing else takes all
+   * three: its container is set aside as limits and images change, and it
+   * has only a job until it's created. A second network, which deleting
+   * leaves behind, at worst leaves a connection to disconnect.
+   */
+  async databaseExists(databaseId: string): Promise<boolean> {
+    if ((await this.resolve({ id: databaseId, kind: "database" })) !== null)
+      return true
+    const networks = await Effect.runPromise(
+      this.#docker.listNetworks({
+        filters: { label: [`kiln.database.id=${physicalKey(databaseId)}`] },
+      })
+    )
+    if (networks.some(({ Labels }) => relayOwnsLabels(this.config, Labels)))
+      return true
+    const jobs = await Effect.runPromise(this.state.listProvisioningJobs())
+    return jobs.some(
+      (job) => job.kind === "database" && job.instanceId === databaseId
+    )
+  }
+
+  /** The members connected to a database on this Relay. */
+  members(databaseId: string): Array<DatabaseConnectionMember> {
+    const members: Array<DatabaseConnectionMember> = []
+    for (const [key, connections] of this.#saved) {
+      if (
+        !connections.some(
+          (connection) =>
+            connection.databaseId === databaseId &&
+            connection.relayId === this.config.nodeId
+        )
+      )
+        continue
+      const separator = key.indexOf(":")
+      members.push({
+        id: key.slice(separator + 1),
+        kind: key.slice(0, separator) as DatabaseConnectionMemberKind,
+      })
+    }
+    return members
+  }
+
   async set(
-    instanceId: string,
+    member: DatabaseConnectionMember,
     databaseId: string,
     connected: boolean,
     relayId = this.config.nodeId
@@ -209,61 +354,132 @@ export class DatabaseConnections {
     // Persist intent first so a failed Docker operation can be retried safely.
     await Effect.runPromise(
       this.state.setDatabaseConnection(
-        { instanceId, databaseId, relayId },
+        {
+          databaseId,
+          memberId: member.id,
+          memberKind: member.kind,
+          relayId,
+        },
         connected
       )
     )
-    const remaining = this.saved(instanceId).filter(
+    const remaining = this.saved(member).filter(
       (connection) =>
         connection.databaseId !== databaseId ||
         (!connected && connection.relayId !== relayId)
     )
     this.#saved.set(
-      instanceId,
+      memberKey(member),
       connected ? [...remaining, { databaseId, relayId }] : remaining
     )
   }
 
-  async forgetInstance(instanceId: string): Promise<void> {
-    await Effect.runPromise(
-      this.state.deleteInstanceDatabaseConnections(instanceId)
+  /**
+   * Adds Apps' connections to databases on this Relay, keeping any already
+   * saved, and says how many were new. Apps and databases deleted since
+   * Hearth saved them are left out, and so is any pair someone connected or
+   * disconnected on this Relay, so no handover, repeated or from another
+   * Hearth, brings back a connection a person or a deletion removed. Applies
+   * nothing: the Apps' running
+   * containers joined these when they were saved, and the rest join on
+   * their next deploy.
+   */
+  async importApps(
+    apps: ReadonlyArray<{ appId: string; databaseIds: ReadonlyArray<string> }>
+  ): Promise<number> {
+    const databases = new Map<string, Promise<boolean>>()
+    const exists = (member: DatabaseConnectionMember) =>
+      this.resolve(member).then((targets) => targets !== null)
+    const connections: Array<RelayStoredDatabaseConnection> = []
+    const imported: Array<string> = []
+    for (const { appId, databaseIds } of apps) {
+      if (!(await exists({ id: appId, kind: "app" }))) continue
+      imported.push(appId)
+      for (const databaseId of new Set(databaseIds)) {
+        let found = databases.get(databaseId)
+        if (!found) {
+          found = exists({ id: databaseId, kind: "database" })
+          databases.set(databaseId, found)
+        }
+        if (!(await found)) continue
+        connections.push({
+          databaseId,
+          memberId: appId,
+          memberKind: "app",
+          relayId: this.config.nodeId,
+        })
+      }
+    }
+    const added = await Effect.runPromise(
+      this.state.importDatabaseConnections(connections)
     )
-    this.#issues.delete(instanceId)
-    this.#saved.delete(instanceId)
+    for (const appId of imported) {
+      const member = { id: appId, kind: "app" as const }
+      this.#saved.set(memberKey(member), await this.list(member))
+    }
+    return added
+  }
+
+  async forgetMember(member: DatabaseConnectionMember): Promise<void> {
+    await Effect.runPromise(this.state.deleteMemberDatabaseConnections(member))
+    this.#issues.delete(memberKey(member))
+    this.#saved.delete(memberKey(member))
   }
 
   async forgetDatabase(databaseId: string): Promise<void> {
     await Effect.runPromise(
       this.state.deleteDatabaseConnections(this.config.nodeId, databaseId)
     )
-    for (const [instanceId, connections] of this.#saved)
+    // As a member, too.
+    const own = { id: databaseId, kind: "database" as const }
+    this.#issues.delete(memberKey(own))
+    this.#saved.delete(memberKey(own))
+    for (const [key, connections] of this.#saved)
       this.#saved.set(
-        instanceId,
+        key,
         connections.filter(
           (connection) =>
             connection.databaseId !== databaseId ||
             connection.relayId !== this.config.nodeId
         )
       )
-    for (const [instanceId, issues] of this.#issues)
+    for (const [key, issues] of this.#issues)
       this.#issues.set(
-        instanceId,
+        key,
         issues.filter((issue) => issue.databaseId !== databaseId)
       )
   }
 
+  /** Applies a member's saved connections to its containers as they are. */
+  async reconcileMember(
+    member: DatabaseConnectionMember
+  ): Promise<Array<DatabaseConnectionIssue>> {
+    const targets = await this.resolve(member)
+    return targets ? this.reconcile(member, targets) : []
+  }
+
+  /**
+   * Joins each of the member's containers to the networks of the databases
+   * it's connected to on this Relay, under its alias, and takes it off any
+   * other database's. A database member never leaves its own network.
+   *
+   * With `repairNames`, as when the member is about to start or restart and
+   * its connections drop anyway, a container that joined before members had
+   * names joins again under its name. Otherwise it keeps its attachment as
+   * it is, and takes the name when its container is next recreated.
+   */
   async reconcile(
-    instanceId: string,
-    service: string
+    member: DatabaseConnectionMember,
+    targets: ReadonlyArray<DatabaseConnectionTarget>,
+    options: { readonly repairNames?: boolean } = {}
   ): Promise<Array<DatabaseConnectionIssue>> {
     const issues: Array<DatabaseConnectionIssue> = []
+    const aliases = databaseMemberAliases(member)
     // Database attachments are optional to the container lifecycle. Report
     // discovery/inspection failures too, without discarding the saved intent.
     await recoverPromise(
       async () => {
-        const connections = await Effect.runPromise(
-          this.state.listInstanceDatabaseConnections(instanceId)
-        )
+        const connections = await this.list(member)
         const networks = await this.#networks(issues)
         const desired = new Set<string>()
         for (const connection of connections) {
@@ -279,27 +495,53 @@ export class DatabaseConnections {
           desired.add(network)
         }
         if (networks.size === 0) return
-        const container = await Effect.runPromise(
-          this.#docker.inspectContainer(service)
-        )
-        const attached = container.NetworkSettings?.Networks ?? {}
-        for (const [databaseId, network] of networks) {
-          const connect = desired.has(network)
-          if (connect === Object.hasOwn(attached, network)) continue
-          await recoverPromise(
-            () =>
-              Effect.runPromise(
-                connect
-                  ? this.#docker.connectNetwork(network, service)
-                  : this.#docker.disconnectNetwork(network, service)
-              ),
-            (cause) => {
-              issues.push({
-                databaseId,
-                message: `Could not ${connect ? "connect" : "disconnect"} database: ${cause instanceof Error ? cause.message : String(cause)}`,
-              })
-            }
+        for (const target of targets) {
+          const names = target.aliases ?? aliases
+          const container = await Effect.runPromise(
+            this.#docker.inspectContainer(target.container)
           )
+          const attached = container.NetworkSettings?.Networks ?? {}
+          for (const [databaseId, network] of networks) {
+            if (member.kind === "database" && databaseId === member.id) continue
+            const connect = desired.has(network)
+            const joined = Object.hasOwn(attached, network)
+            const unnamed =
+              connect &&
+              joined &&
+              options.repairNames === true &&
+              names.some(
+                (name) => !(attached[network]?.Aliases ?? []).includes(name)
+              )
+            if (!unnamed && connect === joined) continue
+            await recoverPromise(
+              () =>
+                Effect.runPromise(
+                  connect
+                    ? (unnamed
+                        ? this.#docker.disconnectNetwork(
+                            network,
+                            target.container
+                          )
+                        : Effect.void
+                      ).pipe(
+                        Effect.andThen(
+                          this.#docker.connectNetwork(
+                            network,
+                            target.container,
+                            { aliases: [...names] }
+                          )
+                        )
+                      )
+                    : this.#docker.disconnectNetwork(network, target.container)
+                ),
+              (cause) => {
+                issues.push({
+                  databaseId,
+                  message: `Could not ${connect ? "connect" : "disconnect"} database: ${cause instanceof Error ? cause.message : String(cause)}`,
+                })
+              }
+            )
+          }
         }
       },
       (cause) => {
@@ -309,10 +551,10 @@ export class DatabaseConnections {
         })
       }
     )
-    this.#issues.set(instanceId, issues)
+    this.#issues.set(memberKey(member), issues)
     for (const issue of issues)
       console.warn(
-        `${service}: ${issue.databaseId ?? "databases"}: ${issue.message}`
+        `${member.kind} ${member.id}: ${issue.databaseId ?? "databases"}: ${issue.message}`
       )
     return issues
   }
@@ -331,7 +573,7 @@ export class DatabaseConnections {
     for (const network of networks) {
       if (!relayOwnsLabels(this.config, network.Labels)) continue
       const id = databaseIdSchema.safeParse(
-        network.Labels?.["kiln.database.id"]
+        instanceIdFrom(network.Labels?.["kiln.database.id"])
       )
       if (
         !id.success ||

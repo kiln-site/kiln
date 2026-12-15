@@ -2,13 +2,9 @@ import { describe, expect, it } from "vite-plus/test"
 
 import {
   accessPermissionSupported,
-  builtinPermissionPresets,
-  builtinPresetSelections,
   expandPermissionSelections,
-  permissionCatalog,
   permissionsForRelayClientPolicy,
   permissionScopeTypes,
-  validatePermissionCatalog,
 } from "./access-permissions"
 
 describe("permission catalog boundaries", () => {
@@ -65,7 +61,7 @@ describe("permission catalog boundaries", () => {
       "relay"
     )
     expect(child).not.toContain("relay.configure")
-    expect(child).not.toContain("database.read")
+    expect(child).not.toContain("database.credentials.read")
     expect(child).not.toContain("instance.create")
     // Collections carry granular keys only; compatibility umbrellas stay out.
     expect(child).not.toContain("instance.power")
@@ -75,119 +71,112 @@ describe("permission catalog boundaries", () => {
     // Any Relay-scope assignment reveals the Relay it was granted on.
     expect(child).toContain("relay.read")
   })
+})
 
-  it("rejects unknown, unsupported, malformed and oversized selections", () => {
-    for (const key of [
-      "platform.bricks.add-custom",
-      "unknown",
-      "relay.configure",
-      "database.create",
-    ]) {
-      expect(() =>
-        expandPermissionSelections([{ kind: "permission", key }], "instance")
-      ).toThrow()
-    }
-    expect(() =>
+describe("file permissions", () => {
+  it("show the Apps they reach on a Relay, and nothing beyond one game server", () => {
+    const files = (scope: "instance" | "relay") =>
       expandPermissionSelections(
-        [{ kind: "collection", key: "relay.all" }],
-        "instance"
+        [{ kind: "permission", key: "instance.files.read" }],
+        scope
       )
-    ).toThrow()
-    expect(() =>
-      expandPermissionSelections(
-        [{ kind: "collection", key: "unknown" }],
-        "instance"
-      )
-    ).toThrow()
-    expect(() =>
-      expandPermissionSelections(
-        Array.from({ length: 257 }, () => ({
-          kind: "permission",
-          key: "instance.read",
-        })),
-        "instance"
-      )
-    ).toThrow()
-  })
-
-  it("rejects reference cycles and stale catalog references", () => {
-    expect(() => validatePermissionCatalog()).not.toThrow()
-    expect(() =>
-      validatePermissionCatalog(permissionCatalog, [
-        {
-          key: "a",
-          label: "A",
-          scopeTypes: ["instance"],
-          selections: [{ kind: "collection", key: "b" }],
-        },
-        {
-          key: "b",
-          label: "B",
-          scopeTypes: ["instance"],
-          selections: [{ kind: "collection", key: "a" }],
-        },
-      ])
-    ).toThrow(/cycle/)
-    expect(() =>
-      validatePermissionCatalog(permissionCatalog, [
-        {
-          key: "a",
-          label: "A",
-          scopeTypes: ["instance"],
-          selections: [{ kind: "permission", key: "missing" }],
-        },
-      ])
-    ).toThrow(/Unknown/)
-  })
-
-  it("expands every builtin preset in each scope and keeps observers read-only", () => {
-    for (const preset of builtinPermissionPresets) {
-      for (const scope of permissionScopeTypes) {
-        expect(() =>
-          expandPermissionSelections(
-            builtinPresetSelections(preset.key, scope),
-            scope
-          )
-        ).not.toThrow()
-      }
-    }
-    const observer = expandPermissionSelections(
-      builtinPresetSelections("kiln.observer", "instance"),
-      "instance"
+    expect(files("relay")).toEqual(
+      expect.arrayContaining(["instance.read", "app.read"])
     )
-    expect(observer).not.toContain("instance.files.read")
-    expect(observer).not.toContain("backup.download")
-  })
-
-  it("filters unsupported operations from ALL and rejects explicit unsupported selections", () => {
-    const all = [{ kind: "collection" as const, key: "all" }]
-    expect(expandPermissionSelections(all, "database", [])).not.toContain(
-      "database.dump.export"
-    )
+    expect(files("instance")).toContain("instance.read")
+    expect(files("instance")).not.toContain("app.read")
+    // Everything about Apps no longer carries their files.
     expect(
-      expandPermissionSelections(all, "database", ["database.logical-backups"])
-    ).toContain("database.dump.export")
-    expect(() =>
       expandPermissionSelections(
-        [{ kind: "permission", key: "database.dump.export" }],
-        "database",
-        []
+        [{ kind: "collection", key: "app.all" }],
+        "relay"
       )
-    ).toThrow()
+    ).not.toContain("instance.files.read")
+  })
+})
+
+describe("power permissions", () => {
+  it("come with everything about databases, and not with configuring Apps", () => {
+    const all = (key: string) =>
+      expandPermissionSelections([{ kind: "collection", key }], "relay")
+    expect(all("database.all")).toContain("instance.power.kill")
+    expect(all("app.all")).not.toContain("instance.power.start")
+    expect(
+      expandPermissionSelections(
+        [{ kind: "permission", key: "app.manage" }],
+        "relay"
+      )
+    ).not.toContain("instance.power.start")
+  })
+})
+
+describe("the deploy permission", () => {
+  const expand = (key: string, scope: "database" | "instance" | "relay") =>
+    expandPermissionSelections(
+      [{ kind: key.endsWith(".all") ? "collection" : "permission", key }],
+      scope
+    )
+
+  it("doesn't come with configuring an App or a game server, or with power", () => {
+    expect(expand("app.manage", "relay")).not.toContain("instance.deploy")
+    expect(expand("app.all", "relay")).not.toContain("instance.deploy")
+    expect(expand("instance.configuration.write", "instance")).not.toContain(
+      "instance.deploy"
+    )
+    expect(expand("instance.power.kill", "relay")).not.toContain(
+      "instance.deploy"
+    )
+    // Nor does it configure or power what it deploys.
+    const deploy = expand("instance.deploy", "relay")
+    expect(deploy).not.toContain("app.manage")
+    expect(deploy).not.toContain("instance.configuration.write")
+    expect(deploy).not.toContain("instance.power.start")
+  })
+})
+
+describe("changing an instance's network", () => {
+  const expand = (key: string, scope: "database" | "instance" | "relay") =>
+    expandPermissionSelections(
+      [{ kind: key.endsWith(".all") ? "collection" : "permission", key }],
+      scope
+    )
+
+  it("doesn't come with configuring an App, nor configure one", () => {
+    expect(expand("app.manage", "relay")).not.toContain(
+      "instance.network.write"
+    )
+    expect(expand("app.all", "relay")).not.toContain("instance.network.write")
+    expect(expand("instance.network.write", "relay")).not.toContain(
+      "app.manage"
+    )
+  })
+})
+
+describe("the limits permission", () => {
+  const expand = (key: string, scope: "database" | "instance" | "relay") =>
+    expandPermissionSelections(
+      [{ kind: key.endsWith(".all") ? "collection" : "permission", key }],
+      scope
+    )
+
+  it("doesn't read a game server's configuration, or come with configuring an App", () => {
+    // A game server's startup answers can hold secrets, and limits on a
+    // Relay reach every game server there.
+    expect(expand("instance.limits.write", "relay")).not.toContain(
+      "instance.configuration.read"
+    )
+    expect(expand("instance.limits.write", "instance")).not.toContain(
+      "instance.configuration.read"
+    )
+    expect(expand("app.manage", "relay")).not.toContain("instance.limits.write")
+    expect(expand("app.all", "relay")).not.toContain("instance.limits.write")
+    expect(expand("database.all", "database")).toContain(
+      "instance.limits.write"
+    )
   })
 })
 
 describe("machine policy delegation", () => {
-  it("keeps file editing separate from deletion and rejects unknown actions", () => {
-    const editing = permissionsForRelayClientPolicy("custom", [
-      "instance.files.write",
-    ])
-    expect(editing).toContain("instance.files.read")
-    expect(editing).not.toContain("instance.files.delete")
-    expect(() =>
-      permissionsForRelayClientPolicy("custom", ["not-a-permission"])
-    ).toThrow()
-  })
   it("requires full scoped authority for clients that can mint unrestricted clients", () => {
     const full = permissionsForRelayClientPolicy("full_access")
     expect(

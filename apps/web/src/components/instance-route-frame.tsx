@@ -73,15 +73,19 @@ export const InstanceRouteFrame = React.memo(function InstanceRouteFrame({
       copyServer:
         can("instance.files.read") && can("instance.configuration.read"),
       deleteServer: can("instance.delete"),
+      deploy: can("instance.deploy"),
+      filesDelete: can("instance.files.delete"),
       filesWrite: can("instance.files.write"),
       networkRead: can("instance.network.read"),
       networkPublicPortWrite: can("instance.network.public-port.write"),
       networkWrite: can("instance.network.write"),
+      tunnelRename: can("instance.tunnel.rename"),
       powerStart: can("instance.power.start"),
       powerRestart: can("instance.power.restart"),
       configurationRead: can("instance.configuration.read"),
       configurationWrite: can("instance.configuration.write"),
       limitsWrite: can("instance.limits.write"),
+      logsRead: can("instance.logs.read"),
       shareLogs: can("instance.logs.share"),
     }
   }, [capabilities, instanceId, relayId])

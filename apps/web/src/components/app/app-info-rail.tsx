@@ -1,7 +1,9 @@
 import * as React from "react"
+import { appEnvironmentVariables } from "@workspace/contracts"
 import { useQuery } from "@tanstack/react-query"
-import { Link } from "@tanstack/react-router"
+import { Link, useNavigate } from "@tanstack/react-router"
 import {
+  Archive,
   ArrowRightLeft,
   GitCommitHorizontal,
   History,
@@ -13,8 +15,17 @@ import {
 import { Button } from "@workspace/ui/components/button"
 import { cn } from "@workspace/ui/lib/utils"
 
+import type { EnvironmentLinks } from "@/lib/environment-document"
 import { AppDocumentDialog } from "@/components/app/app-config-dialogs"
-import { AppImageUpdatesFact } from "@/components/app/app-image-updates"
+import {
+  InstanceUpdatesStatus,
+  type InstanceUpdates,
+  type UpdatedInstance,
+} from "@/components/instance-updates"
+import { InfoRailSecurityLink } from "@/components/resource-security-link"
+import { ResourceNotificationsCard } from "@/components/resource-notifications-card"
+import { resourceNotificationKinds } from "@/lib/notification-preferences"
+import type { NotificationKind } from "@/lib/notifications"
 import {
   deploymentStatusPresentation,
   shortCommit,
@@ -34,10 +45,14 @@ import {
   InfoRailLink,
   InfoRailRow,
 } from "@/components/info-page"
+import { InstanceGroupRailCard } from "@/components/instance-groups/group-rail-card"
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
 import { OwnerCard } from "@/components/owner-card"
 import { RelativeTime } from "@/components/relative-time"
-import { InfoRailRelayLink } from "@/components/resource-info-rail"
+import {
+  InfoRailActivityLink,
+  InfoRailRelayLink,
+} from "@/components/resource-info-rail"
 import { StatusIndicator } from "@/components/status-indicator"
 import { warmSyntaxCodeEditorModule } from "@/lib/syntax-editor-module-preload"
 import {
@@ -49,15 +64,33 @@ import {
 // What the app is at a glance: the Relay it runs on, the databases it
 // reaches, and its environment, who owns it, and its deployment. Its name and status are in the
 // header.
-export function AppInfoRail({ app, routeId }: { app: App; routeId: string }) {
-  const databases = app.connectedDatabaseIds.length
+export function AppInfoRail({ app }: { app: App }) {
+  const databases = app.savedDatabaseIds.length
+  const groupInstance = React.useMemo(
+    () => ({
+      id: app.id,
+      kind: "app" as const,
+      name: app.name,
+      relayId: app.relayId,
+    }),
+    [app.id, app.name, app.relayId]
+  )
+  const notificationResource = React.useMemo(
+    () => ({
+      id: app.id,
+      name: app.name,
+      relayId: app.relayId,
+      type: "app" as const,
+    }),
+    [app.id, app.name, app.relayId]
+  )
   return (
     <>
       <InfoRailGroup card>
         <InfoRailRelayLink name={app.relayName} relayId={app.relayId} />
         <InfoRailLink
           to="/app/$appId/network"
-          params={{ appId: routeId }}
+          params={{ appId: app.id }}
           leading={<DatabaseKindIcon />}
           detail={
             <span
@@ -74,22 +107,49 @@ export function AppInfoRail({ app, routeId }: { app: App; routeId: string }) {
         >
           Databases
         </InfoRailLink>
-        <AppEnvironmentRow app={app} routeId={routeId} />
+        <InfoRailActivityLink resource={groupInstance} />
+        {app.permissions.includes("app.read") ? (
+          <InfoRailLink
+            to="/backups/runs"
+            search={{ kind: "app", relay: app.relayId, server: app.id }}
+            leading={<Archive />}
+          >
+            Backups
+          </InfoRailLink>
+        ) : null}
+        <InfoRailSecurityLink
+          relayId={app.relayId}
+          resourceId={app.id}
+          resourceType="app"
+        />
+        <AppEnvironmentRow app={app} />
       </InfoRailGroup>
+      <InstanceGroupRailCard
+        canGroup={app.permissions.includes("app.manage")}
+        instance={groupInstance}
+      />
       <AppOwner appId={app.id} relayId={app.relayId} />
-      <AppDeploymentCard app={app} routeId={routeId} />
+      <AppDeploymentCard app={app} />
+      <ResourceNotificationsCard
+        kinds={
+          app.permissions.includes("app.manage")
+            ? resourceNotificationKinds.app
+            : noNotificationKinds
+        }
+        resource={notificationResource}
+      />
     </>
   )
 }
+
+const noNotificationKinds: ReadonlyArray<NotificationKind> = []
 
 // The app's variables, counted, opening the .env editor. Only those who
 // manage the app get its environment at all.
 const AppEnvironmentRow = React.memo(function AppEnvironmentRow({
   app,
-  routeId,
 }: {
   app: App
-  routeId: string
 }) {
   const [open, setOpen] = React.useState(false)
   const { data } = useQuery({
@@ -140,7 +200,15 @@ const AppEnvironmentRow = React.memo(function AppEnvironmentRow({
           }
           deploying={app.deployment?.state === "running"}
           kind="environment"
-          routeId={routeId}
+          environmentLinks={data.environmentLinks}
+          notice={
+            data.held ? (
+              <p className="truncate" title={data.held.names.join(", ")}>
+                Set by {data.held.by}:{" "}
+                <span className="font-mono">{data.held.names.join(", ")}</span>
+              </p>
+            ) : undefined
+          }
           saved={data.environment}
           onOpenChange={setOpen}
         />
@@ -150,17 +218,29 @@ const AppEnvironmentRow = React.memo(function AppEnvironmentRow({
 })
 
 function environmentSummary({
+  environmentLinks,
+  kilnFile,
   config,
   environmentHidden,
 }: {
+  kilnFile: { environment: ReadonlyArray<string>; path: string } | null
   config: { environment: string }
+  environmentLinks: EnvironmentLinks
   environmentHidden: boolean
 }) {
-  const count = config.environment.split("\n").filter((line) => {
-    const trimmed = line.trim()
-    return trimmed && !trimmed.startsWith("#") && trimmed.includes("=")
-  }).length
-  return { count, environment: config.environment, hidden: environmentHidden }
+  const names = new Set(appEnvironmentVariables(config.environment).keys())
+  for (const link of environmentLinks) names.add(link.name)
+  return {
+    count: names.size,
+    environmentLinks,
+    environment: config.environment,
+    // The variables its Kiln file set, which stay as they are.
+    held:
+      kilnFile && kilnFile.environment.length > 0
+        ? { by: kilnFile.path, names: kilnFile.environment }
+        : null,
+    hidden: environmentHidden,
+  }
 }
 
 // Loaded on first click, so the rail doesn't carry it.
@@ -222,10 +302,8 @@ const AppOwner = React.memo(function AppOwner({
 // deployments and their logs.
 const AppDeploymentCard = React.memo(function AppDeploymentCard({
   app,
-  routeId,
 }: {
   app: App
-  routeId: string
 }) {
   const { data: summary } = useQuery(
     appDeploymentSummaryQueryOptions(app.relayId, app.id)
@@ -239,7 +317,7 @@ const AppDeploymentCard = React.memo(function AppDeploymentCard({
     summary?.current?.commitSha === runningCommit ? summary?.current : null
   const latest = summary?.latest ?? null
   const source = summary?.source ?? null
-  const canReadLogs = app.permissions.includes("app.logs.read")
+  const canReadLogs = app.permissions.includes("instance.logs.read")
   return (
     <InfoRailCard
       icon={<Rocket />}
@@ -262,7 +340,7 @@ const AppDeploymentCard = React.memo(function AppDeploymentCard({
           {canReadLogs ? (
             <Link
               to="/app/$appId/logs"
-              params={{ appId: routeId }}
+              params={{ appId: app.id }}
               search={{ stream: "deployment" }}
               className={railFooterLinkClassName}
             >
@@ -336,11 +414,9 @@ const AppDeploymentCard = React.memo(function AppDeploymentCard({
         </InfoFact>
       ) : null}
       {summary?.imageUpdates ? (
-        <AppImageUpdatesFact
-          app={app}
-          routeId={routeId}
-          updates={summary.imageUpdates}
-        />
+        <InfoFact label="Updates">
+          <AppUpdatesStatus app={app} updates={summary.imageUpdates} />
+        </InfoFact>
       ) : null}
       <InfoFact
         label={latest?.status === "running" ? "Started" : "Last deploy"}
@@ -359,3 +435,34 @@ const AppDeploymentCard = React.memo(function AppDeploymentCard({
 
 const railFooterLinkClassName =
   "flex h-9 items-center justify-center gap-1.5 text-xs text-muted-foreground transition-colors outline-none hover:bg-muted/60 hover:text-foreground focus-visible:bg-muted/60 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset [&_svg]:size-3.5"
+
+// The App's updates, which whoever may deploy it decides, and its Logs
+// page to follow one deploying.
+function AppUpdatesStatus({
+  app,
+  updates,
+}: {
+  app: App
+  updates: InstanceUpdates
+}) {
+  const navigate = useNavigate()
+  const canReadLogs = app.permissions.includes("instance.logs.read")
+  const instance = React.useMemo(
+    (): UpdatedInstance => ({
+      canDeploy: app.permissions.includes("instance.deploy"),
+      followDeployment: canReadLogs
+        ? () =>
+            navigate({
+              params: { appId: app.id },
+              search: { stream: "deployment" },
+              to: "/app/$appId/logs",
+            })
+        : undefined,
+      id: app.id,
+      kind: "app",
+      relayId: app.relayId,
+    }),
+    [app.id, app.permissions, app.relayId, canReadLogs, navigate]
+  )
+  return <InstanceUpdatesStatus instance={instance} updates={updates} />
+}

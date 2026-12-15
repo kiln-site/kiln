@@ -1,9 +1,8 @@
 import { layer } from "@effect/vitest"
-import { requestHandler } from "@tanstack/react-start/server"
 import { Effect } from "effect"
 import { expect, vi } from "vite-plus/test"
 
-import type { BrowserAccount } from "@/lib/browser-accounts"
+import type { AuthenticatedUser } from "@/lib/auth-session"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRows, insertUser, selectRows } from "@/test/seed"
 
@@ -62,22 +61,6 @@ class Browser {
       method: "POST",
       body: { email, password },
     })
-  }
-
-  async listAccounts(): Promise<
-    Array<BrowserAccount>
-  > {
-    const { listBrowserAccounts } =
-      await import("@/lib/browser-accounts.server")
-    const handler = requestHandler(async (request) =>
-      Response.json(await listBrowserAccounts(request.headers))
-    )
-    const response = await handler(
-      new Request(`${origin}/accounts`, { headers: this.headers() }),
-      {}
-    )
-    this.store(response.headers)
-    return response.json()
   }
 }
 
@@ -143,77 +126,56 @@ describeMysql("browser accounts", () => {
     )
 
     it.effect(
-      "keeps account order across switches, renames, and session replacements",
+      "lists another account's picture as it is now",
       () =>
         Effect.gen(function* () {
           yield* resetDatabase
           yield* seedAccount("alice")
           yield* seedAccount("bob")
-          yield* seedAccount("charlie")
           const browser = new Browser()
-          yield* Effect.promise(() => browser.signIn("charlie@example.test"))
           yield* Effect.promise(() => browser.signIn("alice@example.test"))
           yield* Effect.promise(() => browser.signIn("bob@example.test"))
-
-          const { auth } = yield* Effect.promise(() => import("@/lib/auth"))
-          const accounts = yield* Effect.promise(() => browser.listAccounts())
-          const order = accounts.map(({ userId }) => userId)
-          expect(order).toEqual(["alice", "bob", "charlie"])
-
-          const renamed = yield* Effect.promise(() =>
-            browser.request("/update-user", {
-              method: "POST",
-              body: { name: "Aaron" },
-            })
+          const [
+            { runAppEffect },
+            { saveIconEffect },
+            { listBrowserAccounts },
+          ] = yield* Effect.promise(() =>
+            Promise.all([
+              import("@/effect/runtime"),
+              import("@/effect/icons"),
+              import("@/lib/browser-accounts.server"),
+            ])
           )
-          expect(renamed.status).toBe(200)
-          const afterRename = yield* Effect.promise(() =>
-            browser.listAccounts()
-          )
-          expect(afterRename.map(({ userId }) => userId)).toEqual(order)
-          expect(afterRename.find(({ userId }) => userId === "bob")?.name).toBe(
-            "Aaron"
-          )
-
-          for (const account of accounts) {
-            // Exercise the same activation endpoint used by switchBrowserAccount
-            // and keep its cookies, as a browser does across the full reload.
-            const sessions = yield* Effect.promise(() =>
-              auth.api.listDeviceSessions({ headers: browser.headers() })
+          // Bob's own icon index leaves Alice's picture out, so the list
+          // names the one she has now.
+          const pictures = () =>
+            listBrowserAccounts(browser.headers()).then((accounts) =>
+              Object.fromEntries(
+                accounts.map(({ pictureDigest, userId }) => [
+                  userId,
+                  pictureDigest,
+                ])
+              )
             )
-            const target = sessions.find(
-              ({ session }) => session.id === account.sessionId
-            )!
-            const activated = yield* Effect.promise(() =>
-              auth.api.setActiveSession({
-                headers: browser.headers(),
-                body: { sessionToken: target.session.token },
-                returnHeaders: true,
+          const choose = (image: string) =>
+            runAppEffect(
+              "test.icons.save",
+              saveIconEffect({ kind: "user", id: "alice" }, "custom", {
+                contentType: "image/png",
+                image: Buffer.from(image),
+                origin: { type: "upload" },
               })
             )
-            browser.store(activated.headers)
 
-            const reloaded = yield* Effect.promise(() => browser.listAccounts())
-            expect(reloaded.map(({ userId }) => userId)).toEqual(order)
-            expect(reloaded.find(({ active }) => active)?.userId).toBe(
-              account.userId
-            )
+          yield* Effect.promise(() => choose("first"))
+          const before = yield* Effect.promise(pictures)
+          yield* Effect.promise(() => choose("second"))
+          const after = yield* Effect.promise(pictures)
 
-            const confirmed = yield* Effect.promise(() =>
-              browser.request("/password-confirmation/confirm", {
-                method: "POST",
-                body: { password },
-              })
-            )
-            expect(confirmed.status).toBe(200)
-            const refreshed = yield* Effect.promise(() =>
-              browser.listAccounts()
-            )
-            expect(refreshed.map(({ userId }) => userId)).toEqual(order)
-            const active = refreshed.find(({ active }) => active)
-            expect(active?.userId).toBe(account.userId)
-            expect(active?.sessionId).not.toBe(account.sessionId)
-          }
+          expect(before.bob).toBeNull()
+          expect(before.alice).toEqual(expect.any(String))
+          expect(after.alice).toEqual(expect.any(String))
+          expect(after.alice).not.toBe(before.alice)
         }),
       { timeout: 30_000 }
     )
@@ -250,63 +212,97 @@ describeMysql("browser accounts", () => {
       { timeout: 30_000 }
     )
 
+    // A CLI can be linked as any account signed in on the browser, without
+    // switching to it, and as no account another browser holds.
     it.effect(
-      "signs one account out without ending the others",
+      "acts as another account only when this browser holds its session",
       () =>
         Effect.gen(function* () {
           yield* resetDatabase
           yield* seedAccount("alice")
           yield* seedAccount("bob")
-          const browser = new Browser()
-          yield* Effect.promise(() => browser.signIn("alice@example.test"))
-          yield* Effect.promise(() => browser.signIn("bob@example.test"))
+          yield* seedAccount("mallory")
+          const owner = new Browser()
+          const attacker = new Browser()
+          yield* Effect.promise(() => owner.signIn("alice@example.test"))
+          yield* Effect.promise(() => owner.signIn("bob@example.test"))
+          yield* Effect.promise(() => attacker.signIn("mallory@example.test"))
 
-          const { listBrowserAccounts, signOutBrowserAccount } =
+          const { findBrowserAccountUser, listBrowserAccounts } =
             yield* Effect.promise(() => import("@/lib/browser-accounts.server"))
-          const accounts = yield* Effect.promise(() =>
-            listBrowserAccounts(browser.headers())
+          const [alice, bob] = yield* Effect.promise(() =>
+            listBrowserAccounts(owner.headers())
           )
-          const alice = accounts.find(({ userId }) => userId === "alice")!
-          yield* Effect.promise(() =>
-            signOutBrowserAccount(browser.headers(), alice.sessionId)
+          const actingAsAlice = yield* Effect.promise(() =>
+            findBrowserAccountUser(owner.headers(), alice.sessionId)
           )
+          expect(actingAsAlice.id).toBe("alice")
+          const actingAsBob = yield* Effect.promise(() =>
+            findBrowserAccountUser(owner.headers(), bob.sessionId)
+          )
+          expect(actingAsBob.id).toBe("bob")
+          // Acting as Alice left Bob the account every tab uses.
+          const session = yield* Effect.promise(() =>
+            owner.request("/get-session").then((response) => response.json())
+          )
+          expect(session.user.id).toBe("bob")
 
-          const sessions = yield* selectRows<{ userId: string }>("session")
-          expect(sessions.map(({ userId }) => userId)).toEqual(["bob"])
+          const error = yield* Effect.promise(() =>
+            findBrowserAccountUser(attacker.headers(), alice.sessionId).then(
+              () => null,
+              (cause: unknown) => cause
+            )
+          )
+          expect(error).toBeInstanceOf(Error)
         }),
       { timeout: 30_000 }
     )
 
     it.effect(
-      "keeps a session from before multiple accounts when adding another",
+      "signs out only the chosen account, and only on its own browser",
       () =>
         Effect.gen(function* () {
           yield* resetDatabase
           yield* seedAccount("alice")
           yield* seedAccount("bob")
+          yield* seedAccount("mallory")
           const browser = new Browser()
+          const attacker = new Browser()
           yield* Effect.promise(() => browser.signIn("alice@example.test"))
-          // Earlier releases set only the session cookie.
-          for (const name of browser.cookies.keys())
-            if (name.includes("_multi-")) browser.cookies.delete(name)
-
-          const { auth } = yield* Effect.promise(() => import("@/lib/auth"))
-          const remembered = yield* Effect.promise(() =>
-            auth.api.rememberActiveBrowserSession({
-              headers: browser.headers(),
-              returnHeaders: true,
-            })
-          )
-          browser.store(remembered.headers)
           yield* Effect.promise(() => browser.signIn("bob@example.test"))
+          yield* Effect.promise(() => attacker.signIn("mallory@example.test"))
 
           const { listBrowserAccounts } = yield* Effect.promise(
             () => import("@/lib/browser-accounts.server")
           )
-          const accounts = yield* Effect.promise(() =>
+          const { signOutBrowserAccountOperation } = yield* Effect.promise(
+            () => import("@/server/account-access.server")
+          )
+          const { runOperation } = yield* Effect.promise(
+            () => import("@/operations/operation")
+          )
+          const [alice] = yield* Effect.promise(() =>
             listBrowserAccounts(browser.headers())
           )
-          expect(accounts.map(({ userId }) => userId)).toEqual(["alice", "bob"])
+          const signOut = (from: Browser, userId: string) =>
+            runOperation(
+              signOutBrowserAccountOperation,
+              { headers: from.headers(), sessionId: alice.sessionId },
+              { user: { id: userId } as AuthenticatedUser }
+            )
+
+          // Another browser can't end a session by its ID.
+          const refused = yield* signOut(attacker, "mallory").pipe(Effect.flip)
+          expect(refused).toBeInstanceOf(Error)
+          const sessions = () =>
+            selectRows<{ userId: string }>("session").pipe(
+              Effect.map((rows) => rows.map(({ userId }) => userId).sort())
+            )
+          expect(yield* sessions()).toEqual(["alice", "bob", "mallory"])
+
+          // Bob, active, signs Alice out of the browser they share.
+          yield* signOut(browser, "bob")
+          expect(yield* sessions()).toEqual(["bob", "mallory"])
         }),
       { timeout: 30_000 }
     )
@@ -344,40 +340,6 @@ describeMysql("browser accounts", () => {
           expect(
             Object.fromEntries(users.map(({ id, name }) => [id, name]))
           ).toEqual({ alice: "alice", bob: "Robert" })
-        }),
-      { timeout: 30_000 }
-    )
-
-    it.effect(
-      "offers every passkey when adding an account",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          yield* seedAccount("alice")
-          yield* seedAccount("bob")
-          const passkey = (userId: string) => ({
-            id: `passkey-${userId}`,
-            publicKey: "public-key",
-            userId,
-            credentialID: `credential-${userId}`,
-            counter: 0,
-            deviceType: "multiDevice",
-            backedUp: true,
-            createdAt: new Date(),
-          })
-          yield* insertRows("passkey", [passkey("alice"), passkey("bob")])
-          const browser = new Browser()
-          yield* Effect.promise(() => browser.signIn("alice@example.test"))
-
-          const response = yield* Effect.promise(() =>
-            browser.request("/passkey/generate-authenticate-options", {
-              headers: { "x-kiln-account": "alice" },
-            })
-          )
-          expect(response.status).toBe(200)
-          const options = yield* Effect.promise(() => response.json())
-          // No allow list lets the browser offer Bob's passkey too.
-          expect(options.allowCredentials ?? []).toEqual([])
         }),
       { timeout: 30_000 }
     )

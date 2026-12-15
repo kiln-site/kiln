@@ -2,8 +2,10 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect, Result } from "effect"
 
 import { decryptWithKeyring, encryptWithKeyring } from "../../../../keyring.mjs"
+import { checkStoragePath, storagePath } from "@/effect/storage-paths"
 import { Database } from "@/effect/database"
 import { BackupStorageError, CredentialError } from "@/effect/errors"
+import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
 import {
@@ -20,6 +22,7 @@ interface BackupStoragePublicRow extends RowDataPacket {
   endpoint: string
   force_path_style: boolean | number
   id: string
+  kind: "s3"
   last_error: string | null
   last_verified_at: number | null
   name: string
@@ -56,7 +59,13 @@ export interface BackupStorageRecord {
   enabled: boolean
   endpoint: string
   forcePathStyle: boolean
+  /**
+   * Its 12-character ID, from the instance directory, so it is never an
+   * instance's: a Relay's own disk is a destination under the Relay's ID.
+   */
   id: string
+  /** What kind of storage it is. Buckets are the only kind so far. */
+  kind: "s3"
   lastError: string | null
   lastVerifiedAt: string | null
   name: string
@@ -183,6 +192,11 @@ export const saveBackupStorageEffect = Effect.fn("backupStorage.save")(
     const now = yield* Clock.currentTimeMillis
     yield* database.transaction("backup_storage_save", (transaction) =>
       Effect.gen(function* () {
+        yield* checkStoragePath(
+          transaction,
+          storagePath(input.endpoint, input.bucket, input.objectPrefix),
+          "backup"
+        )
         const existingRows =
           yield* transaction.queryRows<BackupStorageIdentityRow>(
             `SELECT id, owner_user_id, endpoint, region, bucket,
@@ -281,6 +295,11 @@ export const saveBackupStorageEffect = Effect.fn("backupStorage.save")(
               WHERE id = ?`,
             [...values, now, now, input.id]
           )
+          // Schedules backing up to it carry its credentials and whether
+          // it's enabled.
+          yield* invalidateScheduleDeploymentsEffect(transaction, {
+            storageId: input.id,
+          })
           return
         }
         yield* transaction.execute(
@@ -297,74 +316,6 @@ export const saveBackupStorageEffect = Effect.fn("backupStorage.save")(
   }
 )
 
-export const setBackupPolicyStorageEffect = Effect.fn(
-  "backupStorage.setPolicy"
-)(function* (input: {
-  relayId: string
-  storageId: string | null
-  targetId: string
-  targetKind: "database" | "instance" | "platform"
-}) {
-  const database = yield* Database
-  const now = yield* Clock.currentTimeMillis
-  yield* database.transaction("backup_storage_set_policy", (transaction) =>
-    Effect.gen(function* () {
-      yield* transaction.execute(
-        `INSERT IGNORE INTO ${databaseTable("backup_policy")}
-          (relay_id, target_kind, target_id, exclude_patterns, created_at,
-           updated_at)
-         VALUES (?, ?, ?, JSON_ARRAY(), ?, ?)`,
-        [input.relayId, input.targetKind, input.targetId, now, now]
-      )
-      yield* transaction.queryRows<RowDataPacket>(
-        `SELECT relay_id
-           FROM ${databaseTable("backup_policy")}
-          WHERE relay_id = ? AND target_kind = ? AND target_id = ?
-          FOR UPDATE`,
-        [input.relayId, input.targetKind, input.targetId]
-      )
-      if (input.storageId) {
-        const storage = yield* transaction.queryRows<
-          {
-            deleting: boolean | number
-            enabled: boolean | number
-          } & RowDataPacket
-        >(
-          `SELECT enabled, deleting
-             FROM ${databaseTable("backup_storage")}
-            WHERE id = ?
-            LIMIT 1
-            FOR UPDATE`,
-          [input.storageId]
-        )
-        if (
-          !storage[0] ||
-          !storage[0].enabled ||
-          Boolean(storage[0].deleting)
-        ) {
-          return yield* BackupStorageError.make({
-            code: "storage_unavailable",
-            operation: "storage.setPolicy",
-            reason: "The backup destination is unavailable",
-          })
-        }
-      }
-      yield* transaction.execute(
-        `UPDATE ${databaseTable("backup_policy")}
-            SET storage_id = ?, updated_at = ?
-          WHERE relay_id = ? AND target_kind = ? AND target_id = ?`,
-        [
-          input.storageId,
-          now,
-          input.relayId,
-          input.targetKind,
-          input.targetId,
-        ]
-      )
-    })
-  )
-})
-
 export const deleteBackupStorageEffect = Effect.fn("backupStorage.delete")(
   function* (storageId: string) {
     const database = yield* Database
@@ -372,33 +323,28 @@ export const deleteBackupStorageEffect = Effect.fn("backupStorage.delete")(
     const marked = yield* Effect.result(
       database.transaction("backup_storage_delete_mark", (transaction) =>
         Effect.gen(function* () {
-          yield* transaction.queryRows<RowDataPacket>(
-            `SELECT relay_id, target_kind, target_id
-               FROM ${databaseTable("backup_policy")}
-              WHERE storage_id = ?
-              ORDER BY relay_id, target_kind, target_id
-              FOR UPDATE`,
-            [storageId]
-          )
+          // A game server being deleted purges its snapshots here once the
+          // Relay has deleted it.
           const finalDeletions = yield* transaction.queryRows<RowDataPacket>(
-            `SELECT final_delete.backup_id
-                 FROM ${databaseTable("backup_final_delete")} final_delete
+            `SELECT deletion.id
+                 FROM ${databaseTable("resource_deletion")} deletion
                  JOIN ${databaseTable("backup_repository")} repository
-                   ON repository.relay_id = final_delete.relay_id
+                   ON repository.relay_id = deletion.relay_id
                   AND repository.target_kind = 'instance'
-                  AND repository.target_id = final_delete.target_id
+                  AND repository.target_id = deletion.resource_id
                 WHERE repository.storage_id = ?
-                  AND final_delete.status IN ('backing_up', 'deleting')
+                  AND deletion.resource_kind = 'instance'
+                  AND deletion.status IN ('pending', 'backing_up', 'deleting', 'cancelling')
                 LIMIT 1
                 FOR UPDATE`,
             [storageId]
           )
-          if (finalDeletions[0]?.backup_id) {
+          if (finalDeletions[0]) {
             return yield* BackupStorageError.make({
               code: "storage_in_use",
               operation: "storage.delete",
               reason:
-                "A server using this destination is being permanently deleted",
+                "A game server using this destination is being permanently deleted",
             })
           }
           const rows = yield* transaction.queryRows<BackupStorageRow>(
@@ -454,12 +400,8 @@ export const deleteBackupStorageEffect = Effect.fn("backupStorage.delete")(
               [now, storageId]
             )
           }
-          yield* transaction.execute(
-            `UPDATE ${databaseTable("backup_policy")}
-                SET storage_id = NULL, updated_at = ?
-              WHERE storage_id = ?`,
-            [now, storageId]
-          )
+          // Scheduled backups to it stop from here, however its purge goes.
+          yield* invalidateScheduleDeploymentsEffect(transaction, { storageId })
           return {
             ...toRecord(existing),
             accessKeyId: accessKey.plaintext,
@@ -483,13 +425,16 @@ export const deleteBackupStorageEffect = Effect.fn("backupStorage.delete")(
       return yield* marked.failure
     }
     const credential = marked.success
+    // Forgetting a removed Relay's backups leaves their files, so they stay.
     const repositories = yield* database.queryRows<
       { id: string; object_prefix: string | null } & RowDataPacket
     >(
       "backup_storage_delete_repositories",
-      `SELECT id, object_prefix
-         FROM ${databaseTable("backup_repository")}
-        WHERE storage_id = ?`,
+      `SELECT repository.id, repository.object_prefix
+         FROM ${databaseTable("backup_repository")} repository
+         JOIN ${databaseTable("relay")} relay
+           ON relay.id = repository.relay_id
+        WHERE repository.storage_id = ?`,
       [storageId]
     )
     const purged = yield* Effect.result(
@@ -515,14 +460,6 @@ export const deleteBackupStorageEffect = Effect.fn("backupStorage.delete")(
     }
     yield* database.transaction("backup_storage_delete_finish", (transaction) =>
       Effect.gen(function* () {
-        yield* transaction.queryRows<RowDataPacket>(
-          `SELECT relay_id, target_kind, target_id
-             FROM ${databaseTable("backup_policy")}
-            WHERE storage_id = ?
-            ORDER BY relay_id, target_kind, target_id
-            FOR UPDATE`,
-          [storageId]
-        )
         yield* transaction.queryRows<RowDataPacket>(
           `SELECT id
              FROM ${databaseTable("backup_storage")}
@@ -550,12 +487,6 @@ export const deleteBackupStorageEffect = Effect.fn("backupStorage.delete")(
           [storageId]
         )
         yield* transaction.execute(
-          `UPDATE ${databaseTable("backup_policy")}
-              SET storage_id = NULL, updated_at = ?
-            WHERE storage_id = ?`,
-          [now, storageId]
-        )
-        yield* transaction.execute(
           `UPDATE ${databaseTable("backup")}
               SET storage_id = NULL, updated_at = ?
             WHERE storage_id = ? AND status = 'deleted'`,
@@ -570,13 +501,13 @@ export const deleteBackupStorageEffect = Effect.fn("backupStorage.delete")(
   }
 )
 
-const backupStoragePublicSelect = `SELECT id, owner_user_id, name, endpoint,
+const backupStoragePublicSelect = `SELECT id, kind, owner_user_id, name, endpoint,
        region, bucket, object_prefix, force_path_style, allow_private_network,
        enabled, deleting,
        last_verified_at, last_error, created_at
   FROM ${databaseTable("backup_storage")}`
 
-const backupStorageSelect = `SELECT id, owner_user_id, name, endpoint, region,
+const backupStorageSelect = `SELECT id, kind, owner_user_id, name, endpoint, region,
        bucket, object_prefix, force_path_style, allow_private_network,
        access_key_id_ciphertext, secret_access_key_ciphertext, enabled, deleting,
        last_verified_at, last_error, created_at
@@ -592,6 +523,7 @@ function toRecord(row: BackupStoragePublicRow): BackupStorageRecord {
     endpoint: row.endpoint,
     forcePathStyle: Boolean(row.force_path_style),
     id: row.id,
+    kind: row.kind,
     lastError: row.last_error,
     lastVerifiedAt:
       row.last_verified_at === null

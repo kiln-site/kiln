@@ -2,6 +2,9 @@ import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   RECOMMENDED_MAXIMUM_BRICK_ID_LENGTH,
+  brickNamespace,
+  brickReference,
+  brickShownReference,
   type Brick,
 } from "@workspace/contracts"
 import { Result } from "effect"
@@ -9,6 +12,7 @@ import {
   BadgeCheck,
   BookOpen,
   Check,
+  CircleAlert,
   ExternalLink,
   FileCode2,
   Globe2,
@@ -43,10 +47,28 @@ import {
 } from "@workspace/ui/components/select"
 import { cn } from "@workspace/ui/lib/utils"
 
-import { BrickIcon } from "@/components/brick-icon"
-import { isVerifiedBrick } from "@/components/brick-trust"
-import { useKilnGitRepositorySlug } from "@/lib/git-repository"
 import {
+  CatalogChoice,
+  CatalogDialog as BrickBrowserDialog,
+  CatalogLayout,
+} from "./catalog-picker"
+export { BrickBrowserDialog }
+import { BrickIcon } from "@/components/brick-icon"
+import {
+  brickKindPresentations,
+  type BrickKindPresentation,
+  type AddableKind,
+  type PickableBrickKind,
+} from "@/components/brick-kinds"
+import { AddKindNavigation } from "@/components/add-kind-navigation"
+import { isVerifiedBrick } from "@/components/brick-trust"
+import { normalizeArchitecture } from "@/lib/architecture"
+import {
+  useKilnBrickNamespace,
+  useKilnGitRepositorySlug,
+} from "@/lib/git-repository"
+import {
+  appBricksQueryOptions,
   brickCatalogDetailsQueryOptions,
   brickCatalogsQueryOptions,
   queryKeys,
@@ -62,17 +84,15 @@ export type BrickSelection =
   | { kind: "catalog"; brick: Brick }
   | { kind: "custom"; source: string }
 
-type BrickCategoryId = "all" | "minecraft" | "steam" | "other"
-type BrickTabId = BrickCategoryId | "catalogs" | "custom"
+// Every Brick of the kind, before its kind's own categories.
+const ALL_CATEGORY = "all"
+// "all", one of the kind's categories, or one of the two that aren't lists
+// of the catalogs' Bricks.
+type BrickTabId = string
+const CATALOGS_TAB = "catalogs"
+const CUSTOM_TAB = "custom"
 type BrickSourceFilter = "all" | "verified" | "community"
 type BrickSort = "featured" | "name-asc" | "name-desc"
-
-const CATEGORIES: ReadonlyArray<{ id: BrickCategoryId; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "minecraft", label: "Minecraft" },
-  { id: "steam", label: "Steam" },
-  { id: "other", label: "Other" },
-]
 
 const SOURCE_FILTERS: ReadonlyArray<{
   id: BrickSourceFilter
@@ -91,40 +111,21 @@ const SORT_OPTIONS: ReadonlyArray<{ id: BrickSort; label: string }> = [
 
 const EMPTY_BRICKS: Array<Brick> = []
 
-function brickCategory(brick: Brick): Exclude<BrickCategoryId, "all"> {
-  const tags = new Set(
-    (brick.metadata.tags ?? []).map((tag) => tag.toLowerCase())
-  )
-  if (
-    tags.has("steam") ||
-    brick.runtime.image.toLowerCase().includes("steam")
-  ) {
-    return "steam"
-  }
-  if (brick.metadata.game.trim().toLowerCase() === "minecraft") {
-    return "minecraft"
-  }
-  return "other"
-}
-
-function brickSearchText(brick: Brick): string {
+function brickSearchText(
+  brick: Brick,
+  presentation: BrickKindPresentation,
+  own: string
+): string {
   return [
     brick.metadata.name,
-    brick.metadata.game,
-    brick.metadata.id,
+    presentation.label(brick),
+    brickReference(brick, own),
     brick.metadata.author,
-    brick.metadata.description,
+    brick.metadata.summary,
     ...(brick.metadata.tags ?? []),
   ]
     .join(" ")
     .toLowerCase()
-}
-
-function formatGameLabel(brick: Brick): string {
-  const tags = new Set(brick.metadata.tags ?? [])
-  if (tags.has("java")) return `${brick.metadata.game} - Java`
-  if (tags.has("bedrock")) return `${brick.metadata.game} - Bedrock`
-  return brick.metadata.game
 }
 
 const PLATFORM_ARCHITECTURES = ["amd64", "arm64"] as const
@@ -155,21 +156,16 @@ const ArchitectureTag = React.memo(function ArchitectureTag({
   )
 })
 
-function normalizeArchitecture(architecture: string): string {
-  switch (architecture.trim().toLowerCase()) {
-    case "x64":
-    case "x86-64":
-    case "x86_64":
-      return "amd64"
-    case "aarch64":
-      return "arm64"
-    default:
-      return architecture.trim().toLowerCase()
-  }
-}
-
-function sourceLabel(brick: Brick, gitRepositorySlug: string): string {
-  return isVerifiedBrick(brick, gitRepositorySlug) ? "Verified" : "Community"
+// Where a row says its Brick is from: whose it is, for one that isn't
+// Kiln's own.
+function sourceLabel(
+  brick: Brick,
+  gitRepositorySlug: string,
+  own: string
+): string {
+  if (isVerifiedBrick(brick, gitRepositorySlug)) return "Verified"
+  const namespace = brickNamespace(brick.source, own)
+  return namespace === own ? "Community" : namespace
 }
 
 function filterAndSortBricks(
@@ -177,12 +173,16 @@ function filterAndSortBricks(
   {
     category,
     gitRepositorySlug,
+    own,
+    presentation,
     query,
     sort,
     sourceFilter,
   }: {
-    category: BrickCategoryId
+    category: string
     gitRepositorySlug: string
+    own: string
+    presentation: BrickKindPresentation
     query: string
     sort: BrickSort
     sourceFilter: BrickSourceFilter
@@ -191,11 +191,15 @@ function filterAndSortBricks(
   const normalized = query.trim().toLowerCase()
   const searchTextBySource = new Map<string, string>()
   for (const brick of bricks) {
-    searchTextBySource.set(brick.source, brickSearchText(brick))
+    searchTextBySource.set(
+      brick.source,
+      brickSearchText(brick, presentation, own)
+    )
   }
 
   const filtered = bricks.filter((brick) => {
-    if (category !== "all" && brickCategory(brick) !== category) return false
+    if (category !== ALL_CATEGORY && presentation.category(brick) !== category)
+      return false
     if (
       sourceFilter === "verified" &&
       !isVerifiedBrick(brick, gitRepositorySlug)
@@ -230,35 +234,60 @@ function filterAndSortBricks(
 
 function filterAndSortCustomBricks(
   bricks: Array<Brick>,
-  query: string
+  query: string,
+  presentation: BrickKindPresentation,
+  own: string
 ): Array<Brick> {
   const normalized = query.trim().toLowerCase()
   return normalized
     ? bricks.reduce<Array<Brick>>((matches, brick) => {
-        if (brickSearchText(brick).includes(normalized)) matches.push(brick)
+        if (brickSearchText(brick, presentation, own).includes(normalized)) {
+          matches.push(brick)
+        }
         return matches
       }, [])
     : [...bricks]
 }
 
+const EMPTY_KINDS: ReadonlyArray<PickableBrickKind> = []
+
 const BrickTabSidebar = React.memo(function BrickTabSidebar({
   canAddCustomBrick,
+  categories,
   disabled,
+  kind,
+  kinds,
   tab,
+  onKindChange,
   onTabChange,
 }: {
   canAddCustomBrick: boolean
+  categories: BrickKindPresentation["categories"]
   disabled: boolean
+  kind: PickableBrickKind
+  /** The kinds to choose between, when there's more than this one. */
+  kinds: ReadonlyArray<AddableKind>
   tab: BrickTabId
+  onKindChange: ((kind: AddableKind) => void) | undefined
   onTabChange: (tab: BrickTabId) => void
 }) {
+  const items = React.useMemo(
+    () => [{ id: ALL_CATEGORY, label: "All" }, ...categories],
+    [categories]
+  )
   return (
     <aside className="flex min-h-0 flex-col border-b border-border/60 max-md:min-h-max md:border-r md:border-b-0">
+      <AddKindNavigation
+        disabled={disabled}
+        kind={kind}
+        kinds={kinds}
+        onKindChange={onKindChange}
+      />
       <p className="type-technical-label px-3 pt-3 pb-2 text-muted-foreground">
         Categories
       </p>
       <nav className="flex gap-1 overflow-x-auto px-2 pb-2 md:flex-col md:overflow-y-auto md:pb-3">
-        {CATEGORIES.map((item) => {
+        {items.map((item) => {
           const active = tab === item.id
           return (
             <button
@@ -286,10 +315,10 @@ const BrickTabSidebar = React.memo(function BrickTabSidebar({
         <button
           type="button"
           disabled={disabled}
-          onClick={() => onTabChange("catalogs")}
+          onClick={() => onTabChange(CATALOGS_TAB)}
           className={cn(
             "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors duration-150",
-            tab === "catalogs"
+            tab === CATALOGS_TAB
               ? "bg-primary/12 font-medium text-foreground"
               : "text-muted-foreground hover:bg-accent/55 hover:text-foreground",
             disabled && "pointer-events-none opacity-50"
@@ -302,10 +331,10 @@ const BrickTabSidebar = React.memo(function BrickTabSidebar({
           <button
             type="button"
             disabled={disabled}
-            onClick={() => onTabChange("custom")}
+            onClick={() => onTabChange(CUSTOM_TAB)}
             className={cn(
               "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors duration-150",
-              tab === "custom"
+              tab === CUSTOM_TAB
                 ? "bg-primary/12 font-medium text-foreground"
                 : "text-muted-foreground hover:bg-accent/55 hover:text-foreground",
               disabled && "pointer-events-none opacity-50"
@@ -320,14 +349,18 @@ const BrickTabSidebar = React.memo(function BrickTabSidebar({
   )
 })
 
+// Saves the Brick at a link. A game server's is read by the Relay named;
+// with none, Hearth reads it, as it does an App's.
 function useSaveCustomBrick(
-  relayId: string,
+  relayId: string | null,
   onSelectionChange: (selection: BrickSelection | null) => void
 ) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (source: string) =>
-      saveCustomBrick({ data: { relayId, source } }),
+      saveCustomBrick({
+        data: relayId === null ? { source } : { relayId, source },
+      }),
     onSuccess: async ({ brick, brickIdExceedsRecommendation }) => {
       onSelectionChange({ kind: "catalog", brick })
       showToast({
@@ -341,6 +374,9 @@ function useSaveCustomBrick(
       })
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.bricks }),
+        queryClient.invalidateQueries({
+          queryKey: appBricksQueryOptions().queryKey,
+        }),
         queryClient.invalidateQueries({ queryKey: queryKeys.brickIcons }),
       ])
     },
@@ -355,7 +391,14 @@ function useSaveCustomBrick(
   })
 }
 
+// Browsing the Bricks of one kind of instance: its categories, a search, the
+// list, and the chosen Brick's details over whatever `configuration` asks
+// before creating from it. Given more `kinds` than its own, it also offers
+// the others, and whoever renders it shows that kind's Bricks instead.
 export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
+  kind,
+  kinds = EMPTY_KINDS,
+  onKindChange,
   relayId,
   bricks,
   canAddCustomBrick,
@@ -366,7 +409,13 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
   className,
   configuration,
   emptyMessage = "No bricks match these filters.",
+  unavailable,
 }: {
+  kind: PickableBrickKind
+  kinds?: ReadonlyArray<AddableKind>
+  onKindChange?: (kind: AddableKind) => void
+  /** Stands in for the Bricks while they load, or when they can't. */
+  unavailable?: React.ReactNode
   relayId: string
   bricks: Array<Brick>
   canAddCustomBrick: boolean
@@ -379,6 +428,8 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
   emptyMessage?: string
 }) {
   const gitRepositorySlug = useKilnGitRepositorySlug()
+  const own = useKilnBrickNamespace()
+  const presentation = brickKindPresentations[kind]
   const customBrickSources = React.useMemo(
     () => new Set(customBricks.map((brick) => brick.source)),
     [customBricks]
@@ -387,8 +438,8 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
     selection?.kind === "custom" ||
     (selection?.kind === "catalog" &&
       customBrickSources.has(selection.brick.source))
-      ? "custom"
-      : "all"
+      ? CUSTOM_TAB
+      : ALL_CATEGORY
   )
   const [query, setQuery] = React.useState("")
   const [sourceFilter, setSourceFilter] =
@@ -397,13 +448,15 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
 
   const catalogBricks = bricks.length > 0 ? bricks : EMPTY_BRICKS
   const visibleBricks = React.useMemo(() => {
-    if (tab === "catalogs") return EMPTY_BRICKS
-    if (tab === "custom") {
-      return filterAndSortCustomBricks(customBricks, query)
+    if (tab === CATALOGS_TAB) return EMPTY_BRICKS
+    if (tab === CUSTOM_TAB) {
+      return filterAndSortCustomBricks(customBricks, query, presentation, own)
     }
     return filterAndSortBricks(catalogBricks, {
       category: tab,
       gitRepositorySlug,
+      own,
+      presentation,
       query,
       sort,
       sourceFilter,
@@ -412,26 +465,33 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
     catalogBricks,
     customBricks,
     gitRepositorySlug,
+    own,
+    presentation,
     query,
     sort,
     sourceFilter,
     tab,
   ])
 
-  const saveMutation = useSaveCustomBrick(relayId, onSelectionChange)
+  // A game server's Brick is read by a Relay; Hearth reads the others.
+  const readOnRelay = kind === "game-server"
+  const saveMutation = useSaveCustomBrick(
+    readOnRelay ? relayId : null,
+    onSelectionChange
+  )
 
   const selectedCatalog = selection?.kind === "catalog" ? selection.brick : null
-  const customOpen = tab === "custom"
+  const customOpen = tab === CUSTOM_TAB
   const selectTab = React.useCallback(
     (nextTab: BrickTabId) => {
-      if (nextTab === "catalogs") {
+      if (nextTab === CATALOGS_TAB) {
         setTab(nextTab)
         onSelectionChange(null)
         return
       }
-      if (nextTab === "custom" && tab === "custom") return
+      if (nextTab === CUSTOM_TAB && tab === CUSTOM_TAB) return
       setTab(nextTab)
-      if (nextTab === "custom") {
+      if (nextTab === CUSTOM_TAB) {
         const next = customBricks[0]
         onSelectionChange(
           next
@@ -448,6 +508,8 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
         filterAndSortBricks(catalogBricks, {
           category: nextTab,
           gitRepositorySlug,
+          own,
+          presentation,
           query,
           sort,
           sourceFilter,
@@ -459,6 +521,8 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
       customBricks,
       gitRepositorySlug,
       onSelectionChange,
+      own,
+      presentation,
       query,
       selection,
       sort,
@@ -468,20 +532,23 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
   )
 
   return (
-    <div
-      className={cn(
-        "grid min-h-0 flex-1 overflow-hidden rounded-xl border border-border/70 bg-background/35 max-md:grid-rows-[max-content_minmax(32rem,auto)] max-md:overflow-y-auto md:grid-cols-[9.5rem_minmax(0,1fr)_18.5rem] lg:grid-cols-[10.5rem_minmax(0,1fr)_20rem]",
-        className
-      )}
-    >
+    <CatalogLayout className={className}>
       <BrickTabSidebar
         canAddCustomBrick={canAddCustomBrick}
+        categories={presentation.categories}
         disabled={disabled}
+        kind={kind}
+        kinds={kinds}
         tab={tab}
+        onKindChange={onKindChange}
         onTabChange={selectTab}
       />
 
-      {tab === "catalogs" ? (
+      {unavailable && tab !== CATALOGS_TAB ? (
+        <div className="grid min-h-56 place-items-center p-6 text-center md:col-span-2">
+          {unavailable}
+        </div>
+      ) : tab === CATALOGS_TAB ? (
         <BrickCatalogManager disabled={disabled} />
       ) : (
         <>
@@ -604,39 +671,23 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
                     const verified = isVerifiedBrick(brick, gitRepositorySlug)
                     return (
                       <li key={brick.source}>
-                        <button
-                          type="button"
+                        <CatalogChoice
                           disabled={disabled}
+                          selected={selected}
                           onClick={() =>
                             onSelectionChange({ kind: "catalog", brick })
                           }
-                          className={cn(
-                            "flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left transition-colors duration-150",
-                            selected
-                              ? "bg-primary/14 ring-1 ring-primary/35"
-                              : "hover:bg-accent/55",
-                            disabled && "pointer-events-none opacity-50"
-                          )}
-                        >
-                          <span className="grid size-[40px] shrink-0 place-items-center rounded-lg border border-border/70 bg-background/70 text-muted-foreground">
+                          icon={
                             <BrickIcon
                               id={brick.metadata.id}
                               color={brick.metadata.color}
                               iconSvg={brick.iconSvg}
                               className="size-[30px]"
                             />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-semibold tracking-tight">
-                              {brick.metadata.name}
-                            </span>
-                            <span className="type-support mt-0.5 block truncate text-muted-foreground">
-                              {custom
-                                ? "Custom"
-                                : sourceLabel(brick, gitRepositorySlug)}{" "}
-                              · {formatGameLabel(brick)}
-                            </span>
-                          </span>
+                          }
+                          title={brick.metadata.name}
+                          detail={`${custom ? "Custom" : sourceLabel(brick, gitRepositorySlug, own)} · ${presentation.label(brick)}`}
+                        >
                           {custom ? (
                             <Badge
                               variant="outline"
@@ -653,7 +704,7 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
                               Verified
                             </Badge>
                           ) : null}
-                        </button>
+                        </CatalogChoice>
                       </li>
                     )
                   })}
@@ -669,13 +720,13 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
             customBrickSources={customBrickSources}
             onSelectionChange={onSelectionChange}
             onSaveCustomBrick={(source) => saveMutation.mutate(source)}
-            saveCustomBrickDisabled={!relayId}
+            saveCustomBrickDisabled={readOnRelay && !relayId}
             savingCustomBrick={saveMutation.isPending}
             configuration={configuration}
           />
         </>
       )}
-    </div>
+    </CatalogLayout>
   )
 })
 
@@ -684,6 +735,7 @@ const BrickCatalogManager = React.memo(function BrickCatalogManager({
 }: {
   disabled: boolean
 }) {
+  const own = useKilnBrickNamespace()
   const queryClient = useQueryClient()
   const catalogsQuery = useQuery(brickCatalogsQueryOptions())
   const [selectedId, setSelectedId] = React.useState("default")
@@ -720,6 +772,10 @@ const BrickCatalogManager = React.memo(function BrickCatalogManager({
           queryKey: queryKeys.brickCatalogs.all,
         }),
         queryClient.invalidateQueries({ queryKey: queryKeys.bricks }),
+        // An App is installed from them too.
+        queryClient.invalidateQueries({
+          queryKey: appBricksQueryOptions().queryKey,
+        }),
         queryClient.invalidateQueries({ queryKey: queryKeys.brickIcons }),
       ])
     },
@@ -751,6 +807,10 @@ const BrickCatalogManager = React.memo(function BrickCatalogManager({
           queryKey: queryKeys.brickCatalogs.all,
         }),
         queryClient.invalidateQueries({ queryKey: queryKeys.bricks }),
+        // An App is installed from them too.
+        queryClient.invalidateQueries({
+          queryKey: appBricksQueryOptions().queryKey,
+        }),
         queryClient.invalidateQueries({ queryKey: queryKeys.brickIcons }),
       ])
     },
@@ -768,6 +828,10 @@ const BrickCatalogManager = React.memo(function BrickCatalogManager({
           queryKey: queryKeys.brickCatalogs.all,
         }),
         queryClient.invalidateQueries({ queryKey: queryKeys.bricks }),
+        // An App is installed from them too.
+        queryClient.invalidateQueries({
+          queryKey: appBricksQueryOptions().queryKey,
+        }),
         queryClient.invalidateQueries({ queryKey: queryKeys.brickIcons }),
       ])
     },
@@ -825,7 +889,7 @@ const BrickCatalogManager = React.memo(function BrickCatalogManager({
             <p className="type-support mt-2 text-muted-foreground">
               Example catalog can be found{" "}
               <a
-                href="https://github.com/kiln-site/kiln/blob/main/apps/bricks/catalog.yml"
+                href="https://github.com/kiln-site/kiln/blob/main/apps/bricks/bricks.yml"
                 target="_blank"
                 rel="noreferrer"
                 aria-label="View the example catalog on GitHub"
@@ -1027,9 +1091,9 @@ const BrickCatalogManager = React.memo(function BrickCatalogManager({
                       </span>
                       <span
                         className="type-meta max-w-[40%] shrink-0 truncate font-mono text-muted-foreground"
-                        title={brick.metadata.id}
+                        title={brickShownReference(brick, own)}
                       >
-                        {brick.metadata.id}
+                        {brickShownReference(brick, own)}
                       </span>
                     </li>
                   ))}
@@ -1226,11 +1290,12 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
   savingCustomBrick: boolean
   configuration?: React.ReactNode
 }) {
+  const own = useKilnBrickNamespace()
   if (selection?.kind === "custom") {
     return (
-      <aside className="flex min-h-96 flex-col md:min-h-0">
+      <aside className="flex min-h-96 flex-col md:min-h-0 md:overflow-y-auto">
         <form
-          className="min-h-0 flex-1 overflow-y-auto p-4 pr-11"
+          className="shrink-0 grow p-4 pr-11"
           onSubmit={(event) => {
             event.preventDefault()
             const source = selection.source.trim()
@@ -1244,8 +1309,9 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
             Bring your own Brick
           </h3>
           <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-            Point Kiln at any HTTPS recipe. We’ll validate it on a Relay and
-            keep it in your custom catalog.
+            Point Kiln at any HTTPS recipe. It’s checked, then kept in your
+            custom catalog. What you install from it isn’t updated when the
+            recipe changes.
           </p>
           <label className="mt-4 block space-y-1.5 text-xs font-medium text-muted-foreground">
             <span>Recipe URL</span>
@@ -1293,7 +1359,7 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
 
   if (!selection) {
     return (
-      <aside className="flex min-h-96 flex-col md:min-h-0">
+      <aside className="flex min-h-96 flex-col md:min-h-0 md:overflow-y-auto">
         <div className="grid min-h-48 flex-1 place-items-center p-6 text-center">
           <p className="text-xs text-muted-foreground">
             Select a Brick to inspect its details.
@@ -1311,16 +1377,17 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
   const brick = selection.brick
   const custom = customBrickSources.has(brick.source)
   const verified = isVerifiedBrick(brick, gitRepositorySlug)
+  const reference = brickShownReference(brick, own)
   const supportedArchitectures = new Set(
-    (brick.constraints.architectures ?? PLATFORM_ARCHITECTURES).map(
+    (brick.metadata.platforms ?? PLATFORM_ARCHITECTURES).map(
       normalizeArchitecture
     )
   )
   const tags = brick.metadata.tags ?? []
 
   return (
-    <aside className="flex min-h-96 flex-col md:min-h-0">
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 pr-11">
+    <aside className="flex min-h-96 flex-col md:min-h-0 md:overflow-y-auto">
+      <div className="shrink-0 grow p-4 pr-11">
         <div className="flex items-start gap-3">
           <span className="grid size-[40px] shrink-0 place-items-center rounded-lg border border-border/70 bg-background/70 text-muted-foreground">
             <BrickIcon
@@ -1356,6 +1423,12 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
                 </Badge>
               )}
             </div>
+            <p
+              className="type-meta mt-0.5 truncate font-mono text-muted-foreground"
+              title={reference}
+            >
+              {reference}
+            </p>
             <div className="mt-1.5 flex flex-wrap gap-1">
               {PLATFORM_ARCHITECTURES.map((architecture) => (
                 <ArchitectureTag
@@ -1369,7 +1442,7 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
         </div>
 
         <p className="type-support mt-4 text-foreground">
-          {brick.metadata.description}
+          {brick.metadata.summary}
         </p>
 
         {tags.length > 0 ? (
@@ -1393,10 +1466,10 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
               View raw Brick
             </a>
           </Button>
-          {brick.metadata.documentation ? (
+          {brick.metadata.links?.docs ? (
             <Button asChild size="sm" variant="ghost">
               <a
-                href={brick.metadata.documentation}
+                href={brick.metadata.links.docs}
                 target="_blank"
                 rel="noreferrer"
               >
@@ -1416,9 +1489,59 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
   )
 })
 
+const noSelection = () => {}
+
+/**
+ * A kind's browser before its Bricks arrive, or when they can't: the other
+ * kinds stay a click away.
+ */
+export function BrickCatalogUnavailable({
+  error,
+  kind,
+  kinds,
+  onKindChange,
+  pending,
+}: {
+  error: string | undefined
+  kind: PickableBrickKind
+  kinds?: ReadonlyArray<AddableKind>
+  onKindChange?: (kind: AddableKind) => void
+  pending: boolean
+}) {
+  return (
+    <BrickCatalogBrowser
+      kind={kind}
+      kinds={kinds}
+      onKindChange={onKindChange}
+      relayId=""
+      bricks={EMPTY_BRICKS}
+      canAddCustomBrick={false}
+      selection={null}
+      onSelectionChange={noSelection}
+      className="h-full rounded-none border-0 bg-transparent"
+      unavailable={
+        pending ? (
+          <LoaderCircle className="size-5 animate-spin text-primary-ink" />
+        ) : (
+          <div className="max-w-sm">
+            <CircleAlert className="mx-auto size-5 text-amber-300 light:text-amber-700" />
+            <p className="mt-2 text-sm font-semibold">
+              Brick catalog unavailable
+            </p>
+            <p className="type-support mt-1 text-muted-foreground">
+              {error ?? "Connect a Relay to load verified Bricks."}
+            </p>
+          </div>
+        )
+      }
+    />
+  )
+}
+
 export const BrickSelectDialog = React.memo(function BrickSelectDialog({
   open,
   onOpenChange,
+  kind,
   relayId,
   bricks,
   canAddCustomBrick,
@@ -1431,6 +1554,7 @@ export const BrickSelectDialog = React.memo(function BrickSelectDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  kind: PickableBrickKind
   relayId: string
   bricks: Array<Brick>
   canAddCustomBrick: boolean
@@ -1477,24 +1601,26 @@ export const BrickSelectDialog = React.memo(function BrickSelectDialog({
   )
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="h-[min(36rem,calc(100dvh-2rem))] max-h-none gap-0 overflow-hidden p-0 sm:max-w-[calc(100%-2rem)] xl:max-w-5xl">
-        <DialogTitle className="sr-only">{title}</DialogTitle>
-        <DialogDescription className="sr-only">{description}</DialogDescription>
-        <BrickCatalogBrowser
-          relayId={relayId}
-          bricks={bricks}
-          canAddCustomBrick={canAddCustomBrick}
-          customBricks={customBricks}
-          selection={selection}
-          onSelectionChange={setSelection}
-          className="h-full rounded-none border-0 bg-transparent"
-          emptyMessage={
-            bricks.length === 0 ? description : "No bricks match these filters."
-          }
-          configuration={actions}
-        />
-      </DialogContent>
-    </Dialog>
+    <BrickBrowserDialog
+      description={description}
+      open={open}
+      title={title}
+      onOpenChange={onOpenChange}
+    >
+      <BrickCatalogBrowser
+        kind={kind}
+        relayId={relayId}
+        bricks={bricks}
+        canAddCustomBrick={canAddCustomBrick}
+        customBricks={customBricks}
+        selection={selection}
+        onSelectionChange={setSelection}
+        className="h-full rounded-none border-0 bg-transparent"
+        emptyMessage={
+          bricks.length === 0 ? description : "No bricks match these filters."
+        }
+        configuration={actions}
+      />
+    </BrickBrowserDialog>
   )
 })

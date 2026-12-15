@@ -13,11 +13,13 @@ import {
   openSourceKeysEffect,
   platformAdminIdsEffect,
   publishNotificationChange,
+  replaceNotificationEffect,
   resolveNotificationsEffect,
 } from "@/effect/notifications"
 import { forkAppEffect } from "@/effect/runtime"
 import { databaseTable } from "@/lib/database-config"
 import { kilnGitRepository } from "@/lib/environment"
+import type { NotificationContent } from "@/lib/notifications"
 import {
   findKilnRelease,
   isKilnReleaseVersion,
@@ -33,8 +35,60 @@ const updateRequestSettingKey = "hearth.updateRequest"
 // How long after someone asks to update Hearth a newer start is theirs.
 const updateRequestWindowMs = 6 * 60 * 60_000
 
-function releaseTagUrl(version: string) {
+export function kilnReleaseTagUrl(version: string) {
   return `https://github.com/${kilnGitRepositorySlug(kilnGitRepository())}/releases/tag/v${version}`
+}
+
+type KilnUpdate = Extract<NotificationContent, { kind: "kiln.updated" }>
+
+/**
+ * Adds an update of Hearth or a Relay to the unread ones it replaces, so
+ * everything since someone last looked is one notification, from the oldest
+ * version to the newest.
+ */
+export function mergeKilnUpdates(
+  unread: ReadonlyArray<NotificationContent>,
+  update: KilnUpdate
+): KilnUpdate {
+  const updates = [
+    ...unread.flatMap((content) =>
+      content.kind === "kiln.updated" ? [content] : []
+    ),
+    update,
+  ]
+  const oldest = updates.reduce((found, candidate) =>
+    compareKilnReleaseVersions(
+      candidate.previousVersion,
+      found.previousVersion
+    ) === -1
+      ? candidate
+      : found
+  )
+  const newest = updates.reduce((found, candidate) =>
+    compareKilnReleaseVersions(candidate.version, found.version) === 1
+      ? candidate
+      : found
+  )
+  const relays = new Map(
+    updates.flatMap(({ relays = [] }) =>
+      relays.map((relay) => [relay.id, relay] as const)
+    )
+  )
+  return {
+    hearth: updates.some(({ hearth = true }) => hearth),
+    kind: "kiln.updated",
+    name: updates.find(
+      ({ name, version }) => name && version === newest.version
+    )?.name,
+    previousName: updates.find(
+      ({ previousName, previousVersion }) =>
+        previousName && previousVersion === oldest.previousVersion
+    )?.previousName,
+    previousVersion: oldest.previousVersion,
+    relays: [...relays.values()],
+    url: newest.url,
+    version: newest.version,
+  }
 }
 
 /**
@@ -108,19 +162,22 @@ export const recordStartedKilnVersionEffect = Effect.fn(
         if (!isUpdate(previousVersion)) return []
         const actorUserId = yield* takeUpdateRequesterEffect(now)
         const admins = yield* platformAdminIdsEffect()
-        yield* notifyUsersEffect(
-          admins,
-          `kiln.updated:${currentVersion}`,
-          {
-            kind: "kiln.updated",
-            name: findKilnRelease(releases, currentVersion)?.name,
-            previousName: findKilnRelease(releases, previousVersion)?.name,
-            previousVersion,
-            url: releaseTagUrl(currentVersion),
-            version: currentVersion,
-          },
-          { actorUserId }
-        )
+        for (const admin of admins)
+          yield* replaceNotificationEffect(
+            admin,
+            "kiln.updated",
+            (unread) =>
+              mergeKilnUpdates(unread, {
+                hearth: true,
+                kind: "kiln.updated",
+                name: findKilnRelease(releases, currentVersion)?.name,
+                previousName: findKilnRelease(releases, previousVersion)?.name,
+                previousVersion,
+                url: kilnReleaseTagUrl(currentVersion),
+                version: currentVersion,
+              }),
+            { actorUserId, sourceKey: `kiln.updated:${currentVersion}` }
+          )
         return admins
       })
   )
@@ -147,18 +204,20 @@ export const notifyLatestKilnReleaseEffect = Effect.fn(
   const releases = yield* listKilnReleasesEffect()
   const latest = newerStableRelease(currentVersion, releases)
   const admins = yield* platformAdminIdsEffect()
-  if (latest)
-    yield* notifyUsersEffect(
-      admins,
-      releaseSourceKey(latest.version),
-      {
-        kind: "kiln.release",
-        name: latest.name,
-        url: latest.url,
-        version: latest.version,
-      },
-      { actorUserId }
-    )
+  // Admins already told of it get nothing new on the next check.
+  const notified = latest
+    ? yield* notifyUsersEffect(
+        admins,
+        releaseSourceKey(latest.version),
+        {
+          kind: "kiln.release",
+          name: latest.name,
+          url: latest.url,
+          version: latest.version,
+        },
+        { actorUserId }
+      )
+    : 0
   const stale = (version: string) =>
     version === currentVersion ||
     // Stable images keep the nightly version they were promoted from.
@@ -170,7 +229,7 @@ export const notifyLatestKilnReleaseEffect = Effect.fn(
     (latest !== null &&
       compareKilnReleaseVersions(version, latest.version) === -1)
   const cleared = yield* clearReleaseNotificationsEffect(stale)
-  if (latest || cleared.length)
+  if (notified || cleared.length)
     publishNotificationChange([...admins, ...cleared])
 })
 
@@ -299,7 +358,10 @@ export function startKilnUpdateNotifications() {
           Effect.catchCause((cause) =>
             Effect.logWarning("Could not check for Kiln releases", cause)
           ),
-          Effect.repeat(Schedule.spaced("6 hours"))
+          // Also how the sidebar's update button, which reads only what
+          // Hearth has, learns of a release while nobody opens the updater.
+          // One GitHub request each, well inside its hourly limit.
+          Effect.repeat(Schedule.spaced("15 minutes"))
         )
       )
     )

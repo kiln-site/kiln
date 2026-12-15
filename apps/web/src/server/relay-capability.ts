@@ -14,21 +14,26 @@ const browserCapabilityInputSchema = z.object({
   write: z.boolean().optional().default(false),
 })
 
+const relativeFilePathSchema = z
+  .string()
+  .min(1)
+  .max(2_048)
+  .refine(
+    (path) =>
+      !path.includes("\0") &&
+      !path.startsWith("/") &&
+      !path.split(/[\\/]/u).includes(".."),
+    "Invalid relative file path"
+  )
+
 const fileCapabilityInputSchema = browserCapabilityInputSchema.extend({
   action: z.enum(["instance.files.download", "instance.files.upload"]),
-  path: z
-    .string()
-    .min(1)
-    .max(2_048)
-    .refine(
-      (path) =>
-        !path.includes("\0") &&
-        !path.startsWith("/") &&
-        !path.split(/[\\/]/u).includes(".."),
-      "Invalid relative file path"
-    ),
-  optInV2: z.boolean().optional().default(false),
+  path: relativeFilePathSchema,
 })
+
+const filePreviewCapabilityInputSchema = browserCapabilityInputSchema
+  .omit({ write: true })
+  .extend({ path: relativeFilePathSchema })
 
 const browserCapabilityBatchSchema = browserCapabilityInputSchema
   .omit({ write: true })
@@ -41,15 +46,8 @@ const browserCapabilityBatchSchema = browserCapabilityInputSchema
     requests: z
       .array(
         z.discriminatedUnion("kind", [
-          z.object({
-            kind: z.literal("console"),
-            optInV2: z.boolean(),
-            write: z.boolean(),
-          }),
-          z.object({
-            kind: z.literal("resources"),
-            optInV2: z.boolean(),
-          }),
+          z.object({ kind: z.literal("console"), write: z.boolean() }),
+          z.object({ kind: z.literal("resources") }),
         ])
       )
       .min(1)
@@ -81,43 +79,6 @@ export const issueBrowserCapabilities = createServerFn({ method: "POST" })
     })
   })
 
-export const issueConsoleCapability = createServerFn({ method: "POST" })
-  .validator(browserCapabilityInputSchema)
-  .handler(async ({ data }) => {
-    const [
-      { requireEligibleResourceUser },
-      { issueConsoleCapabilityForRequest },
-    ] = await Promise.all([
-      import("@/server/auth"),
-      import("@/server/relay-capability-service"),
-    ])
-    return issueConsoleCapabilityForRequest({
-      authenticate: requireEligibleResourceUser,
-      instanceId: data.instanceId,
-      publicKeyJwk: data.publicKeyJwk,
-      relayId: data.relayId,
-      write: data.write,
-    })
-  })
-
-export const issueResourceCapability = createServerFn({ method: "POST" })
-  .validator(browserCapabilityInputSchema)
-  .handler(async ({ data }) => {
-    const [
-      { requireEligibleResourceUser },
-      { issueResourceCapabilityForRequest },
-    ] = await Promise.all([
-      import("@/server/auth"),
-      import("@/server/relay-capability-service"),
-    ])
-    return issueResourceCapabilityForRequest({
-      authenticate: requireEligibleResourceUser,
-      instanceId: data.instanceId,
-      publicKeyJwk: data.publicKeyJwk,
-      relayId: data.relayId,
-    })
-  })
-
 export const issueFileCapability = createServerFn({ method: "POST" })
   .validator(fileCapabilityInputSchema)
   .handler(async ({ data }) => {
@@ -135,6 +96,25 @@ export const issueFileCapability = createServerFn({ method: "POST" })
       path: data.path,
       publicKeyJwk: data.publicKeyJwk,
       relayId: data.relayId,
-      optInV2: data.optInV2,
+    })
+  })
+
+/** A link the browser's media player can follow to play one file. */
+export const issueFilePreviewCapability = createServerFn({ method: "POST" })
+  .validator(filePreviewCapabilityInputSchema)
+  .handler(async ({ data }) => {
+    const [
+      { requireEligibleResourceIdentity },
+      { issueFilePreviewCapabilityForRequest },
+    ] = await Promise.all([
+      import("@/server/auth"),
+      import("@/server/relay-capability-service"),
+    ])
+    return issueFilePreviewCapabilityForRequest({
+      authenticate: requireEligibleResourceIdentity,
+      instanceId: data.instanceId,
+      path: data.path,
+      publicKeyJwk: data.publicKeyJwk,
+      relayId: data.relayId,
     })
   })

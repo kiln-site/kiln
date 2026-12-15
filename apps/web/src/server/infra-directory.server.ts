@@ -5,13 +5,15 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import { grantHasPermission } from "@/lib/permissions"
 import { effectiveScopePermissions } from "@/lib/resource-permissions"
 import { listPersistedRelaysEffect } from "@/lib/relay-registry"
-import { builtinTailscaleBrickId } from "@workspace/contracts"
 import { listInstanceDirectoryEffect } from "@/lib/instance-directory"
-import { relayInstanceRouteId } from "@/lib/relay-fleet"
 import {
   loadManagedDomainAddressesEffect,
   managedAddressForInstance,
-} from "@/server/domains.server"
+} from "@/server/addresses.server"
+import {
+  instanceOwnerKey,
+  instanceOwnersEffect,
+} from "@/server/instance-owners.server"
 
 export const readInfraServerDirectory = Effect.fn("Infra.directory.servers")(
   function* (user: AuthenticatedUser) {
@@ -31,35 +33,30 @@ export const readInfraServerDirectory = Effect.fn("Infra.directory.servers")(
         .filter((relay) => relay.enabled)
         .map((relay) => [relay.id, relay.name])
     )
-    return records.flatMap((record) => {
+    const readable = records.filter(
+      (record) =>
+        relayNames.has(record.relayId) &&
+        (isPlatformAdmin(user) ||
+          effectiveScopePermissions(grants, {
+            relayId: record.relayId,
+            resourceType: "instance",
+            resourceId: record.id,
+          }).has("instance.read"))
+    )
+    const owners = yield* instanceOwnersEffect(user, "server", readable)
+    return readable.flatMap((record) => {
       const relayName = relayNames.get(record.relayId)
-      if (!relayName || record.brickId === builtinTailscaleBrickId) return []
-      if (
-        !isPlatformAdmin(user) &&
-        !effectiveScopePermissions(grants, {
-          relayId: record.relayId,
-          resourceType: "instance",
-          resourceId: record.id,
-        }).has("instance.read")
-      )
-        return []
-      const {
-        publicHost: _host,
-        publicPort: _port,
-        tailscaleEnabled,
-        ...metadata
-      } = record
+      if (!relayName) return []
+      const { publicHost: _host, publicPort: _port, ...metadata } = record
       return [
         {
           ...metadata,
+          owner:
+            owners.get(instanceOwnerKey(record.relayId, record.id)) ?? null,
           // A managed domain applies only while it still points at this
           // server's public endpoint.
-          connectAddress: tailscaleEnabled
-            ? record.connectAddress
-            : managedAddressForInstance(addresses, record),
+          connectAddress: managedAddressForInstance(addresses, record),
           relayName,
-          shortId: record.id.slice(0, 8),
-          routeId: relayInstanceRouteId(record.relayId, record.id.slice(0, 8)),
         },
       ]
     })

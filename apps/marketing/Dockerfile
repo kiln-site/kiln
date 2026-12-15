@@ -27,6 +27,8 @@ COPY --chown=vp:vp packages/contracts ./packages/contracts
 COPY --chown=vp:vp packages/telemetry ./packages/telemetry
 COPY --chown=vp:vp packages/ui ./packages/ui
 
+# The commit /install reports with the installer's stats.
+ARG SOURCE_COMMIT
 RUN vp run marketing#build \
   && find apps/marketing/dist -type f -name '*.map' -delete
 

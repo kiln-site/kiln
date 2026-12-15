@@ -58,6 +58,7 @@ import {
 } from "@/lib/instance-power-state"
 import { openRelayResourceStream } from "@/lib/relay-resource-stream"
 import {
+  createResourceHistoryRecorder,
   resourceHistoryStore,
   type ResourceHistoryStore,
 } from "@/lib/resource-history-store"
@@ -83,7 +84,7 @@ import {
   useServerSnapshot,
 } from "@/lib/use-server-workspace"
 import type { InstanceWorkspaceInstance } from "@/lib/relay-selectors"
-import { performRelayAction } from "@/server/relay"
+import { changeInstancePower } from "@/lib/instance-actions"
 
 export function InstanceWorkspace({
   children,
@@ -201,17 +202,22 @@ function RelayResourceStreamController({
         let retryDelay = 500
         for (;;) {
           const failed = yield* Effect.suspend(() => {
-            let lastSequence = -1
+            const record = createResourceHistoryRecorder(
+              resourceHistoryStore(instance.relayId, instance.id)
+            )
             return openRelayResourceStream(instance.relayId, instance.id).pipe(
               Stream.runForEach((event) =>
                 Effect.sync(() => {
                   retryDelay = 500
-                  if (event.sequence <= lastSequence) return
-                  lastSequence = event.sequence
-                  resourceHistoryStore(instance.relayId, instance.id).record(
-                    event.history,
-                    event.instance.resources
-                  )
+                  if (
+                    !record({
+                      sequence: event.sequence,
+                      history: event.history,
+                      resources: event.instance.resources,
+                    })
+                  ) {
+                    return
+                  }
                   const streamedInstance = reconcilePendingPowerInstance(
                     instance.relayId,
                     event.instance
@@ -297,9 +303,7 @@ function useKnownRouteServer(pending: boolean) {
   const serverId = useRouteServerId()
   return React.useMemo(
     () =>
-      pending && serverId
-        ? knownServer(queryClient, serverId)?.server
-        : undefined,
+      pending && serverId ? knownServer(queryClient, serverId) : undefined,
     [pending, queryClient, serverId]
   )
 }
@@ -423,7 +427,7 @@ function InstanceIdentity({
   error: string | null
   instance: Pick<
     InstanceWorkspaceInstance,
-    "connectAddress" | "id" | "implementation" | "name" | "shortId" | "version"
+    "connectAddress" | "id" | "implementation" | "name" | "version"
   >
   // The server's own read carries its live state; the directory does not.
   statusConfirmed: boolean
@@ -442,11 +446,7 @@ function InstanceIdentity({
         <WorkspaceMetaSeparator />
       </span>
       <span className="hidden shrink-0 items-center gap-1.5 @[40rem]:inline-flex">
-        <WorkspaceIdCopyButton
-          id={instance.id}
-          label="server ID"
-          shortId={instance.shortId}
-        />
+        <WorkspaceIdCopyButton id={instance.id} label="server ID" />
         <WorkspaceMetaSeparator />
       </span>
       <InstanceAddressControl address={instance.connectAddress} />
@@ -470,6 +470,8 @@ function InstanceRouteTitle() {
       if (pathname.endsWith("/startup")) return "Startup"
       if (pathname.endsWith("/network")) return "Network"
       if (pathname.endsWith("/info")) return "Info"
+      if (pathname.endsWith("/logs")) return "Logs"
+      if (pathname.endsWith("/terminal")) return "Terminal"
       return "Console"
     },
   })
@@ -495,12 +497,13 @@ function InstancePowerControls({
     selectServerRelayConnected
   )
   const relayActionMutation = useMutation({
-    mutationFn: performRelayAction,
-    onSuccess: (updated) => {
-      const reconciled = reconcilePendingPowerInstance(
-        instance.relayId,
-        updated
-      )
+    mutationFn: (action: ServerAction) =>
+      changeInstancePower(
+        { id: instance.id, kind: "server", relayId: instance.relayId },
+        action
+      ),
+    onSuccess: ({ server }) => {
+      const reconciled = reconcilePendingPowerInstance(instance.relayId, server)
       updateRelaySnapshots(queryClient, (snapshot) =>
         replaceRelaySnapshotInstance(snapshot, reconciled)
       )
@@ -546,14 +549,7 @@ function InstancePowerControls({
       onError(null)
       await Effect.runPromise(
         Effect.tryPromise({
-          try: () =>
-            mutateRelayAction({
-              data: {
-                instanceId: instance.id,
-                relayId: instance.relayId,
-                action: nextAction,
-              },
-            }),
+          try: () => mutateRelayAction(nextAction),
           catch: (cause) => cause,
         }).pipe(
           Effect.catch((cause) =>
@@ -609,6 +605,7 @@ function InstancePowerControls({
       killWarning="This immediately terminates the container. Unsaved world data may be lost."
       noun="server"
       powerPermissions={powerPermissions}
+      restartButton
       target={{
         name: instance.name,
         observedState,

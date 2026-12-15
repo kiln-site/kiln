@@ -1,5 +1,7 @@
 import { Schema } from "effect"
 
+import { InstanceId } from "./instance-id.js"
+
 // Joining: a new Relay pairs with a Hearth from one link, copied out of
 // Hearth's Add Relay dialog into the Relay's install command.
 //
@@ -60,6 +62,8 @@ export function relayJoinConfirmUrl(
 }
 
 export const relayJoinIdPattern = JOIN_ID
+// A Relay's fingerprint, which the installer prints for someone to check.
+export const relayFingerprintPattern = FINGERPRINT
 
 // HMAC labels: a join's ID, and its invitation's pairing token, are each
 // derived from its code, so none of them is the code itself.
@@ -85,6 +89,9 @@ export const RelayJoinEnvelopeSchema = Schema.Struct({
   invitationId: Schema.String.check(Schema.isPattern(JOIN_ID)),
   relayBuild: Schema.String.check(Schema.isMaxLength(120)),
   relayFingerprint: Schema.String.check(Schema.isPattern(FINGERPRINT)),
+  // Its instance ID, which Hearth saves it under; the fingerprint is what
+  // authenticates it.
+  relayId: InstanceId,
   relayName: Schema.String.check(
     Schema.isMinLength(1),
     Schema.isMaxLength(120)
@@ -97,11 +104,27 @@ export const RelayJoinEnvelopeSchema = Schema.Struct({
 
 export type RelayJoinEnvelope = typeof RelayJoinEnvelopeSchema.Type
 
-// A Relay with this pairs through its announcements: Hearth's answer carries
-// the pairing request it would otherwise send the Relay (`pairing`), and the
-// Relay's next announcement carries its signed reply. Hearth then needn't
-// reach the Relay at all, as for one behind a home router.
-export const relayJoinPairingV1Feature = "join-pairing-v1"
+// A Relay pairs through its announcements: Hearth's answer carries its
+// pairing request (`pairing`), and the Relay's next announcement carries its
+// signed reply. Hearth then needn't reach the Relay at all, as for one behind
+// a home router.
+
+// A Relay that already has its invitation asks Hearth, with this request
+// header (milliseconds), to hold its announcement until there's something
+// new to answer: someone confirmed it, Hearth saved it, or the join ended.
+// Hearth caps the wait, and says it held the announcement with
+// `relayJoinHeldHeader`, so the Relay asks again at once rather than after
+// its usual pause.
+export const relayJoinHoldHeader = "kiln-join-hold"
+export const relayJoinHeldHeader = "kiln-join-held"
+// On an answer once Hearth saved the Relay: the Relay dials Hearth then, and
+// Hearth knows it. A hold that ran out first answers without it. The Relay
+// sends it back once it knows, and until then Hearth answers it at once
+// rather than hold news the Relay hasn't heard.
+export const relayJoinSavedHeader = "kiln-join-saved"
+// The longest Hearth holds an announcement, well inside any proxy's deadline
+// between them. The Relay waits that much longer than usual for an answer.
+export const RELAY_JOIN_HOLD_MAX_MS = 10_000
 
 const PEM = Schema.String.check(
   Schema.isMinLength(80),
@@ -130,6 +153,7 @@ export const RelayJoinPairingResponseSchema = Schema.Struct({
   expiresAt: Schema.Number,
   nonce: Schema.String.check(Schema.isMaxLength(128)),
   relayFingerprint: Schema.String.check(Schema.isPattern(FINGERPRINT)),
+  relayId: InstanceId,
   relayName: Schema.String.check(Schema.isMaxLength(120)),
   relayPublicKeyPem: PEM,
   role: Schema.Literals(["custom", "full_access", "read_only"]),
@@ -139,14 +163,6 @@ export const RelayJoinPairingResponseSchema = Schema.Struct({
 
 export const RelayJoinAnnouncementSchema = Schema.Struct({
   envelope: RelayJoinEnvelopeSchema,
-  // What the Relay can do, such as `relayJoinPairingV1Feature`. Outside the
-  // MAC, so Hearths that predate it check announcements as before; it only
-  // ever offers something, which Hearth's own answer then asks for.
-  features: Schema.optionalKey(
-    Schema.Array(Schema.String.check(Schema.isMaxLength(64))).check(
-      Schema.isMaxLength(32)
-    )
-  ),
   joinId: Schema.String.check(Schema.isPattern(JOIN_ID)),
   mac: Schema.String.check(Schema.isMaxLength(128)),
   nonce: Schema.String.check(Schema.isPattern(/^[A-Za-z\d_-]{22,86}$/u)),
@@ -169,14 +185,29 @@ export const relayJoinStatuses = [
 
 export type RelayJoinStatus = (typeof relayJoinStatuses)[number]
 
+// Where a join stands in Hearth, which its Relay hears as a status above.
+export const relayJoinStates = [
+  // Waiting for a Relay to announce itself.
+  "waiting",
+  // A Relay did, and waits for someone to confirm it.
+  "announced",
+  "confirming",
+  // Its installation ID changed while it was being added: choose again.
+  "needs_review",
+  "paired",
+  "expired",
+  "revoked",
+] as const
+
+export type RelayJoinState = (typeof relayJoinStates)[number]
+
 export const RelayJoinResponseSchema = Schema.Struct({
   // While it's pending: the Hearth client that may pair, by key
   // fingerprint, and when the join expires.
   clientId: Schema.NullOr(Schema.String.check(Schema.isPattern(FINGERPRINT))),
   expiresAt: Schema.NullOr(Schema.Number),
   mac: Schema.String.check(Schema.isMaxLength(128)),
-  // For a Relay with `relayJoinPairingV1Feature`, once someone confirmed it:
-  // Hearth's pairing request, and where the Relay should open its control
+  // Once someone confirmed it: Hearth's pairing request, and where the Relay should open its control
   // connection to Hearth (or null when it can't).
   pairing: Schema.optionalKey(
     Schema.Struct({
@@ -207,6 +238,7 @@ export function relayJoinAnnouncementTranscript(
     envelope.invitationId,
     envelope.relayBuild,
     envelope.relayFingerprint,
+    envelope.relayId,
     envelope.relayName,
     envelope.relayPublicKeyPem,
   ])

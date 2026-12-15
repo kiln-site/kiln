@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import type { AppGitHubBuild } from "@workspace/contracts"
+import { appGitHubBuildPaths, type AppGitHubBuild } from "@workspace/contracts"
 
 import { Input } from "@workspace/ui/components/input"
 import {
@@ -37,36 +37,45 @@ export interface GitHubSourceDraft {
   repository: string
 }
 
-const defaultPaths: Record<AppGitHubBuild, string> = {
-  compose: "compose.yaml",
-  dockerfile: "Dockerfile",
-}
-
-export function emptyGitHubSourceDraft(): GitHubSourceDraft {
+export function emptyGitHubSourceDraft(
+  build: AppGitHubBuild = "dockerfile",
+  path: string = appGitHubBuildPaths[build]
+): GitHubSourceDraft {
   return {
     autoDeploy: true,
     branch: "",
-    build: "dockerfile",
+    build,
     connectionId: "",
-    path: defaultPaths.dockerfile,
+    path,
     repository: "",
   }
 }
 
-export function githubSourceDraftReady(draft: GitHubSourceDraft): boolean {
+/** Whether a repository and a branch of it are chosen. */
+export function githubSourceDraftChosen(draft: GitHubSourceDraft): boolean {
   return (
-    draft.connectionId !== "" &&
-    draft.repository !== "" &&
-    draft.branch !== "" &&
-    draft.path.trim() !== ""
+    draft.connectionId !== "" && draft.repository !== "" && draft.branch !== ""
   )
 }
 
+export function githubSourceDraftReady(draft: GitHubSourceDraft): boolean {
+  return githubSourceDraftChosen(draft) && draft.path.trim() !== ""
+}
+
 export function GitHubSourceFields({
+  children,
   draft,
+  fixedBuild = false,
+  fixedPath = false,
   onChange,
 }: {
+  /** Under the repository and its branch, such as its Kiln file. */
+  children?: React.ReactNode
   draft: GitHubSourceDraft
+  /** What it builds is already decided, as by its Brick, so isn't asked. */
+  fixedBuild?: boolean
+  /** The file it builds is decided too, as by a Kiln file, so isn't asked. */
+  fixedPath?: boolean
   onChange: (draft: GitHubSourceDraft) => void
 }) {
   const sources = useQuery(githubSourcesQueryOptions())
@@ -185,62 +194,69 @@ export function GitHubSourceFields({
           </Select>
         </Field>
       </div>
-      <div
-        role="radiogroup"
-        aria-label="Build"
-        className="grid grid-cols-2 gap-2"
-      >
-        {(
-          [
-            ["dockerfile", "Dockerfile", "Builds one container"],
-            ["compose", "Docker Compose", "Runs every service in the file"],
-          ] as const
-        ).map(([build, label, detail]) => (
-          <button
-            key={build}
-            role="radio"
-            aria-checked={draft.build === build}
-            type="button"
-            className={cn(
-              "flex flex-col gap-0.5 border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
-              draft.build === build
-                ? "border-primary/60 bg-primary/10"
-                : "hover:bg-muted/40"
-            )}
-            onClick={() =>
-              update({
-                build,
-                // The other build's default follows the switch.
-                path:
-                  draft.path === defaultPaths[draft.build]
-                    ? defaultPaths[build]
-                    : draft.path,
-              })
-            }
+      {children}
+      {fixedBuild || fixedPath ? null : (
+        <div
+          role="radiogroup"
+          aria-label="Build"
+          className="grid grid-cols-2 gap-2"
+        >
+          {(
+            [
+              ["dockerfile", "Dockerfile", "Builds one container"],
+              ["compose", "Docker Compose", "Runs every service in the file"],
+            ] as const
+          ).map(([build, label, detail]) => (
+            <button
+              key={build}
+              role="radio"
+              aria-checked={draft.build === build}
+              type="button"
+              className={cn(
+                "flex flex-col gap-0.5 border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                draft.build === build
+                  ? "border-primary/60 bg-primary/10"
+                  : "hover:bg-muted/40"
+              )}
+              onClick={() =>
+                update({
+                  build,
+                  // The other build's default follows the switch.
+                  path:
+                    draft.path === appGitHubBuildPaths[draft.build]
+                      ? appGitHubBuildPaths[build]
+                      : draft.path,
+                })
+              }
+            >
+              <span className="text-[0.8125rem] font-medium">{label}</span>
+              <span className="text-xs text-muted-foreground">{detail}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {fixedPath ? null : (
+        <>
+          <Field
+            label={draft.build === "compose" ? "Compose file" : "Dockerfile"}
+            hint="From the repository's root"
           >
-            <span className="text-[0.8125rem] font-medium">{label}</span>
-            <span className="text-xs text-muted-foreground">{detail}</span>
-          </button>
-        ))}
-      </div>
-      <Field
-        label={draft.build === "compose" ? "Compose file" : "Dockerfile"}
-        hint="From the repository's root"
-      >
-        <Input
-          className="font-mono"
-          placeholder={defaultPaths[draft.build]}
-          spellCheck={false}
-          autoComplete="off"
-          value={draft.path}
-          onChange={(event) => update({ path: event.currentTarget.value })}
-        />
-      </Field>
-      <p className="type-meta text-muted-foreground">
-        {draft.build === "compose"
-          ? "Paths in the file are relative to its folder."
-          : "Built with the whole repository as its context."}
-      </p>
+            <Input
+              className="font-mono"
+              placeholder={appGitHubBuildPaths[draft.build]}
+              spellCheck={false}
+              autoComplete="off"
+              value={draft.path}
+              onChange={(event) => update({ path: event.currentTarget.value })}
+            />
+          </Field>
+          <p className="type-meta text-muted-foreground">
+            {draft.build === "compose"
+              ? "Paths in the file are relative to its folder."
+              : "Built with the whole repository as its context."}
+          </p>
+        </>
+      )}
       <SwitchRow
         checked={draft.autoDeploy}
         info={

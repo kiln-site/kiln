@@ -28,18 +28,16 @@ repository variables of the same name: `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_EXPORTER`, `OTEL_LOGS_EXPORTER`,
 `OTEL_METRICS_EXPORTER`, `OTEL_TRACES_SAMPLER_ARG`, and
 `OTEL_RESOURCE_ATTRIBUTES`. Any OTLP/HTTP backend works. Only the endpoint is
-required: traces and logs are then exported unless their `*_EXPORTER` variable
-is `none`, and metrics only when `OTEL_METRICS_EXPORTER` is `otlp`. Leave the
-endpoint unset to publish images without telemetry. No upstream telemetry
-destination is a fallback.
+required: traces, logs, and metrics are then exported unless their
+`*_EXPORTER` variable is `none`. Leave the endpoint unset to publish images
+without telemetry. Upstream's destination is never a fallback, so a fork's
+images send nothing to QuartzDev.
 
 The values ship inside every image, so the headers must only grant write
 access to telemetry. Header values are URI-encoded: write a space as `%20` and
-`=` as `%3D`. Deployment environment values override the baked defaults, and
-`OTEL_SDK_DISABLED=true` turns telemetry off. Browser telemetry goes through
-Hearth, so it follows Hearth's configuration. Hearth, its browsers, and its
-Relays tag their telemetry with the `kiln.installation_id` resource attribute.
-A Relay reports an installation ID Hearth gives it from its next start.
+`=` as `%3D`. Operators can override the baked defaults or turn telemetry off.
+[Telemetry](telemetry.md) lists what Kiln sends, the opt-outs, and the
+Grafana dashboard and resource attributes a backend needs.
 
 Normal GitHub `ubuntu-24.04` / `ubuntu-24.04-arm` runners are the default.
 Image PRs, manual image runs, and scheduled image builds retain GitHub runners.
@@ -61,6 +59,7 @@ ghcr.io/example/my-panel/hearth
 ghcr.io/example/my-panel/relay
 ghcr.io/example/my-panel/bricks-java
 ghcr.io/example/my-panel/bricks-steamcmd
+ghcr.io/example/my-panel/desktop
 ```
 
 Kiln upstream keeps its existing `ghcr.io/kiln-site/<component>` names and legacy
@@ -69,12 +68,14 @@ the fork. Image names are lowercase; source repository identity preserves GitHub
 canonical spelling.
 
 1. Enable Actions in the fork and set the variables above.
-2. Run **Ember images** manually once to seed the runtime images.
+2. Run **Ember images** and **Desktop image** manually once to seed the runtime
+   images.
 3. Run **Nightly release** on `main`.
 4. Make each new GHCR package **public** and grant the repository Actions access
    if it was previously created elsewhere. Repository visibility does not make
    packages public. The nightly release deliberately fails before publication
-   if Hearth or Relay cannot be pulled anonymously; rerun after fixing visibility.
+   if Hearth, Relay, or the desktop image and its source cannot be pulled
+   anonymously; rerun after fixing visibility.
 5. Download `distribution.env` from your release. Prepare `.env` from
    `.env.example` with your `KILN_URL`, then deploy from your fork checkout:
 
@@ -98,7 +99,7 @@ The updater validates the configured distribution's exact image repositories,
 immutable digests, source labels, component labels, versions, and protocol. It
 never accepts upstream images just because a fork's manifest names them.
 
-The default catalog follows `apps/bricks/catalog.yml` on the fork's `main` branch.
+The default catalog follows `apps/bricks/bricks.yml` on the fork's `main` branch.
 Its bundled Java/SteamCMD references are resolved to the fork's Ember namespace,
 without editing recipes. An explicit `KILN_BRICKS_CATALOG_URL` retains that
 catalog's original images; use this to intentionally share upstream or another
@@ -167,13 +168,13 @@ scoped to the existing URL/profile system.
 - Nightly versions use the next line recorded in the latest stable release plus
   the commit's UTC timestamp. Before the first stable, `INITIAL_RELEASE_LINE`
   optionally overrides the `0.1.0` default. Display
-  numbers use the workflow run number; they no longer reset at each release line.
-- CLI publication follows the exact app release tag. It no longer publishes
-  independently while the corresponding app build might still fail. Both
-  nightly and stable CLI binaries are attached to GitHub releases. npm
+  numbers use the workflow run number.
+- CLI publication follows the exact app release tag, so an app build that fails
+  publishes no CLI. Both nightly and stable CLI binaries are attached to GitHub
+  releases. npm
   bootstrap publication runs separately only when its installer needs an update.
 - Stable promotion accepts the newest nightly in the chosen release line and a
-  `next_release` version, just like the previous promotion form.
+  `next_release` version.
   It reuses image digests, verifies provenance metadata in the release manifest,
   and does not rebuild app images or write commits to `main`.
 - Nightly and stable runs share a queue (up to 100 pending runs), so later
@@ -181,13 +182,13 @@ scoped to the existing URL/profile system.
 - Promotion records `nextReleaseLine` in the stable release manifest. Subsequent
   nightlies automatically use that line; no repository-settings change or extra
   token is required. Retry a promotion with the same `next_release` value.
-- When migrating a repository whose latest stable manifest lacks this field,
-  the next line defaults to its next patch version. `INITIAL_RELEASE_LINE` can
+- When the latest stable manifest lacks this field, the next line defaults to
+  its next patch version. `INITIAL_RELEASE_LINE` can
   select a higher starting version once; after promotion, release metadata takes
   precedence over that bootstrap setting.
 - Retrying a release preserves published image digests. A retry can finish
   rolling-tag updates after a partial failure. Use **Publish CLI release assets**
-  with the exact release tag to retry CLI downloads. **Publish npm CLI bootstrap** retries npm
+  with the exact release tag to retry publishing the CLI's release assets. **Publish npm CLI bootstrap** retries npm
   independently, without holding the app release queue.
 - Nightly configuration resolves the version only on the initial attempt. For
   downstream failures, use **Re-run failed jobs** to reuse the successful
@@ -195,13 +196,9 @@ scoped to the existing URL/profile system.
   itself, stop with **Start a new Nightly release from main.** Start a fresh
   workflow run from `main` in those cases. No run metadata or permanent run tags
   are stored.
-- Required PR check names are now `Static checks`, `Tests`, and `Build`, rather
-  than the nested code-check job names under Container images. Update rulesets
-  referencing the old names. Image-check job names remain separate.
-
-For Kiln, the inspected **Protect Main** ruleset currently requires PRs but has
-no required-status-check rule, so no check-name migration is currently necessary.
-Review this again if rules change before merge.
+- **Code checks** runs eight jobs: `Static checks`, `Tests`, `Hearth tests
+(1/4)` to `(4/4)`, `Hearth tests (MariaDB)` and `Build`. Repository rulesets
+  decide which are required.
 
 ## Merging upstream
 

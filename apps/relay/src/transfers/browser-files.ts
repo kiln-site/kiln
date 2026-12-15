@@ -10,22 +10,25 @@ import { Effect, Result, Schema, Scope } from "effect"
 
 import {
   appIdFromFileRoot,
+  appVolumeFromFileRoot,
   databaseIdFromFileRoot,
+  fileTransferAction,
   isRelayFileRoot,
+  relayAuditSubject,
   relayBrowserRequestProofTranscript,
 } from "@workspace/contracts"
 
 import {
-  browserAuthority,
   BrowserPublicKeySchema,
   browserKeyThumbprint,
   decodeCapability,
   validateCapability,
 } from "../browser-capability.js"
 import { isCanonicalBrowserFileProofNonce } from "../browser-security.js"
-import type {
-  BrowserSessionAuthority,
-  BrowserSessionRegistry,
+import {
+  authorityFromCapability,
+  type BrowserSessionAuthority,
+  type BrowserSessionRegistry,
 } from "../browser-session-registry.js"
 import type { RelayConfig } from "../config.js"
 import type { DockerDriver } from "../docker.js"
@@ -42,8 +45,10 @@ import {
   type FilesystemDriver,
 } from "../files.js"
 import type { OperationLanes } from "../operation-lanes.js"
-import { fileRootTransferLocks } from "../operation-plans.js"
-import { fileTransferAction } from "../permissions.js"
+import {
+  fileRootCommitLocks,
+  fileRootTransferLocks,
+} from "../operation-plans.js"
 import {
   archiveBody,
   estimateCompressedSizes,
@@ -62,6 +67,7 @@ import {
   sendJson,
   TransferRejected,
 } from "./http.js"
+import { previewAudits, serveFilePreview } from "./file-previews.js"
 import { serveTransfer, type TransferResult } from "./serve.js"
 
 const HTTP_PROOF_WINDOW_MS = 30_000
@@ -96,7 +102,6 @@ interface BrowserFileAuthentication {
   readonly capabilityId: string
   readonly clientId: string
   readonly instanceId: string
-  readonly subject: string
 }
 
 interface FileRootSource {
@@ -112,6 +117,8 @@ export interface BrowserFileTransferOptions {
   readonly hostFiles?: FileRootSource | undefined
   /** Apps' data directories, addressed as `app:<appId>`. */
   readonly appFiles?: FileRootSource | undefined
+  /** Volumes an App opens, addressed as `app:<appId>:volume:<id>`. */
+  readonly appVolumeFiles?: FileRootSource | undefined
   /** Databases' dump folders, addressed as `database:<databaseId>`. */
   readonly databaseFiles?: FileRootSource | undefined
   readonly gate: TransferGate
@@ -133,10 +140,39 @@ export interface BrowserFileTransfers {
 export function browserFileTransfers(
   options: BrowserFileTransferOptions
 ): BrowserFileTransfers {
-  // Proofs for v1 capabilities, which the Relay replays against in memory;
-  // v2 proofs are reserved in its state.
-  const legacyRequestProofs = new Map<string, number>()
-  const pendingLegacyRequestProofs = new Set<string>()
+  const audits = previewAudits()
+
+  // Authentication, including reading a download's form, is bounded in how
+  // many run at once and how long each may take, before anyone is known.
+  const boundedAuthentication = <A, E, R>(
+    request: IncomingMessage,
+    work: Effect.Effect<A, E, R>
+  ) =>
+    Effect.suspend(() =>
+      pendingAuthentications >=
+      options.config.browserLimits.pendingFileAuthentications
+        ? reject(429, "Relay file authentication capacity reached")
+        : Effect.acquireUseRelease(
+            Effect.sync(() => {
+              pendingAuthentications += 1
+            }),
+            () =>
+              work.pipe(
+                Effect.timeoutOrElse({
+                  duration: FILE_AUTHENTICATION_TIMEOUT_MS,
+                  orElse: () =>
+                    Effect.suspend(() => {
+                      if (!request.destroyed) request.destroy()
+                      return reject(400, "Download request is invalid")
+                    }),
+                })
+              ),
+            () =>
+              Effect.sync(() => {
+                pendingAuthentications -= 1
+              })
+          )
+    )
   let pendingAuthentications = 0
 
   const authenticate = Effect.fn("RelayTransfer.authenticateBrowser")(
@@ -189,128 +225,88 @@ export function browserFileTransfers(
         }
         return { nonce, publicKeyJwk, requestedAt }
       })
-      const replayKey = `${parsed.payload.capabilityId}:${nonce}`
-      if (parsed.payload.version === 1) {
-        for (const [key, expiresAt] of legacyRequestProofs) {
-          if (expiresAt <= Date.now()) legacyRequestProofs.delete(key)
-        }
-        if (
-          legacyRequestProofs.has(replayKey) ||
-          pendingLegacyRequestProofs.has(replayKey)
-        ) {
-          return yield* Effect.fail(new Error("Browser proof was replayed"))
-        }
-        const limit = options.config.browserLimits.fileReplayEntries
-        if (
-          legacyRequestProofs.size >= limit ||
-          pendingLegacyRequestProofs.size >= limit
-        ) {
-          return yield* Effect.fail(new Error("Browser replay table is full"))
-        }
-        pendingLegacyRequestProofs.add(replayKey)
+      const client = yield* options.state.findClientById(parsed.payload.issuer)
+      if (!client) {
+        return yield* Effect.fail(new Error("Capability issuer was revoked"))
       }
-      return yield* Effect.gen(function* () {
-        const client = yield* options.state.findClientById(
-          parsed.payload.issuer
+      yield* Effect.try(() => {
+        validateCapability(
+          parsed,
+          client,
+          input.origin,
+          options.identity.id,
+          requiredAction
         )
-        if (!client) {
-          return yield* Effect.fail(new Error("Capability issuer was revoked"))
+        if (parsed.payload.operation !== "file") {
+          throw new Error("Capability is not for file requests")
         }
-        yield* Effect.try(() => {
-          validateCapability(
-            parsed,
-            client,
-            input.origin,
-            options.identity.fingerprint,
-            requiredAction
-          )
-          if (
-            parsed.payload.version === 2 &&
-            parsed.payload.operation !== "file"
-          ) {
-            throw new Error("Capability is not for file requests")
-          }
-          if (
-            parsed.payload.instanceId !== input.instanceId ||
-            parsed.payload.path !== input.path
-          ) {
-            throw new Error("Capability scope does not match the file")
-          }
-          const proof = Buffer.from(
-            input.credentials?.proof ?? requiredHeader(request, "x-kiln-proof"),
-            "base64url"
-          )
-          const valid = verify(
-            "sha256",
-            Buffer.from(
-              relayBrowserRequestProofTranscript({
-                capabilityId: parsed.payload.capabilityId,
-                expiresAt: parsed.payload.expiresAt,
-                instanceId: input.instanceId,
-                method: input.method,
-                nonce,
-                path: input.path,
-                relayId: options.identity.fingerprint,
-                requestedAt,
-              })
-            ),
-            {
-              dsaEncoding: "ieee-p1363",
-              key: createPublicKey({ format: "jwk", key: publicKeyJwk }),
-            },
-            proof
-          )
-          if (!valid) throw new Error("Browser request proof is invalid")
-        })
-        let current = { issuerGeneration: 0, minimumRevision: 0 }
-        if (parsed.payload.version === 2) {
-          const authority = yield* options.state.browserAuthority({
-            instanceId: parsed.payload.instanceId,
-            issuer: parsed.payload.issuer,
-            loginSessionId: parsed.payload.loginSessionId,
-            subject: parsed.payload.subject,
-          })
-          if (
-            parsed.payload.issuerGeneration !== authority.issuerGeneration ||
-            parsed.payload.authorizationRevision < authority.minimumRevision
-          ) {
-            return yield* Effect.fail(
-              new Error("Browser authorization is stale")
-            )
-          }
-          current = authority
-          const reservation = yield* options.state.reserveBrowserFileReplay({
-            capabilityId: parsed.payload.capabilityId,
-            expiresAt: parsed.payload.expiresAt,
-            maxEntries: options.config.browserLimits.fileReplayEntries,
-            nonce,
-            now: Date.now(),
-          })
-          if (reservation !== "reserved") {
-            return yield* Effect.fail(
-              new Error(
-                reservation === "full"
-                  ? "Browser replay table is full"
-                  : "Browser proof was replayed"
-              )
-            )
-          }
-        } else {
-          legacyRequestProofs.set(replayKey, parsed.payload.expiresAt)
+        if (
+          parsed.payload.instanceId !== input.instanceId ||
+          parsed.payload.path !== input.path
+        ) {
+          throw new Error("Capability scope does not match the file")
         }
-        return {
-          authority: browserAuthority(parsed.payload),
-          current,
-          capabilityId: parsed.payload.capabilityId,
-          clientId: client.id,
-          instanceId: parsed.payload.instanceId,
-          subject: parsed.payload.subject,
-        } satisfies BrowserFileAuthentication
-      }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => pendingLegacyRequestProofs.delete(replayKey))
+        const proof = Buffer.from(
+          input.credentials?.proof ?? requiredHeader(request, "x-kiln-proof"),
+          "base64url"
         )
-      )
+        const valid = verify(
+          "sha256",
+          Buffer.from(
+            relayBrowserRequestProofTranscript({
+              capabilityId: parsed.payload.capabilityId,
+              expiresAt: parsed.payload.expiresAt,
+              instanceId: input.instanceId,
+              method: input.method,
+              nonce,
+              path: input.path,
+              relayId: options.identity.id,
+              requestedAt,
+            })
+          ),
+          {
+            dsaEncoding: "ieee-p1363",
+            key: createPublicKey({ format: "jwk", key: publicKeyJwk }),
+          },
+          proof
+        )
+        if (!valid) throw new Error("Browser request proof is invalid")
+      })
+      const current = yield* options.state.browserAuthority({
+        instanceId: parsed.payload.instanceId,
+        issuer: parsed.payload.issuer,
+        loginSessionId: parsed.payload.loginSessionId,
+        subject: parsed.payload.subject,
+      })
+      if (
+        parsed.payload.issuerGeneration !== current.issuerGeneration ||
+        parsed.payload.authorizationRevision < current.minimumRevision
+      ) {
+        return yield* Effect.fail(new Error("Browser authorization is stale"))
+      }
+      const reservation = yield* options.state.reserveBrowserFileReplay({
+        capabilityId: parsed.payload.capabilityId,
+        expiresAt: parsed.payload.expiresAt,
+        maxEntries: options.config.browserLimits.fileReplayEntries,
+        nonce,
+        now: Date.now(),
+      })
+      if (reservation !== "reserved") {
+        return yield* Effect.fail(
+          new Error(
+            reservation === "full"
+              ? "Browser replay table is full"
+              : "Browser proof was replayed"
+          )
+        )
+      }
+      return {
+        authority: authorityFromCapability(parsed.payload),
+        current,
+        capabilityId: parsed.payload.capabilityId,
+        clientId: client.id,
+        instanceId: parsed.payload.instanceId,
+      } satisfies BrowserFileAuthentication
     }
   )
 
@@ -329,7 +325,10 @@ export function browserFileTransfers(
           method,
           outcome,
           permission: browserFileAction(method, authentication.instanceId),
-          subject: authentication.subject,
+          ...relayAuditSubject(
+            authentication.authority.subject,
+            authentication.authority.loginSessionId
+          ),
         },
         event:
           method === "PUT" ? "browser.file.upload" : "browser.file.download",
@@ -383,57 +382,33 @@ export function browserFileTransfers(
         "kiln.file_root.id": rootId,
       })
 
-      // Authentication, including reading a download's form, is bounded in
-      // how many run at once and how long each may take.
-      if (
-        pendingAuthentications >=
-        options.config.browserLimits.pendingFileAuthentications
-      ) {
-        return yield* reject(429, "Relay file authentication capacity reached")
-      }
       const clientConfiguration = options.registry.clientConfiguration
-      const { authentication, form, path } = yield* Effect.acquireUseRelease(
-        Effect.sync(() => {
-          pendingAuthentications += 1
-        }),
-        () =>
-          Effect.gen(function* () {
-            const form =
-              method === "POST"
-                ? yield* readBrowserDownloadForm(request).pipe(
-                    Effect.catch((cause) =>
-                      reject(400, "Download request is invalid", cause)
-                    )
+      const { authentication, form, path } = yield* boundedAuthentication(
+        request,
+        Effect.gen(function* () {
+          const form =
+            method === "POST"
+              ? yield* readBrowserDownloadForm(request).pipe(
+                  Effect.catch((cause) =>
+                    reject(400, "Download request is invalid", cause)
                   )
-                : null
-            const path = form?.path ?? url.searchParams.get("path") ?? ""
-            const authentication = yield* authenticate({
-              credentials: form?.credentials,
-              instanceId: rootId,
-              method,
-              origin,
-              path,
-              request,
-            }).pipe(
-              Effect.catch((cause) =>
-                reject(401, "Browser capability is invalid", cause)
-              )
-            )
-            return { authentication, form, path }
+                )
+              : null
+          const path = form?.path ?? url.searchParams.get("path") ?? ""
+          const authentication = yield* authenticate({
+            credentials: form?.credentials,
+            instanceId: rootId,
+            method,
+            origin,
+            path,
+            request,
           }).pipe(
-            Effect.timeoutOrElse({
-              duration: FILE_AUTHENTICATION_TIMEOUT_MS,
-              orElse: () =>
-                Effect.suspend(() => {
-                  if (!request.destroyed) request.destroy()
-                  return reject(400, "Download request is invalid")
-                }),
-            })
-          ),
-        () =>
-          Effect.sync(() => {
-            pendingAuthentications -= 1
-          })
+            Effect.catch((cause) =>
+              reject(401, "Browser capability is invalid", cause)
+            )
+          )
+          return { authentication, form, path }
+        })
       )
       if (clientConfiguration !== options.registry.clientConfiguration) {
         return yield* reject(401, "Browser capability is invalid")
@@ -464,16 +439,32 @@ export function browserFileTransfers(
 
       if (method === "PUT") {
         yield* Effect.annotateCurrentSpan("kiln.transfer.operation", "upload")
+        // An App, database, or host root is addressed by its root ID; a game
+        // server by the full ID it was found under.
+        const laneRootId =
+          fileRootKind(rootId) === "instance" ? root.id : rootId
         const uploaded = yield* options.lanes.run(
           {
             label: "browser.file.upload",
-            // An App, database, or host root is addressed by its root ID; a
-            // game server by the full ID it was found under.
-            locks: fileRootTransferLocks(
-              fileRootKind(rootId) === "instance" ? root.id : rootId
-            ),
+            locks: fileRootTransferLocks(laneRootId),
           },
-          filesystem.upload(root, path, request, transfer.active)
+          filesystem.upload(
+            root,
+            path,
+            request,
+            transfer.active,
+            undefined,
+            // The file streams beside other writers and waits for them only
+            // to be put in place.
+            (commit) =>
+              options.lanes.runNested(
+                {
+                  label: "browser.file.upload.commit",
+                  locks: fileRootCommitLocks(laneRootId),
+                },
+                commit
+              )
+          )
         )
         // The answer goes first; the audit record doesn't hold it up.
         sendJson(response, 200, uploaded, cors())
@@ -616,6 +607,31 @@ export function browserFileTransfers(
   return {
     handleRequest: async (request, response) => {
       const url = new URL(request.url ?? "/", "http://relay")
+      const preview = url.pathname.match(/^\/v1\/browser\/previews\/([^/]+)$/u)
+      if (preview) {
+        await runRelayRequest(
+          serveTransfer({
+            route: "browser.preview",
+            request,
+            response,
+            parent: traceParentSpan(url.searchParams.get("traceparent")),
+            headers: () => ({}),
+            program: serveFilePreview(
+              options,
+              {
+                audits,
+                authenticate: boundedAuthentication,
+                resolveRoot: (rootId) => resolveFileRoot(options, rootId),
+              },
+              request,
+              response,
+              url,
+              preview[1] ?? ""
+            ),
+          })
+        )
+        return true
+      }
       const match = url.pathname.match(/^\/v1\/browser\/files\/([^/]+)$/u)
       if (!match) return false
       const origin = request.headers.origin
@@ -651,6 +667,9 @@ const resolveFileRoot = Effect.fn("RelayTransfer.resolveFileRoot")(function* (
         )
       : Effect.succeed(null)
   if (isRelayFileRoot(rootId)) return yield* source(options.hostFiles, rootId)
+  if (appVolumeFromFileRoot(rootId)) {
+    return yield* source(options.appVolumeFiles, rootId)
+  }
   const appId = appIdFromFileRoot(rootId)
   if (appId) return yield* source(options.appFiles, appId)
   const databaseId = databaseIdFromFileRoot(rootId)

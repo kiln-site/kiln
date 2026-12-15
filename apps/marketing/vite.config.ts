@@ -5,6 +5,7 @@ import { tanstackStart } from "@tanstack/react-start/plugin/vite"
 import viteReact from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 
+import { docsContent } from "./content-plugin"
 import { stubHearthServer } from "./stub-hearth-server"
 
 const contractsSource = resolve(
@@ -20,12 +21,24 @@ const config = defineConfig(({ command }) => ({
       build: {
         command: "vp build",
         dependsOn: [{ task: "build", from: "dependencies" }],
+        cache: { env: ["GITHUB_SHA", "SOURCE_COMMIT"] },
       },
+      // Tests read the workspace packages' source, so nothing is built first.
+      test: { command: "vp test run" },
       typecheck: {
         command: "node ../../scripts/typecheck.mjs",
         dependsOn: [{ task: "build", from: "dependencies" }],
       },
     },
+  },
+  define: {
+    // The commit the image was built from, for /install and the site's own
+    // telemetry; empty in development.
+    "import.meta.env.VITE_KILN_SOURCE_SHA": JSON.stringify(
+      command === "serve"
+        ? ""
+        : (process.env.SOURCE_COMMIT || process.env.GITHUB_SHA || "").trim()
+    ),
   },
   envDir: "../..",
   resolve: {
@@ -47,18 +60,9 @@ const config = defineConfig(({ command }) => ({
     allowedHosts: [".ts.net"],
     forwardConsole: false,
     host: "0.0.0.0",
-    // With KILN_DOCS_ORIGIN set, /docs comes from the docs app, as it does on
-    // kiln.site (see scripts/serve.mjs).
-    proxy: process.env.KILN_DOCS_ORIGIN
-      ? {
-          "^/docs([/?]|$)": {
-            target: process.env.KILN_DOCS_ORIGIN,
-            ws: true,
-          },
-        }
-      : undefined,
   },
   plugins: lazyPlugins(() => [
+    docsContent(),
     stubHearthServer(),
     tailwindcss(),
     tanstackStart(),

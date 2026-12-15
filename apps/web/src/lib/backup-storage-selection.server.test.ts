@@ -1,8 +1,8 @@
-import { expect, layer } from "@effect/vitest"
+import { layer } from "@effect/vitest"
 import { Effect } from "effect"
 
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { resolveAuthorizedBackupStorageSelection } from "@/lib/backup-storage-selection.server"
+import { requireBackupStorageSelection } from "@/lib/backup-storage-selection.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertGrant,
@@ -71,38 +71,21 @@ const seed = (permission: string | null) =>
     })
   })
 
-const resolve = (
-  input: Partial<Parameters<typeof resolveAuthorizedBackupStorageSelection>[0]>
-) =>
+const check = (storageId: string | null) =>
   Effect.tryPromise(() =>
-    resolveAuthorizedBackupStorageSelection({ ...selection, ...input })
+    requireBackupStorageSelection({ ...selection, storageIds: [storageId] })
   )
 
-const failure = (effect: ReturnType<typeof resolve>) =>
-  Effect.map(Effect.flip(effect), (error) => String(error.cause))
+const refused = (effect: ReturnType<typeof check>) => Effect.flip(effect)
 
-describeMysql("resolveAuthorizedBackupStorageSelection", () => {
+describeMysql("requireBackupStorageSelection", () => {
   layer(TestDatabase)((it) => {
-    it.effect("requires backup.download for a personal destination", () =>
-      Effect.gen(function* () {
-        yield* seed("backup.create")
-        expect(yield* failure(resolve({ storageId: personal }))).toContain(
-          "permission"
-        )
-
-        yield* seed("backup.download")
-        expect(yield* resolve({ storageId: personal })).toEqual([personal])
-      })
-    )
-
     it.effect(
       "rejects another user's destination even with download permission",
       () =>
         Effect.gen(function* () {
           yield* seed("backup.download")
-          expect(yield* failure(resolve({ storageId: foreign }))).toContain(
-            "Backup destination is unavailable"
-          )
+          yield* refused(check(foreign))
         })
     )
 
@@ -116,46 +99,23 @@ describeMysql("resolveAuthorizedBackupStorageSelection", () => {
           { ...storage(deleting, null), enabled: true, deleting: true },
         ])
         for (const storageId of [disabled, deleting]) {
-          expect(yield* failure(resolve({ storageId }))).toContain(
-            "Backup destination is unavailable"
-          )
+          yield* refused(check(storageId))
         }
       })
     )
 
-    it.effect("allows platform storage without any grant", () =>
+    it.effect("a personal destination needs download permission", () =>
       Effect.gen(function* () {
-        yield* seed(null)
-        expect(yield* resolve({ storageIds: [null, platform] })).toEqual([
-          null,
-          platform,
-        ])
-      })
-    )
+        yield* seed("backup.create")
+        yield* refused(check(personal))
 
-    it.effect(
-      "pins and authorizes the policy default when no destination is selected",
-      () =>
-        Effect.gen(function* () {
-          yield* seed("backup.create")
-          yield* insertRows("backup_policy", {
-            relay_id: "relay-one",
-            target_kind: "instance",
-            target_id: "instance-one",
-            storage_id: personal,
-            exclude_patterns: "[]",
-            created_at: 0,
-            updated_at: 0,
-          })
-          expect(yield* failure(resolve({}))).toContain("permission")
-
-          yield* insertRows("access_selection", {
-            access_id: "grant",
-            selection_kind: "permission",
-            selection_key: "backup.download",
-          })
-          expect(yield* resolve({})).toEqual([personal])
+        yield* insertRows("access_selection", {
+          access_id: "grant",
+          selection_kind: "permission",
+          selection_key: "backup.download",
         })
+        yield* check(personal)
+      })
     )
   })
 })

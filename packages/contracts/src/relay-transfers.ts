@@ -1,23 +1,13 @@
 /**
- * Transfers between Relays. Hearth asks the source Relay to pack files
- * under one of its file roots into an artifact, signs a grant naming that
- * artifact and the destination Relay, and asks the destination to pull it.
- * The destination fetches the artifact straight from the source with Range
- * requests, so an interrupted pull resumes, checks its SHA-256 against the
- * grant, and installs it. Hearth never carries the bytes.
+ * Transfers between Relays. Hearth asks the source Relay to pack one of its
+ * roots into an artifact, signs a grant naming that artifact and the
+ * destination Relay, and asks the destination to pull it. The destination
+ * fetches the artifact straight from the source with Range requests, so an
+ * interrupted pull resumes, checks its SHA-256 against the grant, and
+ * installs it. A file root is packed as an archive of its files, and a
+ * database as its dump. Hearth never carries the bytes.
  */
 import { Schema } from "effect"
-
-// The Relay packs, serves, and pulls transfers through `transfer.*`.
-export const relayPeerTransfersV1Feature = "peer-transfers-v1"
-
-// The Relay restores and deletes a linked backup's archive by the identity
-// its restore and delete tasks name in `archive`.
-export const relayLinkedBackupsV1Feature = "linked-backups-v1"
-
-// The Relay reports through `transfer.space` how much a root holds and how
-// much room it has for transfers and new roots.
-export const relayTransferSpaceV1Feature = "transfer-space-v1"
 
 /** The HTTP route a source Relay serves an artifact on. */
 export function relayPeerTransferPath(transferId: string): string {
@@ -42,7 +32,11 @@ export const RelayPeerTransferGrantSchema = Schema.Struct({
   issuedAt: Schema.Number,
   /** Hearth's client ID on the source Relay. */
   issuer: Schema.String,
-  /** The destination Relay's ID, the fingerprint of its identity key. */
+  /**
+   * The destination Relay, by the fingerprint of its identity key and not
+   * by its ID: the source checks the key each request is signed with
+   * against it, and the destination that it is its own.
+   */
   peer: Schema.String,
   sha256: Sha256,
   size: ByteCount,
@@ -78,9 +72,15 @@ export function relayPeerTransferProofTranscript(input: {
 /** `transfer.source.prepare`: pack files under a root into an artifact. */
 export const RelayTransferSourcePrepareSchema = Schema.Struct({
   transferId: TransferId,
-  /** A file root: a game server's ID, `app:<appId>`, or the Relay's own. */
+  /**
+   * A file root (a game server's ID, `app:<appId>`, or the Relay's own), or
+   * a database, `database:<databaseId>`.
+   */
   rootId: Schema.String.check(Schema.isMaxLength(128)),
-  /** Paths under the root to pack; none packs the whole root. */
+  /**
+   * Paths under the root to pack; none packs the whole root. A database is
+   * always packed whole.
+   */
   paths: Schema.Array(RelativePath).check(Schema.isMaxLength(5_000)),
 })
 export type RelayTransferSourcePrepare =
@@ -134,7 +134,7 @@ export const RelayTransferPullStartSchema = Schema.Struct({
     rootId: Schema.String.check(Schema.isMaxLength(128)),
     /**
      * The folder to install into, which must be missing or empty; empty
-     * for the root itself.
+     * for the root itself, as it must be for a database.
      */
     path: RelativePath,
   }),

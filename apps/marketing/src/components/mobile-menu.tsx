@@ -32,7 +32,7 @@ const socials = [
 // The site's menu on a phone. It opens over the page from the bottom, so the
 // page never moves.
 export function MobileMenu() {
-  const { docsUrl, hearthUrl } = useSiteConfig()
+  const { hearthUrl } = useSiteConfig()
   const [open, setOpen] = React.useState(false)
   const close = React.useCallback(() => setOpen(false), [])
 
@@ -58,9 +58,9 @@ export function MobileMenu() {
           <PageLink to="/compare" onNavigate={close}>
             Compare
           </PageLink>
-          <a href={`${docsUrl}/`} className={pageLinkClassName}>
+          <PageLink to="/docs" onNavigate={close}>
             Docs
-          </a>
+          </PageLink>
         </nav>
 
         <div className="mt-8 grid grid-cols-2 gap-3">
@@ -100,7 +100,7 @@ function PageLink({
 }: {
   children: React.ReactNode
   onNavigate: () => void
-  to: "/pricing" | "/compare"
+  to: "/pricing" | "/compare" | "/docs"
 }) {
   return (
     <Link to={to} className={pageLinkClassName} onClick={onNavigate}>

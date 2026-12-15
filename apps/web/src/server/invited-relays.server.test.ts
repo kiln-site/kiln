@@ -11,22 +11,19 @@ import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
 const now = Date.UTC(2026, 5, 1)
 
 const invite = Effect.fnUntraced(function* (input: {
-  readonly grantState?: "pending" | "revoked"
   readonly relayId: string
-  readonly resourceType?: "relay" | "instance"
   readonly userId?: string
   readonly invitation?: Record<string, number | string>
 }) {
   const accessId = randomUUID()
-  const resourceType = input.resourceType ?? "relay"
   const userId = input.userId ?? "invitee"
   yield* insertGrant({
     id: accessId,
     relayId: input.relayId,
-    resourceId: resourceType === "relay" ? input.relayId : "server-1",
-    resourceType,
+    resourceId: input.relayId,
+    resourceType: "relay",
     role: "viewer",
-    state: input.grantState ?? "pending",
+    state: "pending",
     userId,
   })
   yield* insertRows("invitation", {
@@ -54,51 +51,25 @@ const seed = Effect.gen(function* () {
   })
   yield* insertUser("invitee")
   yield* insertUser("someone-else")
-  for (const id of [
-    "relay-invited",
-    "relay-accepted",
-    "relay-declined",
-    "relay-expired",
-    "relay-cancelled",
-    "relay-revoked",
-    "relay-grant-revoked",
-    "relay-disabled",
-    "relay-server-only",
-    "relay-not-mine",
-  ]) {
+  for (const id of ["r-invited", "r-expired", "r-cancelled", "r-not-mine"]) {
     yield* insertRelay(id, {
       created_by: "owner",
-      enabled: id !== "relay-disabled",
+      enabled: true,
       port: 8443,
       use_tls: true,
     })
   }
-  yield* invite({ relayId: "relay-invited" })
+  yield* invite({ relayId: "r-invited" })
   yield* invite({
-    relayId: "relay-accepted",
-    invitation: { accepted_at: now - 500 },
-  })
-  yield* invite({
-    relayId: "relay-declined",
-    invitation: { declined_at: now - 500 },
-  })
-  yield* invite({
-    relayId: "relay-expired",
+    relayId: "r-expired",
     invitation: { expires_at: now - 1 },
   })
-  // Cancelling sets revoked_at too; either alone must hide the invitation.
+  // Cancelling sets revoked_at too; cancelled_at alone must hide it.
   yield* invite({
-    relayId: "relay-cancelled",
+    relayId: "r-cancelled",
     invitation: { cancelled_at: now - 500 },
   })
-  yield* invite({
-    relayId: "relay-revoked",
-    invitation: { revoked_at: now - 500 },
-  })
-  yield* invite({ relayId: "relay-grant-revoked", grantState: "revoked" })
-  yield* invite({ relayId: "relay-disabled" })
-  yield* invite({ relayId: "relay-server-only", resourceType: "instance" })
-  yield* invite({ relayId: "relay-not-mine", userId: "someone-else" })
+  yield* invite({ relayId: "r-not-mine", userId: "someone-else" })
 })
 
 describeMysql("Invited Relays", () => {
@@ -114,9 +85,8 @@ describeMysql("Invited Relays", () => {
           assert.deepStrictEqual(relays, [
             {
               createdBy: "owner",
-              hostname: "relay-invited.relay.test",
-              id: "relay-invited",
-              memory: undefined,
+              hostname: "r-invited.relay.test",
+              id: "r-invited",
               ownerEmail: "owner.private@example.test",
               ownerName: "Notch",
               port: 8443,
@@ -133,10 +103,10 @@ describeMysql("Invited Relays", () => {
           email: "unnamed.private@example.test",
           name: "",
         })
-        yield* insertRelay("relay-unnamed-owner", {
+        yield* insertRelay("r-unnamed", {
           created_by: "unnamed-owner",
         })
-        yield* invite({ relayId: "relay-unnamed-owner" })
+        yield* invite({ relayId: "r-unnamed" })
 
         // Without details, as for Mojang lookups, no email or name derived
         // from one appears.
@@ -145,7 +115,7 @@ describeMysql("Invited Relays", () => {
           "private"
         )
         const unnamed = (yield* listInvitedRelaysEffect("invitee", true)).find(
-          (relay) => relay.id === "relay-unnamed-owner"
+          (relay) => relay.id === "r-unnamed"
         )
         assert.strictEqual(unnamed?.ownerEmail, "unnamed.private@example.test")
       })

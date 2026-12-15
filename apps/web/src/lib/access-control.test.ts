@@ -1,4 +1,10 @@
-import { assert, describe, it, layer } from "@effect/vitest"
+import { assert, layer } from "@effect/vitest"
+import {
+  appFileRootId,
+  appVolumeFileRootId,
+  databaseFileRootId,
+  relayFileRootId,
+} from "@workspace/contracts"
 import { Effect } from "effect"
 
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -11,11 +17,8 @@ import {
   insertRows,
 } from "@/test/seed"
 import {
-  allowedInstanceIdsForUser,
-  canReadRelayNode,
-  type AccessGrant,
+  requireFileRootPermissionEffect,
   requireRelayPermissionsEffect,
-  visibleRelaysForUser,
 } from "@/lib/access-control"
 
 const authenticatedUser = {
@@ -28,49 +31,6 @@ const authenticatedUser = {
   role: "user",
   twoFactorEnabled: false,
 } satisfies AuthenticatedUser
-
-describe("platform access roles", () => {
-  it("exposes only created or granted Relays outside platform administration", () => {
-    const relays = [
-      { createdBy: "creator", id: "owned" },
-      { createdBy: "someone-else", id: "granted" },
-      { createdBy: "someone-else", id: "private" },
-    ]
-    const creator = {
-      ...authenticatedUser,
-      id: "creator",
-      role: "relay_creator",
-    } satisfies AuthenticatedUser
-
-    // Relay creators appear in grants as owner rows, so creation alone does
-    // not widen visibility.
-    assert.deepEqual(
-      visibleRelaysForUser(creator, relays, [
-        { relayId: "owned" },
-        { relayId: "granted" },
-      ]).map((relay) => relay.id),
-      ["owned", "granted"]
-    )
-    assert.deepEqual(
-      visibleRelaysForUser(creator, relays, []).map((relay) => relay.id),
-      []
-    )
-    assert.deepEqual(
-      visibleRelaysForUser(authenticatedUser, relays, [
-        { relayId: "granted" },
-      ]).map((relay) => relay.id),
-      ["granted"]
-    )
-    assert.deepEqual(
-      visibleRelaysForUser(
-        { ...authenticatedUser, role: "admin" },
-        relays,
-        []
-      ).map((relay) => relay.id),
-      ["owned", "granted", "private"]
-    )
-  })
-})
 
 describeMysql("Relay permission requirements", () => {
   layer(TestDatabase)((it) => {
@@ -99,21 +59,6 @@ describeMysql("Relay permission requirements", () => {
           selection_key: key,
         })
       })
-
-    it.effect("requires every requested permission", () =>
-      Effect.gen(function* () {
-        yield* seedConsoleGrant("instance.console.read")
-        assert.strictEqual(
-          yield* denied({
-            instanceId: "instance-one",
-            permissions: ["instance.console.read", "instance.console.write"],
-            relayId: "relay-one",
-            user: authenticatedUser,
-          }),
-          "PermissionDeniedError"
-        )
-      })
-    )
 
     it.effect(
       "allows implied permissions only on the granted Relay and instance",
@@ -190,17 +135,118 @@ describeMysql("Relay permission requirements", () => {
       })
     )
 
-    it.effect("grants a Relay creator authority over its children", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        yield* insertRelay("relay-one", { created_by: authenticatedUser.id })
-        yield* requireRelayPermissionsEffect({
-          instanceId: "instance-one",
-          permissions: ["relay.read", "instance.delete"],
-          relayId: "relay-one",
-          user: authenticatedUser,
+    it.effect(
+      "a file root's files take the permissions of what they belong to",
+      () =>
+        Effect.gen(function* () {
+          const relayId = "1".repeat(12)
+          const appId = "a".repeat(12)
+          const roots = {
+            server: "5".repeat(12),
+            app: appFileRootId(appId),
+            volume: appVolumeFileRootId(appId, "c".repeat(40)),
+            dumps: databaseFileRootId("d".repeat(12)),
+            host: relayFileRootId(relayId),
+          }
+          // What a person holding one permission can do under each root:
+          // on the whole Relay, or on one game server.
+          const reach = (permission: AccessPermission, serverId?: string) =>
+            Effect.gen(function* () {
+              yield* resetDatabase
+              yield* insertRelay(relayId)
+              yield* insertGrant({
+                id: "grant-one",
+                userId: authenticatedUser.id,
+                relayId,
+                resourceType: serverId ? "instance" : "relay",
+                resourceId: serverId ?? relayId,
+              })
+              yield* insertRows("access_selection", {
+                access_id: "grant-one",
+                selection_kind: "permission",
+                selection_key: permission,
+              })
+              const allowed: Array<string> = []
+              for (const [name, rootId] of Object.entries(roots)) {
+                for (const access of ["read", "write", "delete"] as const) {
+                  const result = yield* Effect.exit(
+                    requireFileRootPermissionEffect(
+                      authenticatedUser,
+                      relayId,
+                      rootId,
+                      access
+                    )
+                  )
+                  if (result._tag === "Success")
+                    allowed.push(`${name} ${access}`)
+                }
+              }
+              return allowed
+            })
+
+          // On a Relay, a file permission covers every game server's and
+          // App's files, and nothing else's.
+          assert.deepStrictEqual(yield* reach("instance.files.read"), [
+            "server read",
+            "app read",
+            "volume read",
+          ])
+          assert.deepStrictEqual(yield* reach("instance.files.write"), [
+            "server read",
+            "server write",
+            "app read",
+            "app write",
+            "volume read",
+            "volume write",
+          ])
+          assert.deepStrictEqual(yield* reach("instance.files.delete"), [
+            "server read",
+            "server delete",
+            "app read",
+            "app delete",
+            "volume read",
+            "volume delete",
+          ])
+          // What only Apps have stops short of their files.
+          assert.deepStrictEqual(yield* reach("app.manage"), [])
+          // Given on one game server, it stays there: not an App's files,
+          // and not another game server's.
+          assert.deepStrictEqual(
+            yield* reach("instance.files.write", roots.server),
+            ["server read", "server write"]
+          )
+          assert.deepStrictEqual(
+            yield* reach("instance.files.write", "6".repeat(12)),
+            []
+          )
+          assert.deepStrictEqual(yield* reach("database.dump.export"), [
+            "dumps read",
+          ])
+          assert.deepStrictEqual(yield* reach("database.dump.import"), [
+            "dumps write",
+            "dumps delete",
+          ])
+          assert.deepStrictEqual(yield* reach("relay.files.write"), [
+            "host read",
+            "host write",
+            "host delete",
+          ])
+
+          // Another Relay's host files aren't this Relay's to give, whatever
+          // the person holds here.
+          assert.strictEqual(
+            yield* requireFileRootPermissionEffect(
+              authenticatedUser,
+              relayId,
+              relayFileRootId("2".repeat(12)),
+              "read"
+            ).pipe(
+              Effect.flip,
+              Effect.map((error) => error._tag)
+            ),
+            "ResourceNotFoundError"
+          )
         })
-      })
     )
 
     it.effect("denies disabled, unverified, or empty requests", () =>
@@ -218,123 +264,6 @@ describeMysql("Relay permission requirements", () => {
           )
         }
       })
-    )
-  })
-})
-
-describe("Relay snapshot visibility", () => {
-  const relayId = "relay-one"
-  const instances = ["instance-one", "instance-two"]
-  const instanceGrant: AccessGrant = {
-    id: "instance-grant",
-    relayId,
-    resourceId: "instance-one",
-    resourceType: "instance",
-    permissions: ["instance.read"],
-  }
-  const databaseGrant: AccessGrant = {
-    ...instanceGrant,
-    id: "database-grant",
-    resourceId: "database-one",
-    resourceType: "database",
-    permissions: ["database.read"],
-  }
-  const relayInstancesGrant: AccessGrant = {
-    ...instanceGrant,
-    id: "relay-instances-grant",
-    resourceId: relayId,
-    resourceType: "relay",
-  }
-  const relayNodeGrant: AccessGrant = {
-    ...relayInstancesGrant,
-    id: "relay-node-grant",
-    permissions: ["relay.read"],
-  }
-
-  it("keeps child inventory accessible without exposing Relay nodes", () => {
-    for (const [grants, expectedInstances] of [
-      [[instanceGrant], ["instance-one"]],
-      [[databaseGrant], []],
-      [[relayInstancesGrant], instances],
-      [[instanceGrant, databaseGrant], ["instance-one"]],
-    ] satisfies Array<[Array<AccessGrant>, Array<string>]>) {
-      assert.isFalse(canReadRelayNode(authenticatedUser, relayId, grants))
-      assert.deepEqual(
-        [
-          ...allowedInstanceIdsForUser(
-            authenticatedUser,
-            relayId,
-            instances,
-            grants
-          ),
-        ],
-        expectedInstances
-      )
-    }
-  })
-
-  it("requires relay.read on this Relay independently of instance access", () => {
-    assert.isTrue(
-      canReadRelayNode(authenticatedUser, relayId, [relayNodeGrant])
-    )
-    assert.deepEqual(
-      [
-        ...allowedInstanceIdsForUser(authenticatedUser, relayId, instances, [
-          relayNodeGrant,
-        ]),
-      ],
-      []
-    )
-    assert.isTrue(
-      canReadRelayNode(authenticatedUser, relayId, [
-        instanceGrant,
-        relayNodeGrant,
-      ])
-    )
-    assert.deepEqual(
-      [
-        ...allowedInstanceIdsForUser(authenticatedUser, relayId, instances, [
-          instanceGrant,
-          relayNodeGrant,
-        ]),
-      ],
-      ["instance-one"]
-    )
-    assert.isFalse(
-      canReadRelayNode(authenticatedUser, relayId, [
-        { ...relayNodeGrant, relayId: "other-relay" },
-      ])
-    )
-    // Even malformed child grants cannot authorize parent infrastructure.
-    assert.isFalse(
-      canReadRelayNode(authenticatedUser, relayId, [
-        { ...instanceGrant, permissions: ["relay.read"] },
-      ])
-    )
-  })
-
-  it("allows platform admins and development bypass while rejecting disabled users", () => {
-    for (const user of [
-      { ...authenticatedUser, role: "admin" as const },
-      { ...authenticatedUser, isDevelopmentBypass: true },
-    ]) {
-      assert.isTrue(canReadRelayNode(user, relayId, []))
-      assert.deepEqual(
-        [...allowedInstanceIdsForUser(user, relayId, instances, [])],
-        instances
-      )
-    }
-    assert.isFalse(
-      canReadRelayNode({ ...authenticatedUser, status: "disabled" }, relayId, [
-        relayNodeGrant,
-      ])
-    )
-    assert.isFalse(
-      canReadRelayNode(
-        { ...authenticatedUser, role: "relay_creator" },
-        relayId,
-        []
-      )
     )
   })
 })

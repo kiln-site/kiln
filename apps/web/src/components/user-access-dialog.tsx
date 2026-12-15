@@ -1,26 +1,42 @@
-import { memo, useCallback, useMemo, useState, type ReactNode } from "react"
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import {
   useMutation,
   useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
-import { Plus } from "lucide-react"
+import {
+  ChevronDown,
+  Plus,
+  RadioTower,
+  ShieldCheck,
+  UserPlus,
+  UserRound,
+  X,
+  type LucideIcon,
+} from "lucide-react"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
-import { Dialog } from "@workspace/ui/components/dialog"
-import { Input } from "@workspace/ui/components/input"
+import { Dialog, DialogClose } from "@workspace/ui/components/dialog"
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@workspace/ui/components/dropdown-menu"
+import { Input } from "@workspace/ui/components/input"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
-import { copyWithToast, utcTimestamp } from "@/components/access-format"
 import {
   contextFor,
   EMPTY_RESOURCES,
@@ -29,14 +45,16 @@ import {
   type AccessScope,
   type Resource,
 } from "@/components/access-resource-picker"
+import { UserAvatar } from "@/components/account-avatar"
 import { PermissionDialogContent } from "@/components/permission-dialog"
+import { RedactedText } from "@/components/redacted-text"
+import type { PermissionAssignment } from "@/components/permission-editor"
 import {
-  PermissionEditor,
-  type PermissionAssignment,
-  type PermissionTarget,
-} from "@/components/permission-editor"
-import { UserIdentity } from "@/components/user-identity"
-import { roleLabel, stateLabel } from "@/lib/managed-user"
+  UserAccessEditor,
+  type AccessEditorTarget,
+  type RemovedTarget,
+} from "@/components/user-access-editor"
+import { roleLabel } from "@/lib/managed-user"
 import { tryExpandSelections } from "@/lib/permission-nodes"
 import { grantOrInviteAccess, removePlatformAccess } from "@/server/access"
 import {
@@ -47,9 +65,6 @@ import {
 } from "@/server/resource-access"
 import {
   getUserAccess,
-  issueAccountClaim,
-  manuallyVerifyUser,
-  setUserStatus,
   type ManagedUser,
   type UserAccess,
 } from "@/server/users"
@@ -97,6 +112,15 @@ const grantDraft = (grant: UserAccessGrant): Draft => ({
   builtinKeys: grant.builtinKeys,
 })
 
+type PlatformRole = "none" | "platform_admin" | "relay_creator"
+
+const platformRoleOf = (user?: ManagedUser): PlatformRole =>
+  user?.role === "admin"
+    ? "platform_admin"
+    : user?.role === "relay_creator"
+      ? "relay_creator"
+      : "none"
+
 function combineAccess(
   results: Array<{
     data?: Awaited<ReturnType<typeof getResourceAccess>>
@@ -131,7 +155,7 @@ export const UserAccessDialog = memo(function UserAccessDialog({
 }: {
   userId?: string
   initialScope?: AccessScope
-  /** A platform administrator: account controls and platform roles. */
+  /** A platform administrator, who may change platform roles. */
   platform: boolean
   onClose: () => void
 }) {
@@ -209,11 +233,14 @@ function AccessForm({
 }) {
   const client = useQueryClient()
   const user = access?.user
-  const [tab, setTab] = useState<"permissions" | "account">("permissions")
   const [email, setEmail] = useState("")
-  const [role, setRole] = useState<"none" | "platform_admin" | "relay_creator">(
-    "none"
-  )
+  // The platform role saves with everything else; an invitation carries it.
+  // Until it's picked, the role follows what the server last said, so a
+  // refetch after someone else changes it can't turn it into a change here.
+  const initialRole = platformRoleOf(user)
+  const [pickedRole, setRole] = useState<PlatformRole | null>(null)
+  const role = pickedRole ?? initialRole
+  const roleChanged = role !== initialRole
   const [drafts, setDrafts] = useState<Array<Draft>>(() => [
     ...(initialScope &&
     !access?.grants.some(
@@ -253,7 +280,7 @@ function AccessForm({
     })),
     combine: combineAccess,
   })
-  const ownedTargets = useMemo<Array<PermissionTarget>>(
+  const ownedTargets = useMemo<Array<AccessEditorTarget>>(
     () =>
       (access?.owned ?? []).map((resource) => ({
         key: `owned:${scopeKey(resource.scope)}`,
@@ -263,30 +290,32 @@ function AccessForm({
           relayName: resource.relayName,
         }),
         status: { label: "Owner", tone: "neutral" },
+        saved: true,
         locked:
           resource.scope.resourceType === "app"
             ? "An app's owner can see it and its logs, delete it, and transfer it. Configuring it takes app permissions on its Relay. Transfer ownership to change this."
-            : `Owners hold every permission on their ${
-                resource.scope.resourceType === "instance"
-                  ? "game server"
-                  : resource.scope.resourceType === "database"
+            : resource.scope.resourceType === "instance"
+              ? "A game server's owner holds every permission on it but its terminal, which takes instance.terminal on its Relay. Transfer ownership to change this."
+              : `Owners hold every permission on their ${
+                  resource.scope.resourceType === "database"
                     ? "database"
                     : "Relay"
-              }. Transfer ownership to change this.`,
+                }. Transfer ownership to change this.`,
         selections: [],
         presetIds: [],
         builtinKeys: [],
       })),
     [access?.owned]
   )
-  const targets = useMemo<Array<PermissionTarget>>(
+  const targets = useMemo<Array<AccessEditorTarget>>(
     () => [
-      ...drafts.map((draft, index): PermissionTarget => {
+      ...drafts.map((draft, index): AccessEditorTarget => {
         const result = grantable[index]
         return {
           key: draft.key,
           context: contextFor(draft.scope),
           access: result?.data,
+          loading: !result || result.isPending,
           notice:
             !result || result.isPending
               ? "Loading permissions…"
@@ -297,11 +326,20 @@ function AccessForm({
                   : draft.grant && !result.data?.canManage
                     ? "You can't change access on this resource."
                     : undefined,
-          status: !draft.grant
-            ? { label: "New · sends an invitation", tone: "info" }
-            : draft.grant.state === "pending"
+          status:
+            draft.grant?.state === "pending"
               ? { label: "Invitation pending", tone: "warning" }
               : undefined,
+          saved: !!draft.grant,
+          change: !draft.grant
+            ? hasEntries(draft)
+              ? "new"
+              : undefined
+            : !hasEntries(draft)
+              ? "revoke"
+              : changed(draft)
+                ? "edited"
+                : undefined,
           selections: draft.selections,
           presetIds: draft.presetIds,
           builtinKeys: draft.builtinKeys,
@@ -321,15 +359,45 @@ function AccessForm({
       ),
     []
   )
-  const removeTarget = useCallback((key: string) => {
-    setDrafts((current) => {
-      const draft = current.find((entry) => entry.key === key)
-      if (draft?.grant)
-        setRemoved((list) => [...list, draft.grant as UserAccessGrant])
-      return current.filter((entry) => entry.key !== key)
-    })
-    setActiveKey((current) => (current === key ? undefined : current))
-  }, [])
+  // Undoing a removal brings back the saved access as it was.
+  const restoreTarget = useCallback(
+    (key: string) => {
+      const grant = removed.find((entry) => scopeKey(entry.scope) === key)
+      if (!grant) return
+      setRemoved((list) => list.filter((entry) => entry !== grant))
+      setDrafts((current) =>
+        current.some((draft) => draft.key === key)
+          ? current
+          : [...current, grantDraft(grant)]
+      )
+      setActiveKey(key)
+    },
+    [removed]
+  )
+  const removedTargets = useMemo<Array<RemovedTarget>>(
+    () =>
+      removed.map((grant) => ({
+        key: scopeKey(grant.scope),
+        context: contextFor({
+          ...grant.scope,
+          name: grant.resourceName,
+          relayName: grant.relayName,
+        }),
+      })),
+    [removed]
+  )
+  // Saved access moves to the removal list, revoked on save; an unsaved
+  // resource is just dropped. Updaters stay pure: StrictMode runs them twice.
+  const removeTarget = useCallback(
+    (key: string) => {
+      const grant = drafts.find((entry) => entry.key === key)?.grant
+      if (grant)
+        setRemoved((list) => (list.includes(grant) ? list : [...list, grant]))
+      setDrafts((current) => current.filter((entry) => entry.key !== key))
+      setActiveKey((current) => (current === key ? undefined : current))
+    },
+    [drafts]
+  )
   // New contexts go on top, where they're visible. Picking one that was
   // removed brings its saved access back; unused new ones are dropped.
   const pickContext = useCallback(
@@ -379,10 +447,11 @@ function AccessForm({
       onPrevious={previousResources}
       hasMore={resources.data?.hasMore}
       onMore={nextResources}
+      align="start"
       trigger={
         <Button type="button" variant="outline" size="sm" className="shrink-0">
           <Plus />
-          Add resource
+          Add
         </Button>
       }
     />
@@ -398,9 +467,13 @@ function AccessForm({
   const updates = drafts.filter(
     (draft) => draft.grant && hasEntries(draft) && changed(draft)
   )
-  // A saved entry its resource no longer supports must go before saving.
+  // A saved entry its resource no longer supports must go before that grant
+  // saves. Grants left as they are aren't sent, so they don't hold up the
+  // rest, such as a role change.
+  const written = new Set([...updates, ...invites].map((draft) => draft.key))
   const blocked = targets.some(
     (target) =>
+      written.has(target.key) &&
       target.access &&
       target.selections.some(
         (selection) =>
@@ -412,68 +485,92 @@ function AccessForm({
       )
   )
   const changeCount =
-    invites.length + revokes.length + updates.length + (role !== "none" ? 1 : 0)
+    invites.length + revokes.length + updates.length + (roleChanged ? 1 : 0)
 
+  // Revokes, updates and invitations, then a new user's role with their
+  // invitations.
+  const saveResources = async (
+    recipient: string,
+    changeRole: () => Promise<unknown>
+  ) => {
+    for (const grant of revokes)
+      await updateResourceAccess({
+        data: {
+          ...grant.scope,
+          id: grant.id,
+          revision: grant.revision,
+          revoke: true,
+          selections: [],
+          presetIds: [],
+          builtinKeys: [],
+        },
+      })
+    for (const draft of updates)
+      await updateResourceAccess({
+        data: {
+          ...draft.grant!.scope,
+          id: draft.grant!.id,
+          revision: draft.grant!.revision,
+          selections: draft.selections,
+          presetIds: draft.presetIds,
+          builtinKeys: draft.builtinKeys,
+        },
+      })
+    const invited = invites.length
+      ? await inviteResourceAccess({
+          data: {
+            email: recipient,
+            targets: invites.map((draft) => ({
+              relayId: draft.scope.relayId,
+              resourceType: draft.scope.resourceType,
+              resourceId: draft.scope.resourceId,
+              selections: draft.selections,
+              presetIds: draft.presetIds,
+              builtinKeys: draft.builtinKeys,
+            })),
+          },
+        })
+      : null
+    if (!user && roleChanged) await changeRole()
+    const results = invited?.invitations ?? []
+    return {
+      sent: results.filter((invitation) => !invitation.existing).length,
+      // Resources they already have access to, or own, are skipped by the
+      // server and keep their current permissions.
+      skipped: results.flatMap((invitation) =>
+        invitation.existing ? [invitation.resourceName] : []
+      ),
+      roleChanged,
+    }
+  }
+
+  // Whether this save's role change went through, so a later failure says so
+  // rather than reading as if nothing saved.
+  const roleSaved = useRef(false)
   const save = useMutation({
     onMutate: () => onBusyChange(true),
     onSettled: () => onBusyChange(false),
     mutationFn: async () => {
       const recipient = user?.email ?? email.trim()
-      for (const grant of revokes)
-        await updateResourceAccess({
-          data: {
-            ...grant.scope,
-            id: grant.id,
-            revision: grant.revision,
-            revoke: true,
-            selections: [],
-            presetIds: [],
-            builtinKeys: [],
-          },
-        })
-      for (const draft of updates)
-        await updateResourceAccess({
-          data: {
-            ...draft.grant!.scope,
-            id: draft.grant!.id,
-            revision: draft.grant!.revision,
-            selections: draft.selections,
-            presetIds: draft.presetIds,
-            builtinKeys: draft.builtinKeys,
-          },
-        })
-      const invited = invites.length
-        ? await inviteResourceAccess({
-            data: {
-              email: recipient,
-              targets: invites.map((draft) => ({
-                relayId: draft.scope.relayId,
-                resourceType: draft.scope.resourceType,
-                resourceId: draft.scope.resourceId,
-                selections: draft.selections,
-                presetIds: draft.presetIds,
-                builtinKeys: draft.builtinKeys,
-              })),
-            },
-          })
-        : null
-      if (role !== "none")
-        await grantOrInviteAccess({
-          data: { email: recipient, accessType: role },
-        })
-      const results = invited?.invitations ?? []
-      return {
-        sent: results.filter((invitation) => !invitation.existing).length,
-        // Resources they already have access to, or own, are skipped by the
-        // server and keep their current permissions.
-        skipped: results.flatMap((invitation) =>
-          invitation.existing ? [invitation.resourceName] : []
-        ),
-        roleChanged: role !== "none",
+      const changeRole = () =>
+        role === "none"
+          ? removePlatformAccess({ data: { userId: user!.id } })
+          : grantOrInviteAccess({
+              data: { userId: user?.id, email: recipient, accessType: role },
+            })
+      // An existing user's role goes first: it's what the server is likeliest
+      // to refuse (the last Kiln Admin), and refusing it then leaves nothing
+      // half saved. A new user's goes out with their invitations.
+      roleSaved.current = false
+      if (user && roleChanged) {
+        await changeRole()
+        roleSaved.current = true
       }
+      return saveResources(recipient, changeRole)
     },
     onSuccess: ({ sent, skipped, roleChanged }) => {
       invalidateAccess(client)
+      if (roleChanged) void client.invalidateQueries({ queryKey: ["auth"] })
       const skippedNote = skipped.length
         ? `${skipped.length === 1 ? skipped[0] : `${skipped.length} resources`}: they already have access there, so nothing changed. Edit it from the Users table.`
         : null
@@ -491,7 +588,9 @@ function AccessForm({
           user
             ? sent
               ? `Access updated. ${sent} invitation${sent === 1 ? "" : "s"} sent.`
-              : "Access updated."
+              : updates.length || revokes.length
+                ? "Access updated."
+                : "Platform role updated."
             : sent
               ? `${sent} invitation${sent === 1 ? "" : "s"} sent. Each resource is accepted separately.`
               : "Platform role updated.",
@@ -504,58 +603,59 @@ function AccessForm({
     },
     onError: (error) => {
       invalidateAccess(client)
-      showToast({ type: "error", message: error.message })
+      showToast({
+        type: "error",
+        message: roleSaved.current
+          ? `Platform role updated. Some access changes failed: ${error.message}`
+          : error.message,
+      })
     },
   })
 
-  const header = user ? (
-    <UserHeader
-      user={user}
-      tab={tab}
-      onTab={platform ? setTab : undefined}
+  const rolePicker = platform ? (
+    <PlatformRolePicker
+      value={role}
+      changed={roleChanged}
+      disabled={save.isPending}
+      onChange={setRole}
     />
+  ) : null
+  const header = user ? (
+    <UserHeader user={user} rolePicker={rolePicker} />
   ) : (
-    <div className="space-y-3">
-      <div>
-        <h2 className="type-dialog-title">Add user</h2>
-        <p className="type-support mt-1 text-muted-foreground">
-          They verify their account, then accept each resource&apos;s
-          invitation.
-        </p>
-      </div>
-      <div className="flex flex-col gap-2 sm:flex-row">
+    // One row like the user dialog's header: who, then the close button. On
+    // phones the fields drop below.
+    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-3 sm:min-h-16 sm:flex-nowrap">
+      <span className="flex size-10 shrink-0 items-center justify-center border bg-muted/30">
+        <UserPlus
+          aria-hidden
+          className="size-[1.125rem] text-muted-foreground"
+        />
+      </span>
+      <p className="min-w-0 flex-1 truncate font-heading text-lg font-semibold tracking-[-0.03em] sm:flex-none sm:text-xl">
+        Add user
+      </p>
+      <div className="order-last flex w-full gap-2 sm:order-none sm:w-auto sm:flex-1">
         <Input
           type="email"
           data-dialog-focus
           aria-label="Email address"
           placeholder="person@example.com"
-          className="sm:max-w-sm"
+          className="min-w-0 flex-1"
           value={email}
           disabled={save.isPending}
           onChange={(event) => setEmail(event.target.value)}
         />
-        {platform ? (
-          <Select
-            value={role}
-            onValueChange={(value) => setRole(value as typeof role)}
-            disabled={save.isPending}
-          >
-            <SelectTrigger aria-label="Platform role" className="sm:w-56">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="none">User</SelectItem>
-              <SelectItem value="relay_creator">Relay Creator</SelectItem>
-              <SelectItem value="platform_admin">Kiln Admin</SelectItem>
-            </SelectContent>
-          </Select>
-        ) : null}
+        {rolePicker}
       </div>
+      <HeaderClose />
     </div>
   )
 
   return (
     <PermissionDialogContent
+      className="sm:max-w-5xl"
+      showCloseButton={false}
       title={user ? `Manage ${user.name}` : "Add user"}
       description={
         user
@@ -564,69 +664,68 @@ function AccessForm({
       }
       header={header}
       footer={
-        tab === "permissions" ? (
-          <>
-            <p className="type-meta mr-auto text-muted-foreground">
-              {saveSummary(invites.length, updates.length, revokes.length)}
-            </p>
-            <Button
-              variant="outline"
-              disabled={save.isPending}
-              onClick={onClose}
-            >
-              Cancel
-            </Button>
-            <Button
-              disabled={
-                save.isPending ||
-                blocked ||
-                !changeCount ||
-                (!user && !email.trim())
-              }
-              onClick={() => save.mutate()}
-            >
-              {save.isPending
-                ? "Saving…"
-                : user
-                  ? "Save changes"
-                  : invites.length > 1
-                    ? `Send ${invites.length} invitations`
-                    : "Send invitation"}
-            </Button>
-          </>
-        ) : (
-          <Button variant="outline" className="sm:ml-auto" onClick={onClose}>
-            Close
+        <>
+          <p className="type-meta mr-auto text-muted-foreground">
+            {saveSummary(
+              invites.length,
+              updates.length,
+              revokes.length,
+              // A new user's role goes out with their invitation.
+              user && roleChanged ? role : undefined
+            )}
+          </p>
+          <Button variant="outline" disabled={save.isPending} onClick={onClose}>
+            Cancel
           </Button>
-        )
+          <Button
+            disabled={
+              save.isPending ||
+              blocked ||
+              !changeCount ||
+              (!user && !email.trim())
+            }
+            onClick={() => save.mutate()}
+          >
+            {save.isPending
+              ? "Saving…"
+              : user
+                ? "Save changes"
+                : invites.length > 1
+                  ? `Send ${invites.length} invitations`
+                  : "Send invitation"}
+          </Button>
+        </>
       }
     >
-      {tab === "account" && user ? (
-        <AccountPanel
-          user={user}
-          platformInvitationIds={access?.platformInvitationIds ?? []}
-          onBusyChange={onBusyChange}
-        />
-      ) : (
-        <PermissionEditor
-          targets={targets}
-          onChange={change}
-          activeTarget={activeKey}
-          onActiveTargetChange={setActiveKey}
-          onRemoveTarget={removeTarget}
-          contextPicker={contextPicker}
-          grouped
-          presets
-          disabled={save.isPending}
-          emptyMessage={user ? "No access yet." : "No resources yet."}
-        />
-      )}
+      <UserAccessEditor
+        targets={targets}
+        removed={removedTargets}
+        activeKey={activeKey}
+        onActiveChange={setActiveKey}
+        onChange={change}
+        onRemove={removeTarget}
+        onRestore={restoreTarget}
+        addButton={contextPicker}
+        disabled={save.isPending}
+        emptyTitle={user ? "No access yet" : "Choose what they can reach"}
+        emptyMessage={
+          user
+            ? `Add a Relay, game server, or database, then pick a role for ${user.name} there.`
+            : "Add a Relay, game server, or database, then pick a role. Each one is sent as its own invitation."
+        }
+      />
     </PermissionDialogContent>
   )
 }
 
-function saveSummary(invites: number, updates: number, revokes: number) {
+function saveSummary(
+  invites: number,
+  updates: number,
+  revokes: number,
+  role?: PlatformRole
+) {
   const parts = [
+    role ? `Now ${roleLabel(role)}` : null,
     updates ? `${updates} updated` : null,
     revokes ? `${revokes} removed` : null,
     invites ? `${invites} invitation${invites === 1 ? "" : "s"} to send` : null,
@@ -634,50 +733,162 @@ function saveSummary(invites: number, updates: number, revokes: number) {
   return parts.length ? parts.join(" · ") : "No changes"
 }
 
+const platformRoles: ReadonlyArray<{
+  value: PlatformRole
+  icon: LucideIcon
+  description: string
+}> = [
+  {
+    value: "none",
+    icon: UserRound,
+    description: "Only the access granted here",
+  },
+  {
+    value: "relay_creator",
+    icon: RadioTower,
+    description: "Can also pair new Relays",
+  },
+  {
+    value: "platform_admin",
+    icon: ShieldCheck,
+    description: "Manages everything in Kiln",
+  },
+]
+
+/** Their role across Kiln, picked from the header; it saves with the rest. */
+function PlatformRolePicker({
+  value,
+  changed,
+  disabled,
+  onChange,
+}: {
+  value: PlatformRole
+  changed: boolean
+  disabled: boolean
+  onChange: (role: PlatformRole) => void
+}) {
+  const current =
+    platformRoles.find((role) => role.value === value) ?? platformRoles[0]!
+  const Icon = current.icon
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={disabled}
+          aria-label={`Platform role: ${roleLabel(value)}`}
+          className={cn(
+            "shrink-0 gap-2 px-2.5",
+            changed && "border-primary/60 bg-primary/[0.06]"
+          )}
+        >
+          <Icon
+            aria-hidden
+            className={cn(
+              value === "platform_admin"
+                ? "text-primary-ink"
+                : "text-muted-foreground"
+            )}
+          />
+          <span className="truncate">{roleLabel(value)}</span>
+          <ChevronDown aria-hidden className="text-muted-foreground" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        <DropdownMenuLabel className="type-technical-label text-muted-foreground">
+          Platform role
+        </DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={value}
+          onValueChange={(next) => onChange(next as PlatformRole)}
+        >
+          {platformRoles.map((role) => (
+            <DropdownMenuRadioItem
+              key={role.value}
+              value={role.value}
+              className="items-start py-1.5"
+            >
+              <role.icon aria-hidden className="mt-0.5 text-muted-foreground" />
+              <span className="flex min-w-0 flex-col">
+                <span>{roleLabel(role.value)}</span>
+                <span className="type-meta text-muted-foreground">
+                  {role.description}
+                </span>
+              </span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 function UserHeader({
   user,
-  tab,
-  onTab,
+  rolePicker,
 }: {
   user: ManagedUser
-  tab: "permissions" | "account"
-  onTab?: (tab: "permissions" | "account") => void
+  /** For platform administrators; others see the role as a badge. */
+  rolePicker: ReactNode
 }) {
   return (
-    <div className="space-y-3">
-      <UserIdentity
-        name={user.name}
-        email={user.email}
-        userId={user.id}
-        avatarClassName="size-10"
-        nameClassName="text-base"
-        accessory={<UserBadges user={user} />}
-      />
-      {onTab ? (
-        <div
-          role="tablist"
-          aria-label="Manage user"
-          className="-mb-3 flex gap-1"
-        >
-          {(["permissions", "account"] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              role="tab"
-              aria-selected={tab === value}
-              onClick={() => onTab(value)}
-              className={cn(
-                "relative h-9 px-3 text-sm font-medium after:absolute after:inset-x-2 after:bottom-0 after:h-0.5",
-                tab === value
-                  ? "text-foreground after:bg-primary"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {value === "permissions" ? "Permissions" : "Account"}
-            </button>
-          ))}
+    // Laid out like the user dialog's header, with the role beside the close
+    // button.
+    <div className="flex items-center gap-x-3 sm:min-h-16 sm:gap-x-4">
+      <div className="flex min-w-0 flex-1 items-center gap-3.5">
+        <UserAvatar name={user.name} userId={user.id} size="lg" />
+        <div className="min-w-0 flex-1">
+          <p className="flex min-w-0 items-baseline gap-1.5 font-heading tracking-[-0.03em]">
+            <span className="min-w-0 truncate text-lg font-semibold sm:text-xl">
+              {user.name}
+            </span>
+            <span className="shrink-0 text-border">/</span>
+            <span className="shrink-0 text-sm font-medium text-muted-foreground sm:text-base">
+              Access
+            </span>
+          </p>
+          <p className="type-meta mt-0.5 flex min-w-0 items-center gap-1.5 text-muted-foreground">
+            <RedactedText
+              label="email address"
+              value={user.email}
+              className="-mx-1 -my-0.5 min-w-0 truncate px-1 py-0.5 font-mono"
+            />
+            {rolePicker ? (
+              user.invitedRole && user.role !== "admin" ? (
+                <span className="shrink-0 max-sm:hidden">
+                  · Invited as {roleLabel(user.invitedRole)}
+                </span>
+              ) : null
+            ) : (
+              <UserBadges user={user} />
+            )}
+          </p>
         </div>
-      ) : null}
+      </div>
+      {rolePicker}
+      <HeaderClose />
+    </div>
+  )
+}
+
+/** The dialog's close button, in line with its header like the user dialog's. */
+function HeaderClose() {
+  return (
+    <div className="flex shrink-0 items-center gap-2">
+      <span aria-hidden className="hidden h-5 w-px bg-border sm:block" />
+      <DialogClose
+        render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-foreground"
+          />
+        }
+      >
+        <X />
+        <span className="sr-only">Close</span>
+      </DialogClose>
     </div>
   )
 }
@@ -706,255 +917,3 @@ export const UserBadges = memo(function UserBadges({
     </Badge>
   ) : null
 })
-
-function AccountPanel({
-  user,
-  platformInvitationIds,
-  onBusyChange,
-}: {
-  user: ManagedUser
-  platformInvitationIds: ReadonlyArray<string>
-  onBusyChange: (busy: boolean) => void
-}) {
-  const client = useQueryClient()
-  const [claim, setClaim] = useState<{
-    claimUrl: string
-    expiresAt: string
-  } | null>(null)
-  const mutation = useMutation({
-    onMutate: () => onBusyChange(true),
-    onSettled: () => onBusyChange(false),
-    mutationFn: async (action: "status" | "verify" | "claim") => {
-      if (action === "status")
-        await setUserStatus({
-          data: {
-            userId: user.id,
-            status: user.status === "enabled" ? "disabled" : "enabled",
-          },
-        })
-      else if (action === "verify")
-        await manuallyVerifyUser({ data: { userId: user.id } })
-      else setClaim(await issueAccountClaim({ data: { userId: user.id } }))
-      return action
-    },
-    onSuccess: (action) => {
-      showToast({
-        type: "success",
-        message:
-          action === "claim"
-            ? "Manual claim link created"
-            : action === "verify"
-              ? "Account manually verified"
-              : "Account status updated",
-      })
-      invalidateAccess(client)
-    },
-    onError: (cause) => showToast({ type: "error", message: cause.message }),
-  })
-  const pending = mutation.isPending
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="grid max-w-3xl gap-6 p-5 md:grid-cols-2">
-        <AccountSection title="Status">
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
-            <dt className="text-muted-foreground">Account</dt>
-            <dd>{stateLabel(user)}</dd>
-            <dt className="text-muted-foreground">Changed</dt>
-            <dd>{utcTimestamp(user.statusChangedAt)}</dd>
-            {user.statusExpiresAt ? (
-              <>
-                <dt className="text-muted-foreground">Until</dt>
-                <dd>{utcTimestamp(user.statusExpiresAt)}</dd>
-              </>
-            ) : null}
-            <dt className="text-muted-foreground">Created</dt>
-            <dd>{utcTimestamp(user.createdAt)}</dd>
-          </dl>
-          {user.statusReason ? (
-            <p className="type-support text-muted-foreground">
-              {user.statusReason}
-            </p>
-          ) : null}
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={pending}
-            onClick={() => mutation.mutate("status")}
-          >
-            {user.status === "enabled" ? "Disable account" : "Enable account"}
-          </Button>
-        </AccountSection>
-        <AccountSection title="Verification">
-          <p className="text-sm">
-            {!user.hasCredential
-              ? "Hasn't signed in yet"
-              : verificationLabel(user)}
-          </p>
-          {user.emailVerifiedAt ? (
-            <p className="type-meta text-muted-foreground">
-              Email verified {utcTimestamp(user.emailVerifiedAt)}
-            </p>
-          ) : null}
-          {user.manuallyVerifiedAt ? (
-            <p className="type-meta text-muted-foreground">
-              Manually verified {utcTimestamp(user.manuallyVerifiedAt)}
-            </p>
-          ) : null}
-          {user.legacyVerificationRecordedAt ? (
-            <p className="type-meta text-muted-foreground">
-              Legacy trust recorded{" "}
-              {utcTimestamp(user.legacyVerificationRecordedAt)}; original method
-              unknown.
-            </p>
-          ) : null}
-          <div className="flex flex-wrap gap-2">
-            {!user.manuallyVerifiedAt ? (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={pending}
-                onClick={() => mutation.mutate("verify")}
-              >
-                Verify manually
-              </Button>
-            ) : null}
-            {!user.hasCredential ? (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={pending}
-                onClick={() => mutation.mutate("claim")}
-              >
-                Issue claim link
-              </Button>
-            ) : null}
-          </div>
-          {claim ? (
-            <div className="space-y-2">
-              <div className="flex gap-2">
-                <Input
-                  readOnly
-                  aria-label={`Manual claim link for ${user.email}`}
-                  value={claim.claimUrl}
-                />
-                <Button
-                  variant="outline"
-                  onClick={() => copyWithToast(claim.claimUrl, "Claim link")}
-                >
-                  Copy
-                </Button>
-              </div>
-              <p className="type-meta text-muted-foreground">
-                Redeeming this link verifies the account manually. Expires{" "}
-                {utcTimestamp(claim.expiresAt)}.
-              </p>
-            </div>
-          ) : null}
-        </AccountSection>
-        <AccountSection title="Platform role">
-          <p className="type-support text-muted-foreground">
-            Kiln Admins manage everything in Kiln. Relay Creators can pair new
-            Relays. Users only have the access granted to them.
-          </p>
-          <PlatformRoleControl
-            key={`${user.role}:${platformInvitationIds.join()}`}
-            user={user}
-            onBusyChange={onBusyChange}
-          />
-        </AccountSection>
-      </div>
-    </div>
-  )
-}
-
-function AccountSection({
-  title,
-  children,
-}: {
-  title: string
-  children: ReactNode
-}) {
-  return (
-    <section className="space-y-3">
-      <h3 className="type-card-title">{title}</h3>
-      {children}
-    </section>
-  )
-}
-
-function verificationLabel(user: ManagedUser) {
-  return (
-    [
-      user.emailVerifiedAt && "Email",
-      user.manuallyVerifiedAt && "Manual",
-      user.legacyVerificationRecordedAt && "Legacy trust",
-    ]
-      .filter(Boolean)
-      .join(" + ") || "Unverified"
-  )
-}
-
-function PlatformRoleControl({
-  user,
-  onBusyChange,
-}: {
-  user: ManagedUser
-  onBusyChange: (busy: boolean) => void
-}) {
-  const client = useQueryClient()
-  const initial: "none" | "platform_admin" | "relay_creator" =
-    user.role === "admin"
-      ? "platform_admin"
-      : user.role === "relay_creator"
-        ? "relay_creator"
-        : "none"
-  const [role, setRole] = useState(initial)
-  const mutation = useMutation({
-    onMutate: () => onBusyChange(true),
-    onSettled: () => onBusyChange(false),
-    mutationFn: async () => {
-      if (role === "none")
-        await removePlatformAccess({ data: { userId: user.id } })
-      else
-        await grantOrInviteAccess({
-          data: { userId: user.id, email: user.email, accessType: role },
-        })
-    },
-    onSuccess: () => {
-      showToast({ type: "success", message: "Platform role updated" })
-      invalidateAccess(client)
-      void client.invalidateQueries({ queryKey: ["auth"] })
-    },
-    onError: (error) => showToast({ type: "error", message: error.message }),
-  })
-  return (
-    <div className="flex flex-wrap gap-2">
-      <Select
-        value={role}
-        onValueChange={(value) => setRole(value as typeof role)}
-        disabled={mutation.isPending}
-      >
-        <SelectTrigger
-          aria-label={`Platform role for ${user.email}`}
-          className="w-56"
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="none">User</SelectItem>
-          <SelectItem value="relay_creator">Relay Creator</SelectItem>
-          <SelectItem value="platform_admin">Kiln Admin</SelectItem>
-        </SelectContent>
-      </Select>
-      <Button
-        size="sm"
-        variant="outline"
-        className="h-9"
-        disabled={mutation.isPending || role === initial}
-        onClick={() => mutation.mutate()}
-      >
-        Save role
-      </Button>
-    </div>
-  )
-}

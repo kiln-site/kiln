@@ -1,3 +1,4 @@
+import type { ResourceKind } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
@@ -13,16 +14,20 @@ import {
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { Database } from "@/effect/database"
-import { PermissionDeniedError } from "@/effect/errors"
+import { PermissionDeniedError, ResourceNotFoundError } from "@/effect/errors"
 import { runAppEffect } from "@/effect/runtime"
 import { advanceAuthorizationRevisionEffect } from "@/lib/authorization-revision"
+import {
+  fileRootPermission,
+  type FileRootAccess,
+} from "@/lib/file-root-permissions"
 import type { AccessPermission, PlatformPermission } from "@/lib/permissions"
 import {
   platformRoleHasPermission,
   grantHasPermission,
 } from "@/lib/permissions"
 
-interface DeletedInstanceGrantRow extends RowDataPacket {
+interface DeletedResourceGrantRow extends RowDataPacket {
   user_id: string
 }
 
@@ -71,6 +76,25 @@ export function grantsAllowPermission(
         grant.resourceId === target.appId)
     )
   })
+}
+
+/**
+ * A game server, App or database as a permission check targets it: its
+ * Relay and itself, by the field its kind is checked through.
+ */
+export function resourceTarget(
+  kind: ResourceKind,
+  relayId: string,
+  id: string
+): {
+  relayId: string
+  appId?: string
+  databaseId?: string
+  instanceId?: string
+} {
+  if (kind === "app") return { appId: id, relayId }
+  if (kind === "database") return { databaseId: id, relayId }
+  return { instanceId: id, relayId }
 }
 
 export async function listUserGrants(
@@ -148,6 +172,44 @@ export const requireRelayPermissionEffect = Effect.fn(
     permissions: [input.permission],
   })
 })
+
+/**
+ * Requires reading, changing or deleting the files under a file root: a game
+ * server's, an App's folder or volume, a database's dumps, or the Relay's
+ * host files. Every file root is checked here.
+ */
+export const requireFileRootPermissionEffect = Effect.fnUntraced(function* (
+  user: AuthenticatedUser,
+  relayId: string,
+  rootId: string,
+  access: FileRootAccess
+) {
+  const required = fileRootPermission(relayId, rootId, access)
+  if (!required) {
+    return yield* ResourceNotFoundError.make({
+      resource: "relay",
+      message: "Relay not found",
+    })
+  }
+  return yield* requireRelayPermissionEffect({
+    ...required.scope,
+    permission: required.permission,
+    relayId,
+    user,
+  })
+})
+
+export function requireFileRootPermission(
+  user: AuthenticatedUser,
+  relayId: string,
+  rootId: string,
+  access: FileRootAccess
+): Promise<void> {
+  return runAppEffect(
+    "files.permission",
+    requireFileRootPermissionEffect(user, relayId, rootId, access)
+  )
+}
 
 export const requireRelayPermissionsEffect = Effect.fn(
   "access.requireRelayPermissions"
@@ -284,31 +346,6 @@ export const refreshRelayAuthorizationUserEffect = Effect.fn(
   return { revision, user: { ...freshUser, role } }
 })
 
-export async function allowedInstanceIds(
-  user: AuthenticatedUser,
-  relayId: string,
-  instanceIds: Array<string>
-): Promise<Set<string>> {
-  return runAppEffect(
-    "access.allowedInstanceIds",
-    allowedInstanceIdsEffect(user, relayId, instanceIds)
-  )
-}
-
-export const allowedInstanceIdsEffect = Effect.fn("access.allowedInstanceIds")(
-  function* (
-    user: AuthenticatedUser,
-    relayId: string,
-    instanceIds: Array<string>
-  ) {
-    if (!isAccountEnabled(user) || !isAccountVerified(user))
-      return new Set<string>()
-    if (isPlatformAdmin(user)) return new Set(instanceIds)
-    const grants = yield* listUserGrantsEffect(user.id, relayId)
-    return allowedInstanceIdsForUser(user, relayId, instanceIds, grants)
-  }
-)
-
 export function canReadRelayNode(
   user: AuthenticatedUser,
   relayId: string,
@@ -355,45 +392,57 @@ export function allowedInstanceIdsForUser(
   )
 }
 
-export const deleteInstanceAccessEffect = Effect.fn("access.deleteInstance")(
-  function* (relayId: string, instanceId: string) {
+// Access to a deleted game server or database: its grants, presets, and
+// pending invitations, each grantee's authorization advanced so Relays drop
+// what they cached for it.
+export const deleteResourceAccessEffect = Effect.fn("access.deleteResource")(
+  function* (
+    relayId: string,
+    resourceType: "database" | "instance",
+    resourceId: string
+  ) {
     const database = yield* Database
+    const invitationColumn =
+      resourceType === "instance" ? "instance_id" : "database_id"
     const changed = yield* database.transaction(
-      "access.deleteInstance",
+      "access.deleteResource",
       (transaction) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
-          const grants = yield* transaction.queryRows<DeletedInstanceGrantRow>(
+          const grants = yield* transaction.queryRows<DeletedResourceGrantRow>(
             `SELECT user_id
              FROM ${databaseTable("access_grant")}
-            WHERE relay_id = ? AND resource_type = 'instance' AND resource_id = ?
+            WHERE relay_id = ? AND resource_type = ? AND resource_id = ?
             FOR UPDATE`,
-            [relayId, instanceId]
+            [relayId, resourceType, resourceId]
           )
           yield* transaction.execute(
             `DELETE FROM ${databaseTable("access_grant")}
-        WHERE relay_id = ? AND resource_type = 'instance' AND resource_id = ?`,
-            [relayId, instanceId]
+        WHERE relay_id = ? AND resource_type = ? AND resource_id = ?`,
+            [relayId, resourceType, resourceId]
           )
           yield* transaction.execute(
             `DELETE FROM ${databaseTable("invitation")}
-        WHERE relay_id = ? AND instance_id = ?
+        WHERE relay_id = ? AND ${invitationColumn} = ?
           AND accepted_at IS NULL
           AND revoked_at IS NULL
           AND expires_at > ?`,
-            [relayId, instanceId, now]
+            [relayId, resourceId, now]
           )
           yield* transaction.execute(
             `DELETE FROM ${databaseTable("permission_preset")}
-              WHERE relay_id = ? AND resource_type = 'instance' AND resource_id = ?`,
-            [relayId, instanceId]
+              WHERE relay_id = ? AND resource_type = ? AND resource_id = ?`,
+            [relayId, resourceType, resourceId]
           )
           for (const grant of grants) {
             yield* advanceAuthorizationRevisionEffect(transaction, {
               targets: [
                 {
                   relayId,
-                  scope: { instanceId, kind: "instance" },
+                  scope:
+                    resourceType === "instance"
+                      ? { instanceId: resourceId, kind: "instance" }
+                      : { kind: "subject_relay" },
                 },
               ],
               userId: grant.user_id,

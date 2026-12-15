@@ -1,80 +1,35 @@
-# Kiln's development stack: Hearth and a Relay run from this checkout,
-# beside MySQL, Valkey, and MinIO. Start it with `pnpm dev:docker`, which
-# supplies the environment. It isn't a way to run Kiln: install that with
-# https://kiln.site/install, or compose.yaml.
+# Kiln's development stack: Hearth and a Relay run from this checkout, using
+# the box's shared MySQL and Valkey (compose.dev.shared.yaml). Start it with
+# `pnpm dev:docker`, which starts those and supplies the environment. It isn't
+# a way to run Kiln: install that with https://kiln.site/install, or
+# compose.yaml.
 services:
-  cache:
-    image: ${CACHE_IMAGE:-valkey/valkey:9.1.2-alpine}
-    restart: unless-stopped
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        if command -v valkey-server >/dev/null; then
-          exec valkey-server --save "" --appendonly no
-        fi
-        exec redis-server --save "" --appendonly no
-    tmpfs:
-      - /data
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "if command -v valkey-cli >/dev/null; then valkey-cli ping; else redis-cli ping; fi | grep -q PONG",
-        ]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-
-  mysql:
-    image: mysql:8.4
-    restart: unless-stopped
-    environment:
-      MYSQL_DATABASE: ${DB_NAME:-hearth}
-      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
-      MYSQL_ROOT_PASSWORD: kiln-root
-      MYSQL_USER: ${DB_USERNAME:-kiln}
-      TZ: America/New_York
-    volumes:
-      - hearth-mysql:/var/lib/mysql
-    labels:
-      io.kiln.installation: ${KILN_INSTALLATION_ID:-}
-      io.kiln.resource: hearth-database
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          'mysqladmin ping -h 127.0.0.1 -u"$${MYSQL_USER}" -p"$${MYSQL_PASSWORD}"',
-        ]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-    ports:
-      - "127.0.0.1:${KILN_DEV_MYSQL_PORT:-3306}:3306"
-
   relay:
     image: node:24-alpine
     restart: "no"
+    cgroup_parent: ${KILN_DEV_CGROUP_PARENT:-}
     working_dir: /workspace
-    depends_on:
-      minio-certs:
-        condition: service_completed_successfully
+    extra_hosts:
+      - "${KILN_DEV_S3_HOST:-kiln-dev-s3.invalid}:${KILN_DEV_S3_ADDRESS:-127.0.0.1}"
     environment:
       KILN_GIT_REPO: ${KILN_GIT_REPO:-}
       KILN_INSTALLATION_ID: ${KILN_INSTALLATION_ID:-}
       KILN_RELAY_BOOTSTRAP_TOKEN: ${KILN_RELAY_BOOTSTRAP_TOKEN:-}
       KILN_RELAY_BOOTSTRAP_TOKEN_FILE: ${KILN_RELAY_BOOTSTRAP_TOKEN_FILE:-}
-      KILN_RELAY_HOST: ${KILN_RELAY_HOST:-relay.hearth.orb.local}
+      KILN_RELAY_HOST: ${KILN_RELAY_HOST:-relay}
       KILN_RELAY_HOST_ACCESS: ${KILN_RELAY_HOST_ACCESS:-true}
+      KILN_RELAY_DESKTOP_IMAGE: ${KILN_RELAY_DESKTOP_IMAGE:-}
       KILN_RELAY_GAME_HOST: ${KILN_RELAY_GAME_HOST:-}
-      KILN_RELAY_GAME_PORT_RANGE: ${KILN_RELAY_GAME_PORT_RANGE:-30000-39999}
-      KILN_RELAY_CRASH_RETRY_LIMIT: ${KILN_RELAY_CRASH_RETRY_LIMIT:-2}
-      KILN_RELAY_CRASH_RETRY_DELAY_SECONDS: ${KILN_RELAY_CRASH_RETRY_DELAY_SECONDS:-5}
-      KILN_RELAY_CRASH_STABILITY_SECONDS: ${KILN_RELAY_CRASH_STABILITY_SECONDS:-300}
-      KILN_RELAY_BROWSER_SESSIONS_MAX: ${KILN_RELAY_BROWSER_SESSIONS_MAX:-512}
-      KILN_RELAY_BROWSER_SESSIONS_PER_INSTANCE_MAX: ${KILN_RELAY_BROWSER_SESSIONS_PER_INSTANCE_MAX:-256}
-      KILN_RELAY_BROWSER_SESSIONS_PER_USER_MAX: ${KILN_RELAY_BROWSER_SESSIONS_PER_USER_MAX:-64}
-      KILN_RELAY_BROWSER_SESSIONS_PER_USER_INSTANCE_MAX: ${KILN_RELAY_BROWSER_SESSIONS_PER_USER_INSTANCE_MAX:-16}
+      # Kiln's settings are left unset unless the shell sets one, so the Relay
+      # takes the installation's as one outside development does.
+      KILN_RELAY_GAME_PORT_RANGE: ${KILN_RELAY_GAME_PORT_RANGE:-}
+      KILN_RELAY_CRASH_RETRY_LIMIT: ${KILN_RELAY_CRASH_RETRY_LIMIT:-}
+      KILN_RELAY_CRASH_RETRY_DELAY_SECONDS: ${KILN_RELAY_CRASH_RETRY_DELAY_SECONDS:-}
+      KILN_RELAY_CRASH_STABILITY_SECONDS: ${KILN_RELAY_CRASH_STABILITY_SECONDS:-}
+      KILN_RELAY_BROWSER_SESSIONS_MAX: ${KILN_RELAY_BROWSER_SESSIONS_MAX:-}
+      KILN_RELAY_BROWSER_SESSIONS_PER_INSTANCE_MAX: ${KILN_RELAY_BROWSER_SESSIONS_PER_INSTANCE_MAX:-}
+      KILN_RELAY_BROWSER_SESSIONS_PER_USER_MAX: ${KILN_RELAY_BROWSER_SESSIONS_PER_USER_MAX:-}
+      KILN_RELAY_BROWSER_SESSIONS_PER_USER_INSTANCE_MAX: ${KILN_RELAY_BROWSER_SESSIONS_PER_USER_INSTANCE_MAX:-}
       KILN_RELAY_BROWSER_PENDING_HANDSHAKES_MAX: ${KILN_RELAY_BROWSER_PENDING_HANDSHAKES_MAX:-64}
       KILN_RELAY_BROWSER_PENDING_HANDSHAKES_PER_IP_MAX: ${KILN_RELAY_BROWSER_PENDING_HANDSHAKES_PER_IP_MAX:-16}
       KILN_RELAY_BROWSER_PENDING_FILE_AUTH_MAX: ${KILN_RELAY_BROWSER_PENDING_FILE_AUTH_MAX:-16}
@@ -83,9 +38,11 @@ services:
       KILN_RELAY_BROWSER_OUTBOX_BYTES_MAX: ${KILN_RELAY_BROWSER_OUTBOX_BYTES_MAX:-2097152}
       KILN_RELAY_BROWSER_FILE_REPLAYS_MAX: ${KILN_RELAY_BROWSER_FILE_REPLAYS_MAX:-65536}
       KILN_RELAY_NAME: ${KILN_RELAY_NAME:-D001-localdev}
-      # In a volume, so the inventory helpers this stock image starts share it.
+      # In a volume, so the helpers this stock image starts share them.
+      KILN_RELAY_RESTIC_PATH: /opt/kiln-tools/restic
       KILN_RELAY_SYFT_PATH: /opt/kiln-tools/syft
-      KILN_RELAY_PROXY: ${KILN_RELAY_PROXY:-none}
+      KILN_RELAY_DATABASE_GATE_PATH: /opt/kiln-tools/kiln-database-gate
+      KILN_RELAY_PROXY: ${KILN_RELAY_PROXY:-hearth}
       KILN_RELAY_TRAEFIK_IMAGE: ${KILN_RELAY_TRAEFIK_IMAGE:-traefik:v3.7.13}
       KILN_RELAY_ACME_EMAIL: ${KILN_RELAY_ACME_EMAIL:-}
       KILN_RELAY_PORT: ${KILN_RELAY_PORT:-4100}
@@ -94,8 +51,8 @@ services:
       KILN_RELAY_PUBLIC_URL: ${KILN_RELAY_PUBLIC_URL:-}
       KILN_RELAY_RESOURCE_NAMESPACE: ${KILN_RELAY_RESOURCE_NAMESPACE:-}
       KILN_PLATFORM_BACKUP_KEY: ${KILN_PLATFORM_BACKUP_KEY:-}
-      KILN_BACKUP_TIMEOUT: ${KILN_BACKUP_TIMEOUT:-60}
-      KILN_RELAY_DISCOVER_PUBLIC_IP: ${KILN_RELAY_DISCOVER_PUBLIC_IP:-true}
+      KILN_BACKUP_TIMEOUT: ${KILN_BACKUP_TIMEOUT:-}
+      KILN_RELAY_DISCOVER_PUBLIC_IP: ${KILN_RELAY_DISCOVER_PUBLIC_IP:-}
       KILN_RELAY_SFTP_PORT: ${KILN_RELAY_SFTP_PORT:-2022}
       KILN_RELAY_TLS_MODE: managed
       KILN_RELAY_TLS_CERT_FILE: ${KILN_RELAY_TLS_CERT_FILE:-}
@@ -112,10 +69,10 @@ services:
       NODE_ENV: development
       npm_config_store_dir: /root/.local/share/pnpm/store
       # Upgrade-only read path for instances created from the old Relay catalog.
-      KILN_BRICKS_CATALOG_URL: file:///workspace/apps/bricks/catalog.yml
-      RESTIC_CACERT: /minio-certs/public.crt
-      # Full-archive uploads go through Node, not restic.
-      NODE_EXTRA_CA_CERTS: /minio-certs/public.crt
+      KILN_BRICKS_CATALOG_URL: file:///workspace/apps/bricks/bricks.yml
+      # Platform backups dump this stack's database on the shared MySQL.
+      KILN_RELAY_PLATFORM_DATABASE_CONTAINER: ${KILN_RELAY_PLATFORM_DATABASE_CONTAINER:-}
+      KILN_RELAY_PLATFORM_DATABASE_NAME: ${KILN_RELAY_PLATFORM_DATABASE_NAME:-}
     command:
       - /bin/sh
       - -lc
@@ -142,19 +99,20 @@ services:
         fi
         # Pin restic to the version shipped in apps/relay/Dockerfile so dev
         # exercises the same CLI/JSON surface as production.
-        if ! restic version 2>/dev/null | grep -q '^restic 0.19.1'; then
+        if ! "$$KILN_RELAY_RESTIC_PATH" version 2>/dev/null | grep -q '^restic 0.20.0'; then
           arch=$$(uname -m)
           case "$$arch" in aarch64) arch=arm64 ;; x86_64) arch=amd64 ;; esac
           attempt=0
-          until wget -qO /tmp/restic.bz2 "https://github.com/restic/restic/releases/download/v0.19.1/restic_0.19.1_linux_$${arch}.bz2"; do
+          until wget -qO /tmp/restic.bz2 "https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_$${arch}.bz2"; do
             attempt=$$((attempt + 1))
             if [ "$$attempt" -ge 5 ]; then echo "restic download failed" >&2; exit 1; fi
             sleep 2
           done
-          bunzip2 -c /tmp/restic.bz2 > /usr/local/bin/restic
-          chmod +x /usr/local/bin/restic
+          mkdir -p "$$(dirname "$$KILN_RELAY_RESTIC_PATH")"
+          bunzip2 -c /tmp/restic.bz2 > "$$KILN_RELAY_RESTIC_PATH"
+          chmod +x "$$KILN_RELAY_RESTIC_PATH"
           rm -f /tmp/restic.bz2
-          if ! restic version | grep -q '^restic 0.19.1'; then
+          if ! "$$KILN_RELAY_RESTIC_PATH" version | grep -q '^restic 0.20.0'; then
             echo "restic install failed" >&2
             exit 1
           fi
@@ -219,32 +177,51 @@ services:
         volume:
           nocopy: true
       - kiln-dev-pnpm-store:/root/.local/share/pnpm/store
-      - minio-certs:/minio-certs:ro
       - relay-dev-tools:/opt/kiln-tools
+    depends_on:
+      database-gate:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:${KILN_DEV_SFTP_PORT:-2022}:2022"
     labels:
       io.kiln.installation: ${KILN_INSTALLATION_ID:-}
 
+  # Builds the gate public databases' ports go through, as
+  # apps/relay/Dockerfile does, into the tools volume the Relay's helpers
+  # share.
+  database-gate:
+    image: golang:1.27.2-alpine
+    restart: "no"
+    working_dir: /workspace/apps/relay/database-gate
+    environment:
+      CGO_ENABLED: "0"
+      GOCACHE: /opt/kiln-tools/go-cache
+    command:
+      - sh
+      - -ec
+      - |
+        go build -trimpath -o /opt/kiln-tools/kiln-database-gate .
+        cd ../storage-gate
+        go build -trimpath -o /opt/kiln-tools/kiln-storage-gate .
+    volumes:
+      - .:/workspace:ro
+      - relay-dev-tools:/opt/kiln-tools
+
   hearth:
     image: node:24-alpine
     restart: "no"
+    cgroup_parent: ${KILN_DEV_CGROUP_PARENT:-}
     working_dir: /workspace
     depends_on:
-      cache:
-        condition: service_healthy
-      mysql:
-        condition: service_healthy
       relay:
         condition: service_healthy
-      minio-certs:
-        condition: service_completed_successfully
-      minio:
-        condition: service_started
-      minio-setup:
-        condition: service_completed_successfully
+    networks:
+      - default
+      - shared
+    extra_hosts:
+      - "${KILN_DEV_S3_HOST:-kiln-dev-s3.invalid}:${KILN_DEV_S3_ADDRESS:-127.0.0.1}"
     environment:
-      DB_HOST: mysql
+      DB_HOST: kiln-dev-mysql
       DB_PORT: ${DB_PORT:-3306}
       DB_NAME: ${DB_NAME:-hearth}
       DB_USERNAME: ${DB_USERNAME:-kiln}
@@ -252,11 +229,12 @@ services:
       DB_TABLE_PREFIX: ${DB_TABLE_PREFIX:-}
       KILN_ENVIRONMENT: dev
       VITE_REACT_SCAN: ${VITE_REACT_SCAN:-false}
+      VITE_RECOVERY_CODE_REMINDER: ${VITE_RECOVERY_CODE_REMINDER:-false}
       KILN_GIT_REPO: ${KILN_GIT_REPO:-}
-      KILN_BRICKS_CATALOG_URL: file:///workspace/apps/bricks/catalog.yml
+      KILN_BRICKS_CATALOG_URL: file:///workspace/apps/bricks/bricks.yml
       KILN_MARKETING_URL: ${KILN_MARKETING_URL:-}
       KILN_INSTALLATION_ID: ${KILN_INSTALLATION_ID:-}
-      CACHE_HOST: ${CACHE_HOST:-cache}
+      CACHE_HOST: ${CACHE_HOST:-kiln-dev-cache}
       CACHE_PORT: ${CACHE_PORT:-6379}
       CACHE_USERNAME: ${CACHE_USERNAME:-}
       CACHE_PASSWORD: ${CACHE_PASSWORD:-}
@@ -267,12 +245,9 @@ services:
       KILN_RELAY_CONTROL_URL: ${KILN_RELAY_CONTROL_URL:-}
       # Where the dev Relay dials Hearth: its service on the Compose network.
       KILN_RELAY_DIAL_URL: ${KILN_RELAY_DIAL_URL:-http://hearth:3000}
-      KILN_RELAY_HOST: ${KILN_RELAY_HOST:-relay.hearth.orb.local}
+      KILN_RELAY_HOST: ${KILN_RELAY_HOST:-relay}
       KILN_RELAY_PORT: ${KILN_RELAY_PORT:-4100}
       KILN_RELAY_PUBLIC_URL: ${KILN_RELAY_PUBLIC_URL:-}
-      KILN_BROWSER_CAPABILITY_CONSOLE_MIN_VERSION: ${KILN_BROWSER_CAPABILITY_CONSOLE_MIN_VERSION:-1}
-      KILN_BROWSER_CAPABILITY_RESOURCES_MIN_VERSION: ${KILN_BROWSER_CAPABILITY_RESOURCES_MIN_VERSION:-1}
-      KILN_BROWSER_CAPABILITY_FILE_MIN_VERSION: ${KILN_BROWSER_CAPABILITY_FILE_MIN_VERSION:-1}
       KILN_SUPER_USER_EMAIL: ${KILN_SUPER_USER_EMAIL:-}
       KILN_SUPER_USER_PASSWORD: ${KILN_SUPER_USER_PASSWORD:-}
       KILN_URL: ${KILN_URL:-http://localhost:3000}
@@ -292,9 +267,10 @@ services:
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
       NODE_ENV: development
       npm_config_store_dir: /root/.local/share/pnpm/store
-      NODE_EXTRA_CA_CERTS: /minio-certs/public.crt
       KILN_GRYPE_PATH: /opt/kiln-tools/grype
       KILN_VULNERABILITY_DB_DIR: /opt/kiln-tools/vulnerability-db
+      # Scans are heavy on a dev box; turn them on in Security when needed.
+      KILN_SECURITY_SCANS_PAUSED: ${KILN_SECURITY_SCANS_PAUSED:-true}
     command:
       - /bin/sh
       - -lc
@@ -331,7 +307,8 @@ services:
         ]
       interval: 10s
       timeout: 3s
-      start_period: 10s
+      # A new stack installs dependencies and Vite's first compile takes a while.
+      start_period: 300s
       retries: 6
     volumes:
       - .:/workspace
@@ -365,7 +342,6 @@ services:
         volume:
           nocopy: true
       - kiln-dev-pnpm-store:/root/.local/share/pnpm/store
-      - minio-certs:/minio-certs:ro
       - hearth-dev-tools:/opt/kiln-tools
     ports:
       - "127.0.0.1:${KILN_DEV_WEB_PORT:-3000}:3000"
@@ -373,65 +349,12 @@ services:
       io.kiln.installation: ${KILN_INSTALLATION_ID:-}
       io.kiln.resource: hearth
 
-  minio-certs:
-    image: alpine:3.21
-    restart: "no"
-    volumes:
-      - minio-certs:/certs
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        if [ ! -f /certs/public.crt ]; then
-          apk add --no-cache openssl
-          openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
-            -keyout /certs/private.key \
-            -out /certs/public.crt \
-            -subj "/CN=minio" \
-            -addext "subjectAltName=DNS:minio,DNS:localhost,IP:127.0.0.1"
-          chmod 644 /certs/public.crt
-          chmod 600 /certs/private.key
-        fi
-
-  minio:
-    image: minio/minio:RELEASE.2025-07-23T15-54-02Z
-    restart: "no"
-    depends_on:
-      minio-certs:
-        condition: service_completed_successfully
-    command:
-      ["server", "/data", "--address", ":9000", "--console-address", ":9001"]
-    environment:
-      MINIO_ROOT_USER: kiln
-      MINIO_ROOT_PASSWORD: kilnminiodevpassword
-      MINIO_REGION_NAME: us-east-1
-    volumes:
-      - minio-data:/data
-      - minio-certs:/root/.minio/certs:ro
-
-  minio-setup:
-    image: minio/mc:RELEASE.2025-07-21T05-28-08Z
-    restart: "no"
-    depends_on:
-      minio-certs:
-        condition: service_completed_successfully
-      minio:
-        condition: service_started
-    volumes:
-      - minio-certs:/certs:ro
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        i=0
-        until mc --insecure alias set kiln https://minio:9000 kiln kilnminiodevpassword; do
-          i=$$((i + 1))
-          if [ "$$i" -ge 30 ]; then exit 1; fi
-          sleep 1
-        done
-        mc --insecure mb --ignore-existing kiln/kiln-backups
+networks:
+  shared:
+    external: true
+    name: kiln-dev-shared
 
 volumes:
-  hearth-mysql:
   relay-data:
   relay-dev-node-modules:
   relay-dev-app-node-modules:
@@ -444,8 +367,6 @@ volumes:
   hearth-dev-contracts-node-modules:
   hearth-dev-telemetry-node-modules:
   hearth-dev-ui-node-modules:
-  minio-certs:
-  minio-data:
   kiln-dev-pnpm-store:
     external: true
     name: kiln-dev-pnpm-store

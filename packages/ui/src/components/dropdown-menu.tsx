@@ -36,19 +36,27 @@ function DropdownMenuTrigger({
 function DropdownMenuContent({
   className,
   align = "start",
+  container,
   sideOffset = 4,
   ...props
-}: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
+}: React.ComponentProps<typeof DropdownMenuPrimitive.Content> & {
+  /** Where the menu renders: inside a fullscreen element, it must be there. */
+  container?: React.ComponentProps<
+    typeof DropdownMenuPrimitive.Portal
+  >["container"]
+}) {
   return (
-    <DropdownMenuPrimitive.Portal>
+    <DropdownMenuPrimitive.Portal container={container}>
       <DropdownMenuPrimitive.Content
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         align={align}
+        // As wide as its widest item, so labels stay on one line, and never
+        // narrower than its trigger.
         className={cn(
           floatingSurfaceClassName,
           floatingMotionClassName,
-          "z-50 max-h-(--radix-dropdown-menu-content-available-height) w-(--radix-dropdown-menu-trigger-width) min-w-32 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg p-1 ring-1 ring-accent-border/22 data-[state=closed]:overflow-hidden",
+          "z-50 max-h-(--radix-dropdown-menu-content-available-height) w-max max-w-(--radix-dropdown-menu-content-available-width) min-w-[max(8rem,var(--radix-dropdown-menu-trigger-width))] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg p-1 ring-1 ring-accent-border/22 data-[state=closed]:overflow-hidden",
           className
         )}
         {...props}

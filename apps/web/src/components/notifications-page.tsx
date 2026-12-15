@@ -3,12 +3,14 @@ import { useLiveQuery } from "@tanstack/react-db"
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
 import type { Range } from "@tanstack/react-virtual"
 
+import type { UpdateKind } from "@/lib/notification-groups"
 import { cn } from "@workspace/ui/lib/utils"
 
 import {
   NotificationGroupLabel,
   NotificationRow,
-  notificationListItems,
+  useNotificationList,
+  UpdateGroupRow,
   useNotificationClearing,
 } from "@/components/notification-list"
 import { NotificationsEmptyState } from "@/components/notifications"
@@ -21,9 +23,11 @@ import { notificationsCollectionOptions } from "@/lib/collections/notifications"
  */
 export function NotificationsPage({
   focusId,
+  review,
   newIds,
 }: {
   focusId: string | null
+  review?: UpdateKind
   newIds: ReadonlySet<string>
 }) {
   const { data: notifications, isLoading } = useLiveQuery((query) =>
@@ -32,10 +36,10 @@ export function NotificationsPage({
       .orderBy(({ notification }) => notification.createdAt, "desc")
       .orderBy(({ notification }) => notification.id, "desc")
   )
-  const items = React.useMemo(
-    () => notificationListItems(notifications),
-    [notifications]
-  )
+  const { items, toggle } = useNotificationList(notifications, {
+    focusId,
+    review,
+  })
   const { dismiss } = useNotificationClearing()
   const scrollRef = React.useRef<HTMLDivElement>(null)
   // The day label above the visible rows stays rendered and pins to the top,
@@ -68,17 +72,19 @@ export function NotificationsPage({
     overscan: 10,
     rangeExtractor,
   })
-  const focusIndex = focusId
-    ? items.findIndex((item) => item.key === focusId)
+  const target =
+    focusId ?? notifications.find((row) => row.content.kind === review)?.id
+  const focusIndex = target
+    ? items.findIndex((item) => item.key === target)
     : -1
   // Scroll to the focused notification once it is listed; later changes to
   // the list leave the user's scroll position alone.
   const scrolledToRef = React.useRef<string | null>(null)
   React.useLayoutEffect(() => {
-    if (focusIndex < 0 || scrolledToRef.current === focusId) return
-    scrolledToRef.current = focusId
+    if (focusIndex < 0 || scrolledToRef.current === target) return
+    scrolledToRef.current = target ?? null
     virtualizer.scrollToIndex(focusIndex, { align: "center" })
-  }, [focusId, focusIndex, virtualizer])
+  }, [target, focusIndex, virtualizer])
 
   return (
     <div className="mx-auto flex h-full w-full max-w-5xl flex-col px-3 py-4 sm:px-5 sm:py-5">
@@ -119,8 +125,15 @@ export function NotificationsPage({
                 >
                   {item.kind === "group" ? (
                     <NotificationGroupLabel label={item.label} />
+                  ) : item.kind === "updates" ? (
+                    <UpdateGroupRow
+                      item={item}
+                      highlighted={newIds}
+                      toggle={toggle}
+                    />
                   ) : (
                     <NotificationRow
+                      nested={item.nested}
                       className="border-b border-border/60"
                       focused={item.notification.id === focusId}
                       variant="page"

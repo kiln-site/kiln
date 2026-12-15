@@ -44,7 +44,7 @@ import {
   fileEditorHeaderContentClassName,
 } from "@/components/files/file-viewer-toolbar"
 import { SyntaxCodeEditor } from "@/components/syntax-code-editor"
-import { isDatabaseFilePath } from "@/lib/database-files"
+import { fileViewerKind } from "@/lib/file-viewers"
 import { fileLanguageForPath } from "@/lib/file-language"
 import {
   mclogsShareLabel,
@@ -103,6 +103,7 @@ const treeLayoutCss = `
 // server.
 const readOnlyActions: FileActionsController = {
   busy: false,
+  canDelete: false,
   canWrite: false,
   instance: { id: demoServer.id, relayId: demoServer.relayId },
   request: () => {},
@@ -301,7 +302,7 @@ function Files({
             onTreeExpand={() => setTreeCollapsed(false)}
             onUploadFiles={async () => {}}
           />
-        ) : isDatabaseFilePath(path) ? (
+        ) : fileViewerKind(path) === "database" ? (
           <DemoDatabase
             key={path}
             path={path}

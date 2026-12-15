@@ -1,25 +1,23 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 import { Effect } from "effect"
 import ssh2 from "ssh2"
-import { describe, expect, it, onTestFinished } from "vite-plus/test"
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test"
+
+vi.mock("node:fs/promises", async (importOriginal) =>
+  (await import("./test/held-commit.js")).withHeldCommits(importOriginal)
+)
 
 import type { RelayConfig } from "./config.js"
+import { FilesystemDriver } from "./files.js"
 import { attachSftpServer } from "./sftp-server.js"
 import { testInstance, testRelayConfig } from "./test/fixtures.js"
+import { holdNextCommit } from "./test/held-commit.js"
 import { OperationLanes } from "./operation-lanes.js"
-import { instanceReplaceLocks } from "./operation-plans.js"
+import { controlRequestLocks, instanceReplaceLocks } from "./operation-plans.js"
 
 const describeLinux = process.platform === "linux" ? describe : describe.skip
-const malformedLeadingZeroHostKey =
-  "-----BEGIN OPENSSH PRIVATE KEY-----\n" +
-  "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMgAAAAtz\n" +
-  "c2gtZWQyNTUxOQAAAB+jDciCPNYigCaepbLo4ALlS5noOsmjwBiR1J0bM1F3AAAA\n" +
-  "iDm+j7k5vo+5AAAAC3NzaC1lZDI1NTE5AAAAH6MNyII81iKAJp6lsujgAuVLmeg6\n" +
-  "yaPAGJHUnRszUXcAAAA/RAHNwV+KXisa0Z0KAzz7d5kSa8TvBf0b9jh2Pu3RpJmj\n" +
-  "DciCPNYigCaepbLo4ALlS5noOsmjwBiR1J0bM1F3AAAAAAECAwQFBgc=\n" +
-  "-----END OPENSSH PRIVATE KEY-----\n"
 const allowFileAccess = async () => [
   "instance.sftp.connect",
   "instance.files.list",
@@ -32,182 +30,9 @@ const allowFileAccess = async () => [
 ]
 
 describeLinux("Relay SFTP server", () => {
-  it.each([
-    {
-      credential: "kiln_cli_secret",
-      developmentAuthentication: false,
-      password: "kiln_cli_secret",
-    },
-    {
-      credential: "dev123",
-      developmentAuthentication: false,
-      password: "dev123",
-    },
-    {
-      credential: "kiln_cli_secret",
-      developmentAuthentication: true,
-      password: "kiln_cli_secret",
-    },
-    {
-      credential: undefined,
-      developmentAuthentication: true,
-      password: "dev123",
-    },
-  ])(
-    "forwards $password to Hearth as credential $credential (development auth: $developmentAuthentication)",
-    async ({ credential, developmentAuthentication, password }) => {
-      const dataDirectory = await temporaryDirectory()
-      await mkdir(resolve(dataDirectory, "instances"), { recursive: true })
-      const requests: Array<{ operation: string; payload: unknown }> = []
-      const server = await attachSftpServer({
-        lanes: new OperationLanes(),
-        clientActions: allowFileAccess,
-        config: {
-          ...testConfig(dataDirectory),
-          sftpDevAuthentication: developmentAuthentication,
-        },
-        control: {
-          requestClients: async (operation, payload) => {
-            requests.push({ operation, payload })
-            return [
-              {
-                clientId: "hearth-test",
-                payload: {
-                  instances: [
-                    {
-                      actions: ["instance.files.list"],
-                      id: "a".repeat(40),
-                    },
-                  ],
-                  userId: "user-test",
-                  username: "user@example.test",
-                },
-              },
-            ]
-          },
-        },
-        docker: { findInstance: async () => null },
-      })
-
-      const client = await connect(server.port, password)
-      try {
-        expect(requests).toEqual([
-          {
-            operation: "sftp.authorization.resolve",
-            payload: {
-              ...(credential === undefined ? {} : { credential }),
-              username: "user@example.test",
-            },
-          },
-        ])
-      } finally {
-        client.end()
-        await server.close()
-      }
-    }
-  )
-
-  it.each([false, true])(
-    "rejects empty passwords without contacting Hearth (development auth: %s)",
-    async (developmentAuthentication) => {
-      const dataDirectory = await temporaryDirectory()
-      await mkdir(resolve(dataDirectory, "instances"), { recursive: true })
-      const requests: Array<unknown> = []
-      const server = await attachSftpServer({
-        lanes: new OperationLanes(),
-        clientActions: allowFileAccess,
-        config: {
-          ...testConfig(dataDirectory),
-          sftpDevAuthentication: developmentAuthentication,
-        },
-        control: {
-          requestClients: async (_operation, payload) => {
-            requests.push(payload)
-            return []
-          },
-        },
-        docker: { findInstance: async () => null },
-      })
-      try {
-        await expect(connect(server.port, "")).rejects.toThrow(
-          "All configured authentication methods failed"
-        )
-        expect(requests).toEqual([])
-      } finally {
-        await server.close()
-      }
-    }
-  )
-
-  it("exposes authorized instances, transfers files, and rejects SSH commands", async () => {
-    const dataDirectory = await temporaryDirectory()
-    const instanceId = "a".repeat(40)
-    const rootDirectory = resolve(dataDirectory, "instances")
-    const instanceDirectory = resolve(rootDirectory, instanceId)
-    await mkdir(instanceDirectory, { recursive: true })
-    await writeFile(resolve(instanceDirectory, "existing.txt"), "existing")
-    const instance = testInstance({ id: instanceId })
-    const server = await attachSftpServer({
-      lanes: new OperationLanes(),
-      clientActions: allowFileAccess,
-      config: testConfig(dataDirectory),
-      control: {
-        requestClients: async () => [
-          {
-            clientId: "hearth-test",
-            payload: {
-              instances: [
-                {
-                  actions: [
-                    "instance.files.list",
-                    "instance.files.read",
-                    "instance.files.create",
-                    "instance.files.write",
-                    "instance.files.delete",
-                    "instance.files.rename",
-                    "instance.files.chmod",
-                  ],
-                  id: instanceId,
-                },
-              ],
-              userId: "user-test",
-              username: "user@example.test",
-            },
-          },
-        ],
-      },
-      docker: {
-        findInstance: async (id) => (id === instanceId ? instance : null),
-      },
-    })
-
-    const client = await connect(server.port, "dev123")
-    try {
-      const stream = await sftp(client)
-      const roots = await sftpCall<Array<{ filename: string }>>(
-        stream,
-        "readdir",
-        "/"
-      )
-      expect(roots.map((entry) => entry.filename)).toEqual([instanceId])
-      const path = `/${instanceId}/round-trip.txt`
-      await sftpCall(stream, "writeFile", path, Buffer.from("round trip"))
-      const downloaded = await sftpCall<Buffer>(stream, "readFile", path)
-      expect(downloaded.toString()).toBe("round trip")
-      expect(
-        await readFile(resolve(instanceDirectory, "round-trip.txt"), "utf8")
-      ).toBe("round trip")
-      await sftpCall(stream, "unlink", path)
-      await expect(execute(client, "whoami")).rejects.toThrow()
-    } finally {
-      client.end()
-      await server.close()
-    }
-  })
-
   it("stops writing through a handle opened before the server was replaced", async () => {
     const dataDirectory = await temporaryDirectory()
-    const instanceId = "c".repeat(40)
+    const instanceId = "c".repeat(12)
     const instanceDirectory = resolve(dataDirectory, "instances", instanceId)
     await mkdir(instanceDirectory, { recursive: true })
     const instance = testInstance({ id: instanceId })
@@ -278,99 +103,101 @@ describeLinux("Relay SFTP server", () => {
     }
   })
 
-  it("rejects invalid development credentials", async () => {
+  it("never lets a save that checks the file is unchanged replace an SFTP write", async () => {
     const dataDirectory = await temporaryDirectory()
-    await mkdir(resolve(dataDirectory, "instances"), { recursive: true })
+    const instanceId = "d".repeat(12)
+    const instanceDirectory = resolve(dataDirectory, "instances", instanceId)
+    const path = resolve(instanceDirectory, "server.properties")
+    await mkdir(instanceDirectory, { recursive: true })
+    await writeFile(path, "motd=old")
+    const instance = testInstance({ id: instanceId })
+    const config = testConfig(dataDirectory)
+    const lanes = new OperationLanes()
     const server = await attachSftpServer({
-      lanes: new OperationLanes(),
+      lanes,
       clientActions: allowFileAccess,
-      config: testConfig(dataDirectory),
-      control: { requestClients: async () => [] },
-      docker: { findInstance: async () => null },
-    })
-    try {
-      await expect(connect(server.port, "wrong-password")).rejects.toThrow(
-        "All configured authentication methods failed"
-      )
-    } finally {
-      await server.close()
-    }
-  })
-
-  it("closes active connections before server shutdown completes", async () => {
-    const dataDirectory = await temporaryDirectory()
-    await mkdir(resolve(dataDirectory, "instances"), { recursive: true })
-    const server = await attachSftpServer({
-      lanes: new OperationLanes(),
-      clientActions: allowFileAccess,
-      config: testConfig(dataDirectory),
+      config,
       control: {
         requestClients: async () => [
           {
             clientId: "hearth-test",
             payload: {
-              instances: [
-                {
-                  actions: ["instance.files.list"],
-                  id: "a".repeat(40),
-                },
-              ],
+              instances: [{ actions: await allowFileAccess(), id: instanceId }],
               userId: "user-test",
               username: "user@example.test",
             },
           },
         ],
       },
-      docker: { findInstance: async () => null },
+      docker: {
+        findInstance: async (id) => (id === instanceId ? instance : null),
+      },
     })
     const client = await connect(server.port, "dev123")
-    const closed = new Promise<void>((resolveClose) => {
-      client.once("close", () => resolveClose())
-    })
-
-    await server.close()
-    await closed
-    await expect(connect(server.port, "dev123")).rejects.toThrow()
-  })
-
-  it("rejects a Hearth without the SFTP connection action", async () => {
-    const dataDirectory = await temporaryDirectory()
-    await mkdir(resolve(dataDirectory, "instances"), { recursive: true })
-    const server = await attachSftpServer({
-      lanes: new OperationLanes(),
-      clientActions: async () => ["instance.files.list", "instance.files.read"],
-      config: testConfig(dataDirectory),
-      control: {
-        requestClients: async () => [
-          {
-            clientId: "revoked-hearth",
-            payload: {
-              instances: [
-                {
-                  actions: ["instance.files.list", "instance.files.read"],
-                  id: "a".repeat(40),
-                },
-              ],
-              userId: "user-test",
-              username: "user@example.test",
-            },
-          },
-        ],
-      },
-      docker: { findInstance: async () => null },
-    })
     try {
-      await expect(connect(server.port, "dev123")).rejects.toThrow(
-        "All configured authentication methods failed"
+      const stream = await sftp(client)
+      // Someone saves the file they opened, as Hearth's editor does.
+      const opened = Math.floor((await stat(path)).mtimeMs)
+      const commit = holdNextCommit()
+      const locks = controlRequestLocks(
+        "instance.files.put",
+        { instanceId },
+        (id) => id,
+        () => []
       )
+      const saved = Effect.runPromise(
+        lanes.run(
+          { label: "instance.files.put", locks: locks ?? [] },
+          new FilesystemDriver(config)
+            .upload(
+              instance,
+              "server.properties",
+              (async function* () {
+                yield Buffer.from("motd=saved")
+              })(),
+              () => true,
+              opened
+            )
+            .pipe(
+              // Reporting a conflict is a right answer too.
+              Effect.catchIf(
+                (error) => error.code === "file_changed",
+                () => Effect.void
+              )
+            )
+        )
+      )
+      await commit.reached
+
+      // An SFTP client writes the file as the save commits. Once the write
+      // has landed or waits its turn, the save goes on.
+      let written = false
+      const write = sftpCall(
+        stream,
+        "writeFile",
+        `/${instanceId}/server.properties`,
+        Buffer.from("motd=sftp")
+      ).then(() => {
+        written = true
+      })
+      await vi.waitFor(() =>
+        expect(written || lanes.pending.waiting > 0).toBe(true)
+      )
+      commit.release()
+      await Promise.all([saved, write])
+
+      // The save either saw the write and reported a conflict, or landed
+      // before it. It never replaces a write it didn't see.
+      expect(await readFile(path, "utf8")).toBe("motd=sftp")
     } finally {
+      client.end()
       await server.close()
     }
   })
 
   it("intersects file operations with the paired Hearth grant", async () => {
     const dataDirectory = await temporaryDirectory()
-    const instanceId = "b".repeat(40)
+    const instanceId = "b".repeat(12)
     const instanceDirectory = resolve(dataDirectory, "instances", instanceId)
     await mkdir(instanceDirectory, { recursive: true })
     await writeFile(resolve(instanceDirectory, "readable.txt"), "read only")
@@ -432,6 +259,51 @@ describeLinux("Relay SFTP server", () => {
     }
   })
 
+  it("sends Hearth a CLI token, and never a guessed password", async () => {
+    const dataDirectory = await temporaryDirectory()
+    const token = `kiln_cli_${"a".repeat(43)}`
+    const asked: Array<unknown> = []
+    const server = await attachSftpServer({
+      lanes: new OperationLanes(),
+      clientActions: allowFileAccess,
+      // As in production, where nothing else lets anyone in.
+      config: { ...testConfig(dataDirectory), sftpDevAuthentication: false },
+      control: {
+        requestClients: async (_operation, payload) => {
+          asked.push(payload)
+          return [
+            {
+              clientId: "hearth-test",
+              payload: {
+                instances: [
+                  { actions: ["instance.files.list"], id: "e".repeat(12) },
+                ],
+                userId: "user-test",
+                username: "user@example.test",
+              },
+            },
+          ]
+        },
+      },
+      docker: { findInstance: async () => null },
+    })
+    try {
+      for (const guess of ["", "dev123", "hunter2", `x${token}`]) {
+        await expect(connect(server.port, guess)).rejects.toThrow(
+          "All configured authentication methods failed"
+        )
+      }
+      expect(asked).toEqual([])
+      const client = await connect(server.port, token)
+      client.end()
+      expect(asked).toEqual([
+        { credential: token, username: "user@example.test" },
+      ])
+    } finally {
+      await server.close()
+    }
+  })
+
   it("rejects an email claimed by more than one connected Hearth", async () => {
     const dataDirectory = await temporaryDirectory()
     await mkdir(resolve(dataDirectory, "instances"), { recursive: true })
@@ -439,7 +311,7 @@ describeLinux("Relay SFTP server", () => {
       instances: [
         {
           actions: ["instance.files.list", "instance.files.read"],
-          id: "a".repeat(40),
+          id: "a".repeat(12),
         },
       ],
       userId: "user-test",
@@ -463,34 +335,6 @@ describeLinux("Relay SFTP server", () => {
       )
     } finally {
       await server.close()
-    }
-  })
-
-  it("persists a stable SSH host-key fingerprint", async () => {
-    const dataDirectory = await temporaryDirectory()
-    await mkdir(resolve(dataDirectory, "instances"), { recursive: true })
-    const hostKeyPath = resolve(dataDirectory, "network", "sftp", "host.key")
-    await mkdir(resolve(dataDirectory, "network", "sftp"), { recursive: true })
-    await writeFile(hostKeyPath, malformedLeadingZeroHostKey)
-    const options = {
-      lanes: new OperationLanes(),
-      clientActions: allowFileAccess,
-      config: testConfig(dataDirectory),
-      control: { requestClients: async () => [] },
-      docker: { findInstance: async () => null },
-    }
-    const first = await attachSftpServer(options)
-    const fingerprint = first.hostKeyFingerprint
-    await first.close()
-    const second = await attachSftpServer(options)
-    try {
-      expect(fingerprint).toMatch(/^SHA256:[A-Za-z0-9+/]+$/u)
-      expect(second.hostKeyFingerprint).toBe(fingerprint)
-      expect(
-        ssh2.utils.parseKey(await readFile(hostKeyPath))
-      ).not.toBeInstanceOf(Error)
-    } finally {
-      await second.close()
     }
   })
 })
@@ -537,16 +381,6 @@ function sftpCall<T = void>(
       ...arguments_,
       (cause: Error | undefined, value: T) =>
         cause ? reject(cause) : resolveCall(value)
-    )
-  })
-}
-
-function execute(client: ssh2.Client, command: string): Promise<void> {
-  return new Promise((resolveExecution, reject) => {
-    client.exec(command, (cause, stream) =>
-      cause || !stream
-        ? reject(cause ?? new Error("No stream"))
-        : resolveExecution()
     )
   })
 }

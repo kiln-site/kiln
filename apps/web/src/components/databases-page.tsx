@@ -1,6 +1,5 @@
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
 import type { getManagedDatabaseDirectory } from "@/server/databases"
-import type { getInfraRelayOptions } from "@/server/infra-directory"
 import {
   PendingInvitationCard,
   PendingResourceInvitations,
@@ -11,7 +10,7 @@ import {
 import * as React from "react"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
-import { Link, useNavigate } from "@tanstack/react-router"
+import { Link } from "@tanstack/react-router"
 import type { DatabaseEngine } from "@workspace/contracts"
 import {
   Database,
@@ -32,29 +31,12 @@ import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { cn } from "@workspace/ui/lib/utils"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@workspace/ui/components/dialog"
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
-import { Input } from "@workspace/ui/components/input"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
-import { showToast } from "@workspace/ui/components/sonner"
 import {
   Tooltip,
   TooltipContent,
@@ -75,6 +57,10 @@ import {
 } from "@/components/data-table"
 import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item"
 import {
+  AddInstanceDialogHost,
+  createAddInstanceDialogStore,
+} from "@/components/add-instance-dialog"
+import {
   CredentialsDialog,
   DeleteDatabaseDialog,
   ImportDatabaseDialog,
@@ -84,8 +70,8 @@ import { DatabaseNetworkPicker } from "@/components/database/database-network"
 import {
   engineBadgeClasses,
   engineLabel,
-  engineOptions,
   showDatabaseOperationError,
+  type ManagedDatabase,
 } from "@/components/database/database-presentation"
 import {
   FavoritesOnlyButton,
@@ -130,18 +116,17 @@ import {
   infraRelayOptionsQueryOptions,
   refreshInfraTable,
 } from "@/lib/infra-directory"
-import { queryKeys } from "@/lib/query-options"
-import {
-  createManagedDatabase,
-  runManagedDatabaseAction,
-} from "@/server/databases"
+import { heldPowerActions } from "@/lib/use-instance-power"
+import { changeInstancePower } from "@/lib/instance-actions"
 
-type ManagedRelay = Awaited<
-  ReturnType<typeof getInfraRelayOptions>
->["relays"][number]
 type DatabaseDialog =
   | { kind: "credentials"; database: DatabaseDirectory }
-  | { kind: "delete"; database: DatabaseDirectory }
+  | {
+      kind: "delete"
+      // With what its Relay held of it when the dialog opened.
+      database: DatabaseDirectory &
+        Pick<ManagedDatabase, "inventoryStatus" | "observedState">
+    }
   | { kind: "import"; database: DatabaseDirectory }
   | null
 
@@ -160,7 +145,6 @@ const databaseTableColumnHelper =
 const databaseTableSearchFields = [
   (row: DatabaseDirectoryRow) => row.name,
   (row: DatabaseDirectoryRow) => row.id,
-  (row: DatabaseDirectoryRow) => row.shortId,
   (row: DatabaseDirectoryRow) => row.relayId,
   (row: DatabaseDirectoryRow) => row.relayName,
   (row: DatabaseDirectoryRow) => row.engine,
@@ -175,9 +159,11 @@ export const DatabasesPage = React.memo(function DatabasesPage({
   searchStore: DataTableSearchStore
 }) {
   const { data } = useQuery(infraRelayOptionsQueryOptions("database"))
-  const [createOpen, setCreateOpen] = React.useState(false)
+  const [addStore] = React.useState(() =>
+    createAddInstanceDialogStore("database")
+  )
   const [dialog, setDialog] = React.useState<DatabaseDialog>(null)
-  const openCreate = React.useCallback(() => setCreateOpen(true), [])
+  const openCreate = addStore.open
   const openDialog = React.useCallback((next: DatabaseDialog) => {
     setDialog(next)
   }, [])
@@ -214,13 +200,7 @@ export const DatabasesPage = React.memo(function DatabasesPage({
         </React.Suspense>
       </DataTableWorkspace>
 
-      {createOpen && data ? (
-        <CreateDatabaseDialog
-          open
-          relays={data.relays}
-          onOpenChange={setCreateOpen}
-        />
-      ) : null}
+      {canCreate ? <AddInstanceDialogHost store={addStore} /> : null}
       {dialog?.kind === "credentials" ? (
         <CredentialsDialog
           key={`${dialog.database.relayId}:${dialog.database.id}`}
@@ -393,8 +373,6 @@ const DatabaseTable = React.memo(function DatabaseTable({
             <div className="flex w-full min-w-0 items-center gap-1">
               <Link
                 to="/db/$databaseId"
-                // The full ID always resolves; the route shortens it when
-                // no other database shares its short ID.
                 params={{ databaseId: database.id }}
                 preload="intent"
                 className={cn(
@@ -412,7 +390,7 @@ const DatabaseTable = React.memo(function DatabaseTable({
                   }}
                   name={database.name}
                   nameClassName="transition-colors group-hover/database-link:text-primary-ink"
-                  meta={database.shortId}
+                  meta={database.id}
                   metaClassName="font-mono"
                   iconFavorite
                   iconFavoriteClassName="md:hidden"
@@ -531,13 +509,10 @@ const DatabaseActions = React.memo(function DatabaseActions({
   const queryClient = useQueryClient()
   const action = useMutation({
     mutationFn: (nextAction: "restart" | "start" | "stop") =>
-      runManagedDatabaseAction({
-        data: {
-          action: nextAction,
-          databaseId: database.id,
-          relayId: database.relayId,
-        },
-      }),
+      changeInstancePower(
+        { id: database.id, kind: "database", relayId: database.relayId },
+        nextAction
+      ),
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: instanceInventoryScope({
@@ -573,7 +548,9 @@ const DatabaseActions = React.memo(function DatabaseActions({
     database.supportsImportExport &&
     can("database.dump.import")
   const hasDumpActions = canExport || canImport
-  const canPower = available && can("database.power")
+  const power = heldPowerActions(database.permissions, available)
+  const canToggle = running ? power.stop : power.start
+  const canPower = canToggle || power.restart
   const canDelete = can("database.delete")
   const hasOperationalActions = canPower || hasDumpActions
   const canReadCredentials =
@@ -596,7 +573,19 @@ const DatabaseActions = React.memo(function DatabaseActions({
     menuTriggerRef.current?.focus()
   }, [])
   const showCredentials = () => onDialog({ kind: "credentials", database })
-  const deleteDatabase = () => onDialog({ kind: "delete", database })
+  const deleteDatabase = () =>
+    onDialog({
+      kind: "delete",
+      database: {
+        ...database,
+        inventoryStatus:
+          state.phase === "ready" ? state.observation.inventory : "unavailable",
+        observedState:
+          state.phase === "ready"
+            ? (state.observation.runtime ?? undefined)
+            : undefined,
+      },
+    })
 
   return (
     <DataTableActionGroup>
@@ -691,18 +680,18 @@ const DatabaseActions = React.memo(function DatabaseActions({
             }}
           />
           <DropdownMenuSeparator />
-          {canPower ? (
-            <>
-              <DropdownMenuItem
-                onSelect={() => action.mutate(running ? "stop" : "start")}
-              >
-                {running ? <Square /> : <Play />}
-                {running ? "Stop" : "Start"}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => action.mutate("restart")}>
-                <RotateCw /> Restart
-              </DropdownMenuItem>
-            </>
+          {canToggle ? (
+            <DropdownMenuItem
+              onSelect={() => action.mutate(running ? "stop" : "start")}
+            >
+              {running ? <Square /> : <Play />}
+              {running ? "Stop" : "Start"}
+            </DropdownMenuItem>
+          ) : null}
+          {power.restart ? (
+            <DropdownMenuItem onSelect={() => action.mutate("restart")}>
+              <RotateCw /> Restart
+            </DropdownMenuItem>
           ) : null}
           {canPower && hasDumpActions ? <DropdownMenuSeparator /> : null}
           {canExport ? (
@@ -773,140 +762,6 @@ function ActionIconButton({
   )
 }
 
-function CreateDatabaseDialog({
-  open,
-  onOpenChange,
-  relays,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  relays: Array<ManagedRelay>
-}) {
-  const navigate = useNavigate()
-  const queryClient = useQueryClient()
-  const availableRelays = relays.filter((relay) => relay.canCreate)
-  const [name, setName] = React.useState("")
-  const [engine, setEngine] = React.useState<DatabaseEngine>("postgres")
-  const [relayId, setRelayId] = React.useState(
-    () => availableRelays.at(0)?.id ?? ""
-  )
-  const relayLabelId = React.useId()
-  const create = useMutation({
-    mutationFn: () =>
-      createManagedDatabase({
-        data: { engine, name: name.trim(), relayId },
-      }),
-    onSuccess: async (created) => {
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.databases.all,
-      })
-      // A database the Relay provisions in the background opens on its
-      // provisioning page instead.
-      if (created.observedState !== "provisioning") {
-        showToast({ message: `${name.trim()} is ready`, type: "success" })
-      }
-      onOpenChange(false)
-      await navigate({
-        params: { databaseId: created.id },
-        to: "/db/$databaseId/info",
-      })
-    },
-  })
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>Add database</DialogTitle>
-          <DialogDescription>
-            Hearth creates a private network, persistent volume, and generated
-            credentials. No host port is published.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4">
-          <label className="block">
-            <span className="mb-2 block text-xs font-medium">Name</span>
-            <Input
-              autoFocus
-              maxLength={64}
-              placeholder="Production data"
-              value={name}
-              onChange={(event) => setName(event.currentTarget.value)}
-            />
-          </label>
-          <fieldset>
-            <legend className="mb-2 text-xs font-medium">Engine</legend>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-              {engineOptions.map((option) => (
-                <button
-                  key={option.value}
-                  aria-pressed={engine === option.value}
-                  className={`rounded-lg border px-2 py-3 text-left transition-colors ${
-                    engine === option.value
-                      ? "border-primary/60 bg-primary/10 text-foreground"
-                      : "border-border/70 bg-background/30 text-muted-foreground hover:bg-accent/30"
-                  }`}
-                  type="button"
-                  onClick={() => setEngine(option.value)}
-                >
-                  <span className="type-card-title block">{option.label}</span>
-                  <span className="type-meta mt-0.5 block font-mono">
-                    {option.description}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </fieldset>
-          <div>
-            <span id={relayLabelId} className="mb-2 block text-xs font-medium">
-              Relay
-            </span>
-            <Select value={relayId} onValueChange={setRelayId}>
-              <SelectTrigger
-                aria-labelledby={relayLabelId}
-                className="h-9 w-full px-3"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {availableRelays.map((relay) => (
-                  <SelectItem key={relay.id} value={relay.id}>
-                    {relay.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {create.error ? (
-            <p className="text-xs text-destructive">{create.error.message}</p>
-          ) : null}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            type="button"
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            disabled={create.isPending || !name.trim() || !relayId}
-            type="button"
-            onClick={() => create.mutate()}
-          >
-            {create.isPending ? (
-              <LoaderCircle className="animate-spin" />
-            ) : (
-              <Plus />
-            )}
-            Create database
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 function EmptyDatabaseTable({
   canCreate,
   onCreate,
@@ -966,7 +821,7 @@ const databasePendingCells: PendingInvitationCells = {
   relay: (invitation) => <DataTableTextCell value={invitation.relayName} />,
 }
 
-function EngineBadge({ engine }: { engine: DatabaseEngine }) {
+export function EngineBadge({ engine }: { engine: DatabaseEngine }) {
   return (
     <Badge
       variant="outline"

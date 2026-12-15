@@ -1,12 +1,24 @@
+import { randomUUID } from "node:crypto"
+
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node"
 import type { z } from "zod"
-import { Context, Effect, Layer, Result, Schema } from "effect"
+import {
+  Clock,
+  Context,
+  Effect,
+  Layer,
+  Predicate,
+  Result,
+  Schema,
+} from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import type {
   BackupFailureCode,
   BackupTaskInput,
   BackupTaskPhase,
   BackupTaskResult,
+  DatabaseConnectionMember,
+  DatabaseConnectionMemberKind,
   RelayBackupTask,
   RelayDesiredState,
   RelayInstanceLifecycleEvent,
@@ -15,12 +27,23 @@ import type {
   RelayInstancePortProtocol,
   RelayInstanceWebRoute,
   RelayBrowserAuthorizationRevision,
+  RelayDatabasePublic,
+  ResourceType,
 } from "@workspace/contracts"
 import {
   BACKUP_EXPORT_TTL_MIN_MS,
   backupTargetSchema,
   backupTaskInputSchema,
   backupTaskResultSchema,
+  isLegacyBackupDestinationId,
+  migratedBackupDestinationId,
+  migratedDeployActions,
+  migratedFileActions,
+  migratedLimitActions,
+  migratedRouteActions,
+  migratedPowerActions,
+  migratedTerminalActions,
+  migratedLogActions,
   omitBackupSecrets,
   relayBackupTaskSchema,
   relayAppSchema,
@@ -30,14 +53,21 @@ import {
   relayInstanceSchema,
   relayManagedDatabaseSchema,
   resticSnapshotIdSchema,
+  ResourceKind,
+  type ResourceLimits,
 } from "@workspace/contracts"
 
-import { RelayStateError } from "./errors.js"
+import { ProvisioningConflictError, RelayStateError } from "./errors.js"
 import { BROWSER_AUTHORIZATION_FLOOR_RETENTION_MS } from "../browser-security.js"
 import {
   makeRelayScheduleState,
+  utcNextRunAt,
   type RelayScheduleState,
 } from "./schedule-state.js"
+import {
+  makeRelayInstanceIdState,
+  type RelayInstanceIdState,
+} from "./instance-id-state.js"
 
 export type RelayClientRole = "custom" | "full_access" | "read_only"
 
@@ -123,20 +153,86 @@ export interface RelayAuditQuery {
   readonly to?: number
 }
 
-// A server's route, or an app's (owned by `app:<appId>`), which also names
-// the app's service it reaches.
+// A game server's route, or an App's, whose owner is `app:<appId>`.
 export interface RelayStoredWebRoute extends RelayInstanceWebRoute {
   readonly instanceId: string
-  readonly service?: string
 }
 
+/**
+ * A member's connection to a database: a game server's, an App's (every
+ * service of it), or another database's. Game servers name the Relay the
+ * database is on; Apps and databases only connect to databases on theirs.
+ */
 export interface RelayStoredDatabaseConnection {
-  readonly instanceId: string
+  readonly memberKind: DatabaseConnectionMemberKind
+  readonly memberId: string
   readonly databaseId: string
   readonly relayId: string
 }
 
 export const DATABASE_CONNECTION_RECOVERY_KEY = "database_connections_recovered"
+
+/** A resource frozen for its deletion, and the deletion that froze it. */
+export interface RelayResourceFreezeRecord {
+  readonly deletionId: string
+  readonly id: string
+  readonly kind: ResourceType | "volume"
+}
+
+/**
+ * What freezing changed that letting it go puts back: the restart policies
+ * of an App's containers, by container.
+ */
+export interface RelayResourceFreezeUndo {
+  readonly restartPolicies?: Readonly<
+    Record<
+      string,
+      { readonly maximumRetryCount: number; readonly name: string }
+    >
+  >
+}
+
+/** The resource a leftover container belonged to. */
+export interface RelayDockerCleanupOwner {
+  readonly id: string
+  readonly kind: ResourceType
+}
+
+/** A container Docker wouldn't remove when Relay was done with it. */
+export interface RelayDockerCleanupRecord {
+  readonly containerId: string
+  readonly owner: RelayDockerCleanupOwner | null
+  /** Why it was being removed, for logs. */
+  readonly reason: string
+  /** Whether its anonymous volumes go with it. */
+  readonly volumes: boolean
+  /** Docker's latest refusal. */
+  readonly error: string
+  readonly failures: number
+  readonly firstFailedAt: number
+}
+
+/** An image one of an App's deployments ran, kept to choose what to keep. */
+export interface RelayAppDeploymentImage {
+  readonly failed: number
+  readonly appId: string
+  readonly deploymentId: string
+  readonly finishedAt: number
+  readonly imageId: string
+}
+
+/**
+ * An image one of Kiln's containers ran, and when Relay last saw one use
+ * it: what makes an image Kiln's to remove once nothing has for a while.
+ */
+export interface RelayDockerImageRecord {
+  readonly imageId: string
+  /** Whose container ran it: `app:<id>`, `database:<id>`, `relay`, … */
+  readonly owner: string
+  readonly lastUsedAt: number
+}
+
+const OPERATION_JOURNAL_METADATA_KEY = "operation_journal_id"
 
 export interface RelayStoredInstanceName {
   readonly instanceId: string
@@ -148,8 +244,41 @@ export interface RelayStoredVolumeName {
   readonly volumeId: string
 }
 
+/**
+ * A Kiln volume an App's configuration mounts, deployed or not, as the
+ * Hearth that keeps that configuration said.
+ */
+export interface RelayAppVolumeReference {
+  readonly appId: string
+  readonly clientId: string
+  readonly volumeId: string
+}
+
+/**
+ * That a Hearth has sent every App configuration it keeps for this Relay,
+ * but for those it couldn't read, which it still owes, on one of its
+ * control connections.
+ */
+export interface RelayVolumeReferenceImport {
+  readonly clientId: string
+  readonly connectionId: string
+  readonly importedAt: number
+  readonly unresolvedAppIds: ReadonlyArray<string>
+}
+
 /** Kinds of instance whose disk limit the Relay keeps here, not on Docker. */
 export type RelayDiskLimitKind = "app" | "database"
+
+/**
+ * A database opened to the internet: its names and port, and whether its
+ * root login is local only yet.
+ */
+export interface RelayStoredDatabasePublic {
+  readonly databaseId: string
+  readonly hostnames: ReadonlyArray<string>
+  readonly port: number
+  readonly rootLocal: boolean
+}
 
 export interface RelayStoredPendingPrimaryPort extends RelayInstancePendingPrimaryPort {
   readonly instanceId: string
@@ -291,7 +420,7 @@ const RelayWebRouteRowSchema = Schema.Struct({
   httpsRedirect: Schema.Number,
   id: Schema.String,
   instanceId: Schema.String,
-  isPrimary: Schema.Number,
+  kilnFile: Schema.Number,
   name: Schema.String,
   path: Schema.String,
   redirectPermanent: Schema.Number,
@@ -417,7 +546,7 @@ const RelayProvisioningJobRowSchema = Schema.Struct({
   idempotencyKey: Schema.String,
   inputJson: Schema.String,
   instanceId: Schema.String,
-  kind: Schema.Literals(["server", "database", "app"]),
+  kind: ResourceKind,
   placeholderJson: Schema.String,
   status: RelayProvisioningJobStatusSchema,
   updatedAt: Schema.Number,
@@ -427,8 +556,13 @@ export class RelayStateStore extends Context.Service<
   RelayStateStore,
   {
     readonly schedules: RelayScheduleState
-    readonly listInstanceDatabaseConnections: (
-      instanceId: string
+    readonly instanceIds: RelayInstanceIdState
+    readonly listDatabaseConnections: () => Effect.Effect<
+      ReadonlyArray<RelayStoredDatabaseConnection>,
+      RelayStateError
+    >
+    readonly listMemberDatabaseConnections: (
+      member: DatabaseConnectionMember
     ) => Effect.Effect<
       ReadonlyArray<RelayStoredDatabaseConnection>,
       RelayStateError
@@ -437,12 +571,24 @@ export class RelayStateStore extends Context.Service<
       connection: RelayStoredDatabaseConnection,
       connected: boolean
     ) => Effect.Effect<void, RelayStateError>
+    /** Game servers' connections, recovered once from their containers. */
     readonly recoverDatabaseConnections: (
       connections: ReadonlyArray<RelayStoredDatabaseConnection>
     ) => Effect.Effect<void, RelayStateError>
-    readonly deleteInstanceDatabaseConnections: (
-      instanceId: string
+    /**
+     * Adds the connections not saved yet, keeping those that are, and none
+     * someone has connected or disconnected (`setDatabaseConnection`) since.
+     */
+    readonly importDatabaseConnections: (
+      connections: ReadonlyArray<RelayStoredDatabaseConnection>
+    ) => Effect.Effect<number, RelayStateError>
+    readonly deleteMemberDatabaseConnections: (
+      member: DatabaseConnectionMember
     ) => Effect.Effect<void, RelayStateError>
+    /**
+     * Forgets a deleted database: every member's connection to it, and its
+     * own connections to others.
+     */
     readonly deleteDatabaseConnections: (
       relayId: string,
       databaseId: string
@@ -482,6 +628,12 @@ export class RelayStateStore extends Context.Service<
     readonly pruneOperations: (
       finishedBefore: number
     ) => Effect.Effect<void, RelayStateError>
+    /**
+     * Names this journal of changes, made once with the Relay's state. A
+     * rebuilt state starts a new journal under a new ID, even for the same
+     * Relay and Hearth, so Hearth can tell "never ran" from "forgotten".
+     */
+    readonly operationJournalId: () => Effect.Effect<string, RelayStateError>
     /** The paired Hearths holding this Relay paused. */
     readonly listPauseHolds: () => Effect.Effect<
       ReadonlyArray<string>,
@@ -491,6 +643,79 @@ export class RelayStateStore extends Context.Service<
       clientId: string,
       paused: boolean,
       now: number
+    ) => Effect.Effect<void, RelayStateError>
+    /** The resources frozen for their deletion. */
+    readonly listResourceFreezes: () => Effect.Effect<
+      ReadonlyArray<
+        RelayResourceFreezeRecord & { readonly undo: RelayResourceFreezeUndo }
+      >,
+      RelayStateError
+    >
+    /** Records what freezing a resource changed, for letting it go. */
+    readonly setResourceFreezeUndo: (
+      freeze: RelayResourceFreezeRecord,
+      undo: RelayResourceFreezeUndo
+    ) => Effect.Effect<void, RelayStateError>
+    /**
+     * Freezes a resource for a deletion, or confirms it already is. Returns
+     * the deletion holding it, which is another one's when someone else
+     * froze it first.
+     */
+    readonly freezeResource: (
+      freeze: RelayResourceFreezeRecord,
+      now: number
+    ) => Effect.Effect<string, RelayStateError>
+    /** Lets a resource go, if the deletion still holds it. */
+    readonly unfreezeResource: (
+      freeze: RelayResourceFreezeRecord
+    ) => Effect.Effect<void, RelayStateError>
+    /** Drops a deleted resource's freeze, whichever deletion held it. */
+    readonly forgetResourceFreeze: (
+      kind: RelayResourceFreezeRecord["kind"],
+      id: string
+    ) => Effect.Effect<void, RelayStateError>
+    /** Keeps a container Docker wouldn't remove, counting each refusal. */
+    readonly recordDockerCleanup: (
+      input: Pick<
+        RelayDockerCleanupRecord,
+        "containerId" | "error" | "owner" | "reason" | "volumes"
+      >,
+      now: number
+    ) => Effect.Effect<void, RelayStateError>
+    readonly listDockerCleanups: () => Effect.Effect<
+      ReadonlyArray<RelayDockerCleanupRecord>,
+      RelayStateError
+    >
+    /** Forgets a leftover container once it's gone. */
+    readonly forgetDockerCleanup: (
+      containerId: string
+    ) => Effect.Effect<void, RelayStateError>
+    /** Records the images a deployment ran or built before failing. */
+    readonly recordAppDeploymentImages: (
+      input: Omit<RelayAppDeploymentImage, "imageId"> & {
+        readonly imageIds: ReadonlyArray<string>
+      }
+    ) => Effect.Effect<void, RelayStateError>
+    readonly listAppDeploymentImages: () => Effect.Effect<
+      ReadonlyArray<RelayAppDeploymentImage>,
+      RelayStateError
+    >
+    /** Notes that Kiln's containers use these images now. */
+    readonly noteDockerImagesUsed: (
+      images: ReadonlyArray<Omit<RelayDockerImageRecord, "lastUsedAt">>,
+      now: number
+    ) => Effect.Effect<void, RelayStateError>
+    readonly listDockerImages: () => Effect.Effect<
+      ReadonlyArray<RelayDockerImageRecord>,
+      RelayStateError
+    >
+    readonly forgetDockerImage: (
+      imageId: string
+    ) => Effect.Effect<void, RelayStateError>
+    /** Forgets deployments' images: these deployments, or all of the App's. */
+    readonly forgetAppDeploymentImages: (
+      appId: string,
+      deploymentIds: ReadonlyArray<string> | null
     ) => Effect.Effect<void, RelayStateError>
     readonly createInvitation: (
       input: RelayInvitationInput
@@ -542,9 +767,28 @@ export class RelayStateStore extends Context.Service<
     readonly getBackupTask: (
       taskId: string
     ) => Effect.Effect<RelayBackupTask | null, RelayStateError>
-    readonly listBackupTasks: (
-      updatedAfter?: number
-    ) => Effect.Effect<ReadonlyArray<RelayBackupTask>, RelayStateError>
+    /**
+     * Removes finished creates, deletes and prunes a week after they ended,
+     * keeping the latest finished whatever their age.
+     */
+    readonly pruneBackupJournal: (
+      now: number
+    ) => Effect.Effect<void, RelayStateError>
+    readonly backupTaskPage: (query: {
+      readonly after: { readonly taskId: string; readonly updatedAt: number }
+      readonly budgetBytes: number
+      readonly taskIds: ReadonlyArray<string>
+    }) => Effect.Effect<
+      {
+        readonly changed: ReadonlyArray<RelayBackupTask>
+        readonly current: ReadonlyArray<RelayBackupTask>
+        readonly next: {
+          readonly taskId: string
+          readonly updatedAt: number
+        } | null
+      },
+      RelayStateError
+    >
     readonly updateBackupTaskProgress: (
       taskId: string,
       bytesCompleted: number,
@@ -564,11 +808,41 @@ export class RelayStateStore extends Context.Service<
       taskId: string,
       now: number,
       reason?: string,
-      errorCode?: BackupFailureCode | null
+      errorCode?: BackupFailureCode | null,
+      /** Cancel only a create of this backup, for this resource. */
+      expected?: { backupId: string; target: BackupTaskInput["target"] }
     ) => Effect.Effect<boolean, RelayStateError>
     /**
-     * Records a task's result. A `prune` is queued with it, in the same
-     * transaction, unless one for the same repository is already waiting.
+     * Claims the queued backups of a stopped batch, which run in the stopped
+     * window its first claimed backup opened, oldest first.
+     */
+    readonly claimBatchBackupTasks: (
+      batchId: string,
+      now: number
+    ) => Effect.Effect<ReadonlyArray<RelayBackupTask>, RelayStateError>
+    /**
+     * Whether a batch has a database among its backups, finished or not:
+     * what is left of one that does can't run as a stopped window of its
+     * own beside the dump the first one took.
+     */
+    readonly batchHoldsDatabase: (
+      batchId: string
+    ) => Effect.Effect<boolean, RelayStateError>
+    /**
+     * Marks a restore that startup recovery finished as succeeded: one a
+     * stop cut off while running, or one that failed while swapping its
+     * files in, which recovery finished, saying so.
+     */
+    readonly completeRecoveredRestore: (
+      taskId: string,
+      now: number,
+      /** Its warning, when it's not the one for finishing at startup. */
+      warning?: string | null
+    ) => Effect.Effect<boolean, RelayStateError>
+    /**
+     * Records a task's result. An optional `prune` is queued with it, in the
+     * same transaction, unless one for the same repository is already
+     * waiting.
      */
     readonly completeBackupTask: (
       taskId: string,
@@ -600,19 +874,18 @@ export class RelayStateStore extends Context.Service<
         "attempt" | "createdAt" | "error" | "status" | "updatedAt"
       >,
       now: number
-    ) => Effect.Effect<RelayProvisioningJob, RelayStateError>
+    ) => Effect.Effect<
+      RelayProvisioningJob,
+      ProvisioningConflictError | RelayStateError
+    >
     readonly claimProvisioningJob: (
       kind: RelayProvisioningKind,
       instanceId: string,
       now: number
     ) => Effect.Effect<RelayProvisioningJob | null, RelayStateError>
-    /**
-     * Takes the oldest queued job, passing over the kinds in `exceptKinds`,
-     * as one whose kind runs a job at a time while one is running.
-     */
+    /** Takes the oldest queued job. */
     readonly claimNextProvisioningJob: (
-      now: number,
-      exceptKinds?: ReadonlyArray<RelayProvisioningKind>
+      now: number
     ) => Effect.Effect<RelayProvisioningJob | null, RelayStateError>
     readonly cancelProvisioningJob: (
       kind: RelayProvisioningKind,
@@ -685,6 +958,31 @@ export class RelayStateStore extends Context.Service<
       id: string,
       bytes: number | null
     ) => Effect.Effect<void, RelayStateError>
+    readonly listDatabasePublic: () => Effect.Effect<
+      ReadonlyArray<RelayStoredDatabasePublic>,
+      RelayStateError
+    >
+    /**
+     * Opens a database at a name and port, keeping what it was given while
+     * they stay the same, or closes it with null.
+     */
+    readonly setDatabasePublic: (
+      databaseId: string,
+      value: RelayDatabasePublic | null
+    ) => Effect.Effect<void, RelayStateError>
+    /** Records that an open database's root login is local only. */
+    readonly markDatabaseRootLocal: (
+      databaseId: string
+    ) => Effect.Effect<void, RelayStateError>
+    /** Game servers' limits saved until their next restart, by ID. */
+    readonly listPendingLimits: () => Effect.Effect<
+      ReadonlyMap<string, ResourceLimits>,
+      RelayStateError
+    >
+    readonly setPendingLimits: (
+      instanceId: string,
+      limits: ResourceLimits | null
+    ) => Effect.Effect<void, RelayStateError>
     readonly getRuntimeRecovery: (
       instanceId: string
     ) => Effect.Effect<RelayRuntimeRecoveryRecord | null, RelayStateError>
@@ -705,16 +1003,45 @@ export class RelayStateStore extends Context.Service<
     >
     readonly listInstanceRoutes: (
       instanceId: string
-    ) => Effect.Effect<
-      ReadonlyArray<RelayInstanceWebRoute & { readonly service?: string }>,
-      RelayStateError
-    >
+    ) => Effect.Effect<ReadonlyArray<RelayInstanceWebRoute>, RelayStateError>
     readonly listWebRoutes: () => Effect.Effect<
       ReadonlyArray<RelayStoredWebRoute>,
       RelayStateError
     >
+    /**
+     * Routes marked primary before Hearth kept primary addresses, until
+     * Hearth takes them.
+     */
+    readonly listCarriedPrimaryRoutes: () => Effect.Effect<
+      ReadonlyArray<{ readonly instanceId: string; readonly routeId: string }>,
+      RelayStateError
+    >
+    readonly forgetCarriedPrimaryRoutes: (
+      routeIds: ReadonlyArray<string>
+    ) => Effect.Effect<void, RelayStateError>
     readonly pairClient: (
       input: PairRelayClientInput
+    ) => Effect.Effect<void, RelayStateError>
+    /**
+     * Puts back the Hearths a lost Relay trusted, as a platform backup
+     * carried them, onto the new Relay that takes its identity. Putting them
+     * back again changes nothing.
+     */
+    readonly restoreClients: (
+      clients: ReadonlyArray<
+        Omit<RelayClientRecord, "lastAddress" | "lastSeenAt">
+      >
+    ) => Effect.Effect<void, RelayStateError>
+    readonly setClientOrigins: (
+      clientId: string,
+      origins: ReadonlyArray<string>
+    ) => Effect.Effect<void, RelayStateError>
+    readonly storageRevocations: () => Effect.Effect<
+      ReadonlyArray<{ key: string; clientId: string }>,
+      RelayStateError
+    >
+    readonly finishStorageRevocation: (
+      key: string
     ) => Effect.Effect<void, RelayStateError>
     readonly revokeClient: (
       clientId: string,
@@ -751,6 +1078,65 @@ export class RelayStateStore extends Context.Service<
     readonly deleteVolumeName: (
       volumeId: string
     ) => Effect.Effect<void, RelayStateError>
+    readonly listAppVolumeReferences: () => Effect.Effect<
+      ReadonlyArray<RelayAppVolumeReference>,
+      RelayStateError
+    >
+    readonly listVolumeReferenceImports: () => Effect.Effect<
+      ReadonlyArray<RelayVolumeReferenceImport>,
+      RelayStateError
+    >
+    /**
+     * Replaces the volumes one App's configuration names, as one Hearth
+     * keeps it. That Hearth read the configuration, so it no longer owes it.
+     */
+    readonly replaceAppVolumeReferences: (
+      clientId: string,
+      appId: string,
+      volumeIds: ReadonlyArray<string>
+    ) => Effect.Effect<void, RelayStateError>
+    /**
+     * Replaces every App configuration's volumes one Hearth sent before
+     * with these, and records that it sent them all but those it couldn't
+     * read, together.
+     */
+    readonly importAppVolumeReferences: (
+      clientId: string,
+      connectionId: string,
+      apps: ReadonlyArray<{
+        readonly appId: string
+        readonly volumeIds: ReadonlyArray<string>
+      }>,
+      unresolvedAppIds: ReadonlyArray<string>
+    ) => Effect.Effect<void, RelayStateError>
+    /**
+     * Forgets what one Hearth said a deleted App's configuration named, and
+     * that it couldn't read it; other Hearths' keep theirs until they send
+     * their configurations again.
+     */
+    readonly deleteAppVolumeReferences: (
+      clientId: string,
+      appId: string
+    ) => Effect.Effect<void, RelayStateError>
+    /**
+     * Forgets that a Hearth has sent its Apps' configurations, so deletion
+     * waits until it sends them again; what it named stays.
+     */
+    /**
+     * Notes that a person changed an App's power: started, stopped,
+     * restarted, deployed, or deleted it.
+     */
+    readonly bumpAppPowerRevision: (
+      appId: string,
+      now: number
+    ) => Effect.Effect<void, RelayStateError>
+    /** Each App's power revision; one never changed is 0, and left out. */
+    readonly listAppPowerRevisions: (
+      appIds: ReadonlyArray<string>
+    ) => Effect.Effect<ReadonlyMap<string, number>, RelayStateError>
+    readonly holdVolumeReferenceImport: (
+      clientId: string
+    ) => Effect.Effect<void, RelayStateError>
     readonly deletePendingPrimaryPort: (
       instanceId: string
     ) => Effect.Effect<void, RelayStateError>
@@ -766,9 +1152,7 @@ export class RelayStateStore extends Context.Service<
     ) => Effect.Effect<void, RelayStateError>
     readonly replaceInstanceRoutes: (
       instanceId: string,
-      routes: ReadonlyArray<
-        RelayInstanceWebRoute & { readonly service?: string }
-      >
+      routes: ReadonlyArray<RelayInstanceWebRoute>
     ) => Effect.Effect<void, RelayStateError>
     readonly touchClient: (
       clientId: string,
@@ -1359,7 +1743,631 @@ const migrations = SqliteMigrator.fromRecord({
       ON relay_web_routes (instance_id)
     `
   }),
+  // Connections name their member by kind: game servers, whose connections
+  // these all were, Apps, and databases. Choices remember every pair someone
+  // connected or disconnected, so a handover of Apps' old connections from
+  // a Hearth never overrules one.
+  "28_database_connection_members": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS relay_database_connection_choices (
+        member_kind TEXT NOT NULL
+          CHECK (member_kind IN ('instance', 'app', 'database')),
+        member_id TEXT NOT NULL,
+        database_id TEXT NOT NULL,
+        PRIMARY KEY (member_kind, member_id, database_id)
+      ) STRICT
+    `
+    const columns = yield* sql<{
+      name: string
+    }>`PRAGMA table_info(relay_database_connections)`
+    if (columns.some((column) => column.name === "member_kind")) return
+    yield* sql`
+      CREATE TABLE relay_database_connections_next (
+        member_kind TEXT NOT NULL
+          CHECK (member_kind IN ('instance', 'app', 'database')),
+        member_id TEXT NOT NULL,
+        database_id TEXT NOT NULL,
+        relay_id TEXT NOT NULL,
+        PRIMARY KEY (member_kind, member_id, database_id),
+        CHECK (member_kind <> 'database' OR member_id <> database_id)
+      ) STRICT
+    `
+    yield* sql`
+      INSERT INTO relay_database_connections_next (
+        member_kind, member_id, database_id, relay_id
+      )
+      SELECT 'instance', instance_id, database_id, relay_id
+      FROM relay_database_connections
+    `
+    yield* sql`DROP TABLE relay_database_connections`
+    yield* sql`
+      ALTER TABLE relay_database_connections_next
+      RENAME TO relay_database_connections
+    `
+    yield* sql`
+      CREATE INDEX relay_database_connections_target
+      ON relay_database_connections (relay_id, database_id)
+    `
+  }),
+  // The Kiln volumes each App's configuration mounts, which the Hearth that
+  // keeps it says, so the Relay can refuse to delete one an App would mount
+  // when it next deploys; and which paired Hearths have sent all of theirs.
+  // Relays from before start empty and wait for each Hearth to send them.
+  "29_app_volume_references": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE IF NOT EXISTS relay_app_volume_references (
+      client_id TEXT NOT NULL,
+      app_id TEXT NOT NULL,
+      volume_id TEXT NOT NULL,
+      PRIMARY KEY (client_id, app_id, volume_id)
+    ) STRICT`
+    yield* sql`CREATE TABLE IF NOT EXISTS relay_volume_reference_imports (
+      client_id TEXT PRIMARY KEY NOT NULL,
+      connection_id TEXT NOT NULL,
+      imported_at INTEGER NOT NULL,
+      unresolved_json TEXT NOT NULL DEFAULT '[]'
+    ) STRICT`
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS relay_app_volume_references_volume
+      ON relay_app_volume_references (volume_id)
+    `
+  }),
+  // How many times a person has changed each App's power, so a start a
+  // stopped backup owes from before isn't made over a later choice.
+  "30_app_power_revisions": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE IF NOT EXISTS relay_app_power_revisions (
+      app_id TEXT PRIMARY KEY NOT NULL,
+      revision INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT`
+  }),
+  // Resources being deleted, so a restart keeps refusing work on them.
+  "31_resource_freezes": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE IF NOT EXISTS relay_resource_freezes (
+      kind TEXT NOT NULL CHECK (kind IN ('app', 'database', 'instance')),
+      resource_id TEXT NOT NULL,
+      deletion_id TEXT NOT NULL,
+      frozen_at INTEGER NOT NULL,
+      undo TEXT NOT NULL DEFAULT '{}',
+      PRIMARY KEY (kind, resource_id)
+    ) STRICT`
+  }),
+  // Kiln volumes are frozen for their deletion too. The table is rebuilt to
+  // take the kind, keeping its rows; one that already takes it is left be.
+  "32_resource_freeze_volumes": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const [table] = yield* sql<{ sql: string }>`
+      SELECT sql FROM sqlite_master
+      WHERE type = 'table' AND name = 'relay_resource_freezes'
+    `
+    if (table?.sql.includes("'volume'")) return
+    yield* sql`DROP TABLE IF EXISTS relay_resource_freezes_next`
+    yield* sql`CREATE TABLE relay_resource_freezes_next (
+      kind TEXT NOT NULL
+        CHECK (kind IN ('app', 'database', 'instance', 'volume')),
+      resource_id TEXT NOT NULL,
+      deletion_id TEXT NOT NULL,
+      frozen_at INTEGER NOT NULL,
+      undo TEXT NOT NULL DEFAULT '{}',
+      PRIMARY KEY (kind, resource_id)
+    ) STRICT`
+    yield* sql`
+      INSERT INTO relay_resource_freezes_next
+        (kind, resource_id, deletion_id, frozen_at, undo)
+      SELECT kind, resource_id, deletion_id, frozen_at, undo
+      FROM relay_resource_freezes
+    `
+    yield* sql`DROP TABLE relay_resource_freezes`
+    yield* sql`
+      ALTER TABLE relay_resource_freezes_next
+      RENAME TO relay_resource_freezes
+    `
+  }),
+  // Containers Relay was done with that Docker wouldn't remove, tried again
+  // until they're gone, so a failed removal doesn't leave one forever.
+  "33_docker_cleanups": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE IF NOT EXISTS relay_docker_cleanups (
+      container_id TEXT PRIMARY KEY NOT NULL,
+      owner_kind TEXT CHECK (owner_kind IN ('app', 'database', 'instance')),
+      owner_id TEXT,
+      reason TEXT NOT NULL,
+      volumes INTEGER NOT NULL,
+      error TEXT NOT NULL,
+      failures INTEGER NOT NULL,
+      first_failed_at INTEGER NOT NULL
+    ) STRICT`
+  }),
+  // The images each App's successful deployments ran, so the newest few
+  // deployments keep theirs and older ones' are removed.
+  "34_app_deployment_images": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE IF NOT EXISTS relay_app_deployment_images (
+      app_id TEXT NOT NULL,
+      deployment_id TEXT NOT NULL,
+      image_id TEXT NOT NULL,
+      finished_at INTEGER NOT NULL,
+      PRIMARY KEY (app_id, deployment_id, image_id)
+    ) STRICT`
+  }),
+  // The images Kiln's containers ran, and when one last did, so an image
+  // nothing has used for a day is removed, and no image Kiln never ran.
+  "35_docker_images": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE IF NOT EXISTS relay_docker_images (
+      image_id TEXT PRIMARY KEY NOT NULL,
+      owner TEXT NOT NULL,
+      last_used_at INTEGER NOT NULL
+    ) STRICT`
+  }),
+  // A game server's limits are part of its container, so ones saved while
+  // it's running wait here for its next restart.
+  "36_pending_limits": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE relay_pending_limits (
+      instance_id TEXT PRIMARY KEY NOT NULL,
+      cpu_millis INTEGER,
+      disk_bytes INTEGER,
+      memory_bytes INTEGER
+    ) STRICT`
+  }),
+  // A create is refused once its backup has a delete, which each enqueue
+  // looks up by backup.
+  "37_backup_tasks_by_backup": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE INDEX relay_backup_tasks_backup
+      ON relay_backup_tasks (backup_id, kind)
+    `
+  }),
+  // The old ID of each instance from before 12-character IDs, whose Docker
+  // resources and folders keep the names it gave them (instance-keys.ts).
+  "38_instance_legacy_ids": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE IF NOT EXISTS relay_instance_legacy_ids (
+      id TEXT PRIMARY KEY NOT NULL,
+      kind TEXT NOT NULL
+        CHECK (kind IN ('relay', 'server', 'app', 'database', 'tailscale')),
+      legacy_id TEXT NOT NULL UNIQUE
+    ) STRICT`
+  }),
+  // Schedules run in UTC, so what Hearth sent no longer names a time zone,
+  // and a run worked out in the Relay's own zone moves to its UTC time.
+  "39_schedules_in_utc": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const now = yield* Clock.currentTimeMillis
+    yield* sql`
+      UPDATE relay_schedules
+      SET definition_json = json_remove(definition_json, '$.timezone')
+    `
+    const schedules = yield* sql<{
+      cron: string | null
+      enabled: number
+      next_run_at: number | null
+      schedule_id: string
+    }>`
+      SELECT schedule_id, enabled, next_run_at,
+        json_extract(definition_json, '$.cron') AS cron
+      FROM relay_schedules
+    `
+    for (const schedule of schedules) {
+      if (schedule.cron === null) continue
+      const nextRunAt = utcNextRunAt(
+        schedule.cron,
+        schedule.enabled === 1,
+        schedule.next_run_at,
+        now
+      )
+      if (nextRunAt === schedule.next_run_at) continue
+      yield* sql`
+        UPDATE relay_schedules SET next_run_at = ${nextRunAt}
+        WHERE schedule_id = ${schedule.schedule_id}
+      `
+    }
+  }),
+  // An App's files take the file actions a game server's do. A client or
+  // invitation given actions of its own keeps what it could do to an App's
+  // files, under those actions.
+  "40_instance_file_actions": moveCustomActions(migratedFileActions),
+  // A database's and an App's power take the power actions a game server's
+  // do. `database.power` covered every one, and so did `app.manage`, which
+  // stays for configuring and deploying.
+  "41_instance_power_actions": moveCustomActions(migratedPowerActions),
+  // Deploying an instance again takes an action of its own. It went with
+  // `app.manage` for an App and with `instance.create` for a game server's
+  // reinstall, which both stay for what else they cover; `database.create`
+  // replaces a database's container to change its limits, as a deploy does.
+  "42_instance_deploy_action": moveCustomActions(migratedDeployActions),
+  // Changing an instance's resource limits takes an action of its own. It
+  // went with `instance.create` and `database.create`, and with
+  // `app.manage` for an App, which all stay for what else they cover.
+  "43_instance_limits_action": moveCustomActions(migratedLimitActions),
+  // Saving an instance's web routes takes changing its network, whatever
+  // kind it is. An App's went with `app.manage`, which stays for what else
+  // it covers.
+  "44_instance_route_action": moveCustomActions(migratedRouteActions),
+  // A shell in any kind of instance takes one action. An App's had its own;
+  // a database's took importing a dump, which stays for that alone and
+  // isn't widened to every shell on the Relay.
+  "45_instance_terminal_action": moveCustomActions(migratedTerminalActions),
+  // Reading any kind of instance's logs takes one action. An App's and a
+  // database's had their own.
+  "46_instance_logs_action": moveCustomActions(migratedLogActions),
+  // Hearth keeps each instance's primary address. The routes marked primary
+  // wait here until Hearth has taken them.
+  "47_carried_primary_routes": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS relay_carried_primary_routes (
+        route_id TEXT PRIMARY KEY NOT NULL,
+        instance_id TEXT NOT NULL
+      ) STRICT
+    `
+    const [marked] = yield* sql<{ count: number }>`
+      SELECT COUNT(*) AS count FROM pragma_table_info('relay_web_routes')
+      WHERE name = 'is_primary'
+    `
+    if (Number(marked?.count ?? 0) === 0) return
+    yield* sql`
+      INSERT OR IGNORE INTO relay_carried_primary_routes (route_id, instance_id)
+      SELECT id, instance_id FROM relay_web_routes WHERE is_primary = 1
+    `
+    yield* sql`ALTER TABLE relay_web_routes DROP COLUMN is_primary`
+  }),
+  // Each tailnet's stack becomes a tunnel with an ID of its own,
+  // keeping the network's folder and containers by its old key.
+  "48_tunnel_legacy_ids": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`DROP TABLE IF EXISTS relay_instance_legacy_ids_next`
+    yield* sql`CREATE TABLE relay_instance_legacy_ids_next (
+      id TEXT PRIMARY KEY NOT NULL,
+      kind TEXT NOT NULL CHECK (
+        kind IN ('relay', 'server', 'app', 'database', 'tailscale', 'tunnel')
+      ),
+      legacy_id TEXT NOT NULL UNIQUE
+    ) STRICT`
+    yield* sql`
+      INSERT INTO relay_instance_legacy_ids_next (id, kind, legacy_id)
+      SELECT id, kind, legacy_id FROM relay_instance_legacy_ids
+    `
+    yield* sql`DROP TABLE relay_instance_legacy_ids`
+    yield* sql`
+      ALTER TABLE relay_instance_legacy_ids_next
+      RENAME TO relay_instance_legacy_ids
+    `
+  }),
+  // Reading the Relay's own state moved to its host files, which take
+  // their own action, so `relay.database.read` allows nothing and is gone.
+  "49_relay_database_action": moveCustomActions((actions) =>
+    actions.filter((action) => action !== "relay.database.read")
+  ),
+  // A backup destination took a 12-character ID in place of its UUID, one
+  // hashed from the other so the Relay arrives at it on its own. The
+  // schedules it stored name the destination each backup step goes to, and
+  // the backups it took or has yet to take name it for Hearth to catalog.
+  "50_backup_destination_ids": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const schedules = yield* sql<{ id: string; json: string }>`
+      SELECT schedule_id AS id, definition_json AS json FROM relay_schedules
+    `
+    for (const row of schedules) {
+      const moved = yield* withMigratedDestinationIds(row.json, (stored) =>
+        Predicate.isObject(stored) && Array.isArray(stored.actions)
+          ? (stored.actions as ReadonlyArray<unknown>).map((action) =>
+              Predicate.isObject(action) ? action.destination : null
+            )
+          : []
+      )
+      if (moved === null) continue
+      yield* sql`
+        UPDATE relay_schedules SET definition_json = ${moved}
+        WHERE schedule_id = ${row.id}
+      `
+    }
+    const tasks = yield* sql<{ id: string; json: string }>`
+      SELECT task_id AS id, input_json AS json FROM relay_backup_tasks
+      WHERE kind = 'create'
+    `
+    for (const row of tasks) {
+      const moved = yield* withMigratedDestinationIds(row.json, (stored) =>
+        Predicate.isObject(stored) ? [stored.catalog] : []
+      )
+      if (moved === null) continue
+      yield* sql`
+        UPDATE relay_backup_tasks SET input_json = ${moved}
+        WHERE task_id = ${row.id}
+      `
+    }
+  }),
+  // A schedule's full backups to a bucket are Hearth's to take, so a
+  // schedule no longer comes with the bucket's keys, and the ones stored
+  // schedules came with are dropped. So are those of a scheduled backup to
+  // a bucket still waiting to be made with them: Hearth no longer records
+  // one it didn't take, so made now it would be a file in the bucket that
+  // nothing restores or deletes. It fails instead, saying why; the
+  // schedule's next run is Hearth's to take.
+  "51_schedule_bucket_keys": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const schedules = yield* sql<{ id: string; json: string }>`
+      SELECT schedule_id AS id, definition_json AS json FROM relay_schedules
+    `
+    for (const row of schedules) {
+      const kept = withoutScheduleBucketKeys(row.json)
+      if (kept === null) continue
+      yield* sql`
+        UPDATE relay_schedules SET definition_json = ${kept}
+        WHERE schedule_id = ${row.id}
+      `
+    }
+    const waiting = yield* sql<{ id: string; json: string }>`
+      SELECT task_id AS id, input_json AS json FROM relay_backup_tasks
+      WHERE kind = 'create' AND status IN ('queued', 'running')
+    `
+    const now = Date.now()
+    for (const row of waiting) {
+      const kept = withoutTaskBucketKeys(row.json)
+      if (kept === null) continue
+      yield* sql`
+        UPDATE relay_backup_tasks
+        SET input_json = ${kept}, status = 'failed',
+            error = ${"Taken with the bucket's keys before Kiln updated; its schedule's next run is Hearth's to take"},
+            finished_at = ${now}, updated_at = ${now}
+        WHERE task_id = ${row.id}
+      `
+    }
+  }),
+  // Hearth signs each request to a restic repository in a bucket, so a
+  // schedule or task names the repository and holds nothing of the bucket.
+  // Every stored one came with where it is, and any not yet finished with
+  // the bucket's keys. All of them are rewritten, finished ones too, so each
+  // can still be read and what waits still runs.
+  "52_repository_bucket_keys": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const schedules = yield* sql<{ id: string; json: string }>`
+      SELECT schedule_id AS id, definition_json AS json FROM relay_schedules
+    `
+    for (const row of schedules) {
+      const named = withNamedRepositories(row.json)
+      if (named === null) continue
+      yield* sql`
+        UPDATE relay_schedules SET definition_json = ${named}
+        WHERE schedule_id = ${row.id}
+      `
+    }
+    const tasks = yield* sql<{ id: string; json: string }>`
+      SELECT task_id AS id, input_json AS json FROM relay_backup_tasks
+    `
+    for (const row of tasks) {
+      const named = withNamedRepositories(row.json)
+      if (named === null) continue
+      yield* sql`
+        UPDATE relay_backup_tasks SET input_json = ${named}
+        WHERE task_id = ${row.id}
+      `
+    }
+  }),
+  // A database opened to the internet, which the Relay keeps open across
+  // restarts and its own deployments: Docker's labels can't change.
+  "53_database_public": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE IF NOT EXISTS relay_database_public (
+      database_id TEXT PRIMARY KEY,
+      hostname TEXT NOT NULL,
+      port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+      certificate_sha256 TEXT,
+      root_local INTEGER NOT NULL DEFAULT 0 CHECK (root_local IN (0, 1))
+    ) STRICT`
+  }),
+  // A public database has the names in its Domains table, one certificate
+  // for them all, as a JSON array, the first its certificate's main name.
+  "54_database_public_hostnames": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const columns = yield* sql<{
+      name: string
+    }>`PRAGMA table_info(relay_database_public)`
+    if (columns.some(({ name }) => name === "hostnames")) return
+    yield* sql`ALTER TABLE relay_database_public
+      ADD COLUMN hostnames TEXT NOT NULL DEFAULT '[]'`
+    yield* sql`UPDATE relay_database_public SET hostnames = json_array(hostname)`
+    yield* sql`ALTER TABLE relay_database_public DROP COLUMN hostname`
+  }),
+  // Each of its names has a certificate of its own, which its gate serves,
+  // so the database no longer keeps one to remember.
+  "55_database_public_gate_certificates": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const columns = yield* sql<{
+      name: string
+    }>`PRAGMA table_info(relay_database_public)`
+    if (!columns.some(({ name }) => name === "certificate_sha256")) return
+    yield* sql`ALTER TABLE relay_database_public DROP COLUMN certificate_sha256`
+  }),
+  // A route its App's Kiln file set says so, where the route is kept.
+  "56_web_route_kiln_file": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const columns = yield* sql<{ name: string }>`
+      SELECT name FROM pragma_table_info('relay_web_routes')
+    `
+    if (columns.some((column) => column.name === "kiln_file")) return
+    yield* sql`
+      ALTER TABLE relay_web_routes
+      ADD COLUMN kiln_file INTEGER NOT NULL DEFAULT 0
+        CHECK (kiln_file IN (0, 1))
+    `
+  }),
+  "57_failed_app_builds": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const columns = yield* sql<{ name: string }>`
+      SELECT name FROM pragma_table_info('relay_app_deployment_images')
+    `
+    if (columns.some((column) => column.name === "failed")) return
+    yield* sql`ALTER TABLE relay_app_deployment_images
+      ADD COLUMN failed INTEGER NOT NULL DEFAULT 0 CHECK (failed IN (0, 1))`
+  }),
 })
+
+// A public database's names, as saved; none when unreadable, which no
+// certificate matches.
+function storedHostnames(json: string): ReadonlyArray<string> {
+  const stored = Result.getOrElse(
+    Result.try(() => JSON.parse(json) as unknown),
+    () => null
+  )
+  return Array.isArray(stored) ? stored.filter(Predicate.isString) : []
+}
+
+// Stored JSON with each restic repository in a bucket as its ID alone, which
+// ends its folder in the bucket; or null when it holds none.
+function withNamedRepositories(json: string): string | null {
+  let changed = false
+  const named = Result.getOrNull(
+    Result.try(
+      () =>
+        JSON.parse(json, (_key, value: unknown) => {
+          if (
+            !Predicate.isObject(value) ||
+            !("repositoryPrefix" in value) ||
+            !Predicate.isString(value.repositoryPrefix)
+          ) {
+            return value
+          }
+          changed = true
+          return {
+            kind: "s3",
+            repositoryId: value.repositoryPrefix.split("/").at(-1),
+          }
+        }) as unknown
+    )
+  )
+  return changed ? JSON.stringify(named) : null
+}
+
+// A waiting create's input without the keys of the bucket it was to be
+// uploaded to, or null for one that held none.
+function withoutTaskBucketKeys(inputJson: string): string | null {
+  const input = Result.getOrNull(
+    Result.try(() => JSON.parse(inputJson) as unknown)
+  )
+  if (!Predicate.isObject(input) || !Predicate.isObject(input.destination)) {
+    return null
+  }
+  const destination = input.destination
+  if (
+    destination.kind !== "s3" ||
+    !("secretAccessKey" in destination || "accessKeyId" in destination)
+  ) {
+    return null
+  }
+  const { accessKeyId: _, secretAccessKey: __, ...kept } = destination
+  return JSON.stringify({ ...input, destination: kept })
+}
+
+// A stored schedule without what it held of the buckets its full backups go
+// to, or null for one that held nothing of them. Anything unreadable is
+// left as it is, for whatever reads it to settle.
+function withoutScheduleBucketKeys(definitionJson: string): string | null {
+  const definition = Result.getOrNull(
+    Result.try(() => JSON.parse(definitionJson) as unknown)
+  )
+  if (!Predicate.isObject(definition) || !Array.isArray(definition.actions)) {
+    return null
+  }
+  let changed = false
+  for (const action of definition.actions as ReadonlyArray<unknown>) {
+    if (!Predicate.isObject(action) || !Array.isArray(action.executions)) {
+      continue
+    }
+    for (const execution of action.executions as ReadonlyArray<unknown>) {
+      if (!Predicate.isObject(execution)) continue
+      const destination = execution.destination
+      if (
+        !Predicate.isObject(destination) ||
+        destination.kind !== "s3" ||
+        Object.keys(destination).length === 1
+      ) {
+        continue
+      }
+      execution.destination = { kind: "s3" }
+      changed = true
+    }
+  }
+  return changed ? JSON.stringify(definition) : null
+}
+
+// Stored JSON with each old destination ID that `holders` finds in it, as a
+// `storageId`, moved to its new one; or null when it holds none. Anything
+// unreadable is left as it is, for whatever reads it to settle.
+function withMigratedDestinationIds(
+  json: string,
+  holders: (stored: unknown) => ReadonlyArray<unknown>
+) {
+  return Effect.gen(function* () {
+    const stored = Result.getOrNull(
+      Result.try(() => JSON.parse(json) as unknown)
+    )
+    if (stored === null) return null
+    let changed = false
+    for (const holder of holders(stored)) {
+      if (
+        !Predicate.isObject(holder) ||
+        !isLegacyBackupDestinationId(holder.storageId)
+      ) {
+        continue
+      }
+      const legacy = holder.storageId
+      holder.storageId = yield* Effect.promise(() =>
+        migratedBackupDestinationId(legacy)
+      )
+      changed = true
+    }
+    return changed ? JSON.stringify(stored) : null
+  })
+}
+
+// Rewrites the actions of every client and invitation given actions of its
+// own, when an action is replaced by ones every instance takes, or dropped.
+function moveCustomActions(
+  move: (actions: ReadonlyArray<string>) => Array<string>
+) {
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    for (const table of ["relay_clients", "relay_invitations"]) {
+      const rows = yield* sql<{ actions_json: string; id: string }>`
+        SELECT id, actions_json FROM ${sql(table)} WHERE role = 'custom'
+      `
+      for (const row of rows) {
+        const stored = Result.getOrElse(
+          Result.try(() => JSON.parse(row.actions_json) as unknown),
+          () => null
+        )
+        // Anything unreadable grants nothing, and is kept as it is.
+        if (!Array.isArray(stored) || !stored.every(Predicate.isString)) {
+          continue
+        }
+        const actions = move(stored)
+        if (actions.join() === stored.join()) continue
+        yield* sql`
+          UPDATE ${sql(table)} SET actions_json = ${JSON.stringify(actions)}
+          WHERE id = ${row.id}
+        `
+      }
+    }
+  })
+}
+
+// The App IDs a Hearth still owes, as stored; anything unreadable owes
+// nothing it can name, so it's kept as it is.
+function decodeUnresolved(json: string): Array<string> {
+  return Result.getOrElse(
+    Result.try(() => {
+      const parsed = JSON.parse(json) as unknown
+      return Array.isArray(parsed) ? parsed.filter(Predicate.isString) : []
+    }),
+    () => []
+  )
+}
 
 function scrubBackupTaskInputJson(inputJson: string): string {
   return Result.getOrElse(
@@ -1379,10 +2387,27 @@ const makeRelayStateStore = Effect.gen(function* () {
   yield* sql`PRAGMA synchronous = NORMAL`
   yield* SqliteMigrator.run({ loader: migrations })
 
+  // A provisioning request for a key or an instance whose job another
+  // request made.
+  const provisioningConflict = () =>
+    new ProvisioningConflictError({
+      message:
+        "Another request to create this instance, with different settings, is already under way",
+    })
   const run = <T>(operation: string, effect: Effect.Effect<T, unknown>) =>
     effect.pipe(
       Effect.mapError((cause) => RelayStateError.make({ operation, cause })),
       Effect.withSpan(`relay.state.${operation}`)
+    )
+  // A hot path, as a running backup's progress written every half second:
+  // the same errors, without a span tree in its task's trace for each write.
+  const runUntraced = <T>(
+    operation: string,
+    effect: Effect.Effect<T, unknown>
+  ) =>
+    effect.pipe(
+      Effect.mapError((cause) => RelayStateError.make({ operation, cause })),
+      Effect.withTracerEnabled(false)
     )
 
   const selectOperation = (clientId: string, operationId: string) =>
@@ -1400,6 +2425,43 @@ const makeRelayStateStore = Effect.gen(function* () {
         rows[0] ? { ...rows[0], retryable: rows[0].retryable === 1 } : null
       )
     )
+
+  const insertAppVolumeReferences = (
+    clientId: string,
+    appId: string,
+    volumeIds: ReadonlyArray<string>
+  ) =>
+    Effect.forEach(
+      new Set(volumeIds),
+      (volumeId) => sql`
+        INSERT INTO relay_app_volume_references (client_id, app_id, volume_id)
+        VALUES (${clientId}, ${appId}, ${volumeId})
+      `,
+      { discard: true }
+    )
+
+  // Takes Apps off what a Hearth still owes, or off every Hearth's.
+  const resolveAppVolumeReferences = (
+    clientId: string | null,
+    appIds: ReadonlySet<string>
+  ) =>
+    Effect.gen(function* () {
+      const rows = yield* sql<{ clientId: string; unresolvedJson: string }>`
+        SELECT client_id AS clientId, unresolved_json AS unresolvedJson
+        FROM relay_volume_reference_imports
+      `
+      for (const row of rows) {
+        if (clientId !== null && row.clientId !== clientId) continue
+        const unresolved = decodeUnresolved(row.unresolvedJson)
+        const remaining = unresolved.filter((appId) => !appIds.has(appId))
+        if (remaining.length === unresolved.length) continue
+        yield* sql`
+          UPDATE relay_volume_reference_imports
+          SET unresolved_json = ${JSON.stringify(remaining)}
+          WHERE client_id = ${row.clientId}
+        `
+      }
+    })
 
   const decodeClientRows = Schema.decodeUnknownEffect(
     Schema.Array(RelayClientRowSchema)
@@ -1568,36 +2630,44 @@ const makeRelayStateStore = Effect.gen(function* () {
   const backupTaskRows = Effect.fn("RelayStateStore.backupTaskRows")(function* (
     filter:
       | { readonly taskId: string }
-      | { readonly updatedAfter?: number } = {}
+      | {
+          readonly after: {
+            readonly taskId: string
+            readonly updatedAt: number
+          }
+          readonly limit: number
+        }
+      | { readonly current: ReadonlyArray<string> }
   ) {
-    return "taskId" in filter
-      ? yield* sql<Record<string, unknown>>`
+    if ("taskId" in filter) {
+      return yield* sql<Record<string, unknown>>`
           SELECT
-            task_id AS taskId,
-            backup_id AS backupId,
-            kind,
-            status,
-            input_json AS inputJson,
-            input_refresh_required AS inputRefreshRequired,
-            result_json AS resultJson,
-            bytes_completed AS bytesCompleted,
-            bytes_total AS bytesTotal,
-            phase,
-            current_artifact_id AS currentArtifactId,
-            current_path AS currentPath,
-            error,
-            error_code AS errorCode,
-            created_at AS createdAt,
-            started_at AS startedAt,
-            finished_at AS finishedAt,
-            updated_at AS updatedAt
+              task_id AS taskId,
+              backup_id AS backupId,
+              kind,
+              status,
+              input_json AS inputJson,
+              input_refresh_required AS inputRefreshRequired,
+              result_json AS resultJson,
+              bytes_completed AS bytesCompleted,
+              bytes_total AS bytesTotal,
+              phase,
+              current_artifact_id AS currentArtifactId,
+              current_path AS currentPath,
+              error,
+              error_code AS errorCode,
+              created_at AS createdAt,
+              started_at AS startedAt,
+              finished_at AS finishedAt,
+              updated_at AS updatedAt
           FROM relay_backup_tasks
           WHERE task_id = ${filter.taskId}
           LIMIT 1
         `
-      : filter.updatedAfter === undefined
-        ? yield* sql<Record<string, unknown>>`
-            SELECT
+    }
+    if ("after" in filter) {
+      return yield* sql<Record<string, unknown>>`
+          SELECT
               task_id AS taskId,
               backup_id AS backupId,
               kind,
@@ -1616,11 +2686,22 @@ const makeRelayStateStore = Effect.gen(function* () {
               started_at AS startedAt,
               finished_at AS finishedAt,
               updated_at AS updatedAt
-            FROM relay_backup_tasks
-            ORDER BY updated_at ASC, task_id ASC
-          `
-        : yield* sql<Record<string, unknown>>`
-            SELECT
+          FROM relay_backup_tasks
+          WHERE kind <> 'prune'
+            AND (
+              updated_at > ${filter.after.updatedAt}
+              OR (
+                updated_at = ${filter.after.updatedAt}
+                AND task_id > ${filter.after.taskId}
+              )
+            )
+          ORDER BY updated_at ASC, task_id ASC
+          LIMIT ${filter.limit}
+        `
+    }
+    return filter.current.length > 0
+      ? yield* sql<Record<string, unknown>>`
+          SELECT
               task_id AS taskId,
               backup_id AS backupId,
               kind,
@@ -1639,21 +2720,47 @@ const makeRelayStateStore = Effect.gen(function* () {
               started_at AS startedAt,
               finished_at AS finishedAt,
               updated_at AS updatedAt
-            FROM relay_backup_tasks
-            WHERE updated_at > ${filter.updatedAfter}
-            ORDER BY updated_at ASC, task_id ASC
-          `
+          FROM relay_backup_tasks
+          WHERE kind <> 'prune'
+            AND (
+              status IN ('queued', 'running')
+              OR task_id IN ${sql.in(filter.current)}
+            )
+          ORDER BY updated_at ASC, task_id ASC
+        `
+      : yield* sql<Record<string, unknown>>`
+          SELECT
+              task_id AS taskId,
+              backup_id AS backupId,
+              kind,
+              status,
+              input_json AS inputJson,
+              input_refresh_required AS inputRefreshRequired,
+              result_json AS resultJson,
+              bytes_completed AS bytesCompleted,
+              bytes_total AS bytesTotal,
+              phase,
+              current_artifact_id AS currentArtifactId,
+              current_path AS currentPath,
+              error,
+              error_code AS errorCode,
+              created_at AS createdAt,
+              started_at AS startedAt,
+              finished_at AS finishedAt,
+              updated_at AS updatedAt
+          FROM relay_backup_tasks
+          WHERE kind <> 'prune' AND status IN ('queued', 'running')
+          ORDER BY updated_at ASC, task_id ASC
+        `
   })
 
-  const backupTasks = Effect.fn("RelayStateStore.backupTasks")(function* (
-    filter:
-      | { readonly taskId: string }
-      | { readonly updatedAfter?: number } = {}
-  ) {
-    const rows = yield* backupTaskRows(filter)
-    const decoded = yield* decodeBackupTaskRows(rows)
-    return yield* Effect.forEach(decoded, backupTaskFromRow)
-  })
+  const backupTasks = Effect.fn("RelayStateStore.backupTasks")(
+    function* (filter: { readonly taskId: string }) {
+      const rows = yield* backupTaskRows(filter)
+      const decoded = yield* decodeBackupTaskRows(rows)
+      return yield* Effect.forEach(decoded, backupTaskFromRow)
+    }
+  )
 
   const provisioningJobs = Effect.fn("RelayStateStore.provisioningJobs")(
     function* (
@@ -1737,6 +2844,13 @@ const makeRelayStateStore = Effect.gen(function* () {
   )
 
   const warnedUnparseableTaskIds = new Set<string>()
+  // Rows read for one page of the journal, before its byte budget cuts it.
+  const backupTaskPageRows = 500
+  // Hearth reads the journal every few minutes, so a week is long past
+  // anything it hasn't read. The latest finished stay for looking into what
+  // the Relay did.
+  const backupJournalKeepMs = 7 * 24 * 60 * 60_000
+  const backupJournalKeepLatest = 20
   const insertBackupPrune = (prune: ScheduledBackupPrune, now: number) =>
     Effect.gen(function* () {
       const waiting = yield* sql`
@@ -1789,47 +2903,93 @@ const makeRelayStateStore = Effect.gen(function* () {
       )
   `
 
-  const listBackupTasksLenient = Effect.fn(
-    "RelayStateStore.listBackupTasksLenient"
-  )(function* (updatedAfter?: number) {
-    yield* pruneSupersededExportTasks()
-    const rows = yield* backupTaskRows({ updatedAfter })
-    const tasks: RelayBackupTask[] = []
-    for (const row of rows) {
-      const decodedRow = yield* Schema.decodeUnknownEffect(
-        RelayBackupTaskRowSchema
-      )(row).pipe(Effect.result)
-      if (Result.isFailure(decodedRow)) {
-        const taskId = typeof row.taskId === "string" ? row.taskId : undefined
-        if (taskId && !warnedUnparseableTaskIds.has(taskId)) {
-          warnedUnparseableTaskIds.add(taskId)
+  // Rows as tasks, as forgiving as a list must be: a row that can't be read
+  // is skipped, saying so once, or reported failed when enough of it can be.
+  const lenientBackupTasks = Effect.fn("RelayStateStore.lenientBackupTasks")(
+    function* (rows: ReadonlyArray<Record<string, unknown>>) {
+      const tasks: RelayBackupTask[] = []
+      for (const row of rows) {
+        const decodedRow = yield* Schema.decodeUnknownEffect(
+          RelayBackupTaskRowSchema
+        )(row).pipe(Effect.result)
+        if (Result.isFailure(decodedRow)) {
+          const taskId = typeof row.taskId === "string" ? row.taskId : undefined
+          if (taskId && !warnedUnparseableTaskIds.has(taskId)) {
+            warnedUnparseableTaskIds.add(taskId)
+            yield* Effect.logWarning("Skipped unparseable backup journal row", {
+              taskId,
+            })
+          }
+          continue
+        }
+        const decodedTask = yield* backupTaskFromRow(decodedRow.success).pipe(
+          Effect.result
+        )
+        if (Result.isSuccess(decodedTask)) {
+          tasks.push(decodedTask.success)
+          continue
+        }
+        if (!warnedUnparseableTaskIds.has(decodedRow.success.taskId)) {
+          warnedUnparseableTaskIds.add(decodedRow.success.taskId)
           yield* Effect.logWarning("Skipped unparseable backup journal row", {
-            taskId,
+            backupId: decodedRow.success.backupId,
+            kind: decodedRow.success.kind,
+            status: decodedRow.success.status,
+            taskId: decodedRow.success.taskId,
           })
         }
-        continue
+        const fallback = fallbackFailedBackupTask(decodedRow.success)
+        if (fallback) tasks.push(fallback)
       }
-      const decodedTask = yield* backupTaskFromRow(decodedRow.success).pipe(
-        Effect.result
-      )
-      if (Result.isSuccess(decodedTask)) {
-        tasks.push(decodedTask.success)
-        continue
-      }
-      if (!warnedUnparseableTaskIds.has(decodedRow.success.taskId)) {
-        warnedUnparseableTaskIds.add(decodedRow.success.taskId)
-        yield* Effect.logWarning("Skipped unparseable backup journal row", {
-          backupId: decodedRow.success.backupId,
-          kind: decodedRow.success.kind,
-          status: decodedRow.success.status,
-          taskId: decodedRow.success.taskId,
-        })
-      }
-      const fallback = fallbackFailedBackupTask(decodedRow.success)
-      if (fallback) tasks.push(fallback)
+      return tasks
     }
-    return tasks
-  })
+  )
+
+  // One page of the journal as Hearth reads it: the tasks changed after
+  // `after`, in the order they changed, as many as fit `budgetBytes` (at
+  // least one); every task still queued or running, and any Hearth names in
+  // `taskIds`, on every page; and where the next page starts, or null on the
+  // last. A row that can't be read is passed over, so it never holds a page
+  // up. Sizes are of the tasks as stored, which is no smaller than what the
+  // Relay sends.
+  const backupTaskPage = Effect.fn("RelayStateStore.backupTaskPage")(
+    function* (query: {
+      readonly after: { readonly taskId: string; readonly updatedAt: number }
+      readonly budgetBytes: number
+      readonly taskIds: ReadonlyArray<string>
+    }) {
+      yield* pruneSupersededExportTasks()
+      const current = yield* lenientBackupTasks(
+        yield* backupTaskRows({ current: query.taskIds })
+      )
+      const rows = yield* backupTaskRows({
+        after: query.after,
+        limit: backupTaskPageRows + 1,
+      })
+      const changed: RelayBackupTask[] = []
+      // What's left of the budget once the page carries the current tasks.
+      let used = current.reduce(
+        (total, task) => total + Buffer.byteLength(JSON.stringify(task)),
+        0
+      )
+      let last: { taskId: string; updatedAt: number } | null = null
+      let taken = 0
+      // A task the page already carries as current isn't sent twice.
+      const carried = new Set(current.map((task) => task.taskId))
+      for (const row of rows.slice(0, backupTaskPageRows)) {
+        const [read] = yield* lenientBackupTasks([row])
+        const task = read && !carried.has(read.taskId) ? read : undefined
+        const bytes = task ? Buffer.byteLength(JSON.stringify(task)) : 0
+        if (changed.length > 0 && used + bytes > query.budgetBytes) break
+        if (task) changed.push(task)
+        used += bytes
+        taken += 1
+        last = { taskId: String(row.taskId), updatedAt: Number(row.updatedAt) }
+      }
+      const more = taken < rows.length
+      return { changed, current, next: more ? last : null }
+    }
+  )
 
   const webRoutes = Effect.fn("RelayStateStore.webRoutes")(function* (
     instanceId?: string
@@ -1847,7 +3007,7 @@ const makeRelayStateStore = Effect.gen(function* () {
             target_port AS targetPort,
             www,
             https_redirect AS httpsRedirect,
-            is_primary AS isPrimary,
+            kiln_file AS kilnFile,
             redirect_to AS redirectTo,
             redirect_permanent AS redirectPermanent,
             redirect_preserve_path AS redirectPreservePath
@@ -1867,7 +3027,7 @@ const makeRelayStateStore = Effect.gen(function* () {
             target_port AS targetPort,
             www,
             https_redirect AS httpsRedirect,
-            is_primary AS isPrimary,
+            kiln_file AS kilnFile,
             redirect_to AS redirectTo,
             redirect_permanent AS redirectPermanent,
             redirect_preserve_path AS redirectPreservePath
@@ -1880,9 +3040,9 @@ const makeRelayStateStore = Effect.gen(function* () {
       httpsRedirect: row.httpsRedirect === 1,
       id: row.id,
       instanceId: row.instanceId,
+      ...(row.kilnFile === 1 ? { kilnFile: true as const } : {}),
       name: row.name,
       path: row.path || null,
-      primary: row.isPrimary === 1,
       redirect:
         row.redirectTo === null
           ? null
@@ -1978,35 +3138,62 @@ const makeRelayStateStore = Effect.gen(function* () {
 
   return RelayStateStore.of({
     schedules: makeRelayScheduleState(sql),
-    listInstanceDatabaseConnections: (instanceId) =>
+    instanceIds: makeRelayInstanceIdState(sql),
+    listDatabaseConnections: () =>
       run(
-        "list_instance_database_connections",
+        "list_database_connections",
         sql<RelayStoredDatabaseConnection>`
-          SELECT instance_id AS instanceId, database_id AS databaseId,
-                 relay_id AS relayId
-          FROM relay_database_connections WHERE instance_id = ${instanceId}
+          SELECT member_kind AS memberKind, member_id AS memberId,
+                 database_id AS databaseId, relay_id AS relayId
+          FROM relay_database_connections
+          ORDER BY member_kind, member_id, database_id
+        `
+      ),
+    listMemberDatabaseConnections: (member) =>
+      run(
+        "list_member_database_connections",
+        sql<RelayStoredDatabaseConnection>`
+          SELECT member_kind AS memberKind, member_id AS memberId,
+                 database_id AS databaseId, relay_id AS relayId
+          FROM relay_database_connections
+          WHERE member_kind = ${member.kind} AND member_id = ${member.id}
           ORDER BY database_id
         `
       ),
     setDatabaseConnection: (connection, connected) =>
       run(
         "set_database_connection",
-        connected
-          ? sql`
-              INSERT INTO relay_database_connections (
-                instance_id, database_id, relay_id
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* connected
+              ? sql`
+                  INSERT INTO relay_database_connections (
+                    member_kind, member_id, database_id, relay_id
+                  ) VALUES (
+                    ${connection.memberKind}, ${connection.memberId},
+                    ${connection.databaseId}, ${connection.relayId}
+                  )
+                  ON CONFLICT (member_kind, member_id, database_id)
+                  DO UPDATE SET relay_id = excluded.relay_id
+                `
+              : sql`
+                  DELETE FROM relay_database_connections
+                  WHERE member_kind = ${connection.memberKind}
+                    AND member_id = ${connection.memberId}
+                    AND database_id = ${connection.databaseId}
+                    AND relay_id = ${connection.relayId}
+                `
+            yield* sql`
+              INSERT INTO relay_database_connection_choices (
+                member_kind, member_id, database_id
               ) VALUES (
-                ${connection.instanceId}, ${connection.databaseId}, ${connection.relayId}
+                ${connection.memberKind}, ${connection.memberId},
+                ${connection.databaseId}
               )
-              ON CONFLICT (instance_id, database_id)
-              DO UPDATE SET relay_id = excluded.relay_id
-            `.pipe(Effect.asVoid)
-          : sql`
-              DELETE FROM relay_database_connections
-              WHERE instance_id = ${connection.instanceId}
-                AND database_id = ${connection.databaseId}
-                AND relay_id = ${connection.relayId}
-            `.pipe(Effect.asVoid)
+              ON CONFLICT DO NOTHING
+            `
+          })
+        )
       ),
     recoverDatabaseConnections: (connections) =>
       run(
@@ -2021,11 +3208,12 @@ const makeRelayStateStore = Effect.gen(function* () {
             for (const connection of connections) {
               yield* sql`
                 INSERT INTO relay_database_connections (
-                  instance_id, database_id, relay_id
+                  member_kind, member_id, database_id, relay_id
                 ) VALUES (
-                  ${connection.instanceId}, ${connection.databaseId}, ${connection.relayId}
+                  ${connection.memberKind}, ${connection.memberId},
+                  ${connection.databaseId}, ${connection.relayId}
                 )
-                ON CONFLICT (instance_id, database_id) DO NOTHING
+                ON CONFLICT (member_kind, member_id, database_id) DO NOTHING
               `
             }
             yield* sql`
@@ -2035,20 +3223,69 @@ const makeRelayStateStore = Effect.gen(function* () {
           })
         )
       ),
-    deleteInstanceDatabaseConnections: (instanceId) =>
+    importDatabaseConnections: (connections) =>
       run(
-        "delete_instance_database_connections",
-        sql`
-          DELETE FROM relay_database_connections WHERE instance_id = ${instanceId}
-        `.pipe(Effect.asVoid)
+        "import_database_connections",
+        sql.withTransaction(
+          Effect.gen(function* () {
+            let imported = 0
+            for (const connection of connections) {
+              // A pair someone chose since stays as they left it.
+              const rows = yield* sql<{ memberId: string }>`
+                INSERT INTO relay_database_connections (
+                  member_kind, member_id, database_id, relay_id
+                )
+                SELECT ${connection.memberKind}, ${connection.memberId},
+                       ${connection.databaseId}, ${connection.relayId}
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM relay_database_connection_choices
+                  WHERE member_kind = ${connection.memberKind}
+                    AND member_id = ${connection.memberId}
+                    AND database_id = ${connection.databaseId}
+                )
+                ON CONFLICT (member_kind, member_id, database_id) DO NOTHING
+                RETURNING member_id AS memberId
+              `
+              imported += rows.length
+            }
+            return imported
+          })
+        )
+      ),
+    deleteMemberDatabaseConnections: (member) =>
+      run(
+        "delete_member_database_connections",
+        sql.withTransaction(
+          Effect.gen(function* () {
+            for (const table of [
+              "relay_database_connections",
+              "relay_database_connection_choices",
+            ]) {
+              yield* sql`
+                DELETE FROM ${sql(table)}
+                WHERE member_kind = ${member.kind} AND member_id = ${member.id}
+              `
+            }
+          })
+        )
       ),
     deleteDatabaseConnections: (relayId, databaseId) =>
       run(
         "delete_database_connections",
-        sql`
-          DELETE FROM relay_database_connections
-          WHERE relay_id = ${relayId} AND database_id = ${databaseId}
-        `.pipe(Effect.asVoid)
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* sql`
+              DELETE FROM relay_database_connections
+              WHERE (relay_id = ${relayId} AND database_id = ${databaseId})
+                 OR (member_kind = 'database' AND member_id = ${databaseId})
+            `
+            yield* sql`
+              DELETE FROM relay_database_connection_choices
+              WHERE database_id = ${databaseId}
+                 OR (member_kind = 'database' AND member_id = ${databaseId})
+            `
+          })
+        )
       ),
     startOperation: (input) =>
       run(
@@ -2110,6 +3347,22 @@ const makeRelayStateStore = Effect.gen(function* () {
           WHERE status <> 'running' AND started_at < ${finishedBefore}
         `.pipe(Effect.asVoid)
       ),
+    operationJournalId: () =>
+      run(
+        "operation_journal_id",
+        Effect.gen(function* () {
+          yield* sql`
+            INSERT INTO relay_metadata (key, value)
+            VALUES (${OPERATION_JOURNAL_METADATA_KEY}, ${randomUUID()})
+            ON CONFLICT (key) DO NOTHING
+          `
+          const rows = yield* sql<{ value: string }>`
+            SELECT value FROM relay_metadata
+            WHERE key = ${OPERATION_JOURNAL_METADATA_KEY}
+          `
+          return rows[0]!.value
+        })
+      ),
     listPauseHolds: () =>
       run(
         "list_pause_holds",
@@ -2134,6 +3387,197 @@ const makeRelayStateStore = Effect.gen(function* () {
             `
           : sql`DELETE FROM relay_pause_holds WHERE client_id = ${clientId}`
         ).pipe(Effect.asVoid)
+      ),
+    listResourceFreezes: () =>
+      run(
+        "list_resource_freezes",
+        sql<RelayResourceFreezeRecord & { readonly undo: string }>`
+          SELECT kind, resource_id AS id, deletion_id AS deletionId, undo
+            FROM relay_resource_freezes
+        `.pipe(
+          Effect.map((rows) =>
+            rows.map((row) => ({
+              ...row,
+              undo: JSON.parse(row.undo) as RelayResourceFreezeUndo,
+            }))
+          )
+        )
+      ),
+    setResourceFreezeUndo: (freeze, undo) =>
+      run(
+        "set_resource_freeze_undo",
+        sql`
+          UPDATE relay_resource_freezes SET undo = ${JSON.stringify(undo)}
+           WHERE kind = ${freeze.kind} AND resource_id = ${freeze.id}
+             AND deletion_id = ${freeze.deletionId}
+        `.pipe(Effect.asVoid)
+      ),
+    freezeResource: (freeze, now) =>
+      run(
+        "freeze_resource",
+        sql`
+          INSERT INTO relay_resource_freezes
+            (kind, resource_id, deletion_id, frozen_at)
+          VALUES (${freeze.kind}, ${freeze.id}, ${freeze.deletionId}, ${now})
+          ON CONFLICT (kind, resource_id) DO NOTHING
+        `.pipe(
+          Effect.andThen(
+            sql<{ deletionId: string }>`
+              SELECT deletion_id AS deletionId FROM relay_resource_freezes
+               WHERE kind = ${freeze.kind} AND resource_id = ${freeze.id}
+            `
+          ),
+          Effect.map((rows) => rows[0]?.deletionId ?? freeze.deletionId)
+        )
+      ),
+    unfreezeResource: (freeze) =>
+      run(
+        "unfreeze_resource",
+        sql`
+          DELETE FROM relay_resource_freezes
+           WHERE kind = ${freeze.kind} AND resource_id = ${freeze.id}
+             AND deletion_id = ${freeze.deletionId}
+        `.pipe(Effect.asVoid)
+      ),
+    forgetResourceFreeze: (kind, id) =>
+      run(
+        "forget_resource_freeze",
+        sql`
+          DELETE FROM relay_resource_freezes
+           WHERE kind = ${kind} AND resource_id = ${id}
+        `.pipe(Effect.asVoid)
+      ),
+    recordDockerCleanup: (input, now) =>
+      run(
+        "record_docker_cleanup",
+        sql`
+          INSERT INTO relay_docker_cleanups
+            (container_id, owner_kind, owner_id, reason, volumes, error,
+             failures, first_failed_at)
+          VALUES (${input.containerId}, ${input.owner?.kind ?? null},
+                  ${input.owner?.id ?? null}, ${input.reason},
+                  ${input.volumes ? 1 : 0}, ${input.error}, 1, ${now})
+          ON CONFLICT (container_id) DO UPDATE SET
+            error = excluded.error,
+            failures = relay_docker_cleanups.failures + 1
+        `.pipe(Effect.asVoid)
+      ),
+    listDockerCleanups: () =>
+      run(
+        "list_docker_cleanups",
+        sql<{
+          readonly containerId: string
+          readonly ownerKind: RelayDockerCleanupOwner["kind"] | null
+          readonly ownerId: string | null
+          readonly reason: string
+          readonly volumes: number
+          readonly error: string
+          readonly failures: number
+          readonly firstFailedAt: number
+        }>`
+          SELECT container_id AS containerId, owner_kind AS ownerKind,
+                 owner_id AS ownerId, reason, volumes, error, failures,
+                 first_failed_at AS firstFailedAt
+            FROM relay_docker_cleanups
+           ORDER BY first_failed_at
+        `.pipe(
+          Effect.map((rows) =>
+            rows.map(
+              ({
+                ownerId,
+                ownerKind,
+                volumes,
+                ...row
+              }): RelayDockerCleanupRecord => ({
+                ...row,
+                volumes: volumes === 1,
+                owner:
+                  ownerKind && ownerId
+                    ? { id: ownerId, kind: ownerKind }
+                    : null,
+              })
+            )
+          )
+        )
+      ),
+    recordAppDeploymentImages: (input) =>
+      run(
+        "record_app_deployment_images",
+        sql.withTransaction(
+          Effect.forEach(
+            input.imageIds,
+            (imageId) => sql`
+              INSERT OR IGNORE INTO relay_app_deployment_images
+                (app_id, deployment_id, image_id, finished_at, failed)
+              VALUES (${input.appId}, ${input.deploymentId}, ${imageId},
+                      ${input.finishedAt}, ${input.failed})
+            `,
+            { discard: true }
+          )
+        )
+      ),
+    listAppDeploymentImages: () =>
+      run(
+        "list_app_deployment_images",
+        sql<RelayAppDeploymentImage>`
+          SELECT app_id AS appId, deployment_id AS deploymentId,
+                 image_id AS imageId, finished_at AS finishedAt, failed
+            FROM relay_app_deployment_images
+        `
+      ),
+    noteDockerImagesUsed: (images, now) =>
+      run(
+        "note_docker_images_used",
+        sql.withTransaction(
+          Effect.forEach(
+            images,
+            (image) => sql`
+              INSERT INTO relay_docker_images (image_id, owner, last_used_at)
+              VALUES (${image.imageId}, ${image.owner}, ${now})
+              ON CONFLICT (image_id) DO UPDATE SET
+                owner = excluded.owner,
+                last_used_at = excluded.last_used_at
+            `,
+            { discard: true }
+          )
+        )
+      ),
+    listDockerImages: () =>
+      run(
+        "list_docker_images",
+        sql<RelayDockerImageRecord>`
+          SELECT image_id AS imageId, owner, last_used_at AS lastUsedAt
+            FROM relay_docker_images
+        `
+      ),
+    forgetDockerImage: (imageId) =>
+      run(
+        "forget_docker_image",
+        sql`
+          DELETE FROM relay_docker_images WHERE image_id = ${imageId}
+        `.pipe(Effect.asVoid)
+      ),
+    forgetAppDeploymentImages: (appId, deploymentIds) =>
+      run(
+        "forget_app_deployment_images",
+        deploymentIds === null
+          ? sql`
+              DELETE FROM relay_app_deployment_images WHERE app_id = ${appId}
+            `.pipe(Effect.asVoid)
+          : deploymentIds.length === 0
+            ? Effect.void
+            : sql`
+                DELETE FROM relay_app_deployment_images
+                 WHERE app_id = ${appId}
+                   AND deployment_id IN ${sql.in(deploymentIds)}
+              `.pipe(Effect.asVoid)
+      ),
+    forgetDockerCleanup: (containerId) =>
+      run(
+        "forget_docker_cleanup",
+        sql`
+          DELETE FROM relay_docker_cleanups WHERE container_id = ${containerId}
+        `.pipe(Effect.asVoid)
       ),
     appendAudit: (input) =>
       run(
@@ -2207,6 +3651,17 @@ const makeRelayStateStore = Effect.gen(function* () {
               }
               return existing
             }
+            // A create that arrives after its backup's delete, as one Hearth
+            // sent just before it was deleted, mustn't write what that delete
+            // already removed: it's recorded cancelled, never run.
+            const deleted =
+              input.kind === "create" &&
+              (yield* sql<{ taskId: string }>`
+                SELECT task_id AS taskId
+                FROM relay_backup_tasks
+                WHERE backup_id = ${input.backupId} AND kind = 'delete'
+                LIMIT 1
+              `).length > 0
             yield* sql`
               INSERT INTO relay_backup_tasks (
                 task_id,
@@ -2214,14 +3669,18 @@ const makeRelayStateStore = Effect.gen(function* () {
                 kind,
                 status,
                 input_json,
+                error,
+                finished_at,
                 created_at,
                 updated_at
               ) VALUES (
                 ${input.taskId},
                 ${input.backupId},
                 ${input.kind},
-                'queued',
-                ${JSON.stringify(input)},
+                ${deleted ? "cancelled" : "queued"},
+                ${deleted ? scrubBackupTaskInputJson(JSON.stringify(input)) : JSON.stringify(input)},
+                ${deleted ? "The backup was deleted before this create arrived" : null},
+                ${deleted ? now : null},
                 ${now},
                 ${now}
               )
@@ -2305,6 +3764,56 @@ const makeRelayStateStore = Effect.gen(function* () {
           })
         )
       ),
+    claimBatchBackupTasks: (batchId, now) =>
+      run(
+        "claim_batch_backup_tasks",
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* sql<{ taskId: string }>`
+              SELECT task_id AS taskId
+              FROM relay_backup_tasks
+              WHERE status = 'queued' AND input_refresh_required = 0
+                AND kind = 'create'
+                AND json_extract(input_json, '$.batch.id') = ${batchId}
+              ORDER BY created_at ASC, task_id ASC
+            `
+            const claimed: Array<RelayBackupTask> = []
+            for (const row of rows) {
+              yield* sql`
+                UPDATE relay_backup_tasks
+                SET status = 'running',
+                    started_at = COALESCE(started_at, ${now}),
+                    updated_at = ${now},
+                    error = NULL,
+                    error_code = NULL,
+                    phase = 'preparing',
+                    current_artifact_id = NULL,
+                    current_path = NULL,
+                    finished_at = NULL
+                WHERE task_id = ${row.taskId} AND status = 'queued'
+              `
+              const task = yield* backupTasks({ taskId: row.taskId }).pipe(
+                Effect.map((tasks) => tasks[0] ?? null),
+                Effect.orElseSucceed(() => null)
+              )
+              if (task) claimed.push(task)
+            }
+            return claimed
+          })
+        )
+      ),
+    batchHoldsDatabase: (batchId) =>
+      run(
+        "batch_holds_database",
+        sql<{ found: number }>`
+          SELECT 1 AS found
+          FROM relay_backup_tasks
+          WHERE kind = 'create'
+            AND json_extract(input_json, '$.batch.id') = ${batchId}
+            AND json_extract(input_json, '$.target.kind') = 'database'
+          LIMIT 1
+        `.pipe(Effect.map((rows) => rows.length > 0))
+      ),
     returnBackupTask: (taskId, now) =>
       run(
         "return_backup_task",
@@ -2323,8 +3832,27 @@ const makeRelayStateStore = Effect.gen(function* () {
         "get_backup_task",
         backupTasks({ taskId }).pipe(Effect.map((tasks) => tasks[0] ?? null))
       ),
-    listBackupTasks: (updatedAfter) =>
-      run("list_backup_tasks", listBackupTasksLenient(updatedAfter)),
+    backupTaskPage: (query) => run("backup_task_page", backupTaskPage(query)),
+    // Exports keep their own rule: only the latest for each backup stays.
+    // Restores are rare, and one that failed partway may still be finished
+    // by hand later, recording its result on its row.
+    pruneBackupJournal: (now) =>
+      run(
+        "prune_backup_journal",
+        sql`
+          DELETE FROM relay_backup_tasks
+          WHERE status IN ('succeeded', 'failed', 'cancelled')
+            AND kind IN ('create', 'delete', 'prune')
+            AND updated_at < ${now - backupJournalKeepMs}
+            AND task_id NOT IN (
+              SELECT task_id FROM relay_backup_tasks
+              WHERE status IN ('succeeded', 'failed', 'cancelled')
+                AND kind IN ('create', 'delete', 'prune')
+              ORDER BY updated_at DESC, task_id DESC
+              LIMIT ${backupJournalKeepLatest}
+            )
+        `.pipe(Effect.asVoid)
+      ),
     updateBackupTaskProgress: (
       taskId,
       bytesCompleted,
@@ -2334,7 +3862,7 @@ const makeRelayStateStore = Effect.gen(function* () {
       currentArtifactId,
       now
     ) =>
-      run(
+      runUntraced(
         "update_backup_task_progress",
         sql.withTransaction(
           Effect.gen(function* () {
@@ -2405,14 +3933,20 @@ const makeRelayStateStore = Effect.gen(function* () {
       taskId,
       now,
       reason = "Cancelled by user",
-      errorCode = null
+      errorCode = null,
+      expected
     ) =>
       run(
         "cancel_backup_task",
         sql.withTransaction(
           Effect.gen(function* () {
-            const rows = yield* sql<{ inputJson: string; taskId: string }>`
-              SELECT task_id AS taskId, input_json AS inputJson
+            const rows = yield* sql<{
+              backupId: string
+              inputJson: string
+              taskId: string
+            }>`
+              SELECT task_id AS taskId, backup_id AS backupId,
+                     input_json AS inputJson
               FROM relay_backup_tasks
               WHERE task_id = ${taskId}
                 AND kind = 'create'
@@ -2420,6 +3954,19 @@ const makeRelayStateStore = Effect.gen(function* () {
               LIMIT 1
             `
             if (!rows[0]) return false
+            // Another task under the ID Hearth named is left alone.
+            if (expected) {
+              const target = fallbackBackupTarget(
+                parseBackupTaskInputJson(rows[0].inputJson)
+              )
+              if (
+                rows[0].backupId !== expected.backupId ||
+                target.id !== expected.target.id ||
+                target.kind !== expected.target.kind
+              ) {
+                return false
+              }
+            }
             yield* sql`
               UPDATE relay_backup_tasks
               SET status = 'cancelled',
@@ -2469,6 +4016,47 @@ const makeRelayStateStore = Effect.gen(function* () {
             `
             yield* pruneSupersededExportTasks()
             if (prune) yield* insertBackupPrune(prune, now)
+            return true
+          })
+        )
+      ),
+    completeRecoveredRestore: (taskId, now, warning) =>
+      run(
+        "complete_recovered_restore",
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* sql<{ inputJson: string; status: string }>`
+              SELECT input_json AS inputJson, status
+              FROM relay_backup_tasks
+              WHERE task_id = ${taskId} AND kind = 'restore'
+                AND status IN ('running', 'failed')
+              LIMIT 1
+            `
+            const row = rows[0]
+            if (!row) return false
+            const result = {
+              warnings: [
+                warning ??
+                  (row.status === "failed"
+                    ? "Finished after the Relay restarted"
+                    : "Restore completed during Relay recovery"),
+              ],
+            }
+            yield* sql`
+              UPDATE relay_backup_tasks
+              SET status = 'succeeded',
+                  input_json = ${scrubBackupTaskInputJson(row.inputJson)},
+                  result_json = ${JSON.stringify(result)},
+                  error = NULL,
+                  error_code = NULL,
+                  phase = NULL,
+                  current_artifact_id = NULL,
+                  current_path = NULL,
+                  finished_at = ${now},
+                  updated_at = ${now}
+              WHERE task_id = ${taskId} AND kind = 'restore'
+                AND status IN ('running', 'failed')
+            `
             return true
           })
         )
@@ -2577,18 +4165,38 @@ const makeRelayStateStore = Effect.gen(function* () {
         "enqueue_provisioning_job",
         sql.withTransaction(
           Effect.gen(function* () {
+            const sameRequest = (job: RelayProvisioningJob) =>
+              job.kind === input.kind &&
+              job.instanceId === input.instanceId &&
+              JSON.stringify(job.input) === JSON.stringify(input.input)
             const existing = (yield* provisioningJobs({
               idempotencyKey: input.idempotencyKey,
             }))[0]
             if (existing) {
-              if (
-                JSON.stringify(existing.input) !== JSON.stringify(input.input)
-              ) {
-                return yield* Effect.fail(
-                  new Error("Provisioning key already has different input")
-                )
+              // A key names one request for one instance: the same key for
+              // another is another request, never the first one's job.
+              if (!sameRequest(existing)) {
+                return yield* provisioningConflict()
               }
               return existing
+            }
+            // A job kept under the key's earlier form, before Hearth scoped
+            // game servers' keys to who asked: the instance Hearth reserved
+            // for the request finds it, and the same request takes it over
+            // under its key now.
+            const kept = (yield* provisioningJobs({
+              instanceId: input.instanceId,
+            }))[0]
+            if (kept) {
+              if (!sameRequest(kept)) {
+                return yield* provisioningConflict()
+              }
+              yield* sql`
+                UPDATE relay_instance_provisioning_jobs
+                SET idempotency_key = ${input.idempotencyKey}
+                WHERE instance_id = ${input.instanceId}
+              `
+              return { ...kept, idempotencyKey: input.idempotencyKey }
             }
             yield* sql`
               INSERT INTO relay_instance_provisioning_jobs (
@@ -2613,6 +4221,12 @@ const makeRelayStateStore = Effect.gen(function* () {
               : Effect.fail(new Error("Provisioning job was not persisted"))
           })
         )
+      ).pipe(
+        // Refusing a request answers it; the store itself didn't fail.
+        Effect.catchIf(
+          (error) => error.cause instanceof ProvisioningConflictError,
+          (error) => Effect.fail(error.cause as ProvisioningConflictError)
+        )
       ),
     claimProvisioningJob: (kind, instanceId, now) =>
       run(
@@ -2631,7 +4245,7 @@ const makeRelayStateStore = Effect.gen(function* () {
           })
         )
       ),
-    claimNextProvisioningJob: (now, exceptKinds = []) =>
+    claimNextProvisioningJob: (now) =>
       run(
         "claim_next_provisioning_job",
         sql.withTransaction(
@@ -2646,7 +4260,6 @@ const makeRelayStateStore = Effect.gen(function* () {
                 SELECT instance_id
                 FROM relay_instance_provisioning_jobs
                 WHERE status = 'queued'
-                  ${exceptKinds.length > 0 ? sql`AND kind NOT IN ${sql.in(exceptKinds)}` : sql``}
                 ORDER BY created_at ASC, instance_id ASC
                 LIMIT 1
               )
@@ -2864,6 +4477,7 @@ const makeRelayStateStore = Effect.gen(function* () {
       run(
         "browser_authority",
         Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
           const generations = yield* sql<{ generation: number }>`
             SELECT generation
             FROM relay_browser_issuer_generations
@@ -2875,6 +4489,9 @@ const makeRelayStateStore = Effect.gen(function* () {
             FROM relay_browser_authorization_floors
             WHERE issuer = ${query.issuer}
               AND subject = ${query.subject}
+              -- Past it, no capability from before the revision is left to
+              -- refuse, and a Hearth restored since may be behind it.
+              AND updated_at > ${now - BROWSER_AUTHORIZATION_FLOOR_RETENTION_MS}
               AND (
                 (scope_kind = 'subject_relay' AND scope_id = '')
                 -- Instance floors never have an empty ID, so '' matches none.
@@ -3204,6 +4821,103 @@ const makeRelayStateStore = Effect.gen(function* () {
             `
         ).pipe(Effect.asVoid)
       ),
+    listDatabasePublic: () =>
+      run(
+        "list_database_public",
+        sql<{
+          databaseId: string
+          hostnames: string
+          port: number
+          rootLocal: number
+        }>`
+          SELECT database_id AS databaseId, hostnames, port,
+            root_local AS rootLocal
+          FROM relay_database_public
+        `.pipe(
+          Effect.map((rows) =>
+            rows.map((row) => ({
+              ...row,
+              hostnames: storedHostnames(row.hostnames),
+              rootLocal: row.rootLocal === 1,
+            }))
+          )
+        )
+      ),
+    setDatabasePublic: (databaseId, value) =>
+      run(
+        "set_database_public",
+        (value === null
+          ? sql`
+              DELETE FROM relay_database_public
+              WHERE database_id = ${databaseId}
+            `
+          : sql`
+              INSERT INTO relay_database_public (database_id, hostnames, port)
+              VALUES (
+                ${databaseId}, ${JSON.stringify(value.hostnames)}, ${value.port}
+              )
+              ON CONFLICT (database_id) DO UPDATE
+              SET hostnames = excluded.hostnames,
+                  port = excluded.port
+            `
+        ).pipe(Effect.asVoid)
+      ),
+    markDatabaseRootLocal: (databaseId) =>
+      run(
+        "mark_database_root_local",
+        sql`
+          UPDATE relay_database_public SET root_local = 1
+          WHERE database_id = ${databaseId}
+        `.pipe(Effect.asVoid)
+      ),
+    listPendingLimits: () =>
+      run(
+        "list_pending_limits",
+        sql<{
+          cpuMillis: number | null
+          diskBytes: number | null
+          id: string
+          memoryBytes: number | null
+        }>`
+          SELECT
+            instance_id AS id,
+            cpu_millis AS cpuMillis,
+            disk_bytes AS diskBytes,
+            memory_bytes AS memoryBytes
+          FROM relay_pending_limits
+        `.pipe(
+          Effect.map(
+            (rows) => new Map(rows.map(({ id, ...limits }) => [id, limits]))
+          )
+        )
+      ),
+    setPendingLimits: (instanceId, limits) =>
+      run(
+        "set_pending_limits",
+        (limits === null
+          ? sql`
+              DELETE FROM relay_pending_limits
+              WHERE instance_id = ${instanceId}
+            `
+          : sql`
+              INSERT INTO relay_pending_limits (
+                instance_id,
+                cpu_millis,
+                disk_bytes,
+                memory_bytes
+              ) VALUES (
+                ${instanceId},
+                ${limits.cpuMillis},
+                ${limits.diskBytes},
+                ${limits.memoryBytes}
+              )
+              ON CONFLICT (instance_id) DO UPDATE SET
+                cpu_millis = excluded.cpu_millis,
+                disk_bytes = excluded.disk_bytes,
+                memory_bytes = excluded.memory_bytes
+            `
+        ).pipe(Effect.asVoid)
+      ),
     getPendingPrimaryPort: (instanceId) =>
       run(
         "get_pending_primary_port",
@@ -3225,6 +4939,25 @@ const makeRelayStateStore = Effect.gen(function* () {
         )
       ),
     listWebRoutes: () => run("list_web_routes", webRoutes()),
+    listCarriedPrimaryRoutes: () =>
+      run(
+        "list_carried_primary_routes",
+        sql<{ instanceId: string; routeId: string }>`
+          SELECT route_id AS routeId, instance_id AS instanceId
+          FROM relay_carried_primary_routes
+          ORDER BY route_id
+        `
+      ),
+    forgetCarriedPrimaryRoutes: (routeIds) =>
+      routeIds.length === 0
+        ? Effect.void
+        : run(
+            "forget_carried_primary_routes",
+            sql`
+              DELETE FROM relay_carried_primary_routes
+              WHERE route_id IN ${sql.in(routeIds)}
+            `.pipe(Effect.asVoid)
+          ),
     pairClient: (input) =>
       run(
         "pair_client",
@@ -3304,6 +5037,63 @@ const makeRelayStateStore = Effect.gen(function* () {
           })
         )
       ),
+    restoreClients: (clients) =>
+      run(
+        "restore_clients",
+        sql.withTransaction(
+          Effect.forEach(
+            clients,
+            (client) => sql`
+              INSERT OR REPLACE INTO relay_clients (
+                id,
+                name,
+                public_key,
+                role,
+                actions_json,
+                origins_json,
+                source_cidrs_json,
+                created_at,
+                invitation_id
+              ) VALUES (
+                ${client.id},
+                ${client.name},
+                ${client.publicKey},
+                ${client.role},
+                ${JSON.stringify(client.actions)},
+                ${JSON.stringify(client.origins)},
+                ${JSON.stringify(client.sourceCidrs)},
+                ${client.createdAt},
+                ${client.invitationId}
+              )
+            `,
+            { discard: true }
+          )
+        )
+      ),
+    setClientOrigins: (clientId, origins) =>
+      run(
+        "set_client_origins",
+        sql`
+          UPDATE relay_clients
+          SET origins_json = ${JSON.stringify(origins)}
+          WHERE id = ${clientId}
+        `.pipe(Effect.asVoid)
+      ),
+    storageRevocations: () =>
+      runUntraced(
+        "storage_revocations",
+        sql<{ key: string; clientId: string }>`
+          SELECT key, value AS clientId FROM relay_metadata
+          WHERE key GLOB 'storage.revoke.*'
+        `
+      ),
+    finishStorageRevocation: (key) =>
+      run(
+        "finish_storage_revocation",
+        sql`DELETE FROM relay_metadata WHERE key = ${key} AND key GLOB 'storage.revoke.*'`.pipe(
+          Effect.asVoid
+        )
+      ),
     revokeClient: (clientId, revokedAt) =>
       run(
         "revoke_client",
@@ -3321,6 +5111,11 @@ const makeRelayStateStore = Effect.gen(function* () {
               SET revoked_at = ${revokedAt}
               WHERE id = ${clientId} AND revoked_at IS NULL
             `
+            // The CLI shares SQLite with the running Relay, but only the
+            // latter owns the storage lane. Keep each removal until applied,
+            // even if the client pairs again or the Relay restarts.
+            yield* sql`INSERT INTO relay_metadata (key, value)
+              VALUES (${"storage.revoke." + randomUUID()}, ${clientId})`
             // A revoked Hearth no longer holds the Relay paused.
             yield* sql`DELETE FROM relay_pause_holds WHERE client_id = ${clientId}`
             return true
@@ -3471,6 +5266,135 @@ const makeRelayStateStore = Effect.gen(function* () {
           DELETE FROM relay_volume_names WHERE volume_id = ${volumeId}
         `.pipe(Effect.asVoid)
       ),
+    listAppVolumeReferences: () =>
+      run(
+        "list_app_volume_references",
+        sql<RelayAppVolumeReference>`
+          SELECT client_id AS clientId, app_id AS appId, volume_id AS volumeId
+          FROM relay_app_volume_references
+          ORDER BY client_id ASC, app_id ASC, volume_id ASC
+        `
+      ),
+    listVolumeReferenceImports: () =>
+      run(
+        "list_volume_reference_imports",
+        sql<{
+          clientId: string
+          connectionId: string
+          importedAt: number
+          unresolvedJson: string
+        }>`
+          SELECT client_id AS clientId, connection_id AS connectionId,
+            imported_at AS importedAt, unresolved_json AS unresolvedJson
+          FROM relay_volume_reference_imports
+          ORDER BY client_id ASC
+        `.pipe(
+          Effect.map((rows) =>
+            rows.map((row): RelayVolumeReferenceImport => ({
+              clientId: row.clientId,
+              connectionId: row.connectionId,
+              importedAt: row.importedAt,
+              unresolvedAppIds: decodeUnresolved(row.unresolvedJson),
+            }))
+          )
+        )
+      ),
+    replaceAppVolumeReferences: (clientId, appId, volumeIds) =>
+      run(
+        "replace_app_volume_references",
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* sql`
+              DELETE FROM relay_app_volume_references
+              WHERE client_id = ${clientId} AND app_id = ${appId}
+            `
+            yield* insertAppVolumeReferences(clientId, appId, volumeIds)
+            yield* resolveAppVolumeReferences(clientId, new Set([appId]))
+          })
+        )
+      ),
+    importAppVolumeReferences: (
+      clientId,
+      connectionId,
+      apps,
+      unresolvedAppIds
+    ) =>
+      run(
+        "import_app_volume_references",
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* sql`
+              DELETE FROM relay_app_volume_references
+              WHERE client_id = ${clientId}
+            `
+            for (const app of apps) {
+              yield* insertAppVolumeReferences(
+                clientId,
+                app.appId,
+                app.volumeIds
+              )
+            }
+            const unresolved = JSON.stringify([...new Set(unresolvedAppIds)])
+            yield* sql`
+              INSERT INTO relay_volume_reference_imports (
+                client_id, connection_id, imported_at, unresolved_json
+              ) VALUES (
+                ${clientId}, ${connectionId}, ${Date.now()}, ${unresolved}
+              )
+              ON CONFLICT (client_id) DO UPDATE
+              SET connection_id = excluded.connection_id,
+                  imported_at = excluded.imported_at,
+                  unresolved_json = excluded.unresolved_json
+            `
+          })
+        )
+      ),
+    deleteAppVolumeReferences: (clientId, appId) =>
+      run(
+        "delete_app_volume_references",
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* sql`
+              DELETE FROM relay_app_volume_references
+              WHERE client_id = ${clientId} AND app_id = ${appId}
+            `
+            yield* resolveAppVolumeReferences(clientId, new Set([appId]))
+          })
+        )
+      ),
+    bumpAppPowerRevision: (appId, now) =>
+      run(
+        "bump_app_power_revision",
+        sql`
+          INSERT INTO relay_app_power_revisions (app_id, revision, updated_at)
+          VALUES (${appId}, 1, ${now})
+          ON CONFLICT (app_id) DO UPDATE
+          SET revision = revision + 1, updated_at = excluded.updated_at
+        `.pipe(Effect.asVoid)
+      ),
+    listAppPowerRevisions: (appIds) =>
+      appIds.length === 0
+        ? Effect.succeed(new Map<string, number>())
+        : run(
+            "list_app_power_revisions",
+            sql<{ appId: string; revision: number }>`
+              SELECT app_id AS appId, revision
+              FROM relay_app_power_revisions
+              WHERE app_id IN ${sql.in(appIds)}
+            `.pipe(
+              Effect.map(
+                (rows) => new Map(rows.map((row) => [row.appId, row.revision]))
+              )
+            )
+          ),
+    holdVolumeReferenceImport: (clientId) =>
+      run(
+        "hold_volume_reference_import",
+        sql`
+          DELETE FROM relay_volume_reference_imports
+          WHERE client_id = ${clientId}
+        `.pipe(Effect.asVoid)
+      ),
     deleteRuntimeRecovery: (instanceId) =>
       run(
         "delete_runtime_recovery",
@@ -3537,7 +5461,7 @@ const makeRelayStateStore = Effect.gen(function* () {
                   target_port,
                   www,
                   https_redirect,
-                  is_primary,
+                  kiln_file,
                   redirect_to,
                   redirect_permanent,
                   redirect_preserve_path,
@@ -3554,7 +5478,7 @@ const makeRelayStateStore = Effect.gen(function* () {
                   ${route.targetPort},
                   ${route.www},
                   ${route.httpsRedirect ? 1 : 0},
-                  ${route.primary ? 1 : 0},
+                  ${route.kilnFile ? 1 : 0},
                   ${route.redirect?.to ?? null},
                   ${route.redirect?.permanent === false ? 0 : 1},
                   ${route.redirect?.preservePath === false ? 0 : 1},

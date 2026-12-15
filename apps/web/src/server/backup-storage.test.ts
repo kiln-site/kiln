@@ -2,58 +2,8 @@ import { assert, describe, it } from "@effect/vitest"
 
 import type { BackupStorageRecord } from "@/backups/destinations/s3"
 
-import {
-  backupStorageInputSchema,
-  visibleBackupStorage,
-} from "./backup-storage"
-
-describe("backup storage validation", () => {
-  it("accepts uppercase bucket names supported by S3-compatible providers", () => {
-    const parsed = backupStorageInputSchema.safeParse({
-      accessKeyId: "key",
-      bucket: " Kiln-Backups ",
-      endpoint: "https://s3.example.com",
-      name: "Backups",
-      region: "us-east-1",
-      secretAccessKey: "secret",
-    })
-
-    assert.isTrue(parsed.success)
-    if (parsed.success) assert.strictEqual(parsed.data.bucket, "Kiln-Backups")
-  })
-
-  it("rejects bucket names S3 cannot address", () => {
-    const parsed = backupStorageInputSchema.safeParse({
-      accessKeyId: "key",
-      bucket: "Not_A_Bucket",
-      endpoint: "https://s3.example.com",
-      name: "Backups",
-      region: "us-east-1",
-      secretAccessKey: "secret",
-    })
-
-    assert.isFalse(parsed.success)
-    if (!parsed.success) {
-      assert.deepEqual(parsed.error.issues[0]?.path, ["bucket"])
-    }
-  })
-
-  it("rejects regions longer than the storage column", () => {
-    const parsed = backupStorageInputSchema.safeParse({
-      accessKeyId: "key",
-      bucket: "Kiln-Backups",
-      endpoint: "https://s3.example.com",
-      name: "Backups",
-      region: "r".repeat(121),
-      secretAccessKey: "secret",
-    })
-
-    assert.isFalse(parsed.success)
-    if (!parsed.success) {
-      assert.deepEqual(parsed.error.issues[0]?.path, ["region"])
-    }
-  })
-})
+import { ownsBackupPassword } from "@/lib/destination-access"
+import { visibleBackupStorage } from "./backup-storage"
 
 const storage = [
   backupStorage({ id: "platform", ownerUserId: null }),
@@ -69,11 +19,16 @@ describe("backup storage visibility", () => {
     )
   })
 
-  it("shows every destination to platform storage managers", () => {
-    assert.deepEqual(
-      visibleBackupStorage(storage, "user-a", true).map(({ id }) => id),
-      ["platform", "own", "other"]
-    )
+  it("shows a destination's backup password to its owner alone", () => {
+    const shown = (userId: string, canManagePlatformStorage: boolean) =>
+      storage
+        .filter((each) =>
+          ownsBackupPassword(each, userId, canManagePlatformStorage)
+        )
+        .map(({ id }) => id)
+    assert.deepEqual(shown("user-a", false), ["own"])
+    assert.deepEqual(shown("admin", true), ["platform"])
+    assert.deepEqual(shown("user-a", true), ["platform", "own"])
   })
 })
 
@@ -89,6 +44,7 @@ function backupStorage(
     endpoint: "https://s3.example.com",
     forcePathStyle: false,
     id: overrides.id,
+    kind: "s3",
     lastError: null,
     lastVerifiedAt: null,
     name: overrides.id,

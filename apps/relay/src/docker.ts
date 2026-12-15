@@ -14,16 +14,21 @@ import {
 } from "./database-connections.js"
 import { LaneRejectedError, type OperationLanes } from "./operation-lanes.js"
 import { instanceLifecycleLocks } from "./operation-plans.js"
+import { WORKLOAD_SLICE_LABEL } from "./docker-container-spec.js"
 import {
   DockerEngine,
   DockerEngineError,
   type DockerContainerSummary,
   type DockerLogOptions,
 } from "./docker-engine.js"
+import { gameServerBrick } from "./bricks.js"
 import type { BrickCatalog } from "./bricks.js"
+import type { DockerCleanup } from "./docker-cleanup.js"
 import { directoryApparentSizeEffect } from "./disk-usage.js"
 import { ensuringPromise, recoverPromise } from "./effect/promise.js"
 import { reportRelayError } from "./effect/runtime.js"
+import type { RelayInstanceImageCheckResult } from "@workspace/contracts"
+import { checkContainerImages, installedRevision } from "./image-checks.js"
 import type {
   RelayStateStore,
   RelayStoredLifecycleSession,
@@ -44,15 +49,13 @@ import type {
   ResourceLimits,
 } from "@workspace/contracts"
 import {
-  builtinTailscaleBrickId,
-  CPU_LIMIT_MILLIS_PER_CORE,
   NO_RESOURCE_LIMITS,
   brickConsoleSchema,
   brickReadinessSchema,
   brickVariableValuesSchema,
   DEFAULT_INSTANCE_DISK_LIMIT_BYTES,
+  isInstanceId,
   relayInstanceLifecycleEventTime as lifecycleEventTime,
-  relayInstanceTailscaleSchema,
 } from "@workspace/contracts"
 
 import type { RelayConfig, RelayInstanceConfig } from "./config.js"
@@ -87,10 +90,23 @@ import {
 } from "./console-parsing.js"
 import { procNetTcpHasListener } from "./docker-port-parsing.js"
 import { legacyDiskLimitAssignments } from "./resource-quotas.js"
+import { instanceIdFrom } from "./instance-keys.js"
+import { containerPower } from "./resource-power.js"
 import {
+  containerCpuAndMemory,
+  containerNetwork,
+  percentOf,
+  ResourceSamples,
+  roundPercent,
+  type DockerStats,
+} from "./resource-samples.js"
+import {
+  containerLimitHostConfig,
   containerResourceLimits,
   DISK_LIMIT_LABEL,
   ResourceAllocations,
+  resourceLimitLabels,
+  widestResourceLimits,
 } from "./resource-limits.js"
 import { WEB_ROUTE_LABEL_PREFIX } from "./web-route-labels.js"
 import type { RelayWebRouteLabelSnapshot } from "./web-route-labels.js"
@@ -106,6 +122,8 @@ interface DockerInspect {
     Tty?: boolean
   }
   Id: string
+  /** The image it runs, by ID. */
+  Image?: string
   HostConfig?: {
     Memory?: number
     NanoCpus?: number
@@ -144,6 +162,7 @@ interface DockerInspect {
 }
 
 interface DockerRecreateInspect {
+  Id: string
   Config: Record<string, unknown> & {
     ExposedPorts?: Record<string, Record<string, never>>
     Labels?: Record<string, string> | null
@@ -192,33 +211,6 @@ export interface DockerConsoleSession {
     signal: AbortSignal,
     limit?: number
   ) => AsyncIterable<RelayConsoleLine>
-}
-
-interface DockerStats {
-  cpu_stats?: {
-    cpu_usage?: { total_usage?: number }
-    online_cpus?: number
-    system_cpu_usage?: number
-  }
-  precpu_stats?: {
-    cpu_usage?: { total_usage?: number }
-    system_cpu_usage?: number
-  }
-  memory_stats?: {
-    limit?: number
-    stats?: {
-      inactive_file?: number
-      total_inactive_file?: number
-    }
-    usage?: number
-  }
-  networks?: Record<
-    string,
-    {
-      rx_bytes?: number
-      tx_bytes?: number
-    }
-  >
 }
 
 export type DockerPortBindings = Record<
@@ -377,11 +369,7 @@ function instanceConnectAddress(input: {
   gameHost?: string
   publicPort?: number
   relayHost?: string
-  tailscaleHost?: string
 }): string {
-  const tailscaleHost = input.tailscaleHost?.trim()
-  if (tailscaleHost) return tailscaleHost
-
   const publicHost =
     input.gameHost?.trim() ||
     input.discoveredPublicIp?.trim() ||
@@ -390,12 +378,6 @@ function instanceConnectAddress(input: {
     return publicConnectAddress(publicHost, input.publicPort)
   }
   return "Error: Relay did not report a published game port"
-}
-
-interface ResourceCacheEntry {
-  lastAttempt: number
-  pending: boolean
-  value: RelayInstanceResources | null
 }
 
 interface DiskUsageCacheEntry {
@@ -420,7 +402,6 @@ export const MAX_CONSOLE_HISTORY_LINES = 5_000
 // truncated.
 export const MAX_CONSOLE_HISTORY_CHARACTERS = 16 * 1024 * 1024
 const STARTUP_READINESS_LOG_LINES = 1_000
-const RESOURCE_HISTORY_WINDOW_MS = 6 * 60_000
 const DISK_USAGE_REFRESH_MS = 60_000
 // The data directory holds every server, so it is totalled less often than
 // one server's folder is walked.
@@ -466,16 +447,10 @@ export class DockerDriver {
   readonly #diskUsageSemaphore = Semaphore.makeUnsafe(1)
   #relayStartedAt: Promise<string | null> | undefined
   #relaySftpPublication: Promise<RelaySftpPublication> | undefined
-  readonly #resourceCache = new Map<string, ResourceCacheEntry>()
-  readonly #resourceHistory = new Map<string, Array<RelayInstanceResources>>()
-  readonly #relayResourceCache: ResourceCacheEntry = {
-    lastAttempt: 0,
-    pending: false,
-    value: null,
-  }
+  readonly #resourceSamples = new ResourceSamples("instance")
+  readonly #relayResourceSamples = new ResourceSamples("relay")
   readonly #relayDiskUsage = initialDiskUsageCacheEntry()
   #relayProcessCpu: { at: number; usage: NodeJS.CpuUsage } | null = null
-  #relayResourceHistory: Array<RelayInstanceResources> = []
   readonly #state: RelayStateStore["Service"]
   readonly #lanes: OperationLanes
 
@@ -485,8 +460,11 @@ export class DockerDriver {
     bricks: BrickCatalog,
     state: RelayStateStore["Service"],
     readonly databaseConnections: DatabaseConnections,
-    lanes: OperationLanes
+    lanes: OperationLanes,
+    /** Removes containers Relay is done with, trying again what fails. */
+    readonly cleanup: DockerCleanup
   ) {
+    this.allocations = new ResourceAllocations(config)
     this.#bricks = bricks
     this.#config = config
     this.#engine = new DockerEngine(config.dockerSocket)
@@ -494,16 +472,56 @@ export class DockerDriver {
     this.#resources = relayResourceNames(config)
     this.#runtimeRecovery = runtimeRecovery
     this.#state = state
-    this.allocations.register("server", async () =>
-      (await this.#discover()).map(({ config }) => ({
-        id: config.id,
-        limits: config.limits,
-      }))
-    )
+    databaseConnections.useMembers("instance", async (id) => {
+      const instance = await this.findInstance(id)
+      return instance ? [{ container: instance.service }] : null
+    })
+    // Recovery starts a server through Docker itself, joining it to its
+    // databases first as any start does: its names put right only while
+    // it's stopped.
+    runtimeRecovery.useBeforeStart(async (id, container) => {
+      const running = (
+        await runEffect(this.#engine.inspectContainer(container))
+      ).State.Running
+      await databaseConnections.reconcile(
+        { id, kind: "instance" },
+        [{ container }],
+        { repairNames: !running }
+      )
+    })
+    // Limits waiting for a restart stay held, so the restart can't find the
+    // node has been given to something else.
+    this.allocations.register("server", async () => {
+      const [discovered, pending] = await Promise.all([
+        this.#discover(),
+        runEffect(this.#state.listPendingLimits()),
+      ])
+      return discovered.map(({ config }) => {
+        const saved = pending.get(config.id)
+        return {
+          id: config.id,
+          limits: saved
+            ? widestResourceLimits(config.limits, saved)
+            : config.limits,
+        }
+      })
+    })
+  }
+
+  /** Limits saved for a game server's next restart, if any. */
+  async pendingLimits(id: string): Promise<ResourceLimits | null> {
+    return (await runEffect(this.#state.listPendingLimits())).get(id) ?? null
+  }
+
+  async setPendingLimits(
+    id: string,
+    limits: ResourceLimits | null
+  ): Promise<void> {
+    await runEffect(this.#state.setPendingLimits(id, limits))
   }
 
   /** Every instance's limits; other kinds of instance register theirs. */
-  readonly allocations = new ResourceAllocations()
+  readonly allocations: ResourceAllocations
 
   async inspectInstances(): Promise<Array<RelayInstance>> {
     await this.#initializeLifecycleSessions()
@@ -513,10 +531,7 @@ export class DockerDriver {
       discovered.map(({ container }) => container.Id)
     )
     const activeInstanceIds = new Set(discovered.map(({ config }) => config.id))
-    for (const containerId of this.#resourceCache.keys()) {
-      if (!activeContainerIds.has(containerId))
-        this.#resourceCache.delete(containerId)
-    }
+    this.#resourceSamples.retain(activeInstanceIds)
     for (const containerId of this.#consoleSizeStarts.keys()) {
       if (!activeContainerIds.has(containerId))
         this.#consoleSizeStarts.delete(containerId)
@@ -528,10 +543,6 @@ export class DockerDriver {
     for (const instanceId of this.#brickReadinessCache.keys()) {
       if (!activeInstanceIds.has(instanceId))
         this.#brickReadinessCache.delete(instanceId)
-    }
-    for (const instanceId of this.#resourceHistory.keys()) {
-      if (!activeInstanceIds.has(instanceId))
-        this.#resourceHistory.delete(instanceId)
     }
     for (const instanceId of this.#powerTransitions.keys()) {
       if (!activeInstanceIds.has(instanceId))
@@ -724,11 +735,11 @@ export class DockerDriver {
           recoveryState?.recovery,
           desiredState
         ),
-        savedDatabaseConnections: [
-          ...this.databaseConnections.saved(config.id),
-        ],
+        savedDatabaseConnections: this.databaseConnections
+          .saved({ id: config.id, kind: "instance" })
+          .map(({ databaseId, relayId }) => ({ databaseId, relayId })),
         databaseConnectionWarnings: this.databaseConnections
-          .issues(config.id)
+          .issues({ id: config.id, kind: "instance" })
           .map(
             (issue) =>
               `${issue.databaseId ?? "Database connections"}: ${issue.message}`
@@ -763,30 +774,24 @@ export class DockerDriver {
   }
 
   /**
-   * Where a game server's files live. Inspects only its container when
-   * addressed by its full id, rather than every server the way
-   * `findInstance` does. Other ids, and a fleet whose labels discovery would
-   * reject as ambiguous, fall back to it.
+   * Where a game server's files live. Inspects only its container, rather
+   * than every server the way `findInstance` does. A fleet whose labels
+   * discovery would reject as ambiguous falls back to it.
    */
   async findFileRoot(
     id: string
   ): Promise<Pick<RelayInstanceConfig, "directory" | "id"> | null> {
-    if (/^[a-f0-9]{40}$/u.test(id)) {
+    if (isInstanceId(id)) {
       const serverIdLabel = this.#config.serverIdLabel
       const containers = await this.#inspectManaged((owned) => {
         // Checked as discovery does, from the listing's labels: ids compare
-        // case-insensitively and must be unique in full and in short.
+        // case-insensitively, an old one as its new one, and must be unique.
         const ids = owned.map((container) =>
-          container.Labels?.[serverIdLabel]?.toLowerCase()
+          instanceIdFrom(container.Labels?.[serverIdLabel])
         )
-        const valid = ids.filter(
-          (value): value is string =>
-            value !== undefined && /^[a-f0-9]{40}$/u.test(value)
-        )
+        const valid = ids.filter((value): value is string => value !== null)
         const unambiguous =
-          valid.length === ids.length &&
-          new Set(valid).size === valid.length &&
-          new Set(valid.map((value) => value.slice(0, 8))).size === valid.length
+          valid.length === ids.length && new Set(valid).size === valid.length
         const match = owned[ids.indexOf(id)]
         return unambiguous && match ? [match.Id] : []
       })
@@ -810,72 +815,41 @@ export class DockerDriver {
     return found?.config ?? null
   }
 
-  async publishedHostPorts(
-    protocol: "tcp" | "udp",
-    range: { end: number; start: number }
-  ): Promise<Set<number>> {
-    const publishedPort =
-      range.start === range.end
-        ? `${range.start}/${protocol}`
-        : `${range.start}-${range.end}/${protocol}`
-    const containers = await runEffect(
-      this.#engine.listContainers({ filters: { publish: [publishedPort] } })
+  // A game server's container, for a shell in it.
+  async terminalContainer(
+    id: string
+  ): Promise<{ id: string; running: boolean } | null> {
+    const found = (await this.#discover()).find((item) =>
+      matchesInstanceId(item.config, id)
     )
-    return new Set(
-      containers.flatMap((container) =>
-        (container.Ports ?? []).flatMap((port) =>
-          port.Type === protocol && port.PublicPort ? [port.PublicPort] : []
-        )
-      )
+    return found
+      ? { id: found.container.Id, running: found.container.State.Running }
+      : null
+  }
+
+  // Every running game server's container, for sweeping shells a stopped
+  // Relay left in them.
+  async runningContainerIds(): Promise<Array<string>> {
+    return (await this.#discover()).flatMap(({ container }) =>
+      container.State.Running ? [container.Id] : []
     )
   }
 
   resourceHistory(instanceId: string): Array<RelayInstanceResources> {
-    const history = this.#resourceHistory.get(instanceId) ?? []
-    const cutoff = Date.now() - RESOURCE_HISTORY_WINDOW_MS
-    return history.filter((sample) => Date.parse(sample.sampledAt) >= cutoff)
+    return this.#resourceSamples.history(instanceId)
   }
 
   // The Relay's own usage, sampled like a server's: its container's CPU and
   // memory, and everything Kiln keeps in the data directory against the
   // node's disk. Null until the first sample lands, or outside Docker.
   relayResources(): RelayInstanceResources | null {
-    const cached = this.#relayResourceCache
-    if (!cached.pending && Date.now() - cached.lastAttempt >= 1_500) {
-      cached.lastAttempt = Date.now()
-      cached.pending = true
-      Effect.runFork(
-        promiseEffect(() => this.#sampleRelayResources()).pipe(
-          Effect.tap((resources) =>
-            Effect.sync(() => {
-              cached.value = resources
-              const cutoff =
-                Date.parse(resources.sampledAt) - RESOURCE_HISTORY_WINDOW_MS
-              this.#relayResourceHistory = [
-                ...this.#relayResourceHistory,
-                resources,
-              ].filter((sample) => Date.parse(sample.sampledAt) >= cutoff)
-            })
-          ),
-          // Observational, like server sampling: keep the last good value.
-          Effect.ignore,
-          Effect.ensuring(
-            Effect.sync(() => {
-              cached.lastAttempt = Date.now()
-              cached.pending = false
-            })
-          )
-        )
-      )
-    }
-    return cached.value
+    return this.#relayResourceSamples.observe("relay", "relay", () =>
+      this.#sampleRelayResources()
+    )
   }
 
   relayResourceHistory(): Array<RelayInstanceResources> {
-    const cutoff = Date.now() - RESOURCE_HISTORY_WINDOW_MS
-    return this.#relayResourceHistory.filter(
-      (sample) => Date.parse(sample.sampledAt) >= cutoff
-    )
+    return this.#relayResourceSamples.history("relay")
   }
 
   async recordProvisionedState(
@@ -892,7 +866,10 @@ export class DockerDriver {
     await Promise.all([
       runEffect(this.#runtimeRecovery.forget(instanceId)),
       this.#deleteLifecycleSession(instanceId),
-      this.databaseConnections.forgetInstance(instanceId),
+      this.databaseConnections.forgetMember({
+        id: instanceId,
+        kind: "instance",
+      }),
     ])
   }
 
@@ -921,13 +898,22 @@ export class DockerDriver {
     instance: RelayInstanceConfig,
     action: InstancePowerAction
   ): Promise<RelayInstance> {
-    if (
-      instance.managedByRelay &&
-      (action === "start" || action === "restart")
-    ) {
-      await this.databaseConnections.reconcile(instance.id, instance.service)
-    }
     const discovered = await this.#findDiscovered(instance.id)
+    // The databases it's connected to, joined before it starts. Only while
+    // it's stopped does an attachment without its name there join again
+    // with it: a running server keeps its connections until it stops.
+    const member = { id: instance.id, kind: "instance" } as const
+    const connectDatabases = (repairNames: boolean) =>
+      promiseEffect(() =>
+        this.databaseConnections.reconcile(
+          member,
+          [{ container: instance.service }],
+          { repairNames }
+        )
+      )
+    if (instance.managedByRelay && action === "start") {
+      await runEffect(connectDatabases(!discovered.container.State.Running))
+    }
     await this.#initializeLifecycleSessions()
     const lifecycleSessionBeforeTransition = this.#lifecycleSessions.get(
       instance.id
@@ -956,13 +942,10 @@ export class DockerDriver {
 
     await runEffect(
       promiseEffect(async () => {
-        const timeout =
-          action === "start"
-            ? 120_000
-            : action === "restart"
-              ? (INSTANCE_STOP_TIMEOUT_SECONDS + 60) * 1_000
-              : (INSTANCE_STOP_TIMEOUT_SECONDS + 15) * 1_000
         const engine = this.#engine
+        const tailscaleAddresses = this.#runtimeRecovery.takeTailscaleAddresses(
+          instance.id
+        )
         // Instances Relay doesn't own keep their restart policy, and are
         // addressed by the container discovery found for them.
         const container = instance.managedByRelay
@@ -973,17 +956,26 @@ export class DockerDriver {
             if (instance.managedByRelay) {
               yield* engine.setRestartPolicy(container, "no")
             }
-            const options = {
-              seconds: INSTANCE_STOP_TIMEOUT_SECONDS,
-              timeout,
+            const power = (step: InstancePowerAction) =>
+              containerPower(
+                engine,
+                container,
+                step,
+                INSTANCE_STOP_TIMEOUT_SECONDS
+              )
+            if (action === "restart" && instance.managedByRelay) {
+              // As Docker restarts it, with its database names put right
+              // while it's down.
+              yield* power("stop")
+              yield* connectDatabases(true)
+              yield* tailscaleAddresses
+              yield* power("start")
+              return
             }
-            yield* action === "start"
-              ? engine.startContainer(container, { timeout })
-              : action === "stop"
-                ? engine.stopContainer(container, options)
-                : action === "restart"
-                  ? engine.restartContainer(container, options)
-                  : engine.killContainer(container, { timeout })
+            if (action === "start" || action === "restart") {
+              yield* tailscaleAddresses
+            }
+            yield* power(action)
           })
         )
       }).pipe(
@@ -1033,7 +1025,8 @@ export class DockerDriver {
     routeLabels: Readonly<Record<string, string>>,
     edgeNetwork: string | null,
     action: "start" | "restart" | "stop",
-    portConfiguration?: DockerPortConfiguration
+    portConfiguration?: DockerPortConfiguration,
+    limits?: ResourceLimits
   ): Promise<RelayInstance> {
     if (!instance.managedByRelay) {
       throw new Error("Relay can only recreate containers it created")
@@ -1066,6 +1059,12 @@ export class DockerDriver {
       }
       Object.assign(labels, portConfiguration.labels)
     }
+    if (limits) {
+      Object.assign(labels, resourceLimitLabels(limits), {
+        "kiln.instance.disk-bytes": String(limits.diskBytes ?? 0),
+        "kiln.instance.memory-bytes": String(limits.memoryBytes ?? 0),
+      })
+    }
 
     const primaryNetwork = Object.hasOwn(
       current.NetworkSettings?.Networks ?? {},
@@ -1079,6 +1078,11 @@ export class DockerDriver {
       )
     }
 
+    // Stays where it is while no slice is confirmed, label and all.
+    const placement = this.allocations.workloadSpec()
+    if (placement.cgroupParent) {
+      labels[WORKLOAD_SLICE_LABEL] = placement.cgroupParent
+    }
     const exposedPorts =
       portConfiguration === undefined
         ? current.Config.ExposedPorts
@@ -1147,7 +1151,16 @@ export class DockerDriver {
             ExposedPorts: exposedPorts,
             HostConfig: {
               ...current.HostConfig,
+              ...(limits &&
+                containerLimitHostConfig(
+                  limits,
+                  current.HostConfig.MemoryReservation
+                )),
+              ...(placement.cgroupParent && {
+                CgroupParent: placement.cgroupParent,
+              }),
               NetworkMode: primaryNetwork,
+              OomScoreAdj: placement.oomScoreAdj,
               PortBindings: portBindings,
               RestartPolicy: { Name: "no" },
             },
@@ -1185,7 +1198,10 @@ export class DockerDriver {
             })
           )
         }
-        await this.databaseConnections.reconcile(instance.id, instance.service)
+        await this.databaseConnections.reconcile(
+          { id: instance.id, kind: "instance" },
+          [{ container: instance.service }]
+        )
         if (action !== "stop") {
           await runEffect(
             engine.startContainer(instance.service, { timeout: 120_000 })
@@ -1227,17 +1243,15 @@ export class DockerDriver {
         )
       )
     )
+    // The container set aside, by its ID: one Docker won't remove now is
+    // tried again later.
     await runEffect(
-      engine.removeContainer(backupName, { force: true, timeout: 90_000 }).pipe(
-        Effect.catch((cause) =>
-          Effect.sync(() => {
-            console.warn(
-              `Kiln ${portConfiguration ? "applied port allocations to" : "applied web routes to"} ${instance.name}, but could not remove backup container ${backupName}.`,
-              cause
-            )
-          })
-        )
-      )
+      this.cleanup.removeContainer(current.Id, {
+        owner: { id: instance.id, kind: "instance" },
+        reason: portConfiguration
+          ? "replaced to apply port allocations"
+          : "replaced to apply web routes",
+      })
     )
 
     const updated = (await this.inspectInstances()).find(
@@ -1544,8 +1558,9 @@ export class DockerDriver {
         configured: instance.brickConsoleStopCommands,
         instanceId: instance.id,
         load: async (source) =>
-          (await bricks.recipe(source, instance.brickSnapshotSha256)).console
-            ?.stopCommands ?? [],
+          gameServerBrick(
+            await bricks.recipe(source, instance.brickSnapshotSha256)
+          ).stopCommands ?? [],
         source: instance.brickSource,
       })
     )
@@ -1562,12 +1577,7 @@ export class DockerDriver {
       completedPrefix: null,
       suggestions: [],
     }
-    const implementation = (instance.brickId ?? instance.implementation)
-      .trim()
-      .toLowerCase()
-    if (!["paper", "folia", "purpur"].includes(implementation)) {
-      return emptyResult
-    }
+    if (!instance.brickConsoleCompletion) return emptyResult
 
     return this.#withConsoleLock(instance.id, async () => {
       const discovered = await this.#findDiscovered(instance.id)
@@ -1920,16 +1930,15 @@ export class DockerDriver {
     instance: RelayInstanceConfig,
     container: DockerInspect
   ): Promise<boolean | undefined> {
+    const minecraft = instance.brickType === "minecraft"
     const protocol =
-      instance.brickPrimaryPortProtocol ??
-      (instance.brickNetworkMode === "minecraft-backend" ? "tcp" : undefined)
+      instance.brickPrimaryPortProtocol ?? (minecraft ? "tcp" : undefined)
     const port = instance.brickPrimaryPort
     if ((protocol !== "tcp" && protocol !== "both") || !port) return undefined
 
     const addresses = Object.values(
       container.NetworkSettings?.Networks ?? {}
     ).flatMap(({ IPAddress: address }) => (address ? [address] : []))
-    const minecraft = instance.brickNetworkMode === "minecraft-backend"
     const probe = minecraft ? minecraftStatusReady : tcpPortOpen
     const attempts = await Promise.all(
       addresses.map((address) => probe(address, port))
@@ -2022,7 +2031,9 @@ export class DockerDriver {
     const readiness = await runEffect(
       promiseEffect(
         async () =>
-          (await bricks.recipe(source, instance.brickSnapshotSha256)).readiness
+          gameServerBrick(
+            await bricks.recipe(source, instance.brickSnapshotSha256)
+          ).readiness ?? undefined
       ).pipe(
         Effect.catch((cause) =>
           Effect.logWarning("Could not recover legacy Brick readiness", {
@@ -2038,47 +2049,11 @@ export class DockerDriver {
   }
 
   #resourcesFor(instance: DiscoveredInstance): RelayInstanceResources | null {
-    const key = instance.container.Id
-    const now = Date.now()
-    const cached = this.#resourceCache.get(key) ?? {
-      lastAttempt: 0,
-      pending: false,
-      value: null,
-    }
-
-    if (
-      instance.container.State.Running &&
-      !cached.pending &&
-      now - cached.lastAttempt >= 1_500
-    ) {
-      cached.lastAttempt = now
-      cached.pending = true
-      this.#resourceCache.set(key, cached)
-      Effect.runFork(
-        promiseEffect(() => this.#sampleResources(instance, cached.value)).pipe(
-          Effect.tap((resources) =>
-            Effect.sync(() => {
-              cached.value = resources
-              this.#recordResourceHistory(instance.config.id, resources)
-            })
-          ),
-          // Resource sampling is observational. Keep the last healthy value so
-          // a slow Docker stats response can never take down the Relay snapshot.
-          Effect.ignore,
-          Effect.ensuring(
-            Effect.sync(() => {
-              cached.lastAttempt = Date.now()
-              cached.pending = false
-            })
-          )
-        )
-      )
-    } else if (!instance.container.State.Running) {
-      cached.value = null
-      this.#resourceCache.set(key, cached)
-    }
-
-    return cached.value
+    return this.#resourceSamples.observe(
+      instance.config.id,
+      instance.container.State.Running ? instance.container.Id : null,
+      (previous) => this.#sampleResources(instance, previous)
+    )
   }
 
   async #sampleResources(
@@ -2100,36 +2075,7 @@ export class DockerDriver {
     const nodeStorageUsed = Math.max(nodeStorageTotal - nodeStorageAvailable, 0)
     // Without a disk limit, the server can fill the node.
     const storageLimit = instance.config.limits.diskBytes ?? nodeStorageTotal
-    const network = Object.values(stats.networks ?? {}).reduce(
-      (total, current) => ({
-        receivedBytes: total.receivedBytes + (current.rx_bytes ?? 0),
-        sentBytes: total.sentBytes + (current.tx_bytes ?? 0),
-      }),
-      { receivedBytes: 0, sentBytes: 0 }
-    )
     const sampledAt = Date.now()
-    const previousSampledAt = previous
-      ? Date.parse(previous.sampledAt)
-      : Number.NaN
-    const elapsedSeconds = Number.isFinite(previousSampledAt)
-      ? Math.max((sampledAt - previousSampledAt) / 1_000, 0)
-      : 0
-    const receivedBytesPerSecond =
-      previous?.network && elapsedSeconds > 0
-        ? Math.max(
-            (network.receivedBytes - previous.network.receivedBytes) /
-              elapsedSeconds,
-            0
-          )
-        : 0
-    const sentBytesPerSecond =
-      previous?.network && elapsedSeconds > 0
-        ? Math.max(
-            (network.sentBytes - previous.network.sentBytes) / elapsedSeconds,
-            0
-          )
-        : 0
-
     return {
       sampledAt: new Date(sampledAt).toISOString(),
       cpu,
@@ -2145,11 +2091,7 @@ export class DockerDriver {
         nodeUsedBytes: nodeStorageUsed,
         nodePercent: roundPercent(percentOf(nodeStorageUsed, nodeStorageTotal)),
       },
-      network: {
-        ...network,
-        receivedBytesPerSecond,
-        sentBytesPerSecond,
-      },
+      network: containerNetwork(stats, previous, sampledAt),
     }
   }
 
@@ -2381,7 +2323,7 @@ export class DockerDriver {
           !quotaStops.has(current.config.id)
         ) {
           // Waits for its lane apart from the scan, so a server busy
-          // reinstalling doesn't hold up every other server's scan. One
+          // redeploying doesn't hold up every other server's scan. One
           // waits per server at a time.
           const instanceId = current.config.id
           quotaStops.add(instanceId)
@@ -2428,21 +2370,6 @@ export class DockerDriver {
     return cached.usedBytes
   }
 
-  #recordResourceHistory(
-    instanceId: string,
-    resources: RelayInstanceResources
-  ): void {
-    const timestamp = Date.parse(resources.sampledAt)
-    const cutoff = timestamp - RESOURCE_HISTORY_WINDOW_MS
-    const history = this.#resourceHistory.get(instanceId) ?? []
-    this.#resourceHistory.set(
-      instanceId,
-      [...history, resources].filter(
-        (sample) => Date.parse(sample.sampledAt) >= cutoff
-      )
-    )
-  }
-
   async #dockerStats(containerId: string): Promise<DockerStats> {
     return (await runEffect(
       this.#engine.containerStats(containerId)
@@ -2461,28 +2388,11 @@ export class DockerDriver {
   }
 
   async #consoleTargets(
-    instance: RelayInstanceConfig,
+    _instance: RelayInstanceConfig,
     discovered: DiscoveredInstance,
-    signal?: AbortSignal
+    _signal?: AbortSignal
   ): Promise<Array<ConsoleTarget>> {
-    if (instance.brickId !== builtinTailscaleBrickId) {
-      return [{ component: null, container: discovered.container }]
-    }
-    const companionName = this.#resources.tailscaleStackDnsContainer(
-      instance.id
-    )
-    const companion = await Effect.runPromise(
-      this.#engine
-        .inspectContainer<DockerInspect>(companionName)
-        .pipe(Effect.catch(() => Effect.succeed(null))),
-      { signal }
-    )
-    return [
-      { component: "tailscale", container: discovered.container },
-      ...(companion
-        ? [{ component: "coredns" as const, container: companion }]
-        : []),
-    ]
+    return [{ component: null, container: discovered.container }]
   }
 
   // Runs on every snapshot: one listing, then one inspect per server, all on
@@ -2491,6 +2401,53 @@ export class DockerDriver {
    * Inspects the server containers this Relay owns that `select` picks from
    * their listing, by container id.
    */
+  /**
+   * What each game server's image tag names now, against what its
+   * container runs. A deploy pulls that tag again.
+   */
+  async checkImages(
+    ids: ReadonlyArray<string>,
+    signal?: AbortSignal
+  ): Promise<Array<RelayInstanceImageCheckResult>> {
+    const serverIdLabel = this.#config.serverIdLabel
+    const idOf = (labels: Record<string, string | undefined> | null) =>
+      instanceIdFrom(labels?.[serverIdLabel])
+    const containers = await this.#inspectManaged(
+      (owned) =>
+        owned.flatMap((container) =>
+          ids.includes(idOf(container.Labels ?? null) ?? "")
+            ? [container.Id]
+            : []
+        ),
+      signal
+    )
+    return checkContainerImages(
+      this.#engine,
+      ids.map((id) => {
+        const container = containers.find(
+          (candidate) => idOf(candidate.Config.Labels) === id
+        )
+        const source = container?.Config.Labels?.["kiln.brick.source"]
+        return {
+          ...(source && {
+            brick: {
+              revision: installedRevision(container?.Config.Labels ?? {}),
+              source,
+            },
+          }),
+          container: container
+            ? {
+                image: container.Config.Image,
+                imageId: container.Image ?? null,
+              }
+            : null,
+          id,
+        }
+      }),
+      signal
+    )
+  }
+
   #inspectManaged(
     select: (
       owned: ReadonlyArray<DockerContainerSummary>
@@ -2578,19 +2535,12 @@ export class DockerDriver {
         ) ?? DEFAULT_INSTANCE_DISK_LIMIT_BYTES
       ),
     }))
-    const fullIds = new Set<string>()
-    const shortIds = new Set<string>()
+    const ids = new Set<string>()
     for (const { config } of discovered) {
-      if (fullIds.has(config.id)) {
+      if (ids.has(config.id)) {
         throw new Error(`Duplicate kiln.server.id ${config.id}`)
       }
-      if (shortIds.has(config.shortId)) {
-        throw new Error(
-          `The first 8 characters of kiln.server.id must be unique; ${config.shortId} is duplicated`
-        )
-      }
-      fullIds.add(config.id)
-      shortIds.add(config.shortId)
+      ids.add(config.id)
     }
     return discovered
   }
@@ -2615,8 +2565,12 @@ export class DockerDriver {
     const directory = resolve(serverMount.Source)
     const owned = labels["kiln.relay.owned"] === "true"
     const ownedDirectory = labels["kiln.instance.directory"]
+    // A folder named after its ID, or after its old one before 12-character
+    // IDs, which it keeps.
     const usesOwnedDirectory = Boolean(
-      owned && ownedDirectory && /^[a-f0-9]{40}$/iu.test(ownedDirectory)
+      owned &&
+      ownedDirectory &&
+      /^(?:[a-f0-9]{40}|[a-f0-9]{12})$/iu.test(ownedDirectory)
     )
     let relativeDirectory =
       usesOwnedDirectory && ownedDirectory
@@ -2647,6 +2601,11 @@ export class DockerDriver {
     const validNetworkMode = normalizedBrickNetworkMode(
       labels["kiln.brick.network-mode"]
     )
+    const brickType = labels["kiln.brick.type"]
+    const validBrickType =
+      brickType && /^[a-z][a-z0-9-]{0,31}$/u.test(brickType)
+        ? brickType
+        : undefined
     const brickReadiness = parseBrickReadinessLabel(
       labels["kiln.brick.readiness"]
     )
@@ -2666,10 +2625,6 @@ export class DockerDriver {
       instanceHost: labels["kiln.instance.public-host"],
       relayHost: this.#config.advertisedHost,
     })
-    const tailscale = relayInstanceTailscaleSchema.parse({
-      enabled: labels["kiln.instance.tailscale-enabled"] === "true",
-      subdomain: labels["kiln.instance.tailscale-subdomain"],
-    })
     const implementation = titleCase(validBrickId ?? parsed?.[1] ?? name)
     const version =
       labels["kiln.instance.version"] ??
@@ -2683,19 +2638,41 @@ export class DockerDriver {
       labels["kiln.instance.java"] ??
       container.Config.Image.split(":").at(-1) ??
       "Unknown"
-    const rawId = container.Config.Labels?.[this.#config.serverIdLabel]
-    if (!rawId || !/^[a-f0-9]{40}$/iu.test(rawId)) {
+    // A server from before 12-character IDs carries its old one, which
+    // stands for its new one (instance-keys.ts).
+    const id = instanceIdFrom(
+      container.Config.Labels?.[this.#config.serverIdLabel]
+    )
+    if (!id) {
       throw new Error(
-        `${container.Name} must have a ${this.#config.serverIdLabel} label containing 40 hexadecimal characters`
+        `${container.Name} must have a ${this.#config.serverIdLabel} label containing 12 hexadecimal characters`
       )
     }
-    const id = rawId.toLowerCase()
     return {
       brickFormat: labels["kiln.brick.format"],
+      // One made before Bricks had revisions was installed from the first.
+      ...(labels["kiln.brick.source"] && {
+        brickRevision: installedRevision(labels),
+      }),
       brickId: validBrickId,
       brickConsoleStopCommands: parseBrickConsoleStopCommandsLabel(
         labels["kiln.brick.console-stop-commands"]
       ),
+      // Every container read here runs a game server Brick.
+      brickKind: "game-server",
+      // One made before a container said so is asked by its Brick's ID, or
+      // by what it runs when it has none, as Kiln decided it then.
+      brickConsoleCompletion:
+        labels["kiln.brick.console-completion"] === undefined
+          ? ["paper", "folia", "purpur"].includes(
+              (validBrickId ?? implementation).trim().toLowerCase()
+            )
+          : labels["kiln.brick.console-completion"] === "true",
+      // One made before a container said its type says it by how its
+      // network was set up.
+      brickType:
+        validBrickType ??
+        (validNetworkMode === "minecraft-backend" ? "minecraft" : undefined),
       brickNetworkMode: validNetworkMode,
       brickPrimaryPort:
         effectivePrimaryPort &&
@@ -2718,9 +2695,6 @@ export class DockerDriver {
         gameHost: publicHost,
         publicPort,
         relayHost: this.#config.advertisedHost,
-        tailscaleHost: tailscale.enabled
-          ? labels["kiln.instance.hostname"]
-          : undefined,
       }),
       directory: relativeDirectory,
       hostDirectory: serverMount.Source,
@@ -2734,9 +2708,7 @@ export class DockerDriver {
       ports,
       publicHost,
       publicPort,
-      shortId: id.slice(0, 8),
       service,
-      tailscale,
       variables: parseBrickVariablesLabel(labels["kiln.brick.variables"]),
       limits: containerResourceLimits(container, diskLimitBytes),
       version,
@@ -2917,7 +2889,7 @@ function encodeVarInt(value: number): Buffer {
 }
 
 function matchesInstanceId(instance: RelayInstanceConfig, id: string): boolean {
-  return instance.id === id || instance.shortId === id || instance.name === id
+  return instance.id === id
 }
 
 function parseBrickVariablesLabel(
@@ -2951,61 +2923,6 @@ function parseBrickReadinessLabel(value: string | undefined) {
 // A container's CPU over Docker's sampling interval, and its memory less
 // reclaimable page cache, against `memoryLimitBytes` or else the container's
 // own limit (the host's memory when it has none).
-function containerCpuAndMemory(
-  stats: DockerStats,
-  limits: ResourceLimits
-): Pick<RelayInstanceResources, "cpu" | "memory"> {
-  const cpuCurrent = stats.cpu_stats?.cpu_usage?.total_usage ?? 0
-  const cpuPrevious = stats.precpu_stats?.cpu_usage?.total_usage ?? 0
-  const systemCurrent = stats.cpu_stats?.system_cpu_usage ?? 0
-  const systemPrevious = stats.precpu_stats?.system_cpu_usage ?? 0
-  const cpuDelta = cpuCurrent - cpuPrevious
-  const systemDelta = systemCurrent - systemPrevious
-  const onlineCpus = Math.max(stats.cpu_stats?.online_cpus ?? 1, 1)
-  const cpuPercent =
-    cpuDelta > 0 && systemDelta > 0
-      ? (cpuDelta / systemDelta) * onlineCpus * 100
-      : 0
-
-  const memoryTotal = Math.max(
-    limits.memoryBytes ?? stats.memory_stats?.limit ?? 0,
-    0
-  )
-  const memoryCache = Math.max(
-    stats.memory_stats?.stats?.total_inactive_file ??
-      stats.memory_stats?.stats?.inactive_file ??
-      0,
-    0
-  )
-  const memoryUsed = Math.max(
-    Math.min((stats.memory_stats?.usage ?? 0) - memoryCache, memoryTotal),
-    0
-  )
-  return {
-    cpu: {
-      // A CPU limit of 1.5 cores lets the server use up to 150%.
-      capacityPercent:
-        limits.cpuMillis === null
-          ? onlineCpus * 100
-          : limits.cpuMillis / (CPU_LIMIT_MILLIS_PER_CORE / 100),
-      percent: roundPercent(cpuPercent),
-    },
-    memory: {
-      totalBytes: memoryTotal,
-      usedBytes: memoryUsed,
-      percent: roundPercent(percentOf(memoryUsed, memoryTotal)),
-    },
-  }
-}
-
-function percentOf(used: number, total: number): number {
-  return total > 0 ? (used / total) * 100 : 0
-}
-
-function roundPercent(value: number): number {
-  return Math.round(Math.max(value, 0) * 10) / 10
-}
-
 interface ConsoleStopCommandsInput {
   readonly configured: ReadonlyArray<string> | undefined
   readonly instanceId: string

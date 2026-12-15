@@ -1,10 +1,17 @@
 import { createServerFn } from "@tanstack/react-start"
-import { relayIdSchema } from "@workspace/contracts"
+import {
+  githubBranchNameSchema,
+  instanceIdSchema,
+  relayIdSchema,
+} from "@workspace/contracts"
 import { z } from "zod"
 
+import { runOperationPromise } from "@/operations/operation"
+import { requireEligibleResourceUser } from "@/server/auth"
 import {
-  deleteGitHubConnectionHandler,
-  deleteGitHubSyncHandler,
+  addSourceTrustedAccount,
+  deleteConnection,
+  deleteSync,
   getGitHubSourceRepositoryCountHandler,
   getGitHubSourcesHandler,
   getGitHubSyncOverviewHandler,
@@ -12,8 +19,10 @@ import {
   listGitHubBranchesHandler,
   listGitHubFoldersHandler,
   listGitHubRepositoriesHandler,
-  runGitHubSyncHandler,
-  saveGitHubSyncHandler,
+  removeSourceTrustedAccount,
+  runSync,
+  setSourceTrustMaintainers,
+  saveSync,
   startGitHubConnectionHandler,
 } from "@/server/github-sync.server"
 
@@ -25,13 +34,6 @@ const repositorySchema = z
     /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/u,
     "Choose a repository"
   )
-const branchSchema = z
-  .string()
-  .trim()
-  .min(1, "Choose a branch")
-  .max(255)
-  .refine((branch) => !branch.includes(".."), "Invalid branch name")
-
 /** A folder path without slashes at either end; "" is the root. */
 const folderSchema = z
   .string()
@@ -68,11 +70,13 @@ const repositoriesInputSchema = z.object({ connectionId: connectionIdSchema })
 const branchesInputSchema = repositoriesInputSchema.extend({
   repository: repositorySchema,
 })
-const foldersInputSchema = branchesInputSchema.extend({ branch: branchSchema })
+const foldersInputSchema = branchesInputSchema.extend({
+  branch: githubBranchNameSchema,
+})
 
 const saveSyncInputSchema = z.object({
   autoSync: z.boolean(),
-  branch: branchSchema,
+  branch: githubBranchNameSchema,
   connectionId: connectionIdSchema,
   /** Omitted to create a sync. */
   id: syncIdSchema.optional(),
@@ -82,7 +86,7 @@ const saveSyncInputSchema = z.object({
   sourcePath: folderSchema,
   target: z.object({
     // A game server's or app's ID, or a Relay's own for its host files.
-    id: z.string().regex(/^(?:[a-f0-9]{40}|[A-Za-z\d_-]{43})$/u),
+    id: instanceIdSchema,
     kind: z.enum(["app", "relay", "server"]),
     relayId: relayIdSchema,
   }),
@@ -91,23 +95,47 @@ const saveSyncInputSchema = z.object({
 
 const syncInputSchema = z.object({ id: syncIdSchema })
 
+// Parsed on the server, which looks the account up on the provider.
+const addTrustedAccountInputSchema = z.object({
+  account: z.string().trim().min(1, "Enter a username").max(200),
+  connectionId: connectionIdSchema,
+})
+const trustMaintainersInputSchema = z.object({
+  connectionId: connectionIdSchema,
+  enabled: z.boolean(),
+})
+const removeTrustedAccountInputSchema = z.object({
+  connectionId: connectionIdSchema,
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u),
+  provider: z.enum(["github"]),
+})
+
 export type StartGitHubConnectionInput = z.infer<
   typeof startConnectionInputSchema
 >
 export type GitHubBranchesInput = z.infer<typeof branchesInputSchema>
 export type GitHubFoldersInput = z.infer<typeof foldersInputSchema>
 export type SaveGitHubSyncInput = z.infer<typeof saveSyncInputSchema>
+export type AddSourceTrustedAccountInput = z.infer<
+  typeof addTrustedAccountInputSchema
+>
+export type RemoveSourceTrustedAccountInput = z.infer<
+  typeof removeTrustedAccountInputSchema
+>
+export type SetSourceTrustMaintainersInput = z.infer<
+  typeof trustMaintainersInputSchema
+>
 
 export const getGitHubSyncOverview = createServerFn({ method: "GET" }).handler(
-  () => getGitHubSyncOverviewHandler()
+  async () => getGitHubSyncOverviewHandler(await requireEligibleResourceUser())
 )
 
 export const getGitHubSyncRuns = createServerFn({ method: "GET" }).handler(() =>
   getGitHubSyncRunsHandler()
 )
 
-export const getGitHubSources = createServerFn({ method: "GET" }).handler(() =>
-  getGitHubSourcesHandler()
+export const getGitHubSources = createServerFn({ method: "GET" }).handler(
+  async () => getGitHubSourcesHandler(await requireEligibleResourceUser())
 )
 
 export const getGitHubSourceRepositoryCount = createServerFn({ method: "GET" })
@@ -121,11 +149,45 @@ export const startGitHubConnection = createServerFn({ method: "POST" })
 
 export const deleteGitHubConnection = createServerFn({ method: "POST" })
   .validator(connectionInputSchema)
-  .handler(({ data }) => deleteGitHubConnectionHandler(data))
+  .handler(async ({ data }) =>
+    runOperationPromise(deleteConnection, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+export const addGitHubSourceTrustedAccount = createServerFn({ method: "POST" })
+  .validator(addTrustedAccountInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(addSourceTrustedAccount, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+export const removeGitHubSourceTrustedAccount = createServerFn({
+  method: "POST",
+})
+  .validator(removeTrustedAccountInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(removeSourceTrustedAccount, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+export const setGitHubSourceTrustMaintainers = createServerFn({
+  method: "POST",
+})
+  .validator(trustMaintainersInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(setSourceTrustMaintainers, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
 
 export const listGitHubRepositories = createServerFn({ method: "GET" })
   .validator(repositoriesInputSchema)
-  .handler(({ data }) => listGitHubRepositoriesHandler(data))
+  .handler(async ({ data }) =>
+    listGitHubRepositoriesHandler(await requireEligibleResourceUser(), data)
+  )
 
 export const listGitHubBranches = createServerFn({ method: "GET" })
   .validator(branchesInputSchema)
@@ -137,12 +199,24 @@ export const listGitHubFolders = createServerFn({ method: "GET" })
 
 export const saveGitHubSync = createServerFn({ method: "POST" })
   .validator(saveSyncInputSchema)
-  .handler(({ data }) => saveGitHubSyncHandler(data))
+  .handler(async ({ data }) =>
+    runOperationPromise(saveSync, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
 
 export const runGitHubSync = createServerFn({ method: "POST" })
   .validator(syncInputSchema)
-  .handler(({ data }) => runGitHubSyncHandler(data))
+  .handler(async ({ data }) =>
+    runOperationPromise(runSync, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
 
 export const deleteGitHubSync = createServerFn({ method: "POST" })
   .validator(syncInputSchema)
-  .handler(({ data }) => deleteGitHubSyncHandler(data))
+  .handler(async ({ data }) =>
+    runOperationPromise(deleteSync, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )

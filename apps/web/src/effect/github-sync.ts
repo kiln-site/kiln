@@ -80,6 +80,11 @@ export interface GitHubConnection {
   /** Null until the app is installed on an account. */
   installation: GitHubInstallationRecord | null
   ownerUserId: string
+  /**
+   * The repository's admins and maintainers deploy on push, beside its
+   * trusted accounts.
+   */
+  trustMaintainers: boolean
   /** GitHub delivers pushes; otherwise Kiln polls for new commits. */
   webhookActive: boolean
 }
@@ -146,6 +151,7 @@ interface ConnectionRow extends RowDataPacket {
   owner_user_id: string
   repository_selection: "all" | "selected" | null
   suspended: boolean | number
+  trust_maintainers: boolean | number
   webhook_active: boolean | number
 }
 
@@ -170,19 +176,31 @@ interface SyncRow extends RowDataPacket {
   resource_kind: GitHubSyncResourceKind
   source_path: string
   status: GitHubSyncStatus
+  queued?: number | string
   target_path: string
 }
 
 const connectionColumns = `id, owner_user_id, app_id, app_slug, app_name, app_url,
   app_owner_login, credentials_ciphertext, webhook_active, installation_id,
   account_login, account_type, account_avatar_url, repository_selection,
-  suspended, created_at`
+  suspended, trust_maintainers, created_at`
 
 const syncColumns = `id, connection_id, relay_id, resource_kind, resource_id,
   repository_id, repository, branch, source_path, target_path,
   include_patterns, auto_sync, overwrite, status, last_error,
   last_commit_sha, last_commit_message, last_synced_at, last_changed_count,
   created_by, created_at`
+
+/** The durable operation a sync's run is, queued under the sync's ID. */
+export const githubSyncRunKind = "github.sync"
+
+// Whether a run of the sync waits its turn, as its queued operation says.
+const queuedColumn = () => {
+  const sync = databaseTable("github_sync")
+  return `EXISTS (SELECT 1 FROM ${databaseTable("operation")} queued
+     WHERE queued.kind = '${githubSyncRunKind}'
+       AND queued.queue_key = ${sync}.id) AS queued`
+}
 
 export const insertGitHubConnectionEffect = Effect.fn(
   "github.connection.insert"
@@ -258,7 +276,7 @@ export const loadGitHubConnectionCredentialEffect = Effect.fn(
   )
   if (!row) {
     return yield* ResourceNotFoundError.make({
-      message: "GitHub connection not found",
+      message: "GitHub source not found",
       resource: "github_connection",
     })
   }
@@ -356,7 +374,7 @@ export const loadGitHubSyncsEffect = Effect.fn("github.syncs.load")(function* (
   }
   const rows = yield* database.queryRows<SyncRow>(
     "github.syncs.load",
-    `SELECT ${syncColumns}
+    `SELECT ${syncColumns}, ${queuedColumn()}
          FROM ${databaseTable("github_sync")}
         ${clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : ""}
         ORDER BY created_at`,
@@ -393,7 +411,7 @@ export const loadGitHubSyncEffect = Effect.fn("github.sync.load")(function* (
   const database = yield* Database
   const [row] = yield* database.queryRows<SyncRow & { synced_files: unknown }>(
     "github.sync.load",
-    `SELECT ${syncColumns}, synced_files
+    `SELECT ${syncColumns}, ${queuedColumn()}, synced_files
        FROM ${databaseTable("github_sync")}
       WHERE id = ?
       LIMIT 1`,
@@ -456,13 +474,15 @@ export const updateGitHubSyncEffect = Effect.fn("github.sync.update")(
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
     // A new source makes the last commit meaningless, so the next sync
-    // compares every file again.
+    // compares every file again. MariaDB keeps JSON as written, so both sides
+    // of the comparison go through JSON_EXTRACT to be formatted alike.
     yield* database.execute(
       "github.sync.update",
       `UPDATE ${databaseTable("github_sync")}
           SET last_commit_sha = IF(
                 repository_id = ? AND branch = ? AND source_path = ?
-                  AND target_path = ? AND include_patterns = CAST(? AS JSON),
+                  AND target_path = ?
+                  AND JSON_EXTRACT(include_patterns, '$') = JSON_EXTRACT(?, '$'),
                 last_commit_sha, NULL),
               repository_id = ?, repository = ?, branch = ?,
               source_path = ?, target_path = ?, include_patterns = ?,
@@ -499,6 +519,19 @@ export const deleteGitHubSyncEffect = Effect.fn("github.sync.delete")(
     )
   }
 )
+
+/** Removes the syncs into a deleted game server or App, with their runs. */
+export const deleteResourceGitHubSyncsEffect = Effect.fn(
+  "github.sync.deleteResource"
+)(function* (relayId: string, kind: "app" | "instance", resourceId: string) {
+  const database = yield* Database
+  yield* database.execute(
+    "github.sync.deleteResource",
+    `DELETE FROM ${databaseTable("github_sync")}
+      WHERE relay_id = ? AND resource_kind = ? AND resource_id = ?`,
+    [relayId, kind, resourceId]
+  )
+})
 
 export const setGitHubSyncStatusEffect = Effect.fn("github.sync.status")(
   function* (id: string, status: GitHubSyncStatus) {
@@ -665,7 +698,7 @@ export const recordGitHubSyncAttemptEffect = Effect.fn(
     "github.sync.recordAttempt",
     `UPDATE ${databaseTable("github_sync")}
         SET synced_files = JSON_SET(
-              synced_files, CONCAT('$.', JSON_QUOTE(?)), CAST(? AS JSON)),
+              synced_files, CONCAT('$.', JSON_QUOTE(?)), JSON_EXTRACT(?, '$')),
             last_commit_sha = NULL
       WHERE id = ?`,
     [path, JSON.stringify(file), id]
@@ -752,6 +785,7 @@ function publicConnection(row: ConnectionRow): GitHubConnection {
             suspended: Boolean(row.suspended),
           },
     ownerUserId: row.owner_user_id,
+    trustMaintainers: Boolean(row.trust_maintainers),
     webhookActive: Boolean(row.webhook_active),
   }
 }
@@ -780,7 +814,11 @@ function publicSync(row: SyncRow): GitHubSync {
     resourceId: row.resource_id,
     resourceKind: row.resource_kind,
     sourcePath: row.source_path,
-    status: row.status,
+    // A run asked for shows as queued, unless one runs now.
+    status:
+      row.status !== "running" && Number(row.queued ?? 0) === 1
+        ? "queued"
+        : row.status,
     targetPath: row.target_path,
   }
 }

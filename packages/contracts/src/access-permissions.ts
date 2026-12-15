@@ -1,16 +1,24 @@
 import { z } from "zod"
 
+import type { ResourceType, ScopeType } from "./instance-kind.js"
+
+// A tunnel is no scope yet: its own permissions come with the permission
+// model (docs/instances.md, step 14).
 export const permissionScopeTypes = [
   "relay",
   "instance",
   "database",
   "app",
-] as const
+] as const satisfies ReadonlyArray<ScopeType>
 export const permissionScopeTypeSchema = z.enum(permissionScopeTypes)
 export type PermissionScopeType = (typeof permissionScopeTypes)[number]
 // Scopes people can be invited to. An app is reached only through its Relay
 // or by owning it.
-export const accessGrantScopeTypes = ["relay", "instance", "database"] as const
+export const accessGrantScopeTypes = [
+  "relay",
+  "instance",
+  "database",
+] as const satisfies ReadonlyArray<ScopeType>
 export const accessGrantScopeTypeSchema = z.enum(accessGrantScopeTypes)
 export type AccessGrantScopeType = (typeof accessGrantScopeTypes)[number]
 
@@ -48,10 +56,10 @@ export const legacyAccessPermissions = [
   "database.create",
   "database.credentials.read",
   "database.credentials.rotate",
-  "database.power",
   "database.delete",
   "database.network.read",
   "database.network.write",
+  "database.network.public-port.write",
   "database.dump.export",
   "database.dump.import",
   "backup.read",
@@ -80,9 +88,12 @@ export const accessPermissions = [
   "instance.power.stop",
   "instance.power.restart",
   "instance.power.kill",
+  "instance.deploy",
   "instance.files.delete",
   "instance.files.chmod",
   "instance.logs.read",
+  "instance.terminal",
+  "instance.tunnel.rename",
   "relay.update",
   "relay.pause",
   "relay.connections.read",
@@ -90,23 +101,15 @@ export const accessPermissions = [
   "relay.audit.read",
   "relay.logs.read",
   "relay.terminal",
-  "relay.database.read",
   "relay.files.read",
   "relay.files.write",
   "relay.files.mount",
   "database.data.read",
   "database.data.write",
-  "database.terminal",
-  "database.logs.read",
-  "database.limits.write",
   "app.read",
   "app.create",
   "app.manage",
   "app.delete",
-  "app.logs.read",
-  "app.terminal",
-  "app.files.read",
-  "app.files.write",
 ] as const
 export type AccessPermission = (typeof accessPermissions)[number]
 Object.freeze(accessPermissions)
@@ -117,6 +120,12 @@ Object.freeze(legacyAccessPermissions)
  * carry that kind's base visibility. shared permissions (access, presets,
  * backups, schedules) apply wherever they are assigned and carry the target's
  * visibility. App permissions are granted on a Relay, for all of its apps.
+ *
+ * every permissions are what every kind of instance has, under one
+ * `instance.*` name. They reach each instance their grant covers and carry
+ * that instance's visibility: `instance.files.*` is a game server's files on
+ * that game server, and on a Relay every game server's and every App's. Only
+ * what one kind alone has keeps that kind's name.
  */
 export type PermissionFamily =
   | "relay"
@@ -124,6 +133,7 @@ export type PermissionFamily =
   | "database"
   | "app"
   | "shared"
+  | "every"
 
 export interface PermissionDefinition {
   readonly key: AccessPermission
@@ -176,14 +186,13 @@ const implicationEdges: Partial<
     "instance.limits.write",
   ],
   "instance.configuration.write": ["instance.configuration.read"],
-  "instance.limits.write": ["instance.configuration.read"],
   "instance.logs.share": ["instance.logs.read"],
   "instance.network.write": ["instance.network.read"],
   "instance.network.public-port.write": ["instance.network.write"],
   "database.credentials.rotate": ["database.credentials.read"],
   "database.network.write": ["database.network.read"],
+  "database.network.public-port.write": ["database.network.write"],
   "database.data.write": ["database.data.read"],
-  "app.files.write": ["app.files.read"],
   "backup.create": ["backup.read"],
   "backup.download": ["backup.read"],
   "backup.restore": ["backup.read"],
@@ -211,7 +220,6 @@ const permissionPlacement: Record<
   "relay.audit.read": ["relay.activity", "relay"],
   "relay.logs.read": ["relay.logs", "relay"],
   "relay.terminal": ["relay.terminal", "relay"],
-  "relay.database.read": ["relay.database", "relay"],
   "relay.files.read": ["relay.files", "relay"],
   "relay.files.write": ["relay.files", "relay"],
   "relay.files.mount": ["relay.files", "relay"],
@@ -236,51 +244,50 @@ const permissionPlacement: Record<
   "instance.read": ["overview", "instance"],
   "instance.console.read": ["instance.console", "instance"],
   "instance.console.write": ["instance.console", "instance"],
-  "instance.files.read": ["instance.files", "instance"],
-  "instance.files.write": ["instance.files", "instance"],
-  "instance.files.delete": ["instance.files", "instance"],
-  "instance.files.chmod": ["instance.files", "instance"],
+  "instance.files.read": ["instance.files", "every"],
+  "instance.files.write": ["instance.files", "every"],
+  "instance.files.delete": ["instance.files", "every"],
+  "instance.files.chmod": ["instance.files", "every"],
   "instance.sftp.connect": ["instance.files", "instance"],
   "instance.delete": ["resource.deletion", "instance"],
   "instance.power": ["instance.power", "instance"],
-  "instance.power.start": ["instance.power", "instance"],
-  "instance.power.stop": ["instance.power", "instance"],
-  "instance.power.restart": ["instance.power", "instance"],
-  "instance.power.kill": ["instance.power", "instance"],
+  "instance.power.start": ["instance.power", "every"],
+  "instance.power.stop": ["instance.power", "every"],
+  "instance.power.restart": ["instance.power", "every"],
+  "instance.power.kill": ["instance.power", "every"],
+  "instance.deploy": ["instance.deploy", "every"],
   "instance.settings": ["instance.configuration", "instance"],
   "instance.configuration.read": ["instance.configuration", "instance"],
   "instance.configuration.write": ["instance.configuration", "instance"],
-  "instance.limits.write": ["instance.configuration", "instance"],
-  "instance.logs.read": ["instance.logs", "instance"],
+  "instance.limits.write": ["instance.limits", "every"],
+  "instance.logs.read": ["instance.logs", "every"],
   "instance.logs.share": ["instance.logs", "instance"],
   "instance.network.read": ["instance.network", "instance"],
-  "instance.network.write": ["instance.network", "instance"],
+  "instance.network.write": ["instance.network", "every"],
   "instance.network.public-port.write": ["instance.network", "instance"],
+  "instance.terminal": ["instance.terminal", "every"],
+  "instance.tunnel.rename": ["instance.tunnel", "every"],
   "database.read": ["overview", "database"],
   "database.credentials.read": ["database.credentials", "database"],
   "database.credentials.rotate": ["database.credentials", "database"],
-  "database.power": ["database.power", "database"],
   "database.delete": ["resource.deletion", "database"],
   "database.network.read": ["database.network", "database"],
   "database.network.write": ["database.network", "database"],
+  "database.network.public-port.write": ["database.network", "database"],
   "database.dump.export": ["database.dump", "database"],
   "database.dump.import": ["database.dump", "database"],
   "database.data.read": ["database.data", "database"],
   "database.data.write": ["database.data", "database"],
-  "database.terminal": ["database.terminal", "database"],
-  "database.logs.read": ["database.logs", "database"],
-  "database.limits.write": ["database.limits", "database"],
   "app.read": ["overview", "app"],
   "app.create": ["resource.creation", "relay"],
   "app.manage": ["app.manage", "app"],
   "app.delete": ["resource.deletion", "app"],
-  "app.logs.read": ["app.logs", "app"],
-  "app.terminal": ["app.terminal", "app"],
-  "app.files.read": ["app.files", "app"],
-  "app.files.write": ["app.files", "app"],
 }
 
-const familyScopes: Record<PermissionFamily, readonly PermissionScopeType[]> = {
+const familyScopes: Record<
+  Exclude<PermissionFamily, "every">,
+  readonly PermissionScopeType[]
+> = {
   relay: relayScopes,
   instance: instanceScopes,
   database: databaseScopes,
@@ -297,6 +304,7 @@ const familyVisibility: Record<PermissionFamily, AccessPermission | null> = {
   database: "database.read",
   app: "app.read",
   shared: null,
+  every: null,
 }
 
 /**
@@ -306,6 +314,70 @@ const familyVisibility: Record<PermissionFamily, AccessPermission | null> = {
 const relayScopeChildVisibility: Record<string, readonly AccessPermission[]> = {
   backup: ["instance.read", "database.read"],
   schedule: ["instance.read", "database.read"],
+}
+
+/**
+ * The blocks every kind of instance takes. `scopes` is where one can be
+ * granted: a Relay, and each kind of instance people can be invited to that
+ * has it. `reaches` is the kinds it covers from a Relay, which it reveals
+ * there. Files: a game server's and an App's, and an App is reached only
+ * through its Relay. Changing its network: a game server's ports and web
+ * routes, and an App's web routes; where an App is served is read with the
+ * App itself. Power, deploying, resource limits, the terminal and reading
+ * logs: a game server's, a database's and an App's. Sharing a log is a game
+ * server's console's alone. Its name in a tunnel: a game server's, a
+ * database's and an App's.
+ */
+const everyInstanceBlocks: Record<
+  string,
+  {
+    readonly scopes: readonly PermissionScopeType[]
+    readonly reaches: readonly AccessPermission[]
+  }
+> = {
+  "instance.files": {
+    scopes: instanceScopes,
+    reaches: ["instance.read", "app.read"],
+  },
+  "instance.network": {
+    scopes: instanceScopes,
+    reaches: ["instance.read", "app.read"],
+  },
+  "instance.power": {
+    scopes: grantScopes,
+    reaches: ["instance.read", "database.read", "app.read"],
+  },
+  "instance.deploy": {
+    scopes: grantScopes,
+    reaches: ["instance.read", "database.read", "app.read"],
+  },
+  "instance.limits": {
+    scopes: grantScopes,
+    reaches: ["instance.read", "database.read", "app.read"],
+  },
+  "instance.terminal": {
+    scopes: grantScopes,
+    reaches: ["instance.read", "database.read", "app.read"],
+  },
+  "instance.tunnel": {
+    scopes: grantScopes,
+    reaches: ["instance.read", "database.read", "app.read"],
+  },
+  // An App's owner reads its logs on the App itself.
+  "instance.logs": {
+    scopes: [...grantScopes, "app"],
+    reaches: ["instance.read", "database.read", "app.read"],
+  },
+}
+
+/**
+ * The permission a power action takes, said in one place. It is the same on
+ * a game server, a database and an App.
+ */
+export function instancePowerPermission(
+  action: "kill" | "restart" | "start" | "stop"
+): AccessPermission {
+  return `instance.power.${action}`
 }
 
 /** Legacy umbrella permissions kept only so migrated selections stay valid. */
@@ -372,15 +444,17 @@ const permissionCopy: Record<
   },
   "instance.files.read": {
     label: "View and download files",
-    description: "Browse server files and download their contents.",
+    description:
+      "Browse files and download their contents: a game server's, and on a Relay every game server's and App's.",
   },
   "instance.files.write": {
     label: "Edit files",
-    description: "Create, upload, edit, copy, move, and rename server files.",
+    description:
+      "Create, upload, edit, copy, move, and rename files. An App's files can reach the Relay's host.",
   },
   "instance.files.delete": {
     label: "Delete files",
-    description: "Remove server files and folders.",
+    description: "Remove files and folders.",
   },
   "instance.files.chmod": {
     label: "Change file permissions",
@@ -400,22 +474,28 @@ const permissionCopy: Record<
     description: "Start, stop, restart, or force stop the server.",
   },
   "instance.power.start": {
-    label: "Start server",
-    description: "Start a stopped server.",
+    label: "Start",
+    description:
+      "Start one that is stopped: a game server, a database, or an App.",
   },
   "instance.power.stop": {
-    label: "Stop server",
-    description: "Shut down the server gracefully. Also allows starting it.",
+    label: "Stop",
+    description: "Shut it down gracefully. Also allows starting it.",
   },
   "instance.power.restart": {
-    label: "Restart server",
+    label: "Restart",
     description:
-      "Stop and start the server. Also allows starting and stopping it separately.",
+      "Stop and start it. Also allows starting and stopping it separately.",
   },
   "instance.power.kill": {
-    label: "Force stop server",
+    label: "Force stop",
     description:
-      "Stop the server immediately. Also allows starting, stopping, and restarting it.",
+      "Stop it immediately. Also allows starting, stopping, and restarting it.",
+  },
+  "instance.deploy": {
+    label: "Deploy",
+    description:
+      "Deploy it again as it is set up: a game server, a database, or an App. Its image is pulled again and its container replaced.",
   },
   "instance.settings": {
     label: "Manage server settings",
@@ -427,28 +507,40 @@ const permissionCopy: Record<
   },
   "instance.configuration.write": {
     label: "Manage configuration",
-    description:
-      "Change startup settings, switch Bricks, and reinstall the server.",
+    description: "Change startup settings and switch Bricks.",
   },
   "instance.limits.write": {
     label: "Manage resource limits",
-    description: "Change the server’s memory and disk limits.",
+    description:
+      "Change its memory, CPU, and disk limits: a game server's, a database's, or an App's.",
   },
   "instance.logs.read": {
-    label: "View saved logs",
-    description: "Read the server’s saved log files.",
+    label: "View logs",
+    description:
+      "Read its deployment logs and its containers' output: a game server's, a database's, or an App's.",
   },
   "instance.logs.share": {
     label: "Share logs",
     description: "Publish server logs through a shareable link.",
+  },
+  "instance.terminal": {
+    label: "Open terminal",
+    description:
+      "Run a shell inside a game server's, database's, or App's container. An App's shell can reach the Relay's host.",
+  },
+  "instance.tunnel.rename": {
+    label: "Rename in tunnels",
+    description:
+      "Change the name it has in a tunnel it's connected to: a game server's, a database's, or an App's.",
   },
   "instance.network.read": {
     label: "View server network",
     description: "See the server’s addresses, ports, and routes.",
   },
   "instance.network.write": {
-    label: "Manage server network",
-    description: "Change the server’s network settings and routes.",
+    label: "Manage network",
+    description:
+      "Change a game server’s network settings and web routes, and an App’s web routes.",
   },
   "instance.network.public-port.write": {
     label: "Assign public ports",
@@ -471,26 +563,24 @@ const permissionCopy: Record<
     label: "Reset database password",
     description: "Generate a new password for database connections.",
   },
-  "database.power": {
-    label: "Control database power",
-    description: "Start, stop, or restart the database.",
-  },
-  "database.limits.write": {
-    label: "Manage resource limits",
-    description: "Change the database’s memory, CPU, and disk limits.",
-  },
   "database.delete": {
     label: "Delete database",
     description: "Permanently remove the database and its data.",
   },
   "database.network.read": {
     label: "View database network",
-    description: "See which servers can connect to the database.",
+    description:
+      "See which game servers, Apps, and databases are connected to the database.",
   },
   "database.network.write": {
     label: "Manage database network",
     description:
-      "Connect or disconnect servers. Also requires network access for each server.",
+      "Connect or disconnect game servers, Apps, and databases. Also requires each one's own network access: managing a game server's network, managing an App, or managing the other database's network.",
+  },
+  "database.network.public-port.write": {
+    label: "Open database to the internet",
+    description:
+      "Give the database a public address and port that anyone can reach with TLS and its login, or close it again.",
   },
   "database.dump.export": {
     label: "Export database data",
@@ -508,10 +598,6 @@ const permissionCopy: Record<
     label: "Edit database tables",
     description: "Edit rows and run SQL queries in the viewer.",
   },
-  "database.terminal": {
-    label: "Use database terminal",
-    description: "Open the database's command-line client, signed in.",
-  },
   "app.read": {
     label: "View apps",
     description: "See apps, their containers, and how they are configured.",
@@ -523,31 +609,11 @@ const permissionCopy: Record<
   "app.manage": {
     label: "Configure and deploy apps",
     description:
-      "Change an app's source, environment, and networking, deploy it, and start or stop it. Apps can run any container, with the access that gives on the Relay's host.",
+      "Change an app's source, environment, and published ports, and deploy it. Apps can run any container, with the access that gives on the Relay's host.",
   },
   "app.delete": {
     label: "Delete apps",
     description: "Remove apps, their containers, and their data.",
-  },
-  "app.logs.read": {
-    label: "View app logs",
-    description: "Read deployment logs and container output.",
-  },
-  "app.terminal": {
-    label: "Open app shells",
-    description: "Run a shell inside an app's containers.",
-  },
-  "app.files.read": {
-    label: "View app files",
-    description: "Browse and download an app's data directory.",
-  },
-  "app.files.write": {
-    label: "Edit app files",
-    description: "Create, upload, edit, move, and delete an app's files.",
-  },
-  "database.logs.read": {
-    label: "View database logs",
-    description: "Watch the database container's live output.",
   },
   "backup.read": {
     label: "View backups",
@@ -624,11 +690,6 @@ const permissionCopy: Record<
     description:
       "Restart the Relay with its host’s filesystem mounted, so host files can be browsed.",
   },
-  "relay.database.read": {
-    label: "View Relay database",
-    description:
-      "Inspect the Relay’s SQLite state, including pairing records and sensitive configuration.",
-  },
   "relay.terminal": {
     label: "Open host terminal",
     description: "Run a root shell on the Relay’s host node.",
@@ -637,6 +698,12 @@ const permissionCopy: Record<
     label: "View Relay logs",
     description: "Watch the Relay container’s live output.",
   },
+}
+
+function everyInstanceScopes(block: string): readonly PermissionScopeType[] {
+  const scopes = everyInstanceBlocks[block]?.scopes
+  if (!scopes) throw new Error(`No scopes for every-instance block: ${block}`)
+  return scopes
 }
 
 /** Stable IDs are an allowlist, never wildcard patterns. */
@@ -651,7 +718,8 @@ export const permissionCatalog: readonly PermissionDefinition[] = Object.freeze(
       ...permissionCopy[key],
       block,
       family,
-      scopeTypes: familyScopes[family],
+      scopeTypes:
+        family === "every" ? everyInstanceScopes(block) : familyScopes[family],
       implies: Object.freeze([...new Set(implies)]),
       supportedCapabilities: Object.freeze(
         block === "database.dump"
@@ -668,6 +736,26 @@ export const permissionCatalog: readonly PermissionDefinition[] = Object.freeze(
 const definitions = new Map(
   permissionCatalog.map((entry) => [entry.key, entry])
 )
+
+/**
+ * The kinds of instance a permission reaches when granted on a Relay, for
+ * one every kind takes; none for any other.
+ */
+export function permissionRelayReach(
+  permission: AccessPermission
+): ReadonlyArray<ResourceType> {
+  const definition = definitions.get(permission)
+  if (definition?.family !== "every") return []
+  return (everyInstanceBlocks[definition.block]?.reaches ?? []).map(
+    (visibility) =>
+      visibility === "app.read"
+        ? "app"
+        : visibility === "database.read"
+          ? "database"
+          : "instance"
+  )
+}
+
 export function accessPermissionSupported(
   permission: string,
   scopeType: PermissionScopeType,
@@ -686,7 +774,11 @@ export function accessPermissionSupported(
 
 const blockLabels: Record<string, string> = {
   overview: "Overview",
-  "instance.power": "Server power",
+  "instance.power": "Power",
+  "instance.deploy": "Deployments",
+  "instance.limits": "Resource limits",
+  "instance.terminal": "Terminal",
+  "instance.tunnel": "Tunnels",
   "instance.console": "Console",
   "instance.files": "Files",
   "instance.logs": "Logs",
@@ -696,18 +788,11 @@ const blockLabels: Record<string, string> = {
   preset: "Presets",
   backup: "Backups",
   schedule: "Schedules",
-  "database.power": "Database power",
   "database.credentials": "Database credentials",
   "database.network": "Database networking",
   "database.dump": "Database data",
   "database.data": "Database tables",
-  "database.terminal": "Database terminal",
-  "database.logs": "Database logs",
-  "database.limits": "Database limits",
   "app.manage": "App configuration",
-  "app.logs": "App logs",
-  "app.terminal": "App shell",
-  "app.files": "App files",
   "resource.deletion": "Resource deletion",
   "resource.creation": "Resource creation",
   "relay.configuration": "Relay configuration",
@@ -715,7 +800,6 @@ const blockLabels: Record<string, string> = {
   "relay.activity": "Relay activity",
   "relay.logs": "Relay logs",
   "relay.terminal": "Host terminal",
-  "relay.database": "Relay database",
   "relay.files": "Host files",
 }
 export const permissionBlocks = Object.freeze(
@@ -878,6 +962,14 @@ export function expandPermissionSelections(
           for (const child of relayScopeChildVisibility[definition.block] ?? [])
             result.add(child)
       }
+      // What every instance has reveals the instance it is assigned to.
+      if (definition.family === "every" && selectedScope !== "relay")
+        result.add(`${selectedScope}.read`)
+      // From a Relay it reaches every kind that has it, and reveals those.
+      if (scope === "relay")
+        for (const reached of everyInstanceBlocks[definition.block]?.reaches ??
+          [])
+          result.add(reached)
       return
     }
     const group = collections.get(item.key)
@@ -910,8 +1002,7 @@ export const builtinPermissionPresets: readonly PermissionPreset[] =
           "overview.all",
           "instance.console.read",
           "instance.configuration.read",
-          "database.logs.read",
-          "app.logs.read",
+          "instance.logs.read",
           "instance.network.read",
           "database.network.read",
           "backup.read",
@@ -935,10 +1026,7 @@ export const builtinPermissionPresets: readonly PermissionPreset[] =
           "instance.files.all",
           "instance.logs.all",
           "instance.network.write",
-          "database.power",
           "database.network.write",
-          "database.logs.read",
-          "app.logs.read",
           "backup.all",
           "schedule.all",
         ].map((key) =>
@@ -987,9 +1075,7 @@ export const relayReadOnlyMachineActions = [
   "schedule.read",
   "instance.read",
   "instance.console.read",
-  "database.logs.read",
   "app.read",
-  "app.logs.read",
   "instance.sftp.connect",
   "instance.files.list",
   "instance.files.read",
@@ -1056,12 +1142,6 @@ export function permissionsForRelayClientPolicy(
           break
         case "relay.files.upload":
           permissions = ["relay.files.write"]
-          break
-        case "app.files.download":
-          permissions = ["app.files.read"]
-          break
-        case "app.files.upload":
-          permissions = ["app.files.write"]
           break
         case "instance.files.create":
         case "instance.files.rename":

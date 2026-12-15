@@ -1,3 +1,4 @@
+import { instanceKind } from "@workspace/contracts"
 import * as React from "react"
 import { useSuspenseQuery } from "@tanstack/react-query"
 import { Link, Outlet, useNavigate, useSearch } from "@tanstack/react-router"
@@ -83,7 +84,7 @@ export const AutomationsShell = React.memo(function AutomationsShell({
     [navigate]
   )
   const selectScope = React.useCallback(
-    (option: ServerPickerOption | null) => {
+    (option: ServerPickerOption<ScheduleScopeKind> | null) => {
       void navigate({
         replace: true,
         search: (previous) => ({
@@ -101,7 +102,7 @@ export const AutomationsShell = React.memo(function AutomationsShell({
     <ScheduleScopeContext.Provider value={scope}>
       <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
         <header className="mx-auto w-full max-w-[90rem] shrink-0 px-3 pt-3 sm:px-5">
-          <ServerScopePicker
+          <ServerScopePicker<ScheduleScopeKind>
             allLabel="All instances"
             ariaLabel="Accessible schedule targets"
             changeLabel="Change instance"
@@ -142,7 +143,8 @@ const AutomationsNavigation = React.memo(function AutomationsNavigation() {
           to={tab.to}
           activeOptions={{ exact: false }}
           search={(previous) => ({
-            kind: previous.kind,
+            // Backups' search can scope to an App, which automations don't.
+            kind: previous.kind === "app" ? undefined : previous.kind,
             relay: previous.relay,
             target: previous.target,
           })}
@@ -161,20 +163,22 @@ function scheduleScopeOptions(
     relayId: string
     relayName: string
   }>
-): Array<ServerPickerOption> {
+): Array<ServerPickerOption<ScheduleScopeKind>> {
   const instancesById = new Map(
     instances.map((instance) => [
       `${instance.relayId}:${instance.id}`,
       instance,
     ])
   )
-  const options: Array<ServerPickerOption> = []
+  const options: Array<ServerPickerOption<ScheduleScopeKind>> = []
   for (const target of targets) {
-    if (!target.available) continue
+    // A volume is no instance to scope automations to; its schedules show
+    // under its Relay's other targets, or unscoped.
+    if (!target.available || target.kind === "volume") continue
     options.push({
-      description: `${target.kind === "instance" ? "Game Server" : target.kind === "database" ? "Database" : "Relay"} · ${target.relayName} · ${target.id}`,
+      description: `${scheduleTargetKindLabel(target.kind)} · ${target.relayName} · ${target.id}`,
       id: target.id,
-      kind: target.kind === "instance" ? "server" : target.kind,
+      kind: instanceKind(target.kind),
       name:
         target.kind === "instance"
           ? (instancesById.get(`${target.relayId}:${target.id}`)?.name ??
@@ -198,4 +202,11 @@ function selectScheduleScopeInstances(snapshot: RelaySnapshot) {
     relayId,
     relayName,
   }))
+}
+
+function scheduleTargetKindLabel(kind: ScheduleOption["kind"]) {
+  if (kind === "instance") return "Game Server"
+  if (kind === "database") return "Database"
+  if (kind === "app") return "App"
+  return "Relay"
 }

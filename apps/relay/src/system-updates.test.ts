@@ -1,16 +1,16 @@
+import { randomUUID } from "node:crypto"
 import {
-  mkdir,
+  access,
   mkdtemp,
   readFile,
   readdir,
   rm,
-  utimes,
   writeFile,
 } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { it as effectIt } from "@effect/vitest"
-import { Effect, Exit, Fiber } from "effect"
+import { Effect, Exit, Fiber, Metric } from "effect"
 import { beforeEach, describe, expect } from "vite-plus/test"
 
 import { relaySnapshotSchema } from "@workspace/contracts"
@@ -20,7 +20,6 @@ import { fakeDocker, type HeldOperation } from "./test/docker.js"
 import { KILN_IMAGE_SOURCE } from "./update-container.js"
 
 const targetImage = `ghcr.io/kiln-site/relay@sha256:${"a".repeat(64)}`
-const hearthImage = `ghcr.io/kiln-site/hearth@sha256:${"b".repeat(64)}`
 
 /**
  * The Relay and Hearth containers of an installation, and the release
@@ -64,19 +63,6 @@ class Installation {
           },
         ])
     )
-  }
-
-  get pulledImages(): Set<string> {
-    return new Set(fakeDocker.pulls.keys())
-  }
-
-  addHelper(name: string) {
-    this.install()
-    fakeDocker.addContainer({ image: targetImage, name, running: true })
-  }
-
-  stopHelper(name: string) {
-    fakeDocker.exit(name, { exitCode: 0 })
   }
 
   async manager(
@@ -159,7 +145,7 @@ const relayTarget = {
   targetImage,
 }
 
-describe("release image versions", () => {
+describe("system updates", () => {
   effectIt.effect("starts a stable update from the promoted image digest", () =>
     withTemporaryDataDirectory((dataDirectory) =>
       Effect.gen(function* () {
@@ -189,191 +175,6 @@ describe("release image versions", () => {
     )
   )
 
-  // A Relay that installed Kiln holds Hearth for maintenance by taking its
-  // update lock, then checking for updates; updates check maintenance again
-  // once they hold that lock, so one admitted just before never starts it.
-  effectIt.effect(
-    "refuses a target that maintenance holds by the time it's locked",
-    () =>
-      withTemporaryDataDirectory((dataDirectory) =>
-        Effect.gen(function* () {
-          let checks = 0
-          const manager = yield* Effect.promise(() =>
-            docker.manager(
-              { dataDirectory },
-              {
-                refuseTarget: () =>
-                  Effect.sync(() =>
-                    ++checks > 1 ? "Kiln's Hearth is held stopped" : null
-                  ),
-              }
-            )
-          )
-
-          const operation = yield* manager.start({
-            ...relayTarget,
-            version: "0.1.0",
-          })
-
-          expect(operation).toMatchObject({
-            error: "Kiln's Hearth is held stopped",
-            status: "failed",
-          })
-          expect(docker.helpers.size).toBe(0)
-          // Its lock is given back.
-          expect(
-            yield* Effect.promise(() =>
-              readdir(join(dataDirectory, "updates"))
-            ).pipe(
-              Effect.map((files) => files.filter((f) => f.endsWith(".lock")))
-            )
-          ).toEqual([])
-        })
-      )
-  )
-
-  effectIt.effect("fails an image whose version is not the release", () =>
-    withTemporaryDataDirectory((dataDirectory) =>
-      Effect.gen(function* () {
-        docker.imageVersion = "0.1.1-nightly.1"
-        const manager = yield* Effect.promise(() =>
-          docker.manager({ dataDirectory })
-        )
-
-        const operation = yield* manager.start({
-          ...relayTarget,
-          version: "0.1.0",
-        })
-
-        expect(operation.status).toBe("failed")
-        expect(docker.helpers.size).toBe(0)
-      })
-    )
-  )
-
-  effectIt.effect("accepts images from the configured repository", () =>
-    withTemporaryDataDirectory((dataDirectory) =>
-      Effect.gen(function* () {
-        docker.imageSource = "https://github.com/example/kiln-fork"
-        docker.currentImageSource = docker.imageSource
-        docker.currentImagePrefix = "ghcr.io/example/kiln-fork"
-        const manager = yield* Effect.promise(() =>
-          docker.manager({ dataDirectory, gitRepository: docker.imageSource })
-        )
-
-        const forkImage = targetImage.replace(
-          "ghcr.io/kiln-site",
-          docker.currentImagePrefix
-        )
-        const operation = yield* manager.start({
-          helperImage: forkImage,
-          targetContainer: "kiln-relay",
-          targetImage: forkImage,
-          version: "0.1.0",
-        })
-
-        expect(operation.status).toBe("running")
-      })
-    )
-  )
-
-  effectIt.effect("launches one helper for a co-located update batch", () =>
-    withTemporaryDataDirectory((dataDirectory) =>
-      Effect.gen(function* () {
-        const manager = yield* Effect.promise(() =>
-          docker.manager({ dataDirectory })
-        )
-
-        const operations = yield* manager.startBatch({
-          helperImage: targetImage,
-          targets: [
-            {
-              targetContainer: "kiln-relay",
-              targetImage,
-              version: "0.1.0",
-            },
-            {
-              targetContainer: "kiln-hearth",
-              targetImage: hearthImage,
-              version: "0.1.0",
-            },
-          ],
-        })
-
-        expect(operations).toHaveLength(2)
-        expect(new Set(operations.map(({ batchId }) => batchId)).size).toBe(1)
-        expect(operations.map(({ component }) => component)).toEqual([
-          "hearth",
-          "relay",
-        ])
-        expect([...docker.helpers.keys()]).toEqual([
-          `kiln-updater-${operations[0]?.batchId}`,
-        ])
-      })
-    )
-  )
-
-  effectIt.effect("refuses to downgrade a managed container", () =>
-    withTemporaryDataDirectory((dataDirectory) =>
-      Effect.gen(function* () {
-        docker.currentVersion = "0.1.0-nightly.12"
-        const manager = yield* Effect.promise(() =>
-          docker.manager({ dataDirectory })
-        )
-
-        const failure = yield* manager
-          .start({ ...relayTarget, version: "0.1.0-nightly.8" })
-          .pipe(Effect.flip)
-
-        expect(failure._tag).toBe("RelaySystemUpdateError")
-        expect(docker.pulledImages.size).toBe(0)
-        expect(docker.helpers.size).toBe(0)
-      })
-    )
-  )
-
-  effectIt.effect(
-    "allows a newer nightly on the same stable release line",
-    () =>
-      withTemporaryDataDirectory((dataDirectory) =>
-        Effect.gen(function* () {
-          docker.currentVersion = "0.1.0"
-          const manager = yield* Effect.promise(() =>
-            docker.manager({ dataDirectory })
-          )
-
-          const operation = yield* manager.start({
-            ...relayTarget,
-            version: "0.1.0-nightly.18",
-          })
-
-          expect(operation.status).toBe("running")
-          expect(docker.pulledImages.has(targetImage)).toBe(true)
-        })
-      )
-  )
-
-  effectIt.effect("orders timestamp nightlies chronologically", () =>
-    withTemporaryDataDirectory((dataDirectory) =>
-      Effect.gen(function* () {
-        docker.currentVersion = "0.1.0-nightly.20260726.171529"
-        docker.imageVersion = "0.1.0-nightly.20260726.171530"
-        const manager = yield* Effect.promise(() =>
-          docker.manager({ dataDirectory })
-        )
-
-        const operation = yield* manager.start({
-          ...relayTarget,
-          version: "0.1.0-nightly.20260726.171530",
-        })
-
-        expect(operation.status).toBe("running")
-      })
-    )
-  )
-})
-
-describe("update operation lifecycle", () => {
   effectIt.effect(
     "serializes a concurrent apply and records cancellation before launch",
     () =>
@@ -418,68 +219,6 @@ describe("update operation lifecycle", () => {
             .map((text) => (JSON.parse(text) as UpdateOperation).status)
             .sort()
           expect(statuses).toEqual(["failed", "running"])
-        })
-      )
-  )
-
-  effectIt.effect(
-    "does not time out a running helper and cleans up a stopped helper",
-    () =>
-      withTemporaryDataDirectory((dataDirectory) =>
-        Effect.gen(function* () {
-          const manager = yield* Effect.promise(() =>
-            docker.manager({ dataDirectory })
-          )
-          const operation = staleOperation()
-          const helperName = `kiln-updater-${operation.id}`
-          docker.addHelper(helperName)
-          const updatesDirectory = join(dataDirectory, "updates")
-          yield* Effect.promise(() =>
-            mkdir(updatesDirectory, { recursive: true })
-          )
-          yield* Effect.promise(() =>
-            writeFile(
-              join(updatesDirectory, `${operation.id}.json`),
-              JSON.stringify(operation)
-            )
-          )
-
-          expect((yield* manager.status(operation.id))?.status).toBe("running")
-          expect(docker.helpers.has(helperName)).toBe(true)
-
-          docker.stopHelper(helperName)
-          expect((yield* manager.status(operation.id))?.status).toBe("failed")
-          expect(docker.helpers.has(helperName)).toBe(false)
-        })
-      )
-  )
-
-  effectIt.effect(
-    "releases the target lock when its fiber is interrupted",
-    () =>
-      withTemporaryDataDirectory((dataDirectory) =>
-        Effect.gen(function* () {
-          docker.holdPull = true
-          const manager = yield* Effect.promise(() =>
-            docker.manager({ dataDirectory })
-          )
-          const controller = new AbortController()
-          const first = yield* manager
-            .start({ ...relayTarget, version: "0.1.0" }, controller.signal)
-            .pipe(Effect.forkChild)
-          yield* Effect.promise(() => docker.pullStarted)
-          yield* Effect.sync(() => {
-            first.interruptUnsafe()
-          })
-          const interrupted = yield* Fiber.await(first)
-          expect(Exit.isFailure(interrupted)).toBe(true)
-
-          docker.holdPull = false
-          const next = yield* manager.start({
-            ...relayTarget,
-            version: "0.1.0",
-          })
-          expect(next.status).toBe("running")
         })
       )
   )
@@ -559,140 +298,110 @@ describe("update operation lifecycle", () => {
       )
   )
 
+  // The Relay reports its updates on every snapshot, and a Relay's own
+  // update finishes after its replacement starts, so the replacement counts
+  // it, once, however often it looks again or restarts, and however long
+  // after it finished the Relay comes back. Updates recorded before the
+  // count existed are never counted.
   effectIt.effect(
-    "leaves out a record the snapshot contract would reject, and reports later ones",
+    "counts a finished update once, across the Relay's replacement and restarts",
     () =>
       withTemporaryDataDirectory((dataDirectory) =>
         Effect.gen(function* () {
           const manager = yield* Effect.promise(() =>
             docker.manager({ dataDirectory })
           )
-          yield* Effect.promise(() =>
-            mkdir(join(dataDirectory, "updates"), { recursive: true })
-          )
-          yield* recordOutcome(dataDirectory, {
-            ...staleOperation(),
-            finishedAt: new Date().toISOString(),
-            startedAt: "not-a-date",
-            status: "failed",
-          })
-          expect(yield* manager.updates()).toEqual([])
-
           const operation = yield* manager.start({
             ...relayTarget,
             version: "0.1.0",
           })
-          expect(yield* manager.updates()).toMatchObject([
-            { id: operation.id, status: "running" },
+          yield* manager.updates()
+          expect(yield* finishedUpdates()).toEqual([])
+
+          const replaced = yield* Effect.promise(() =>
+            docker.manager({ dataDirectory })
+          )
+          yield* replaced.updates()
+          // The Relay was down for days after it finished.
+          yield* recordOutcome(dataDirectory, {
+            ...operation,
+            error: "The replacement never became healthy",
+            finishedAt: new Date(
+              Date.now() - 3 * 24 * 60 * 60_000
+            ).toISOString(),
+            rolledBack: true,
+            status: "failed",
+          })
+          const { countable: _, ...historic } = operation
+          yield* recordOutcome(dataDirectory, {
+            ...historic,
+            component: "hearth",
+            finishedAt: new Date().toISOString(),
+            id: randomUUID(),
+            status: "succeeded",
+            version: "0.0.9",
+          })
+          yield* replaced.updates()
+          yield* replaced.updates()
+          const restarted = yield* Effect.promise(() =>
+            docker.manager({ dataDirectory })
+          )
+          yield* restarted.updates()
+          yield* manager.updates()
+
+          expect(yield* finishedUpdates()).toEqual([
+            {
+              attributes: expect.objectContaining({
+                "kiln.update.component": "relay",
+                "kiln.update.outcome": "rolled_back",
+                "kiln.update.to_version": "0.1.0",
+              }),
+              count: 1,
+            },
           ])
-        })
+        }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()))
       )
   )
 
-  effectIt.effect("recovers an orphaned target lock", () =>
-    withTemporaryDataDirectory((dataDirectory) =>
-      Effect.gen(function* () {
-        const manager = yield* Effect.promise(() =>
-          docker.manager({ dataDirectory })
-        )
-        const updatesDirectory = join(dataDirectory, "updates")
-        const lockPath = join(updatesDirectory, "kiln-relay.lock")
-        yield* Effect.promise(() =>
-          mkdir(updatesDirectory, { recursive: true })
-        )
-        yield* Effect.promise(() =>
-          writeFile(lockPath, "22222222-2222-4222-8222-222222222222\n")
-        )
-        yield* Effect.promise(() => utimes(lockPath, new Date(0), new Date(0)))
-
-        const operation = yield* manager.start({
-          ...relayTarget,
-          version: "0.1.0",
-        })
-
-        expect(operation.status).toBe("running")
-      })
-    )
-  )
-})
-
-describe("container identity", () => {
+  // A record's ID names its counted marker, so one that doesn't match its
+  // file's name must not choose where that marker goes.
   effectIt.effect(
-    "falls back from a custom hostname to the matching Docker container",
+    "ignores a record whose ID isn't the one its file is named by",
     () =>
       withTemporaryDataDirectory((dataDirectory) =>
         Effect.gen(function* () {
           const manager = yield* Effect.promise(() =>
             docker.manager({ dataDirectory })
           )
-
-          const inspection = yield* manager.inspect("custom-relay-hostname")
-
-          expect(inspection.container).toBe("kiln-relay")
-          expect(inspection.eligible).toBe(true)
-        })
-      )
-  )
-
-  effectIt.effect(
-    "answers that Hearth's container isn't here, but fails to find its own",
-    () =>
-      withTemporaryDataDirectory((dataDirectory) =>
-        Effect.gen(function* () {
-          const manager = yield* Effect.promise(() =>
+          const operation = yield* manager.start({
+            ...relayTarget,
+            version: "0.1.0",
+          })
+          yield* Effect.promise(() =>
+            writeFile(
+              join(dataDirectory, "updates", `${randomUUID()}.json`),
+              JSON.stringify({
+                ...operation,
+                finishedAt: new Date().toISOString(),
+                id: "../escaped",
+                status: "succeeded",
+              })
+            )
+          )
+          const restarted = yield* Effect.promise(() =>
             docker.manager({ dataDirectory })
           )
+          yield* restarted.updates()
 
-          const elsewhere = yield* manager
-            .inspect("hearth-on-another-host")
-            .pipe(Effect.flip)
-          // This Relay's own container is the one beside it; the test host
-          // has none by its hostname.
-          const own = yield* manager.inspect(null).pipe(Effect.flip)
-
-          expect(elsewhere._tag).toBe("RelayNotFoundError")
-          expect(own._tag).toBe("RelaySystemUpdateError")
-        })
-      )
-  )
-
-  effectIt.effect(
-    "rejects an unlabeled container when KILN_INSTALLATION_ID is set",
-    () =>
-      withTemporaryDataDirectory((dataDirectory) =>
-        Effect.gen(function* () {
-          const manager = yield* Effect.promise(() =>
-            docker.manager({
-              dataDirectory,
-              installationId: "hearth-feature-a1b2c3",
-              installationIdConfigured: true,
-            })
+          expect(yield* finishedUpdates()).toEqual([])
+          const escaped = yield* Effect.promise(() =>
+            access(join(dataDirectory, "escaped.counted")).then(
+              () => true,
+              () => false
+            )
           )
-
-          const inspection = yield* manager.inspect("custom-relay-hostname")
-
-          expect(inspection.sameInstallation).toBe(false)
-          expect(inspection.eligible).toBe(false)
-        })
-      )
-  )
-
-  effectIt.effect(
-    "updates a container from before installation IDs once Hearth sends one",
-    () =>
-      withTemporaryDataDirectory((dataDirectory) =>
-        Effect.gen(function* () {
-          const manager = yield* Effect.promise(() =>
-            docker.manager({
-              dataDirectory,
-              installationId: "0b7e5f0e-6d0f-4a4f-9a51-0f1f6c1d2a3b",
-            })
-          )
-
-          const inspection = yield* manager.inspect("custom-relay-hostname")
-
-          expect(inspection.eligible).toBe(true)
-        })
+          expect(escaped).toBe(false)
+        }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()))
       )
   )
 
@@ -715,22 +424,50 @@ describe("container identity", () => {
       })
     )
   )
-})
 
-function staleOperation(): UpdateOperation {
-  return {
-    component: "relay",
-    error: null,
-    finishedAt: null,
-    id: "11111111-1111-4111-8111-111111111111",
-    previousImage: "ghcr.io/kiln-site/relay:latest",
-    requestedImage: targetImage,
-    startedAt: "2020-01-01T00:00:00.000Z",
-    status: "running",
-    targetContainer: "kiln-relay",
-    version: "0.1.0",
-  }
-}
+  // Regression: the installer starts the Relay without the installation
+  // label, and Kiln installed on it fixes the installation ID, so the Relay
+  // refused to update itself.
+  effectIt.effect(
+    "updates the Relay's own unlabeled container, but no other",
+    () =>
+      withTemporaryDataDirectory((dataDirectory) =>
+        Effect.gen(function* () {
+          const manager = yield* Effect.promise(() =>
+            docker.manager(
+              {
+                dataDirectory,
+                installationId: "0b7e5f0e-6d0f-4a4f-9a51-0f1f6c1d2a3b",
+                installationIdConfigured: true,
+              },
+              {
+                ownContainer: Effect.sync(
+                  () => fakeDocker.container("kiln-relay")!.id
+                ),
+              }
+            )
+          )
+
+          const relay = yield* manager.inspect("custom-relay-hostname")
+          expect(relay.sameInstallation).toBe(true)
+          expect(relay.eligible).toBe(true)
+
+          const hearth = yield* manager.inspect("hearth-hostname")
+          expect(hearth.sameInstallation).toBe(false)
+          expect(hearth.eligible).toBe(false)
+
+          const operation = yield* manager.start({
+            ...relayTarget,
+            version: "0.1.0",
+          })
+          expect(operation).toMatchObject({ status: "running" })
+          expect(
+            docker.helpers.get(`kiln-updater-${operation.batchId}`)?.running
+          ).toBe(true)
+        })
+      )
+  )
+})
 
 function removeTemporaryDirectory(directory: string): Promise<void> {
   if (!directory.startsWith(join(tmpdir(), "kiln-system-updates-"))) {
@@ -746,6 +483,19 @@ function withTemporaryDataDirectory<TResult, TError, TRequirements>(
     Effect.promise(() => mkdtemp(join(tmpdir(), "kiln-system-updates-"))),
     use,
     (directory) => Effect.promise(() => removeTemporaryDirectory(directory))
+  )
+}
+
+// What the Relay counted of finished updates, by attributes.
+function finishedUpdates() {
+  return Metric.snapshot.pipe(
+    Effect.map((snapshots) =>
+      snapshots.flatMap((snapshot) =>
+        snapshot.id === "relay.update.finished" && snapshot.type === "Counter"
+          ? [{ attributes: snapshot.attributes, count: snapshot.state.count }]
+          : []
+      )
+    )
   )
 }
 

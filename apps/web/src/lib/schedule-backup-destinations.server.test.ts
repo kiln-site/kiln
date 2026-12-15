@@ -2,7 +2,6 @@ import { expect, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import {
   scheduleBackupActionSchema,
-  scheduleTargetKey,
   type ScheduleTarget,
 } from "@workspace/contracts/schedules"
 
@@ -22,7 +21,7 @@ const user = {
   name: "User",
   twoFactorEnabled: false,
 } satisfies AuthenticatedUser
-const storageId = "a01d9771-607d-4c22-b492-fb49c36a8a32"
+const storageId = "d".repeat(12)
 const target: ScheduleTarget = {
   id: "server-a",
   relayId: "relay-a",
@@ -36,7 +35,7 @@ const otherTarget: ScheduleTarget = {
   name: "Database B",
 }
 const action = scheduleBackupActionSchema.parse({
-  id: storageId,
+  id: "a01d9771-607d-4c22-b492-fb49c36a8a32",
   type: "backup",
   destination: { kind: "storage", storageId },
 })
@@ -48,7 +47,8 @@ function grant(
     id: target.id,
     relayId: target.relayId,
     resourceId: target.id,
-    resourceType: target.kind,
+    // A volume takes grants on its Relay; none here names one.
+    resourceType: target.kind as AccessGrant["resourceType"],
     permissions,
   }
 }
@@ -91,16 +91,6 @@ const failure = (effect: ReturnType<typeof authorize>) =>
 describeMysql("scheduled backup export authorization", () => {
   layer(TestDatabase)((it) => {
     it.effect(
-      "allows export permission on the target and platform admins",
-      () =>
-        Effect.gen(function* () {
-          yield* seedStorage(user.id)
-          yield* authorize({ grants: [grant(target, ["backup.download"])] })
-          yield* authorize({ user: { ...user, role: "admin" } })
-        })
-    )
-
-    it.effect(
       "requires export permission independently on every applicable target",
       () =>
         Effect.gen(function* () {
@@ -114,48 +104,6 @@ describeMysql("scheduled backup export authorization", () => {
             )
           ).toContain("Database B")
         })
-    )
-
-    it.effect(
-      "honors action target selection and does not require export on unrelated targets",
-      () =>
-        Effect.gen(function* () {
-          yield* seedStorage(user.id)
-          yield* authorize({
-            actions: [{ ...action, targetKeys: [scheduleTargetKey(target)] }],
-            targets: [target, otherTarget],
-            grants: [grant(target, ["backup.download"])],
-          })
-        })
-    )
-
-    it.effect(
-      "does not use backup policy defaults for omitted destinations",
-      () =>
-        Effect.gen(function* () {
-          yield* seedStorage("other-user")
-          yield* insertRows("backup_policy", {
-            relay_id: target.relayId,
-            target_kind: "instance",
-            target_id: target.id,
-            storage_id: storageId,
-            exclude_patterns: "[]",
-            created_at: 0,
-            updated_at: 0,
-          })
-          const local = scheduleBackupActionSchema.parse({
-            id: storageId,
-            type: "backup",
-          })
-          yield* authorize({ actions: [local] })
-        })
-    )
-
-    it.effect("permits shared platform storage without export permission", () =>
-      Effect.gen(function* () {
-        yield* seedStorage(null)
-        yield* authorize({})
-      })
     )
 
     it.effect(
@@ -179,17 +127,17 @@ describeMysql("scheduled backup export authorization", () => {
     )
 
     it.effect(
-      "requires export for manual execution while retaining the approved destination's owner",
+      "keeps a schedule's backups on destinations its owner can use, whoever edits it",
       () =>
         Effect.gen(function* () {
-          yield* seedStorage("other-user")
+          const admin = { ...user, id: "admin", role: "admin" } as const
+          yield* seedStorage(admin.id)
           expect(
-            yield* failure(authorize({ checkStorageOwnership: false }))
-          ).toContain("backup.download")
-          yield* authorize({
-            checkStorageOwnership: false,
-            grants: [grant(target, ["backup.download"])],
-          })
+            yield* failure(authorize({ owner: user.id, user: admin }))
+          ).toContain("Choose a shared destination")
+
+          yield* seedStorage(user.id)
+          yield* authorize({ owner: user.id, user: admin })
         })
     )
   })

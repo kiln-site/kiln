@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router"
 
-import { DatabaseNetworkPage } from "@/components/database/database-network-page"
+import { DatabaseNetworkPage } from "@/components/network/database-network"
 import { pageTitle } from "@/lib/page-title"
 import { requireDatabaseDestinationAccess } from "@/lib/route-access"
 

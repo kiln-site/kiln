@@ -1,12 +1,29 @@
+import {
+  autocompletion,
+  acceptCompletion,
+  startCompletion,
+  selectedCompletionIndex,
+  setSelectedCompletion,
+  completionStatus,
+  closeCompletion,
+} from "@codemirror/autocomplete"
+import {
+  matchingReferences,
+  referenceQuery,
+  completionValue,
+  type EnvironmentSuggestion,
+} from "@/lib/environment-suggestions"
 import * as React from "react"
 import { indentLess, indentMore } from "@codemirror/commands"
 import {
   HighlightStyle,
+  LanguageDescription,
   StreamLanguage,
   bracketMatching,
   indentUnit,
   syntaxHighlighting,
 } from "@codemirror/language"
+import { languages } from "@codemirror/language-data"
 import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile"
 import { json } from "@codemirror/legacy-modes/mode/javascript"
 import { properties } from "@codemirror/legacy-modes/mode/properties"
@@ -46,6 +63,7 @@ import type { DecorationSet, Panel, ViewUpdate } from "@codemirror/view"
 import { tags } from "@lezer/highlight"
 import { minimalSetup } from "codemirror"
 
+import { forkPromise } from "@/effect/promise"
 import { findSensitiveTextRedactions } from "@/lib/redaction"
 import { fileLanguageForPath } from "@/lib/file-language"
 import {
@@ -154,6 +172,28 @@ const kilnEditorTheme = EditorView.theme(
       maxWidth: "100%",
       backgroundColor: "transparent",
       color: "var(--foreground)",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete": {
+      backgroundColor: "var(--popover)",
+      color: "var(--popover-foreground)",
+      border: "1px solid var(--border)",
+      padding: "4px",
+      fontSize: "13px",
+    },
+    ".cm-tooltip-autocomplete > ul > li": {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: "12px",
+      padding: "5px 8px",
+    },
+    ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
+      backgroundColor: "var(--popover-accent)",
+      color: "var(--foreground)",
+    },
+    ".cm-completionDetail": {
+      color: "var(--muted-foreground)",
+      fontStyle: "normal",
+      fontFamily: "var(--font-sans)",
     },
     "&.cm-focused": { outline: "none" },
     "&.cm-editor.cm-focused .cm-cursor": {
@@ -507,6 +547,33 @@ function languageForPath(path: string): Extension {
   }
 }
 
+// Any other language CodeMirror knows, matched by file name and loaded the
+// first time a file needs it. Our own modes, above, win for the files they
+// cover.
+function codeMirrorLanguageForPath(path: string) {
+  if (fileLanguageForPath(path).id !== "text") return null
+  const filename = path.split("/").at(-1) ?? path
+  return (
+    LanguageDescription.matchFilename(languages, filename) ??
+    LanguageDescription.matchFilename(languages, filename.toLowerCase())
+  )
+}
+
+/**
+ * The language for `path`, or none for now while a CodeMirror language loads,
+ * which is then handed to `onLoad`.
+ */
+function languageExtensionForPath(
+  path: string,
+  onLoad: (path: string, language: Extension) => void
+): Extension {
+  const description = codeMirrorLanguageForPath(path)
+  if (!description) return languageForPath(path)
+  if (description.support) return description.support
+  forkPromise(() => description.load().then((support) => onLoad(path, support)))
+  return []
+}
+
 function contentAttributesFor(ariaLabel: string): Extension {
   return EditorView.contentAttributes.of({
     "aria-label": ariaLabel,
@@ -531,6 +598,8 @@ function textScaleFor(fontSize: number): Extension {
 }
 
 export type SyntaxCodeEditorHandle = {
+  dismissSuggestions: () => boolean
+  insertValue: (text: string) => boolean
   findNext: () => boolean
   findPrevious: () => boolean
 }
@@ -539,10 +608,119 @@ function placeholderFor(text: string): Extension {
   return text ? placeholderText(text) : []
 }
 
+function referenceAtCursor(state: EditorState) {
+  const { from, to, head } = state.selection.main
+  const line = state.doc.lineAt(head)
+  const assignment = /^\s*(?:export\s+)?([A-Za-z_]\w*)=/u.exec(line.text)
+  if (!assignment || state.readOnly || state.selection.ranges.length !== 1)
+    return
+  const start = line.from + assignment[0].length
+  if (from < line.from || to < start || to > line.to) return
+  return {
+    name: assignment[1],
+    value: line.text.slice(assignment[0].length),
+    start,
+    end: line.to,
+  }
+}
+
+function environmentCompletion(suggestions: readonly EnvironmentSuggestion[]) {
+  function accept(view: EditorView) {
+    // Preserve the shortcut for explicit {{ queries. Plain values require
+    // selecting a suggestion before Enter or Tab can replace the line's value.
+    if (
+      completionStatus(view.state) === "active" &&
+      selectedCompletionIndex(view.state) === null
+    ) {
+      const token = referenceAtCursor(view.state)
+      if (!token || referenceQuery(token.value) === undefined) return false
+      view.dispatch({ effects: setSelectedCompletion(0) })
+    }
+    return acceptCompletion(view)
+  }
+  return [
+    EditorView.updateListener.of(
+      ({ view, selectionSet, docChanged, state, transactions }) => {
+        if (
+          (docChanged
+            ? !transactions.some((t) => t.isUserEvent("delete"))
+            : !selectionSet) ||
+          !view.hasFocus ||
+          !referenceAtCursor(state)
+        )
+          return
+        // A selection transaction cannot dispatch another transaction synchronously.
+        queueMicrotask(() => {
+          if (
+            view.hasFocus &&
+            view.state.selection.eq(state.selection) &&
+            !completionStatus(view.state) &&
+            referenceAtCursor(view.state)
+          )
+            startCompletion(view)
+        })
+      }
+    ),
+    EditorView.domEventHandlers({
+      click: (_, view) => {
+        if (referenceAtCursor(view.state) && !completionStatus(view.state))
+          startCompletion(view)
+      },
+    }),
+    autocompletion({
+      icons: false,
+      selectOnOpen: false,
+      activateOnTypingDelay: 50,
+      interactionDelay: 0,
+      override: [
+        (ctx) => {
+          const token = referenceAtCursor(ctx.state)
+          if (!token) return null
+          const options = matchingReferences(
+            suggestions,
+            token.value,
+            token.name
+          ).map(({ key, detail }) => ({
+            label: key,
+            detail,
+            apply: (view: EditorView) => {
+              const current = referenceAtCursor(view.state)
+              if (!current) return
+              const insert = completionValue(key)
+              view.dispatch({
+                changes: { from: current.start, to: current.end, insert },
+                selection: { anchor: current.start + insert.length },
+                userEvent: "input.complete",
+              })
+            },
+          }))
+          return options.length
+            ? {
+                from: Math.min(token.start, ctx.pos),
+                to: token.end,
+                options,
+                filter: false,
+              }
+            : null
+        },
+      ],
+    }),
+    Prec.highest(
+      keymap.of([
+        { key: "Tab", run: accept },
+        { key: "Enter", run: accept },
+        { key: "Escape", run: closeCompletion, stopPropagation: true },
+      ])
+    ),
+  ]
+}
 type SyntaxCodeEditorProps = {
+  suggestions?: readonly EnvironmentSuggestion[] | undefined
   ariaLabel: string
   disabled: boolean
   fontSize: number
+  // Where the cursor opens, scrolled into view.
+  cursorAt?: number | undefined
   onChange: (value: string) => void
   onSearchOpenChange: (open: boolean) => void
   originalValue: string
@@ -562,9 +740,11 @@ export const SyntaxCodeEditor = React.forwardRef<
   SyntaxCodeEditorProps
 >(function SyntaxCodeEditor(
   {
+    suggestions,
     ariaLabel,
     disabled,
     fontSize,
+    cursorAt,
     onChange,
     onSearchOpenChange,
     originalValue,
@@ -590,12 +770,15 @@ export const SyntaxCodeEditor = React.forwardRef<
   const initialAriaLabel = React.useRef(ariaLabel)
   const initialDisabled = React.useRef(disabled)
   const initialFontSize = React.useRef(fontSize)
+  const initialCursorAt = React.useRef(cursorAt)
   const initialPath = React.useRef(path)
   const initialPlaceholder = React.useRef(placeholder)
   const initialReadOnly = React.useRef(readOnly)
   const initialRedactSensitive = React.useRef(redactSensitive)
   const initialWrapLines = React.useRef(wrapLines)
   const syncing = React.useRef(false)
+  const currentPath = React.useRef(path)
+  const [completion] = React.useState(() => new Compartment())
   const [contentAttributes] = React.useState(() => new Compartment())
   const [editability] = React.useState(() => new Compartment())
   const [indentation] = React.useState(() => new Compartment())
@@ -614,6 +797,29 @@ export const SyntaxCodeEditor = React.forwardRef<
   React.useImperativeHandle(
     ref,
     () => ({
+      dismissSuggestions() {
+        return view.current ? closeCompletion(view.current) : false
+      },
+      insertValue(text: string) {
+        const editor = view.current
+        if (
+          !editor ||
+          editor.state.readOnly ||
+          !editor.contentDOM.isContentEditable
+        )
+          return false
+        const from = editor.state.selection.main.from
+        const prefix = editor.state.sliceDoc(
+          editor.state.doc.lineAt(from).from,
+          from
+        )
+        const indent = /^ +$/u.test(prefix) ? prefix : ""
+        editor.dispatch(
+          editor.state.replaceSelection(text.replaceAll("\n", "\n" + indent))
+        )
+        editor.focus()
+        return true
+      },
       findNext() {
         return view.current ? findNextSearchMatch(view.current) : false
       },
@@ -622,6 +828,15 @@ export const SyntaxCodeEditor = React.forwardRef<
       },
     }),
     []
+  )
+
+  // A language that finished loading applies if its file is still open.
+  const applyLoadedLanguage = React.useCallback(
+    (loadedPath: string, language: Extension) => {
+      if (currentPath.current !== loadedPath) return
+      view.current?.dispatch({ effects: languageMode.reconfigure(language) })
+    },
+    [languageMode]
   )
 
   React.useLayoutEffect(() => {
@@ -633,6 +848,7 @@ export const SyntaxCodeEditor = React.forwardRef<
         doc: initialValue.current,
         extensions: [
           minimalSetup,
+          completion.of([]),
           search({ top: true, createPanel: createSearchBridgePanel }),
           Prec.highest(
             keymap.of([
@@ -650,7 +866,9 @@ export const SyntaxCodeEditor = React.forwardRef<
           highlightActiveLine(),
           highlightActiveLineGutter(),
           bracketMatching(),
-          languageMode.of(languageForPath(initialPath.current)),
+          languageMode.of(
+            languageExtensionForPath(initialPath.current, applyLoadedLanguage)
+          ),
           syntaxHighlighting(kilnHighlightStyle),
           kilnEditorTheme,
           contentAttributes.of(contentAttributesFor(initialAriaLabel.current)),
@@ -684,11 +902,24 @@ export const SyntaxCodeEditor = React.forwardRef<
     })
 
     view.current = nextView
+    if (initialCursorAt.current !== undefined) {
+      const anchor = Math.min(
+        initialCursorAt.current,
+        nextView.state.doc.length
+      )
+      nextView.dispatch({
+        effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+        selection: { anchor },
+      })
+      nextView.focus()
+    }
     return () => {
       nextView.destroy()
       view.current = null
     }
   }, [
+    applyLoadedLanguage,
+    completion,
     contentAttributes,
     editability,
     indentation,
@@ -701,16 +932,28 @@ export const SyntaxCodeEditor = React.forwardRef<
   ])
 
   React.useLayoutEffect(() => {
+    view.current?.dispatch({
+      effects: completion.reconfigure(
+        suggestions ? environmentCompletion(suggestions) : []
+      ),
+    })
+  }, [completion, suggestions])
+
+  React.useLayoutEffect(() => {
     const editor = view.current
     if (!editor) return
+    currentPath.current = path
     editor.dispatch({
       effects: [
         contentAttributes.reconfigure(contentAttributesFor(ariaLabel)),
         editability.reconfigure(editabilityFor(readOnly, disabled)),
-        languageMode.reconfigure(languageForPath(path)),
+        languageMode.reconfigure(
+          languageExtensionForPath(path, applyLoadedLanguage)
+        ),
       ],
     })
   }, [
+    applyLoadedLanguage,
     ariaLabel,
     contentAttributes,
     disabled,

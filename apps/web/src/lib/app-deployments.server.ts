@@ -1,78 +1,138 @@
-import { randomUUID } from "node:crypto"
-
 import {
-  relayAppGitHubV1Feature,
-  relayAppDeploymentLogSchema,
-  relayAppImageUpdatesV1Feature,
+  relayDeploymentLogSchema,
   relayAppSchema,
   type AppConfig,
   type RelayApp,
-  type RelayAppGitHubCheckout,
 } from "@workspace/contracts"
 import { logException } from "@workspace/telemetry"
-import { Cause, Clock, Effect, Fiber, Schedule, Semaphore } from "effect"
+import {
+  Cause,
+  Clock,
+  Duration,
+  Effect,
+  Fiber,
+  Option,
+  Result,
+  Schedule,
+  Schema,
+} from "effect"
+import { Activity } from "effect/workflow"
 
 import {
   finishAppDeploymentEffect,
   insertAppDeploymentEffect,
   latestAppDeploymentsEffect,
+  loadAppDeploymentEffect,
   loadAppGitHubSourceEffect,
   loadAutoDeployGitHubSourcesEffect,
   loadRunningAppDeploymentsEffect,
+  recordRelayDeploymentEffect,
+  type AppDeploymentAsk,
+  type AppGitHubSource,
   type AppDeploymentRecord,
   type AppDeploymentStatus,
   type AppDeploymentTrigger,
 } from "@/effect/app-deployments"
 import {
   autoUpdateAt,
+  currentImageUpdate,
   claimImageUpdateEffect,
-  loadAppImageUpdateEffect,
-} from "@/effect/app-image-updates"
-import { ExternalServiceError } from "@/effect/errors"
+  loadInstanceUpdateEffect,
+} from "@/effect/instance-updates"
+import { DatabaseError, ExternalServiceError } from "@/effect/errors"
 import {
+  findGitHubBranchActorEffect,
   getGitHubCommitEffect,
+  getGitHubRepositoryRoleEffect,
+  getGitHubUserByIdEffect,
   githubInstallationTokenEffect,
   githubRepositoryReadTokenEffect,
 } from "@/effect/github-api"
 import { loadGitHubConnectionCredentialEffect } from "@/effect/github-sync"
-import { loadAppConfigEffect } from "@/effect/managed-apps"
+import { loadSourceTrustPolicyEffect } from "@/effect/source-trusted-accounts"
 import {
-  notifyUsersEffect,
+  loadAppConfigEffect,
+  loadAppKilnFileEffect,
+} from "@/effect/managed-apps"
+import {
   publishNotificationChange,
+  replaceNotificationEffect,
+  settleNotificationsEffect,
 } from "@/effect/notifications"
+import { promiseEffect } from "@/effect/promise"
+import {
+  findResourceDeletionEffect,
+  unfinishedDeletionStatuses,
+} from "@/effect/resource-deletions"
 import { forkAppWorker } from "@/effect/runtime"
+import { requireRelayPermission } from "@/lib/access-control"
+import {
+  durableOperation,
+  queueDurableOperation,
+  whileMySqlIsAway,
+} from "@/operations/durable"
+import { currentActingUser } from "@/operations/acting-user"
+import { developmentBypassUserId } from "@/lib/development-bypass"
+import { loadOperation } from "@/operations/records"
+import { RelayCommandError, relayCommand } from "@/operations/relay-command"
+import { appDeploymentLocks } from "@/lib/app-lanes"
+import { appDatabaseConnectionsHandedOverEffect } from "@/lib/app-database-connections.server"
+import { databasesProvisioningEffect } from "@/lib/provisioning.server"
+import type { NotificationContent } from "@/lib/notifications"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
-import { relayConnectionFeatures, relayRpc } from "@/lib/relay-connection"
+import { relayConnected, relayRpc } from "@/lib/relay-connection"
 import {
   listPersistedRelaysEffect,
   type PersistedRelay,
 } from "@/lib/relay-registry"
-import { resourceAudienceEffect } from "@/lib/resource-audience.server"
+import { notificationAudiencesEffect } from "@/lib/resource-audience.server"
+import { settleStaleServerDeploymentsEffect } from "@/lib/server-deployments.server"
 
-// Deploys apps and records each deployment: Hearth resolves what a GitHub
-// app builds, sends it to the app's Relay, and follows the deployment there
-// until it ends. Pushes and polls queue deployments per app, so a burst of
-// commits deploys the newest once the running one finishes.
+// Deploys apps and records each deployment. Every ask, whatever asked,
+// joins the app's one request, and one durable operation takes it up,
+// holding the app's #deploy from taking it until the Relay says the
+// deployment ended, so deployments of an app go one at a time in its
+// lanes, each deploying the newest ask as it stands then, with a token
+// made as it's sent.
 
 const pollInterval = "1 minute"
-// How often a running deployment is checked on its Relay, and for how long.
-const followInterval = "2 seconds"
-const followLimitMs = 2 * 60 * 60_000
+// A wait, as for a build to end, checks this often in memory and stores a
+// step a window, so a long one keeps few. A window cut off, as Hearth
+// stops, checks again from its start.
+const watchWindow = Duration.minutes(5)
+// A running deployment is checked often at first, then less.
+const followQuickly = Duration.minutes(2)
+const followInterval = Duration.seconds(2)
+const followIntervalLater = Duration.seconds(10)
 // How long a new app may take to provision before its first deployment.
-const provisionLimitMs = 10 * 60_000
+const provisionWindows = 2
 
 export interface AppDeploymentRequest {
   appId: string
+  /** An update that is a newer revision of its Brick, already saved. */
+  brick?: boolean
   /** A commit to build again; otherwise the head of the app's branch. */
   commit?: string
+  /**
+   * The commit a push pinned, deployed while the app still deploys from the
+   * repository and branch it came from (`<repository ID>/<branch>`), and
+   * who pushed it, when the push said.
+   */
+  pinned?: { actor?: PushActor; commitSha: string; source: string }
   /** An image digest to deploy again, as a rollback of an image update. */
   imageDigest?: string
+  /** Builds every layer afresh, ignoring Docker's build cache. */
+  noCache?: boolean
   relayId: string
   trigger: AppDeploymentTrigger
   /** Who asked, for the record and the Relay's audit; null for automation. */
   userId: string | null
-  /** Started where nobody sees its failure, which is recorded instead. */
-  background?: boolean
+}
+
+/** Who pushed a commit, as its source's provider names them. */
+export interface PushActor {
+  id: string
+  login: string
 }
 
 export function publishAppDeploymentChange(relayId: string): void {
@@ -85,16 +145,69 @@ export function publishAppDeploymentChange(relayId: string): void {
 }
 
 /**
- * Starts a deployment of the app's saved configuration and records it.
- * A push or poll for the branch head the app last tried deploys nothing,
- * and returns null, so a failing commit or a rollback isn't redeployed
- * every minute; nor does a poll while the Relay is offline, which checks
- * again once it's back. An image update deploys the digest Kiln found its
- * tag naming; one Kiln starts on its own deploys nothing, either, unless
- * it's still due when its turn comes.
+ * What a deployment sends its Relay, decided when its turn comes: for a
+ * GitHub app the commit asked for, or its branch's head, with what makes
+ * the token that checks it out. The app's saved configuration, which holds
+ * its secrets, and the token are read and made as it's sent and never kept,
+ * as a workflow's steps are, in the clear. Null when there's nothing to deploy: a
+ * push or poll for the commit the app last tried, so a failing commit or a
+ * rollback isn't redeployed every minute; a poll while the Relay is
+ * offline, which checks again once it's back; an image update no longer
+ * due when its turn came.
  */
-export const startAppDeploymentEffect = Effect.fn("Apps.deploy")(function* (
-  request: AppDeploymentRequest
+const DeployPlan = Schema.Struct({
+  payload: Schema.Struct({
+    appId: Schema.String,
+    github: Schema.optionalKey(
+      Schema.Struct({
+        build: Schema.Unknown,
+        commit: Schema.String,
+        path: Schema.String,
+        repository: Schema.String,
+      })
+    ),
+    imageDigest: Schema.optionalKey(Schema.String),
+    name: Schema.String,
+    noCache: Schema.optionalKey(Schema.Boolean),
+  }),
+  record: Schema.Struct({
+    appId: Schema.String,
+    branch: Schema.NullOr(Schema.String),
+    commitAuthor: Schema.NullOr(Schema.String),
+    commitMessage: Schema.NullOr(Schema.String),
+    commitSha: Schema.NullOr(Schema.String),
+    id: Schema.String,
+    imageDigest: Schema.NullOr(Schema.String),
+    relayId: Schema.String,
+    repository: Schema.NullOr(Schema.String),
+    sourceType: Schema.String,
+    startedAt: Schema.String,
+    trigger: Schema.String,
+    triggeredBy: Schema.NullOr(Schema.String),
+  }),
+  token: Schema.NullOr(
+    Schema.Struct({
+      connectionId: Schema.String,
+      installationId: Schema.Number,
+      repositoryId: Schema.Number,
+    })
+  ),
+  /** The image an image app's plan was made for. */
+  image: Schema.NullOr(Schema.String),
+})
+type DeployPlan = typeof DeployPlan.Type
+
+const prepareAppDeploymentEffect = Effect.fn("Apps.deploy.prepare")(function* (
+  request: AppDeploymentRequest,
+  id: string,
+  /**
+   * What becomes of the Kiln file an App follows: applied, under the
+   * `#config` and `#dns` a deployment asked of a followed App holds;
+   * refused, for one asked before the App followed it, which holds too
+   * little; or left be, for work that deploys the App as it is configured,
+   * as a move of it does, whose routes are still its source's to hand over.
+   */
+  kilnFile: "apply" | "leave" | "refuse"
 ) {
   yield* Effect.annotateCurrentSpan({
     "app.id": request.appId,
@@ -104,12 +217,7 @@ export const startAppDeploymentEffect = Effect.fn("Apps.deploy")(function* (
   const relay = yield* enabledRelay(request.relayId)
   const automatic = request.trigger === "push" || request.trigger === "poll"
   const autoUpdate = request.trigger === "update" && request.userId === null
-  // Nobody watches these, so a refusal is recorded instead.
-  const unattended = automatic || autoUpdate || request.background === true
-  if (
-    (request.trigger === "poll" || autoUpdate) &&
-    relayConnectionFeatures(relay.id).size === 0
-  ) {
+  if ((request.trigger === "poll" || autoUpdate) && !relayConnected(relay.id)) {
     return null
   }
   const app = yield* loadAppConfigEffect(request.relayId, request.appId)
@@ -129,124 +237,185 @@ export const startAppDeploymentEffect = Effect.fn("Apps.deploy")(function* (
         new Error("The app no longer deploys from an image")
       )
     }
-    if (!relayConnectionFeatures(relay.id).has(relayAppImageUpdatesV1Feature)) {
-      return yield* Effect.fail(
-        new Error("Update this Relay to deploy an image by its digest")
-      )
-    }
   }
+  // An image update deploys the digest on offer. A revision of its Brick
+  // deploys the configuration the revision just made, as any deploy does.
   const imageDigest =
-    request.trigger === "update"
-      ? yield* imageUpdateDigest(relay, app.config, request)
+    request.trigger === "update" && !request.brick
+      ? yield* imageUpdateDigest(app.config, request, id)
       : request.imageDigest
   if (imageDigest === null) return null
-  const prepared =
+  const github =
     app.config.sourceType === "github"
-      ? yield* githubCommit(relay, request).pipe(
-          // A push or a deploy waiting on provisioning that fails before it
-          // knows its commit, as when the branch is gone, is recorded; a
-          // poll would record it every minute, so it isn't.
-          Effect.tapError((cause) =>
-            request.trigger === "push" || request.background
-              ? recordRefusal(request, relay.id, cause)
-              : Effect.void
-          )
-        )
+      ? yield* githubCommit(request)
       : undefined
-  if (prepared === null) return null
-  const github = prepared ?? null
+  if (github === null) return null
   // A commit deployed again, as a rollback, holds until a new one lands.
-  if (github && automatic) {
-    const { head } = yield* latestAppDeploymentsEffect(request.appId)
-    if (head?.commitSha === github.commit.sha) return null
-  }
-  const startedAt = new Date(yield* Clock.currentTimeMillis).toISOString()
-  const base = {
-    appId: request.appId,
-    branch: github?.source.branch ?? null,
-    commitAuthor: github?.commit.author ?? null,
-    commitMessage: github?.commit.message ?? null,
-    commitSha: github?.commit.sha ?? null,
-    id: randomUUID(),
-    imageDigest: imageDigest ?? null,
-    relayId: relay.id,
-    repository: github?.source.repository ?? null,
-    sourceType: app.config.sourceType,
-    startedAt,
-    trigger: request.trigger,
-    triggeredBy: request.userId,
-  }
-  const deploy = Effect.gen(function* () {
-    // Minted only once there's something to deploy.
-    const checkout: RelayAppGitHubCheckout | null = github
-      ? {
-          build: github.source.build,
-          commit: github.commit.sha,
-          path: github.source.path,
-          repository: github.source.repository,
-          token: yield* github.token,
-        }
+  // One skipped before deploys once a trusted account pushes it again.
+  const head =
+    github && automatic
+      ? (yield* latestAppDeploymentsEffect(request.appId)).head
       : null
-    const response = yield* Effect.tryPromise({
-      try: () =>
-        relayRpc(
-          relay,
-          "app.deploy",
-          {
-            appId: request.appId,
-            config: app.config,
-            ...(checkout && { github: checkout }),
-            ...(imageDigest && { imageDigest }),
-            name: app.name,
-          },
-          30_000,
-          request.userId ?? undefined
-        ),
-      catch: (cause) =>
-        cause instanceof Error ? cause : new Error("The Relay refused it"),
-    })
-    return relayAppSchema.parse(response)
-  })
-  const deployed: RelayApp = yield* deploy.pipe(
-    // Nobody watches a push, poll, update Kiln started, or deploy waiting
-    // on provisioning, so its refusal is recorded instead.
-    Effect.tapError((cause) =>
-      unattended
-        ? insertAppDeploymentEffect({
-            ...base,
-            error: cause instanceof Error ? cause.message : String(cause),
-            finishedAt: startedAt,
-            relayDeploymentId: null,
-            rolling: null,
-            status: "failed",
-          }).pipe(
-            Effect.andThen(
-              Effect.sync(() => publishAppDeploymentChange(relay.id))
-            ),
-            Effect.andThen(announceDeploymentEffect(base, "failed")),
-            Effect.ignore
-          )
-        : Effect.void
-    )
-  )
-  const relayDeploymentId = deployed.deployment?.id ?? null
-  const record: AppDeploymentRecord = {
-    ...base,
-    // A Relay that answers without its deployment can't be followed.
-    error: relayDeploymentId ? null : "The Relay didn't report this deployment",
-    finishedAt: relayDeploymentId ? null : startedAt,
-    relayDeploymentId,
-    rolling: null,
-    status: relayDeploymentId ? "running" : "unknown",
+  if (
+    github &&
+    head?.commitSha === github.commit.sha &&
+    (head.status !== "skipped" || github.skipped)
+  ) {
+    return null
   }
-  yield* insertAppDeploymentEffect(record)
-  publishAppDeploymentChange(relay.id)
-  followAppDeployment(record)
-  return { app: deployed, deployment: record }
+  // The Kiln file an App follows is read at the commit about to deploy,
+  // and what it says is the App's before anything is sent: a push its
+  // source doesn't trust changes no setting either.
+  // One that can't be read or applied fails this deployment, recorded
+  // against its commit below, so a poll says so once and asks no more.
+  const followed =
+    github && !github.skipped && app.kilnFile && kilnFile !== "leave"
+      ? kilnFile === "apply"
+        ? yield* followKilnFile(request, github).pipe(
+            Effect.catch((cause) =>
+              cause instanceof DatabaseError
+                ? Effect.fail(cause)
+                : Effect.succeed({ failed: errorMessage(cause) })
+            )
+          )
+        : // Asked before it followed the file, so it holds too little to
+          // apply it, and deploys nothing of a file it didn't read.
+          {
+            failed:
+              "This App started following its Kiln file while this deployment waited. Deploy it again.",
+          }
+      : null
+  // What it builds, and from where, is the file's to say.
+  const built =
+    github && followed && "changes" in followed
+      ? ((yield* loadAppGitHubSourceEffect(request.appId)) ?? github.source)
+      : github?.source
+  const plan: DeployPlan = {
+    payload: {
+      appId: request.appId,
+      ...(github &&
+        built && {
+          github: {
+            build: built.build,
+            commit: github.commit.sha,
+            path: built.path,
+            repository: github.source.repository,
+          },
+        }),
+      ...(imageDigest && { imageDigest }),
+      name: app.name,
+      ...(request.noCache && { noCache: true }),
+    },
+    record: {
+      appId: request.appId,
+      branch: github?.source.branch ?? null,
+      commitAuthor: github?.commit.author ?? null,
+      commitMessage: github?.commit.message ?? null,
+      commitSha: github?.commit.sha ?? null,
+      id,
+      imageDigest: imageDigest ?? null,
+      relayId: relay.id,
+      repository: github?.source.repository ?? null,
+      sourceType: app.config.sourceType,
+      startedAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
+      trigger: request.trigger,
+      triggeredBy: request.userId,
+    },
+    token: github?.token ?? null,
+    image: app.config.sourceType === "image" ? app.config.image : null,
+  }
+  if (github?.skipped) {
+    yield* recordSkipped(plan, github.skipped)
+    return null
+  }
+  if (followed && "failed" in followed) {
+    yield* recordUnapplied(plan, followed.failed)
+    return null
+  }
+  return plan
 })
 
-// A GitHub deployment that failed before it knew what it deploys.
+// A deployment whose Kiln file couldn't be applied, recorded as the one it
+// would have been, with its commit: nothing was sent, and the App is as it
+// was. Whoever can deploy it is told, as of any that failed.
+const recordUnapplied = (plan: DeployPlan, reason: string) =>
+  insertAppDeploymentEffect({
+    ...runningRecord(plan, null),
+    error: reason,
+    finishedAt: plan.record.startedAt,
+    status: "failed",
+  }).pipe(
+    Effect.retry({ schedule: whileMySqlIsAway }),
+    Effect.tap(() =>
+      Effect.sync(() => publishAppDeploymentChange(plan.record.relayId))
+    ),
+    Effect.andThen(
+      announceDeploymentEffect(runningRecord(plan, null), "failed")
+    )
+  )
+
+// Makes a followed App's configuration again from the Kiln file at the
+// commit it is about to deploy, under the `#config` and `#dns` this
+// deployment holds. Imported here, since the file's own changes ask for
+// deployments through this module.
+const followKilnFile = (
+  request: AppDeploymentRequest,
+  github: {
+    commit: { sha: string }
+    readToken: string
+    source: AppGitHubSource
+  }
+) =>
+  Effect.promise(() => import("@/server/kiln-file-apply.server")).pipe(
+    Effect.flatMap(({ applyFollowedKilnFile }) =>
+      promiseEffect(() =>
+        applyFollowedKilnFile({
+          appId: request.appId,
+          commit: github.commit.sha,
+          relayId: request.relayId,
+          repository: github.source.repository,
+          token: github.readToken,
+        })
+      )
+    )
+  )
+
+// A push its source doesn't trust, recorded by the operation's ID as the
+// deployment it would have been, so the next poll of the same commit asks
+// nothing and recording it again changes nothing.
+const recordSkipped = (plan: DeployPlan, reason: string) =>
+  insertAppDeploymentEffect({
+    ...runningRecord(plan, null),
+    error: reason,
+    finishedAt: plan.record.startedAt,
+    status: "skipped",
+  }).pipe(
+    Effect.retry({ schedule: whileMySqlIsAway }),
+    Effect.tap(() =>
+      Effect.sync(() => publishAppDeploymentChange(plan.record.relayId))
+    )
+  )
+
+// The record of a planned deployment, as it runs.
+const runningRecord = (
+  plan: DeployPlan,
+  relayDeploymentId: string | null
+): AppDeploymentRecord => ({
+  ...plan.record,
+  error: null,
+  finishedAt: null,
+  relayDeploymentId,
+  rolling: null,
+  sourceType: plan.record.sourceType as AppDeploymentRecord["sourceType"],
+  status: "running",
+  trigger: plan.record.trigger as AppDeploymentTrigger,
+})
+
+// A deployment that failed before it knew what it deploys, recorded by the
+// operation's ID, as the one it would have been, so recording it again
+// changes nothing.
 const recordRefusal = (
+  id: string,
   request: AppDeploymentRequest,
   relayId: string,
   cause: unknown
@@ -262,7 +431,7 @@ const recordRefusal = (
           commitSha: null,
           error: cause instanceof Error ? cause.message : String(cause),
           finishedAt: new Date(now).toISOString(),
-          id: randomUUID(),
+          id,
           imageDigest: null,
           relayDeploymentId: null,
           relayId,
@@ -275,17 +444,41 @@ const recordRefusal = (
           triggeredBy: request.userId,
         }) satisfies AppDeploymentRecord
     ),
-    Effect.tap(insertAppDeploymentEffect),
+    Effect.tap((record) =>
+      insertAppDeploymentEffect(record).pipe(
+        Effect.retry({ schedule: whileMySqlIsAway })
+      )
+    ),
     Effect.tap(() => Effect.sync(() => publishAppDeploymentChange(relayId))),
     Effect.flatMap((record) => announceDeploymentEffect(record, "failed")),
     Effect.ignore
   )
 
+// What a deployment's notification adds up with the unread ones it replaces.
+function mergedDeployments(
+  unread: ReadonlyArray<NotificationContent>,
+  failed: boolean
+) {
+  let count = 1
+  let failures = failed ? 1 : 0
+  for (const previous of unread) {
+    if (previous.kind !== "app.deployed") continue
+    count += previous.count ?? 1
+    failures += previous.failures ?? (previous.status === "failed" ? 1 : 0)
+  }
+  return {
+    ...(count > 1 && { count }),
+    ...(failures > 0 && { failures }),
+  }
+}
+
 /**
  * Tells everyone who can deploy the app how a deployment ended, unless they
- * started it. An image update that deployed answers the app's update
- * notifications: the app runs the newest image now. Other deployments leave
- * them to the check that follows, since a rollback runs an older image.
+ * started it. Each App has one such notification, which adds up deployments
+ * while it's unread; the Deployments page keeps each of them. An image update
+ * that deployed answers the app's update notifications: the app runs the
+ * newest image now. Other deployments leave them to the check that follows,
+ * since a rollback runs an older image.
  */
 const announceDeploymentEffect = Effect.fnUntraced(
   function* (
@@ -296,36 +489,65 @@ const announceDeploymentEffect = Effect.fnUntraced(
     status: AppDeploymentStatus
   ) {
     if (status !== "succeeded" && status !== "failed") return
-    const [app, recipients] = yield* Effect.all([
+    const [app, { audience, wanted: recipients }] = yield* Effect.all([
       loadAppConfigEffect(record.relayId, record.appId),
-      resourceAudienceEffect(
+      notificationAudiencesEffect(
         {
           relayId: record.relayId,
           resourceId: record.appId,
           resourceType: "app",
         },
-        "app.manage"
+        "app.manage",
+        "app.deployed"
       ),
     ])
     if (!app) return
-    const delivered = yield* notifyUsersEffect(
-      recipients,
-      `app.deployed:${record.id}`,
-      {
-        deploymentId: record.id,
-        kind: "app.deployed",
-        resource: {
-          id: record.appId,
-          name: app.name,
-          relayId: record.relayId,
-          type: "app",
-        },
-        status,
-        update: record.trigger === "update",
-      },
-      { actorUserId: record.triggeredBy }
+    const resource = {
+      id: record.appId,
+      name: app.name,
+      relayId: record.relayId,
+      type: "app",
+    } as const
+    const sameApp = (content: NotificationContent) =>
+      content.kind === "app.deployed" &&
+      content.resource.relayId === record.relayId &&
+      content.resource.id === record.appId
+    // A deployment that worked answers the one that didn't.
+    const settles = (content: NotificationContent) =>
+      status === "succeeded" &&
+      content.kind === "app.deployed" &&
+      content.status === "failed" &&
+      sameApp(content)
+    const notified = new Set<string>()
+    for (const userId of new Set(recipients)) {
+      const changed = yield* replaceNotificationEffect(
+        userId,
+        "app.deployed",
+        (unread) => ({
+          ...mergedDeployments(unread, status === "failed"),
+          deploymentId: record.id,
+          kind: "app.deployed",
+          resource,
+          status,
+          update: record.trigger === "update",
+        }),
+        {
+          actorUserId: record.triggeredBy,
+          matches: sameApp,
+          settles,
+          sourceKey: `app.deployed:${record.id}`,
+        }
+      )
+      if (changed) notified.add(userId)
+    }
+    // Who turned this off doesn't hear of it, but what they have still ended.
+    const leftOut = audience.filter((userId) => !recipients.includes(userId))
+    const settled = yield* settleNotificationsEffect(
+      leftOut,
+      "app.deployed",
+      settles
     )
-    if (delivered > 0) publishNotificationChange(recipients)
+    publishNotificationChange([...notified, ...settled])
     // The update it deployed is installed. Other deployments are settled
     // by the check that follows them.
     if (
@@ -334,11 +556,16 @@ const announceDeploymentEffect = Effect.fnUntraced(
       record.imageDigest !== null
     ) {
       // Imported here, since image updates deploy through this module.
-      const { resolveAppImageUpdateNotificationsEffect } =
-        yield* Effect.promise(() => import("@/lib/app-image-updates.server"))
-      yield* resolveAppImageUpdateNotificationsEffect(record.appId, {
-        installedDigest: record.imageDigest,
-      })
+      const { resolveInstanceUpdateNotificationsEffect } =
+        yield* Effect.promise(() => import("@/lib/instance-updates.server"))
+      yield* resolveInstanceUpdateNotificationsEffect(
+        "app",
+        record.relayId,
+        record.appId,
+        {
+          installedDigest: record.imageDigest,
+        }
+      )
     }
   },
   // The deployment is recorded either way; its notification is best effort.
@@ -354,9 +581,8 @@ const announceDeploymentEffect = Effect.fnUntraced(
 )
 
 // What a GitHub app deploys: its branch's head, or the commit asked for,
-// and how to get a token that reads only its repository.
+// and what makes a token that reads only its repository.
 const githubCommit = Effect.fnUntraced(function* (
-  relay: PersistedRelay,
   request: AppDeploymentRequest
 ) {
   const source = yield* loadAppGitHubSourceEffect(request.appId)
@@ -367,11 +593,6 @@ const githubCommit = Effect.fnUntraced(function* (
     !source.autoDeploy
   ) {
     return null
-  }
-  if (!relayConnectionFeatures(relay.id).has(relayAppGitHubV1Feature)) {
-    return yield* Effect.fail(
-      new Error("Update this Relay to deploy apps from GitHub")
-    )
   }
   if (!source) {
     return yield* Effect.fail(
@@ -401,20 +622,152 @@ const githubCommit = Effect.fnUntraced(function* (
     appId: connection.appId,
     privateKey: connection.privateKey,
   }
-  const commit = yield* getGitHubCommitEffect(
-    yield* githubInstallationTokenEffect(credentials, installation.id),
-    source.repository,
-    request.commit ?? source.branch
+  // A push's or poll's commit only while the app deploys from where it
+  // came: one from a branch the app no longer deploys deploys nothing. A
+  // person's ask that joined it deploys the newest.
+  const pinned =
+    request.pinned?.source === `${source.repositoryId}/${source.branch}`
+      ? request.pinned.commitSha
+      : undefined
+  if (
+    request.pinned &&
+    pinned === undefined &&
+    (request.trigger === "push" || request.trigger === "poll")
+  ) {
+    return null
+  }
+  const readToken = yield* githubInstallationTokenEffect(
+    credentials,
+    installation.id
   )
+  const commit = yield* getGitHubCommitEffect(
+    readToken,
+    source.repository,
+    request.commit ?? pinned ?? source.branch
+  )
+  // A push or poll deploys only what an account its source trusts pushed.
+  const skipped =
+    request.trigger === "push" || request.trigger === "poll"
+      ? yield* untrustedPush(source.connectionId, {
+          actor: request.pinned?.actor,
+          branch: source.branch,
+          repository: source.repository,
+          sha: commit.sha,
+          token: readToken,
+        })
+      : null
   return {
     commit,
+    // Read with, and never kept: a plan holds only what makes another.
+    readToken,
+    ...(skipped && { skipped }),
     source,
-    token: githubRepositoryReadTokenEffect(
-      credentials,
-      installation.id,
-      source.repositoryId
-    ),
+    token: {
+      connectionId: source.connectionId,
+      installationId: installation.id,
+      repositoryId: source.repositoryId,
+    },
   }
+})
+
+/**
+ * Why a push or poll's commit doesn't deploy: its source trusts some
+ * accounts, and whoever pushed it isn't one, or GitHub couldn't say who did.
+ * Null while the source trusts no one, which deploys anyone's push. A
+ * webhook names the pusher; a poll asks GitHub who made the commit its
+ * branch's head.
+ */
+const untrustedPush = Effect.fnUntraced(function* (
+  connectionId: string,
+  push: {
+    actor: PushActor | undefined
+    branch: string
+    repository: string
+    sha: string
+    token: string
+  }
+) {
+  const policy = yield* loadSourceTrustPolicyEffect(connectionId)
+  if (policy.accounts.length === 0 && !policy.trustMaintainers) return null
+  // GitHub's activity can trail the branch by a moment, so a poll asks a
+  // few times before it gives up on knowing who pushed.
+  const actor =
+    push.actor ??
+    Option.getOrNull(
+      yield* findGitHubBranchActorEffect(
+        push.token,
+        push.repository,
+        push.branch,
+        push.sha
+      ).pipe(
+        Effect.repeat({
+          schedule: Schedule.spaced(activityRetryInterval),
+          times: activityRetries,
+          until: Option.isSome,
+        })
+      )
+    ) ??
+    null
+  if (actor === null) {
+    return "GitHub didn't say who pushed this commit, so it wasn't deployed"
+  }
+  const id = String(actor.id)
+  if (
+    policy.accounts.some(
+      (account) => account.provider === "github" && account.id === id
+    )
+  ) {
+    return null
+  }
+  // Asked by the login the account has now, which a rename since the push
+  // changed, and counted only for that account.
+  if (policy.trustMaintainers) {
+    const current = yield* getGitHubUserByIdEffect(push.token, id)
+    const member = yield* getGitHubRepositoryRoleEffect(
+      push.token,
+      push.repository,
+      current.login
+    )
+    if (String(member.userId) === id && maintainerRoles.has(member.role)) {
+      return null
+    }
+  }
+  return `Pushed by ${actor.login}, who isn't trusted on this source`
+})
+
+// How often, and how many more times, a poll asks GitHub who pushed a
+// commit its activity doesn't list yet.
+const activityRetryInterval = Duration.seconds(5)
+const activityRetries = 5
+
+// The repository roles "Always Trust Maintainers" trusts.
+const maintainerRoles = new Set(["admin", "maintain"])
+
+// A token that checks out only the app's repository, made as it's sent.
+const checkoutToken = Effect.fnUntraced(function* (
+  token: NonNullable<DeployPlan["token"]>
+) {
+  const connection = yield* loadGitHubConnectionCredentialEffect({
+    id: token.connectionId,
+  })
+  return yield* githubRepositoryReadTokenEffect(
+    { appId: connection.appId, privateKey: connection.privateKey },
+    token.installationId,
+    token.repositoryId
+  ).pipe(
+    // Taken out of the installation, or moved to another account, since
+    // its source was saved; or saved before a source was checked for it.
+    Effect.mapError((cause) =>
+      cause.refusal === "not_included"
+        ? ExternalServiceError.make({
+            message:
+              "Its GitHub source doesn't include its repository. Add the repository to the source's GitHub App on GitHub, or choose another source.",
+            refusal: "not_included",
+            service: "GitHub",
+          })
+        : cause
+    )
+  )
 })
 
 /**
@@ -424,29 +777,27 @@ const githubCommit = Effect.fnUntraced(function* (
  * an update already tried, however it went.
  */
 const imageUpdateDigest = Effect.fnUntraced(function* (
-  relay: PersistedRelay,
   config: AppConfig,
-  request: AppDeploymentRequest
+  request: AppDeploymentRequest,
+  deploymentId: string
 ) {
-  if (!relayConnectionFeatures(relay.id).has(relayAppImageUpdatesV1Feature)) {
-    return yield* Effect.fail(
-      new Error("Update this Relay to deploy image updates")
-    )
-  }
-  const update = yield* loadAppImageUpdateEffect(request.appId)
-  const digest =
-    config.sourceType === "image" &&
-    update?.state === "available" &&
-    update.image === config.image
-      ? update.latestDigest
+  // What a check found counts only while it still describes the App.
+  const [recorded, { latest }] = yield* Effect.all([
+    loadInstanceUpdateEffect(request.appId),
+    latestAppDeploymentsEffect(request.appId),
+  ])
+  const update =
+    config.sourceType === "image"
+      ? currentImageUpdate(recorded, config.image, latest?.startedAt ?? null)
       : null
+  const digest = update?.state === "available" ? update.latestDigest : null
   if (request.userId !== null) {
     if (digest === null) {
       return yield* Effect.fail(new Error("There's no update to deploy"))
     }
     // Someone asked: it deploys whatever came of it before, and an
     // automatic update won't try it again.
-    yield* claimImageUpdateEffect(request.appId, digest)
+    yield* claimImageUpdateEffect(request.appId, digest, deploymentId)
     return digest
   }
   const due = update && autoUpdateAt(update)
@@ -460,7 +811,9 @@ const imageUpdateDigest = Effect.fnUntraced(function* (
   }
   // Claimed before the Relay hears of it, so no failure after can deploy
   // it twice.
-  return (yield* claimImageUpdateEffect(request.appId, digest)) ? digest : null
+  return (yield* claimImageUpdateEffect(request.appId, digest, deploymentId))
+    ? digest
+    : null
 })
 
 const enabledRelay = Effect.fnUntraced(function* (relayId: string) {
@@ -471,6 +824,14 @@ const enabledRelay = Effect.fnUntraced(function* (relayId: string) {
   }
   return relay
 })
+
+// A deployment can change the volumes its App uses, and its ending marked
+// the schedules that back the App up as owed (`finishAppDeploymentEffect`).
+// They are sent now, not at the next sweep: until they are, a schedule
+// backs up the volumes the App had.
+const sendOwedSchedules = Effect.promise(
+  () => import("@/server/schedule-deployment.server")
+).pipe(Effect.map(({ deliverPendingSchedules }) => deliverPendingSchedules()))
 
 /**
  * Whether a recorded deployment ended on its Relay, recording how if so.
@@ -483,7 +844,7 @@ const checkAppDeploymentEffect = Effect.fn("Apps.deployment.check")(function* (
   const relays = yield* listPersistedRelaysEffect()
   const relay = relays.find((item) => item.id === record.relayId)
   // A paused or offline Relay finishes its deployments when it's back.
-  if (!relay?.enabled || relayConnectionFeatures(relay.id).size === 0) {
+  if (!relay?.enabled || !relayConnected(relay.id)) {
     return false
   }
   const app = yield* readRelayApp(relay, record.appId)
@@ -498,6 +859,7 @@ const checkAppDeploymentEffect = Effect.fn("Apps.deployment.check")(function* (
     })
     if (finished) {
       publishAppDeploymentChange(record.relayId)
+      yield* sendOwedSchedules
       yield* announceDeploymentEffect(record, deployment.state)
     }
     return true
@@ -505,8 +867,12 @@ const checkAppDeploymentEffect = Effect.fn("Apps.deployment.check")(function* (
   // The Relay moved on to another deployment; its log of this one says
   // how it ended.
   const kept =
-    app && relayConnectionFeatures(relay.id).has(relayAppGitHubV1Feature)
-      ? yield* readRelayDeployment(relay, record)
+    app && record.relayDeploymentId
+      ? yield* readRelayDeployment(
+          relay,
+          record.appId,
+          record.relayDeploymentId
+        )
       : null
   if (kept && kept.state !== "running") {
     const finished = yield* finishAppDeploymentEffect(record.id, {
@@ -517,6 +883,7 @@ const checkAppDeploymentEffect = Effect.fn("Apps.deployment.check")(function* (
     })
     if (finished) {
       publishAppDeploymentChange(record.relayId)
+      yield* sendOwedSchedules
       yield* announceDeploymentEffect(record, kept.state)
     }
     return true
@@ -529,20 +896,24 @@ const checkAppDeploymentEffect = Effect.fn("Apps.deployment.check")(function* (
     rolling: null,
     status: app ? "unknown" : "failed",
   })
-  if (finished) publishAppDeploymentChange(record.relayId)
+  if (finished) {
+    publishAppDeploymentChange(record.relayId)
+    yield* sendOwedSchedules
+  }
   return true
 })
 
 const readRelayDeployment = Effect.fnUntraced(function* (
   relay: PersistedRelay,
-  record: AppDeploymentRecord
+  appId: string,
+  deploymentId: string
 ) {
   const response = yield* Effect.tryPromise({
     try: () =>
       relayRpc(
         relay,
-        "app.deployment.read",
-        { appId: record.appId, deploymentId: record.relayDeploymentId },
+        "instance.deployment.read",
+        { deploymentId, id: appId, kind: "app" },
         15_000
       ),
     catch: (cause) =>
@@ -552,7 +923,7 @@ const readRelayDeployment = Effect.fnUntraced(function* (
         service: "Relay",
       }),
   })
-  const parsed = relayAppDeploymentLogSchema.safeParse(response)
+  const parsed = relayDeploymentLogSchema.safeParse(response)
   return parsed.success ? (parsed.data?.deployment ?? null) : null
 })
 
@@ -588,127 +959,925 @@ const readRelayApp = Effect.fnUntraced(function* (
 })
 
 declare global {
-  var kilnAppDeploymentFollowed: Set<string> | undefined
-  var kilnAppDeploymentLocks: Map<string, Semaphore.Semaphore> | undefined
-  var kilnAppDeploymentQueued: Set<string> | undefined
   var kilnAppDeploymentPollFailures: Map<string, string> | undefined
   var kilnAppDeploymentPoller: Fiber.Fiber<void> | undefined
 }
 
-const followed = (globalThis.kilnAppDeploymentFollowed ??= new Set())
-const deployLocks = (globalThis.kilnAppDeploymentLocks ??= new Map())
-const queued = (globalThis.kilnAppDeploymentQueued ??= new Set())
 // Each polled app's last failure, reported once.
 const pollFailures = (globalThis.kilnAppDeploymentPollFailures ??= new Map())
 
-/** Checks a running deployment until it ends, once per process. */
-export function followAppDeployment(record: AppDeploymentRecord): void {
-  if (!record.relayDeploymentId || followed.has(record.id)) return
-  followed.add(record.id)
-  forkAppWorker(
-    Effect.gen(function* () {
-      const deadline = (yield* Clock.currentTimeMillis) + followLimitMs
-      while ((yield* Clock.currentTimeMillis) < deadline) {
-        yield* Effect.sleep(followInterval)
-        const settled = yield* checkAppDeploymentEffect(record).pipe(
-          // An unreachable Relay is checked again next time.
-          Effect.catch(() => Effect.succeed(false))
-        )
-        if (!settled) continue
-        // An app's updates follow what it runs now, by its current config:
-        // one that deploys from elsewhere now has none on offer. Imported
-        // here, since image updates deploy through this module.
-        const { recheckAppImage } = yield* Effect.promise(
-          () => import("@/lib/app-image-updates.server")
-        )
-        recheckAppImage(record.relayId, record.appId, record.triggeredBy)
-        return
-      }
-    }).pipe(
-      Effect.catchCause((cause) =>
-        logException(Cause.squash(cause), {
-          operation: "Apps.deployment.follow",
-          attributes: { "app.deployment.id": record.id },
-        })
-      ),
-      Effect.ensuring(Effect.sync(() => followed.delete(record.id)))
-    )
-  )
-}
+const Pin = Schema.Struct({ source: Schema.String, value: Schema.String })
+// A push's commit also names who pushed it, when the push said.
+const CommitPin = Schema.Struct({
+  actor: Schema.optionalKey(
+    Schema.Struct({ id: Schema.String, login: Schema.String })
+  ),
+  source: Schema.String,
+  value: Schema.String,
+})
+
+// What's asked of an app: the newest ask's, once several join.
+const DeployInput = Schema.Struct({
+  appId: Schema.String,
+  relayId: Schema.String,
+  trigger: Schema.Literals(["manual", "poll", "push", "redeploy", "update"]),
+  /**
+   * The commit a push or poll found, and where from, `<repository
+   * ID>/<branch>`, or a redeploy's, and the repository it was of. Without
+   * one, a GitHub app deploys its branch's newest.
+   */
+  commit: Schema.optionalKey(CommitPin),
+  /** A redeploy's digest, and the image it was of. */
+  image: Schema.optionalKey(Pin),
+  /**
+   * Who asked, while a person's ask waits: it builds even what's already
+   * live, and deploys an update whatever its wait.
+   */
+  requestedBy: Schema.NullOr(Schema.String),
+  /**
+   * How its Relay is told they asked (`relaySubject`), when not as the
+   * person alone: through a CLI credential. One queued before this was
+   * kept has none, and is told as its person's.
+   */
+  requestedAs: Schema.optionalKey(Schema.String),
+  /** A new app's first deploy, once its Relay has provisioned it. */
+  awaitProvisioning: Schema.optionalKey(Schema.Boolean),
+  /**
+   * An update that is a newer revision of its Brick, already written into
+   * its configuration, not a newer image for the configuration it has.
+   */
+  brick: Schema.optionalKey(Schema.Boolean),
+  /** Builds without the cache, whatever joins it: it's how, not what. */
+  noCache: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Whether the App followed its Kiln file when this was asked, which
+   * decides what the deployment holds: the file is applied under its
+   * `#config` and `#dns`.
+   */
+  follows: Schema.optionalKey(Schema.Boolean),
+})
+type DeployInput = typeof DeployInput.Type
+
+// Who asked, and how its Relay is told so, kept together.
+const requester = (
+  input: Pick<DeployInput, "requestedAs" | "requestedBy">
+): Pick<DeployInput, "requestedAs" | "requestedBy"> => ({
+  requestedBy: input.requestedBy,
+  ...(input.requestedBy &&
+    input.requestedAs && { requestedAs: input.requestedAs }),
+})
 
 /**
- * Deploys an app's branch head after a push or poll, or its image update,
- * one deployment at a time per app. A trigger arriving while one waits
- * joins it: the waiting one deploys whatever is newest when it runs.
+ * Deploys what's asked of an app when its turn comes, holding its #deploy
+ * from then until its Relay says the deployment ended, so the next waits
+ * its turn behind it. Every ask, whatever made it, queues one under the
+ * app, and what's asked while one waits joins it: the newest ask's trigger
+ * and target win, a poll changing nothing, and a person's ask stays theirs.
+ * The token that checks out a GitHub app's commit is made as it's sent,
+ * and a reply lost to a restart is read back rather than sent again: the
+ * Relay's current deployment of the app is this one, since only this
+ * holds it.
  */
-export function enqueueAppDeployment(
-  appId: string,
-  relayId: string,
-  trigger: "poll" | "push" | "update"
-): void {
-  const key = `${relayId}:${appId}`
-  if (queued.has(key)) return
-  queued.add(key)
-  const lock = deployLocks.get(key) ?? Semaphore.makeUnsafe(1)
-  deployLocks.set(key, lock)
-  forkAppWorker(
-    lock.withPermit(
-      Effect.sync(() => queued.delete(key)).pipe(
-        Effect.andThen(awaitRunningDeployment(appId)),
-        Effect.andThen(
-          startAppDeploymentEffect({ appId, relayId, trigger, userId: null })
-        ),
-        Effect.asVoid,
-        // A poll that succeeds clears its app's last failure.
-        Effect.tap(() => Effect.sync(() => pollFailures.delete(key))),
-        Effect.catchCause((cause) => {
-          const failure = Cause.squash(cause)
-          // A failing poll fails again every minute, so only a new failure
-          // reaches telemetry, until a poll gets through.
-          if (trigger === "poll") {
-            const message = errorMessage(failure)
-            if (pollFailures.get(key) === message) return Effect.void
-            pollFailures.set(key, message)
-          }
-          return logException(failure, {
-            operation: `Apps.deploy.${trigger}`,
-            attributes: { "app.id": appId, "relay.id": relayId },
-          })
-        })
-      )
-    )
-  )
-}
+export const deployAppKind = "app.deploy"
 
-// Waits, up to an hour, for the app's running deployment to end, so a push
-// doesn't fail because one is already running.
-const awaitRunningDeployment = (appId: string) =>
-  latestAppDeploymentsEffect(appId).pipe(
-    Effect.map(({ latest }) => latest?.status === "running"),
-    Effect.repeat({
-      schedule: Schedule.spaced("3 seconds"),
-      times: 1_200,
-      while: (running) => running,
-    }),
-    Effect.asVoid
-  )
+export const deployAppOperation = durableOperation({
+  join: (waiting, asked): DeployInput =>
+    asked.trigger === "poll"
+      ? waiting
+      : {
+          appId: asked.appId,
+          relayId: asked.relayId,
+          trigger: asked.trigger,
+          ...(asked.commit && { commit: asked.commit }),
+          ...(asked.image && { image: asked.image }),
+          // A person's ask stays theirs, with how they asked.
+          ...requester(asked.requestedBy ? asked : waiting),
+          ...((waiting.awaitProvisioning || asked.awaitProvisioning) && {
+            awaitProvisioning: true,
+          }),
+          // A revision of its Brick is in its configuration by the time
+          // it's asked for, and stays to deploy whatever joins: an update
+          // that ends up the newest ask deploys that configuration, pulling
+          // its image as it stands, not the image offered for the one before.
+          ...((waiting.brick || asked.brick) && { brick: true }),
+          ...((waiting.noCache || asked.noCache) && { noCache: true }),
+          // What joins holds what the one waiting does.
+          ...(waiting.follows && { follows: true }),
+        },
+  // What's asked holds what the deployment waiting does, whether or not
+  // the App follows its Kiln file by now.
+  asWaiting: (waiting, { follows: _asked, ...asked }): DeployInput => ({
+    ...asked,
+    ...(waiting.follows && { follows: true }),
+  }),
+  doing: () => "Deploying this App",
+  input: DeployInput,
+  kind: deployAppKind,
+  locks: (input) =>
+    appDeploymentLocks(input.relayId, input.appId, input.follows === true),
+  // Starts once its Relay is there to deploy it, has the databases it
+  // keeps for the app (handed over as its own operation, started here if
+  // it's not), runs no deployment from before deployments queued, which
+  // nothing holds: the minute sweep settles that, and has no database of
+  // the app still provisioning, whose network its containers couldn't join.
+  // Until then it waits, holding nothing, so what's asked meanwhile joins
+  // it, it can be cancelled, and a deletion of the app isn't kept waiting.
+  // One whose Relay is gone starts, to find nothing to deploy.
+  ready: (input) =>
+    Effect.gen(function* () {
+      const relays = yield* listPersistedRelaysEffect()
+      const relay = relays.find((item) => item.id === input.relayId)
+      if (relay === undefined) return true
+      if (!relay.enabled || !relayConnected(relay.id)) {
+        return false
+      }
+      if (!(yield* appDatabaseConnectionsHandedOverEffect(relay))) return false
+      const { latest } = yield* latestAppDeploymentsEffect(input.appId)
+      if (latest?.status === "running") return false
+      const app = yield* readRelayApp(relay, input.appId)
+      return app === null || !(yield* awaitsDatabase(relay, app))
+    }).pipe(Effect.catch(() => Effect.succeed(false))),
+  // A failure ends it failed, so what it was for is asked again.
+  run: (input, operation) =>
+    deploySteps(input, operation.id).pipe(
+      Effect.tapCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : logException(Cause.squash(cause), {
+              operation: "Apps.deploy",
+              attributes: { "app.id": input.appId, "relay.id": input.relayId },
+            })
+      ),
+      Effect.orDie
+    ),
+  version: 1,
+})
+
+const deploySteps = (input: DeployInput, id: string) =>
+  Effect.gen(function* () {
+    // A new app that never finished provisioning still takes its ask, so
+    // none waits on it: refused, or nothing for one that's gone.
+    let unready: "gone" | "waiting" | null = null
+    if (input.awaitProvisioning) {
+      for (let window = 0; ; window++) {
+        const state = yield* Activity.make({
+          name: `ready/${window}`,
+          success: Schema.Literals(["ready", "waiting", "gone"]),
+          execute: watchFor(
+            provisioningState(input),
+            (state) => state !== "waiting",
+            () => followInterval
+          ),
+        })
+        if (state === "ready") break
+        if (state === "gone" || window + 1 >= provisionWindows) {
+          unready = state
+          break
+        }
+      }
+    }
+    const plan = yield* Activity.make({
+      name: "plan",
+      success: Schema.NullOr(DeployPlan),
+      execute: takeTurn(input, id, unready),
+    })
+    if (plan) yield* deployPlanned(input, plan)
+  })
 
 /**
- * Every minute: resumes following deployments a restart left running, and
- * checks the branches of apps whose source GitHub can't push to.
+ * Checks `check` every `every` until `done` says so, for up to a window,
+ * returning what it last found.
+ */
+const watchFor = <A, E, R>(
+  check: Effect.Effect<A, E, R>,
+  done: (found: A) => boolean,
+  every: () => Duration.Duration
+) =>
+  Effect.gen(function* () {
+    const until =
+      (yield* Clock.currentTimeMillis) + Duration.toMillis(watchWindow)
+    while (true) {
+      const found = yield* check
+      if (done(found) || (yield* Clock.currentTimeMillis) >= until) {
+        return found
+      }
+      yield* Effect.sleep(every())
+    }
+  })
+
+// Whether a new app is ready to deploy: provisioned, still provisioning,
+// or gone or failed, when there's nothing to deploy.
+const provisioningState = (input: DeployInput) =>
+  Effect.gen(function* () {
+    const relay = yield* enabledRelay(input.relayId)
+    const app = yield* readRelayApp(relay, input.appId)
+    if (app === null || app.provisioning?.phase === "failed") {
+      return "gone" as const
+    }
+    return app.provisioning || (yield* awaitsDatabase(relay, app))
+      ? ("waiting" as const)
+      : ("ready" as const)
+  }).pipe(Effect.catch(() => Effect.succeed("waiting" as const)))
+
+// Whether a database the app is connected to is still being created. One
+// whose provisioning failed won't get a network, so nothing waits for it.
+const awaitsDatabase = (relay: PersistedRelay, app: RelayApp) =>
+  databasesProvisioningEffect(relay, app.savedDatabaseIds).pipe(
+    Effect.map(({ waiting }) => waiting.length > 0)
+  )
+
+// Takes what the app's request asks and decides what that deploys, as one
+// step: nothing for an app being deleted, which settles what was asked, so
+// an ask after a deletion that failed or was kept starts afresh. Once it's
+// taken, MySQL going away is waited out, and any other failure is recorded
+// as a deployment, for whoever looks, so no ask taken is lost unseen; a
+// poll's, every minute, is only logged.
+const takeTurn = (
+  input: DeployInput,
+  id: string,
+  unready: "gone" | "waiting" | null,
+  /** What becomes of the Kiln file it follows (`prepareAppDeploymentEffect`). */
+  kilnFile: "apply" | "leave" | "refuse" = input.follows ? "apply" : "refuse"
+) =>
+  Effect.gen(function* () {
+    // Its step run again, after it refused what was asked: refused still.
+    const recorded = yield* loadAppDeploymentEffect(id).pipe(
+      Effect.retry({ schedule: whileMySqlIsAway })
+    )
+    if (recorded) return null
+    const asked: AppDeploymentRequest = {
+      appId: input.appId,
+      relayId: input.relayId,
+      trigger:
+        input.trigger === "push" || input.trigger === "poll"
+          ? input.requestedBy
+            ? "manual"
+            : input.trigger
+          : input.trigger,
+      userId: input.requestedBy,
+    }
+    let request = asked
+    return yield* Effect.gen(function* () {
+      const deletion = yield* findResourceDeletionEffect(
+        input.relayId,
+        "app",
+        input.appId
+      )
+      if (
+        unready === "gone" ||
+        (deletion &&
+          unfinishedDeletionStatuses.some(
+            (status) => status === deletion.status
+          ))
+      ) {
+        return null
+      }
+      if (unready === "waiting") {
+        return yield* Effect.fail(
+          new Error("The app was still being set up; deploy it once it's ready")
+        )
+      }
+      const decided = yield* askedDeployment(input)
+      if (!decided) return null
+      request = decided.request
+      if (decided.refused) return yield* Effect.fail(decided.refused)
+      const plan = yield* prepareAppDeploymentEffect(request, id, kilnFile)
+      if (plan && request.trigger === "poll") {
+        pollFailures.delete(`${input.relayId}:${input.appId}`)
+      }
+      return plan
+    }).pipe(
+      Effect.retry({
+        schedule: whileMySqlIsAway,
+        while: (cause) => cause instanceof DatabaseError,
+      }),
+      Effect.catchCause((cause) => {
+        const failure = Cause.squash(cause)
+        if (request.trigger !== "poll") {
+          return recordRefusal(id, request, input.relayId, failure).pipe(
+            Effect.as(null)
+          )
+        }
+        const key = `${input.relayId}:${input.appId}`
+        const message = errorMessage(failure)
+        if (pollFailures.get(key) === message) return Effect.succeed(null)
+        pollFailures.set(key, message)
+        return logException(failure, {
+          operation: "Apps.deploy.poll",
+          attributes: { "app.id": input.appId, "relay.id": input.relayId },
+        }).pipe(Effect.as(null))
+      })
+    )
+  }).pipe(Effect.orDie)
+
+/**
+ * What's asked deploys. A person's builds even what's already live, and
+ * deploys an update whatever its wait, while they may still manage the
+ * app: one who no longer may is refused, though a push or poll that joined
+ * their ask deploys as Kiln's own. A redeploy deploys its commit or digest
+ * only while the app still deploys from what it came from. Nothing for an
+ * app that no longer deploys from what Kiln asked of it.
+ */
+const askedDeployment = (input: DeployInput) =>
+  Effect.gen(function* () {
+    const app = yield* loadAppConfigEffect(input.relayId, input.appId)
+    if (!app) return null
+    const sourceType = app.config.sourceType
+    const allowed =
+      input.requestedBy !== null && (yield* mayDeploy(input, input.requestedBy))
+    const automatic = input.trigger === "push" || input.trigger === "poll"
+    // One who may no longer is refused, as who asked; a push or poll that
+    // joined their ask is Kiln's own.
+    const userId = allowed || !automatic ? input.requestedBy : null
+    const base = {
+      appId: input.appId,
+      ...(input.noCache && { noCache: true }),
+      relayId: input.relayId,
+      userId,
+    }
+    const request: AppDeploymentRequest = automatic
+      ? {
+          ...base,
+          ...(input.commit && {
+            pinned: {
+              ...(input.commit.actor && { actor: input.commit.actor }),
+              commitSha: input.commit.value,
+              source: input.commit.source,
+            },
+          }),
+          // Built even if live, for the person who asked.
+          trigger: userId ? "manual" : input.trigger,
+        }
+      : input.trigger === "redeploy"
+        ? {
+            ...base,
+            ...(input.commit && { commit: input.commit.value }),
+            ...(input.image && { imageDigest: input.image.value }),
+            trigger: "redeploy",
+          }
+        : {
+            ...base,
+            ...(input.brick && { brick: true }),
+            trigger: input.trigger,
+          }
+    // Kiln's own asks of an app that deploys from elsewhere now.
+    if (userId === null && automatic && sourceType !== "github") return null
+    // An image update, of one that no longer deploys an image. A revision
+    // of its Brick deploys whatever the revision made.
+    if (
+      userId === null &&
+      input.trigger === "update" &&
+      !input.brick &&
+      sourceType !== "image"
+    ) {
+      return null
+    }
+    const refused =
+      userId !== null && !allowed
+        ? new Error(
+            "Whoever asked for this deployment may no longer deploy the app"
+          )
+        : input.trigger === "redeploy"
+          ? yield* redeployGone(input, app.config)
+          : undefined
+    return { refused, request }
+  })
+
+// Whether whoever asked may still deploy the app, as their account stands.
+const mayDeploy = (input: DeployInput, userId: string) =>
+  (userId === developmentBypassUserId
+    ? Effect.void
+    : currentActingUser(userId, {
+        email: "",
+        emailVerified: false,
+        id: userId,
+        isDevelopmentBypass: false,
+        name: "",
+        role: "user",
+        twoFactorEnabled: false,
+      }).pipe(
+        Effect.flatMap((user) =>
+          promiseEffect(() =>
+            requireRelayPermission({
+              appId: input.appId,
+              permission: "instance.deploy",
+              relayId: input.relayId,
+              user,
+            })
+          )
+        )
+      )
+  ).pipe(
+    Effect.as(true),
+    // MySQL going away isn't a refusal; the turn waits it out.
+    Effect.catch((cause) =>
+      cause instanceof DatabaseError
+        ? Effect.fail(cause)
+        : Effect.succeed(false)
+    )
+  )
+
+// Why a redeploy no longer applies: the app deploys from another
+// repository or image than the deployment it redeploys.
+const redeployGone = (input: DeployInput, config: AppConfig) =>
+  Effect.gen(function* () {
+    if (input.image) {
+      return config.sourceType === "image" &&
+        config.image === input.image.source
+        ? undefined
+        : new Error("The app deploys another image now; redeploy one of it")
+    }
+    if (!input.commit) return undefined
+    // Its source names the repository of the deployment it redeploys.
+    const source = yield* loadAppGitHubSourceEffect(input.appId)
+    return config.sourceType === "github" &&
+      source !== null &&
+      source.repository === input.commit.source
+      ? undefined
+      : new Error(
+          "The app deploys from another repository now; redeploy one of its commits"
+        )
+  })
+
+// Records the deployment, sends it, and follows it until its Relay says it
+// ended, every step stored so a restart carries on where it was.
+const deployPlanned = (input: DeployInput, plan: DeployPlan) =>
+  Effect.gen(function* () {
+    const record = yield* sendPlanned(input, plan, (step) => step)
+    if (!record) return
+    const started = Date.parse(record.startedAt)
+    for (let window = 0; ; window++) {
+      const ended = yield* Activity.make({
+        name: `follow/${window}`,
+        success: Schema.Boolean,
+        // An unreachable Relay is asked again next time.
+        execute: watchFor(
+          checkAppDeploymentEffect(record).pipe(
+            Effect.catch(() => Effect.succeed(false))
+          ),
+          (ended) => ended,
+          () =>
+            Date.now() - started < Duration.toMillis(followQuickly)
+              ? followInterval
+              : followIntervalLater
+        ),
+      })
+      if (ended) break
+    }
+    yield* afterDeployment(record, (step) => step)
+  })
+
+/**
+ * Deploys an App as part of durable work that holds it whole, as a move of
+ * it does: as the steps of that work, since a deployment of its own would
+ * wait behind what it holds. It's sent, and followed with
+ * `heldAppDeploymentEffect`. Asked again under its ID, it's sent once.
+ */
+export const deployHeldApp = (
+  ask: {
+    readonly appId: string
+    /** The commit to build, and the repository it was of. */
+    readonly commit?: { readonly sha: string; readonly source: string }
+    readonly id: string
+    /** The digest to run, and the image it was of. */
+    readonly image?: { readonly digest: string; readonly source: string }
+    readonly relayId: string
+    readonly userId: string
+  },
+  named: (step: string) => string
+) =>
+  Effect.gen(function* () {
+    const input: DeployInput = {
+      appId: ask.appId,
+      relayId: ask.relayId,
+      requestedBy: ask.userId,
+      ...(ask.commit && {
+        commit: { source: ask.commit.source, value: ask.commit.sha },
+      }),
+      ...(ask.image && {
+        image: { source: ask.image.source, value: ask.image.digest },
+      }),
+      trigger: ask.commit || ask.image ? "redeploy" : "manual",
+    }
+    const plan = yield* Activity.make({
+      name: named("plan"),
+      success: Schema.NullOr(DeployPlan),
+      execute: takeTurn(input, ask.id, null, "leave"),
+    })
+    if (plan) yield* sendPlanned(input, plan, named)
+  })
+
+/** How a deployment made with `deployHeldApp` stands, as its Relay says. */
+export const heldAppDeploymentEffect = Effect.fn("Apps.deployment.held")(
+  function* (id: string) {
+    const record = yield* loadAppDeploymentEffect(id)
+    if (!record || record.status !== "running") return record
+    // An unreachable Relay is asked again next time.
+    yield* checkAppDeploymentEffect(record).pipe(Effect.ignore)
+    return yield* loadAppDeploymentEffect(id)
+  }
+)
+
+/** What follows any deployment, once one made with `deployHeldApp` ends. */
+export const afterHeldAppDeployment = (
+  id: string,
+  named: (step: string) => string
+) =>
+  Effect.gen(function* () {
+    const record = yield* loadAppDeploymentEffect(id).pipe(Effect.orDie)
+    if (record) yield* afterDeployment(record, named)
+  })
+
+// How its Relay is told who asked for a planned deployment: whoever the
+// plan decided it is recorded as, which is no one for a push, a poll or an
+// update of Kiln's own, and for one whose person may no longer deploy.
+const askedAs = (input: DeployInput, plan: DeployPlan) =>
+  plan.record.triggeredBy === null
+    ? undefined
+    : plan.record.triggeredBy === input.requestedBy
+      ? (input.requestedAs ?? plan.record.triggeredBy)
+      : plan.record.triggeredBy
+
+// Records a planned deployment and sends it, as steps, answering with its
+// record once its Relay has taken it.
+const sendPlanned = (
+  input: DeployInput,
+  plan: DeployPlan,
+  named: (step: string) => string
+) =>
+  Effect.gen(function* () {
+    yield* Activity.make({
+      name: named("record"),
+      execute: insertAppDeploymentEffect(runningRecord(plan, null)).pipe(
+        Effect.retry({ schedule: whileMySqlIsAway }),
+        Effect.tap(() =>
+          Effect.sync(() => publishAppDeploymentChange(input.relayId))
+        ),
+        Effect.orDie
+      ),
+    })
+    const sent = yield* relayCommand({
+      name: named("send"),
+      operation: "instance.deploy",
+      payload: deployRequest(plan.payload),
+      recover: currentDeployment(input),
+      relayId: input.relayId,
+      sendPayload: asSent(plan).pipe(Effect.map(deployRequest)),
+      subject: Effect.succeed(askedAs(input, plan)),
+      timeoutMs: 30_000,
+    }).pipe(Effect.result)
+    if (Result.isFailure(sent)) {
+      yield* Activity.make({
+        name: named("refused"),
+        execute: finishPlanned(plan, {
+          error: sent.failure.message,
+          status: "failed",
+        }),
+      })
+      return null
+    }
+    const relayDeploymentId = yield* Activity.make({
+      name: named("accepted"),
+      success: Schema.NullOr(Schema.String),
+      execute: Effect.gen(function* () {
+        const parsed = relayAppSchema.safeParse(sent.success)
+        const deploymentId = parsed.success
+          ? (parsed.data.deployment?.id ?? null)
+          : null
+        if (deploymentId === null) {
+          // A Relay that answers without its deployment can't be followed.
+          yield* finishPlanned(plan, {
+            error: "The Relay didn't report this deployment",
+            status: "unknown",
+          })
+          return null
+        }
+        yield* recordRelayDeploymentEffect(plan.record.id, deploymentId).pipe(
+          Effect.retry({ schedule: whileMySqlIsAway }),
+          Effect.orDie
+        )
+        publishAppDeploymentChange(input.relayId)
+        return deploymentId
+      }),
+    })
+    return relayDeploymentId === null
+      ? null
+      : runningRecord(plan, relayDeploymentId)
+  })
+
+const afterDeployment = (
+  record: AppDeploymentRecord,
+  named: (step: string) => string
+) =>
+  Effect.gen(function* () {
+    // An app's updates follow what it runs now, by its current config.
+    // Imported here, since image updates deploy through this module.
+    yield* Activity.make({
+      name: named("recheck"),
+      execute: Effect.promise(
+        () => import("@/lib/instance-updates.server")
+      ).pipe(
+        Effect.map(({ recheckInstanceImage }) =>
+          recheckInstanceImage(
+            "app",
+            record.relayId,
+            record.appId,
+            record.triggeredBy
+          )
+        )
+      ),
+    })
+    // A followed Kiln file's databases its commit dropped stay connected
+    // while what the App runs may use them, until a deployment of that
+    // commit succeeds. Best effort: one left is tried after the next.
+    yield* Activity.make({
+      name: named("disconnectDropped"),
+      execute: loadAppDeploymentEffect(record.id).pipe(
+        Effect.flatMap((ended) =>
+          ended?.status !== "succeeded" || ended.commitSha === null
+            ? Effect.void
+            : Effect.promise(
+                () => import("@/server/kiln-file-apply.server")
+              ).pipe(
+                Effect.flatMap(({ disconnectDroppedKilnDatabases }) =>
+                  promiseEffect(() =>
+                    disconnectDroppedKilnDatabases(
+                      record.relayId,
+                      record.appId,
+                      ended.commitSha ?? ""
+                    )
+                  )
+                )
+              )
+        ),
+        Effect.catchCause((cause) =>
+          logException(Cause.squash(cause), {
+            operation: "Apps.deployment.disconnectDropped",
+            attributes: { "app.deployment.id": record.id },
+          })
+        )
+      ),
+    })
+    // What it runs now is checked for vulnerabilities at once, so a fix
+    // shows without waiting for the next sweep.
+    yield* Activity.make({
+      name: named("scanSecurity"),
+      execute: Effect.promise(() => import("@/lib/security-scans.server")).pipe(
+        Effect.map(({ scanRelaySoon }) => scanRelaySoon(record.relayId))
+      ),
+    })
+  })
+
+// An App's deploy as the Relay takes it: the request every kind's deploy
+// is, naming the kind beside its ID.
+const deployRequest = ({ appId, ...deploy }: DeployPlan["payload"]) => ({
+  ...deploy,
+  id: appId,
+  kind: "app" as const,
+})
+
+// The payload as it's sent: the app's saved configuration, read now, and a
+// token made now to check out its commit.
+const asSent = (plan: DeployPlan) =>
+  Effect.gen(function* () {
+    const app = yield* loadAppConfigEffect(
+      plan.record.relayId,
+      plan.record.appId
+    ).pipe(Effect.mapError(sendError("app_config")))
+    if (!app) {
+      return yield* sendError("app_config")(new Error("App not found"))
+    }
+    // Nor once the app's deletion began, which stops what it finds running.
+    const deletion = yield* findResourceDeletionEffect(
+      plan.record.relayId,
+      "app",
+      plan.record.appId
+    ).pipe(Effect.mapError(sendError("app_config")))
+    if (
+      deletion &&
+      unfinishedDeletionStatuses.some((status) => status === deletion.status)
+    ) {
+      return yield* sendError("app_config")(
+        new Error("The app is being deleted")
+      )
+    }
+    // What was decided for one source doesn't deploy another: another
+    // kind, image, or repository than the plan was made for, as after an
+    // edit while it waited to be sent.
+    const source =
+      plan.token === null
+        ? null
+        : yield* loadAppGitHubSourceEffect(plan.record.appId).pipe(
+            Effect.mapError(sendError("app_config"))
+          )
+    if (
+      app.config.sourceType !== plan.record.sourceType ||
+      (plan.image !== null && app.config.image !== plan.image) ||
+      (plan.token !== null &&
+        (source?.repositoryId !== plan.token.repositoryId ||
+          source.branch !== plan.record.branch))
+    ) {
+      return yield* sendError("app_config")(
+        new Error("The app's source changed; deploy it again")
+      )
+    }
+    // A push's or poll's, only while the app still deploys them.
+    if (
+      (plan.record.trigger === "push" || plan.record.trigger === "poll") &&
+      source?.autoDeploy === false
+    ) {
+      return yield* sendError("app_config")(
+        new Error("Auto-deploy was turned off before this deployment was sent")
+      )
+    }
+    if (app.storageInactive)
+      return yield* sendError("storage_gateway")(
+        new Error("This App's storage has moved or is waiting for a transfer.")
+      )
+    if (app.storageGateway) {
+      const { syncRelayStorage } = yield* Effect.promise(
+        () => import("@/effect/app-destinations")
+      )
+      yield* syncRelayStorage(plan.record.relayId).pipe(
+        Effect.mapError(sendError("storage_gateway"))
+      )
+    }
+    const { deploymentValues } = yield* Effect.promise(
+      () => import("@/server/shared-values.server")
+    )
+    const payload = {
+      ...plan.payload,
+      ...(app.storageGateway ? { storageGateway: true as const } : {}),
+      // The Brick its configuration was made from, which the Relay keeps
+      // on what it deploys, to say which revision runs.
+      ...(app.brick && {
+        brick: { revision: app.brick.revision, source: app.brick.source },
+      }),
+      ...(app.peers ? { peers: app.peers } : {}),
+      config: yield* deploymentValues(
+        plan.record.relayId,
+        plan.record.appId,
+        app.config,
+        { ...plan.record, brick: app.brick }
+      ).pipe(Effect.mapError(sendError("app_config"))),
+    }
+    if (plan.token === null || payload.github === undefined) return payload
+    const token = yield* checkoutToken(plan.token).pipe(
+      Effect.mapError(sendError("github_token"))
+    )
+    return { ...payload, github: { ...payload.github, token } }
+  })
+
+const sendError = (code: string) => (cause: unknown) =>
+  new RelayCommandError({
+    code,
+    message: errorMessage(cause),
+    retryable: false,
+  })
+
+// What the reply to a send whose answer was lost would have said: the app
+// as its Relay has it now, whose deployment is this one.
+const currentDeployment = (input: DeployInput) =>
+  Effect.gen(function* () {
+    const relay = yield* enabledRelay(input.relayId)
+    const app = yield* readRelayApp(relay, input.appId)
+    if (!app?.deployment) {
+      return yield* new RelayCommandError({
+        code: "result_unavailable",
+        message: "The Relay no longer has this deployment",
+        retryable: false,
+      })
+    }
+    return app as unknown
+  }).pipe(
+    Effect.mapError((cause) =>
+      cause instanceof RelayCommandError
+        ? cause
+        : new RelayCommandError({
+            code: "unexpected",
+            message: errorMessage(cause),
+            retryable: false,
+          })
+    )
+  )
+
+// Records how a deployment that never ran on its Relay ended.
+const finishPlanned = (
+  plan: DeployPlan,
+  outcome: { error: string; status: "failed" | "unknown" }
+) =>
+  Effect.gen(function* () {
+    const finishedAt = new Date(yield* Clock.currentTimeMillis).toISOString()
+    const finished = yield* finishAppDeploymentEffect(plan.record.id, {
+      ...outcome,
+      finishedAt,
+      rolling: null,
+    }).pipe(Effect.retry({ schedule: whileMySqlIsAway }))
+    if (!finished) return
+    publishAppDeploymentChange(plan.record.relayId)
+    yield* announceDeploymentEffect(runningRecord(plan, null), outcome.status)
+  }).pipe(Effect.orDie)
+
+/**
+ * Asks an app to deploy, whatever asked: a push, a poll that found a new
+ * commit, an image update found due, or a person's deploy, redeploy or
+ * update. It queues the app's deployment, or joins the one waiting, so
+ * every ask while the same deployment runs ahead makes one deployment
+ * behind it, of the newest ask. A person's ask runs in their operation,
+ * which refuses it while the app is replaced or removed.
+ */
+export const askAppDeploymentEffect = Effect.fn("Apps.deploy.ask")(
+  function* (ask: {
+    appId: string
+    /** A new app's first deploy waits for its Relay to provision it. */
+    awaitProvisioning?: boolean
+    /** An update that is a newer revision of its Brick, already saved. */
+    brick?: boolean
+    /** A push's also names who pushed it, when the push said. */
+    commit?: { actor?: PushActor; sha: string; source: string }
+    image?: { digest: string; source: string }
+    noCache?: boolean
+    relayId: string
+    trigger: AppDeploymentAsk
+    userId?: string | null
+    /**
+     * How its Relay is told `userId` asked, as their operation has it
+     * (`subject`): through a CLI credential, it names the credential.
+     */
+    subject?: string | undefined
+  }) {
+    const queue = (follows: boolean) =>
+      queueDurableOperation(
+        deployAppOperation,
+        {
+          appId: ask.appId,
+          relayId: ask.relayId,
+          trigger: ask.trigger,
+          ...(ask.commit && {
+            commit: {
+              ...(ask.commit.actor && { actor: ask.commit.actor }),
+              source: ask.commit.source,
+              value: ask.commit.sha,
+            },
+          }),
+          ...(ask.image && {
+            image: { source: ask.image.source, value: ask.image.digest },
+          }),
+          requestedBy: ask.userId ?? null,
+          ...(ask.userId &&
+            ask.subject &&
+            ask.subject !== ask.userId && { requestedAs: ask.subject }),
+          ...(ask.awaitProvisioning && { awaitProvisioning: true }),
+          ...(ask.brick && { brick: true }),
+          ...(ask.noCache && { noCache: true }),
+          ...(follows && { follows: true }),
+        },
+        { key: appDeployKey(ask.relayId, ask.appId) }
+      )
+    // One that follows its Kiln file holds its configuration and DNS too,
+    // to apply the file under. An App that can't be read holds neither.
+    const follows = yield* loadAppKilnFileEffect(ask.relayId, ask.appId).pipe(
+      Effect.map((kilnFile) => kilnFile !== null),
+      Effect.catch(() => Effect.succeed(false))
+    )
+    // What joins a deployment waiting holds what that one does
+    // (`asWaiting`): one asked before the App began or stopped following
+    // is joined as it was asked, and says so when its turn comes if it
+    // holds too little.
+    const id = yield* queue(follows)
+    publishAppDeploymentChange(ask.relayId)
+    return id
+  }
+)
+
+/** What an app's deployments queue under, one waiting at a time. */
+export const appDeployKey = (relayId: string, appId: string) =>
+  `${relayId}/${appId}`
+
+/**
+ * Every minute: settles a deployment recorded as running that nothing
+ * follows, as one from before deployments ran in lanes or a game server's
+ * that a Hearth restart cut off, and checks the
+ * branches of apps whose source GitHub can't push to, asking those whose
+ * branch moved past what they last deployed.
  */
 export function startAppDeploymentPolling(): void {
   globalThis.kilnAppDeploymentPoller ??= forkAppWorker(
     Effect.gen(function* () {
       for (const record of yield* loadRunningAppDeploymentsEffect()) {
-        followAppDeployment(record)
+        // Its own operation follows it, while it runs.
+        const operation = yield* loadOperation(record.id)
+        if (operation?.state === "running" || operation?.state === "waiting") {
+          continue
+        }
+        yield* checkAppDeploymentEffect(record).pipe(Effect.ignore)
       }
+      // A game server's deployment a Hearth restart cut off.
+      yield* settleStaleServerDeploymentsEffect().pipe(Effect.ignore)
       const sources = yield* loadAutoDeployGitHubSourcesEffect({
         polled: true,
       })
-      for (const source of sources) {
-        enqueueAppDeployment(source.appId, source.relayId, "poll")
-      }
+      for (const source of sources) yield* pollApp(source)
     }).pipe(
       Effect.catchCause((cause) =>
         logException(Cause.squash(cause), { operation: "Apps.deploy.poll" })
@@ -719,6 +1888,59 @@ export function startAppDeploymentPolling(): void {
   )
 }
 
+// Asks a polled app to deploy its branch's head once it's past what the
+// app last deployed, as a push would. A failure is reported once.
+const pollApp = (source: AppGitHubSource) =>
+  Effect.gen(function* () {
+    const key = `${source.relayId}:${source.appId}`
+    const head = yield* branchHead(source).pipe(
+      Effect.tap(() => Effect.sync(() => pollFailures.delete(key))),
+      Effect.catch((cause) => {
+        const message = errorMessage(cause)
+        if (pollFailures.get(key) === message) return Effect.succeed(null)
+        pollFailures.set(key, message)
+        return logException(cause, {
+          operation: "Apps.deploy.poll",
+          attributes: { "app.id": source.appId, "relay.id": source.relayId },
+        }).pipe(Effect.as(null))
+      })
+    )
+    if (head === null) return
+    const { head: last } = yield* latestAppDeploymentsEffect(source.appId)
+    // Before a first deployment, the commit already present at creation
+    // isn't a push. A new commit, even before the first poll, still is.
+    if (last === null && source.baselineCommit === head) return
+    if (last?.commitSha === head) return
+    yield* askAppDeploymentEffect({
+      appId: source.appId,
+      commit: {
+        sha: head,
+        source: `${source.repositoryId}/${source.branch}`,
+      },
+      relayId: source.relayId,
+      trigger: "poll",
+    })
+  })
+
+// The commit a GitHub app's branch names now.
+const branchHead = Effect.fnUntraced(function* (source: AppGitHubSource) {
+  if (!source.connectionId) return null
+  const connection = yield* loadGitHubConnectionCredentialEffect({
+    id: source.connectionId,
+  })
+  const installation = connection.installation
+  if (!installation || installation.suspended) return null
+  const commit = yield* getGitHubCommitEffect(
+    yield* githubInstallationTokenEffect(
+      { appId: connection.appId, privateKey: connection.privateKey },
+      installation.id
+    ),
+    source.repository,
+    source.branch
+  )
+  return commit.sha
+})
+
 export function stopAppDeploymentPolling(): Promise<void> {
   const poller = globalThis.kilnAppDeploymentPoller
   globalThis.kilnAppDeploymentPoller = undefined
@@ -727,51 +1949,14 @@ export function stopAppDeploymentPolling(): Promise<void> {
 
 if (import.meta.hot) import.meta.hot.dispose(() => stopAppDeploymentPolling())
 
-/**
- * Deploys now, or, for an app its Relay is still provisioning, once it's
- * ready, as when an app is created from GitHub. Null when it waits.
- */
-export const startAppDeploymentWhenReadyEffect = Effect.fn(
-  "Apps.deploy.whenReady"
-)(function* (request: AppDeploymentRequest) {
-  const relay = yield* enabledRelay(request.relayId)
-  const app = yield* readRelayApp(relay, request.appId)
-  if (app && !app.provisioning) {
-    return yield* startAppDeploymentEffect(request)
-  }
-  forkAppWorker(
-    Effect.gen(function* () {
-      const deadline = (yield* Clock.currentTimeMillis) + provisionLimitMs
-      while ((yield* Clock.currentTimeMillis) < deadline) {
-        yield* Effect.sleep(followInterval)
-        const current = yield* readRelayApp(relay, request.appId).pipe(
-          Effect.catch(() => Effect.succeed(undefined))
-        )
-        // Gone, or its provisioning failed: nothing to deploy.
-        if (current === null || current?.provisioning?.phase === "failed") {
-          return
-        }
-        if (current && !current.provisioning) {
-          yield* startAppDeploymentEffect({ ...request, background: true })
-          return
-        }
-      }
-    }).pipe(
-      Effect.catchCause((cause) =>
-        logException(Cause.squash(cause), {
-          operation: "Apps.deploy.whenReady",
-          attributes: { "app.id": request.appId },
-        })
-      )
-    )
-  )
-  return null
-})
-
 /** Queues deployments of the apps a push to this branch reaches. */
 export const deployPushedAppsEffect = Effect.fn("Apps.deploy.pushed")(
   function* (input: {
+    /** Who pushed, or merged what was pushed; null when GitHub didn't say. */
+    actor: PushActor | null
     branch: string
+    /** The commit the push made its branch's head. */
+    commitSha: string
     connectionId: string
     repositoryId: number
   }) {
@@ -781,7 +1966,22 @@ export const deployPushedAppsEffect = Effect.fn("Apps.deploy.pushed")(
     })
     for (const source of sources) {
       if (source.branch === input.branch) {
-        enqueueAppDeployment(source.appId, source.relayId, "push")
+        // GitHub may deliver the push that created the baseline late.
+        if (
+          source.baselineCommit === input.commitSha &&
+          (yield* latestAppDeploymentsEffect(source.appId)).head === null
+        )
+          continue
+        yield* askAppDeploymentEffect({
+          appId: source.appId,
+          commit: {
+            ...(input.actor && { actor: input.actor }),
+            sha: input.commitSha,
+            source: `${input.repositoryId}/${input.branch}`,
+          },
+          relayId: source.relayId,
+          trigger: "push",
+        })
       }
     }
   }

@@ -8,7 +8,7 @@
     "lint": "vp lint src"
   },
   "dependencies": {
-    "effect": "4.0.1"
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",
@@ -21,6 +21,11 @@
       "types": "./dist/index.d.mts",
       "development": "./src/index.ts",
       "default": "./dist/index.mjs"
+    },
+    "./process-memory": {
+      "types": "./dist/process-memory.d.mts",
+      "development": "./src/process-memory.ts",
+      "default": "./dist/process-memory.mjs"
     }
   }
 }

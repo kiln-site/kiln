@@ -1,7 +1,8 @@
 # Versioning and updates
 
-Kiln publishes Hearth and Relay together from the public
-[`kiln-site/kiln`](https://github.com/kiln-site/kiln) repository. GitHub
+Kiln publishes Hearth and Relay together. Upstream releases come from the
+public [`kiln-site/kiln`](https://github.com/kiln-site/kiln) repository; a
+distribution looks for updates in its own configured repository. GitHub
 Releases is the release index and GHCR is the only image source.
 
 ## Versions and channels
@@ -10,9 +11,10 @@ Releases is the release index and GHCR is the only image source.
   release manifest. Before the first stable, it defaults to `0.1.0`, optionally
   overridden once with `INITIAL_RELEASE_LINE`. `release.json` is only a
   local-development fallback; any major version is supported.
-- Every successful push to `main` reserves a
-  `<major>.<minor>.<patch>-nightly.<YYYYMMDD>.<HHMMSS>` version from the source commit's UTC
-  timestamp.
+- Each push to `main`, or a run started by hand, takes a
+  `<major>.<minor>.<patch>-nightly.<YYYYMMDD>.<HHMMSS>` version from the source
+  commit's UTC timestamp, and publishes it once the code checks and images
+  pass.
 - GitHub release titles keep a shorter display alias such as
   `v0.1.0 Nightly #12`. The alias is presentation-only; tags, manifests,
   images, update comparisons, and links use the timestamp version.
@@ -21,7 +23,7 @@ Releases is the release index and GHCR is the only image source.
 - Stable promotion asks for `next_release` and records it in the published
   manifest. Future nightlies advance automatically without editing repository
   settings or committing release bookkeeping. Display aliases use the workflow
-  run number and no longer reset.
+  run number.
 
 Published image tags:
 
@@ -42,14 +44,31 @@ version and source commit to immutable Hearth and Relay image digests. Runtime
 release discovery and image pulls are anonymous. CI verifies that both GHCR
 images are publicly readable before it publishes a GitHub release.
 
-Migrated releases may also include `imageVersion`, which records the legacy
-version baked into an existing image. Hearth and Relay use that alias only to
-match the unchanged image to its canonical timestamp release.
+Every manifest records `imageVersion`, the version baked into its images,
+which is the release's own version except for an existing image published
+under an older alias. Hearth and Relay use it to match an image to its
+release.
 
 ## Update eligibility
 
-The Updates page is available to platform administrators at `/infra/updates`.
-The normal Servers page is at `/infra/servers`; `/servers` remains a redirect.
+`/infra/updates` opens the Updates dialog over the Relays page. Anyone with
+`relay.update` on a Relay can update it; updating Hearth is for platform
+administrators. The Game servers page is at `/infra/servers`; `/servers`
+redirects there.
+
+The dialog opens with what Hearth already knows: each target's version,
+whether Hearth reaches it, and the releases it already has. Whether each
+target can be updated fills in as its Relay answers, so a slow Relay holds
+back only its own row's action; a Relay Hearth knows is away shows as offline
+without being asked, and the dialog reads it again when it comes back.
+Meanwhile Hearth checks for newer releases, asking GitHub at most every five
+minutes however many people open it, and the dialog shows "Checking for
+updates…" until that answers, or that the check failed. The check button asks
+GitHub now, then reads everything the dialog shows again. The changelog reads
+Hearth's copy too, and reloads when the check finds a newer release. Hearth
+also checks by itself every 15 minutes, so the sidebar's update button shows a
+new release without anyone opening the dialog. Hearth refuses to start an update when its latest
+release is no longer the one the person confirmed.
 
 One-click updates are enabled only when all of these are true:
 
@@ -67,7 +86,9 @@ volume, and one with another keeps it unless someone pairing it chooses to
 replace it (see [Installation IDs](self-hosting.md#installation-ids)).
 Containers created before installation IDs existed have no label and stay
 updatable; their replacement gets the label. With `KILN_INSTALLATION_ID` set,
-the label must match exactly.
+or Kiln installed on the Relay, the label must match exactly, except that
+the Relay's own container may have none: the installer starts it without
+one.
 
 Exact version tags, digest pins, locally built images, and unsupported registries
 remain externally managed. Kiln explains why their update button is disabled.
@@ -77,6 +98,26 @@ external deployment.
 
 Hearth itself does not receive the Docker socket. A co-located Relay performs
 its update. Relay updates use the Relay's own socket.
+
+## Hearth first
+
+A Relay updates to the release Hearth runs, never past it. Hearth supports
+Relays one release behind it, for as long as it takes to update them, but a
+Relay ahead of Hearth may not connect to it. While Hearth runs an older
+release than the latest, Relays show "Updates after the Panel" and Hearth
+refuses to start their updates.
+
+- **Update all** starts with Hearth, together with the co-located Relay that
+  performs Hearth's update. That Relay's updater replaces Hearth first, and
+  if Hearth's update fails, it keeps its own version too.
+- The page reloads as soon as the new Hearth is ready, without waiting for
+  other updates. The reloaded updater then starts the Relays Update all held
+  back, from the same browser tab.
+- Every other open page reloads too, after a five-second countdown, once its
+  realtime stream reconnects to the new Hearth: the stream names Hearth's
+  build first, and a page built for another one is running code, and asking
+  for chunks, that the new Hearth no longer has.
+- If Hearth's update fails, the other Relays aren't updated.
 
 ## Container replacement
 
@@ -91,7 +132,12 @@ then launches a short-lived updater from the selected Relay digest. The helper:
 4. Waits for the replacement's Docker health check to report `healthy`, or,
    if the image has no health check, for it to stay running for 5 seconds.
    For Relays, see [Relay runtime](relay-runtime.md#health-check).
-5. Removes the rollback copy on success, or restores it on failure.
+5. Removes the rollback copy on success, or restores it on failure. A
+   rollback copy or a stopped helper left behind is removed by the
+   Relay's next cleanup pass once no update runs (see
+   [Relay runtime](relay-runtime.md#docker-cleanup)). The image it ran
+   before its latest successful update stays for a downgrade; older
+   untagged images its updates named are removed.
 
 Update operation state lives in the Relay data volume, so a Relay can report
 the outcome after replacing itself. Each Relay reports the latest Hearth and
@@ -102,7 +148,16 @@ answered, learns how each update went from the Relays. Each update carries the
 ID of the browser request that started it, so the Updates dialog finds its own
 updates in the Relays' reports when that request's reply was lost. A Relay finishes an update it
 accepted even if Hearth disconnects. A Relay that goes away mid-update is
-shown updating for up to 15 minutes. Hearth's existing Relay connection state
+shown updating for up to 15 minutes.
+
+The Relay also counts each update it ran in `relay.update.finished`, by
+`kiln.update.component`, `kiln.update.outcome` (`succeeded`, `rolled_back`
+when the helper put the target back as it was, or `failed`), and
+`kiln.update.to_version`. The first Relay process to find an update finished
+counts it and leaves a marker beside its record, so it's counted once: for a
+Relay's own update, by its replacement, or by the Relay put back, however
+long the Relay was down after it finished. Updates recorded before the count
+existed are never counted. Hearth's existing Relay connection state
 continues to mark instances offline while Hearth is unavailable.
 
 A Relay in platform mode updates the Hearth it installed the same way. Its
@@ -110,12 +165,31 @@ passes over Kiln's services leave Hearth alone while the updater holds it, and
 recreate Hearth only from the image the updater left, so an update is never
 undone. See [Self-hosting](self-hosting.md).
 
+## Database snapshot
+
+Hearth runs its migrations at startup, before it serves anything. Before
+running new ones, it copies each of its tables, and its definition, into the
+same database. If a migration fails, Hearth restores the copies, so the
+database is as it was before the update, and exits. The updater then sees
+the failed health check and starts the rollback copy, which runs on the
+restored database.
+
+- A start that stops partway, while migrating or restoring, leaves its
+  snapshot. The next Hearth to start, of either release, restores it before
+  anything else.
+- A new database, with no migrations applied yet, takes no snapshot.
+- Taking the snapshot and restoring it count toward the updater's wait for
+  Hearth's health check. Both copy the whole database, which takes seconds
+  for a typical one.
+- A Hearth redeployed outside Kiln, such as from Coolify, restores its
+  database the same way, but nothing brings back the previous container:
+  redeploy the previous image.
+
 Coolify remains free to manage the same containers. Kiln does not call the
 Coolify API and does not modify its project configuration. A later Coolify
 deployment is authoritative and may reapply the tag configured there.
-Pushes to `main` publish a nightly but no longer trigger provider deployment
-webhooks. Existing installations that relied on push-to-deploy must update
-through `/infra/updates` or redeploy through their provider.
+Pushes to `main` don't trigger provider deployment webhooks: update through
+`/infra/updates` or redeploy through the provider.
 
 ## Relay provisioning policy
 
@@ -145,9 +219,9 @@ version, or a higher `INITIAL_RELEASE_LINE` if configured. Once a stable release
 records the next line, that metadata takes precedence over the bootstrap setting.
 
 See [forking and publishing](forking.md) for repository settings, package identity,
-GHCR visibility, npm trust, and the changes from the previous release workflow.
+GHCR visibility and npm trust.
 
-When a release changes the Relay control protocol, update Hearth first. The
-transitional Hearth release must continue speaking the previous Relay protocol
-long enough to update the fleet; Relay updates remain blocked until the running
-Hearth recognizes the manifest protocol.
+Hearth also refuses Relay updates whose manifest names a Relay protocol it
+doesn't speak. Updating Hearth first makes that rare: a release that changes
+the protocol only needs its Hearth to keep speaking the previous one long
+enough to update the fleet (see [Hearth first](#hearth-first)).

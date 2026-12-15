@@ -6,7 +6,9 @@ import {
   relayHearthContainerTranscript,
   type RelayAuthChallenge,
 } from "@workspace/contracts"
-import { Result } from "effect"
+import { Option, Redacted, Result } from "effect"
+
+import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
 // The container Hearth runs in, from its mounts: null outside Docker,
 // undefined until read.
@@ -28,11 +30,11 @@ export function hearthContainerClaim(
     )
     containerId = mountinfo ? hostnameContainerId(mountinfo) : null
   }
-  const secret = process.env.BETTER_AUTH_SECRETS
-  if (!containerId || !secret) return null
+  const secret = readHearthSetting(hearthSettings.betterAuthSecretsText)
+  if (!containerId || Option.isNone(secret)) return null
   return {
     id: containerId,
-    proof: createHmac("sha256", secret)
+    proof: createHmac("sha256", Redacted.value(secret.value))
       .update(relayHearthContainerTranscript(challenge, clientId, containerId))
       .digest("base64url"),
   }

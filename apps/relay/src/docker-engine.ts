@@ -21,10 +21,10 @@
  * and `docker-compose` binaries instead (see `./apps.js`).
  */
 import { Agent, type IncomingHttpHeaders, request } from "node:http"
-import { type Duplex, PassThrough, Writable } from "node:stream"
+import { type Duplex, PassThrough, type Readable, Writable } from "node:stream"
 import { StringDecoder } from "node:string_decoder"
-import { extract as createTarExtractor } from "tar-stream"
-import { Effect, Predicate, Result } from "effect"
+import { Bytes, Effect, Predicate, Result, Stream } from "effect"
+import { Tar } from "effect/encoding"
 
 import {
   normalizedReference,
@@ -68,6 +68,19 @@ export interface DockerContainerSummary {
   readonly Mounts?: ReadonlyArray<DockerMount>
 }
 
+/** One of Docker's events, as `events` streams them. */
+export interface DockerEvent {
+  readonly Type?: string
+  readonly Action?: string
+  /** When it happened, in nanoseconds since 1970, as Docker's digits. */
+  readonly timeNano?: string
+  readonly Actor?: {
+    readonly ID?: string
+    /** A container's labels, with its `name`, `image`, and `exitCode`. */
+    readonly Attributes?: Readonly<Record<string, string>>
+  }
+}
+
 /** A container's mount, as both container listing and inspection report it. */
 export interface DockerMount {
   readonly Destination: string
@@ -96,7 +109,10 @@ export interface DockerContainerInspect {
     readonly PortBindings?: Readonly<
       Record<string, ReadonlyArray<DockerPortBinding> | null>
     > | null
-    readonly RestartPolicy?: { readonly Name?: string }
+    readonly RestartPolicy?: {
+      readonly MaximumRetryCount?: number
+      readonly Name?: string
+    }
   }
   readonly Id: string
   readonly Mounts?: ReadonlyArray<DockerMount>
@@ -150,6 +166,27 @@ export interface DockerVolumeUsage {
   readonly UsageData?: { readonly Size: number } | null
 }
 
+/** One image, as `GET /images/json` lists it. */
+export interface DockerImageSummary {
+  readonly Id: string
+  readonly Labels?: Readonly<Record<string, string>> | null
+  // Seconds since the epoch.
+  readonly Created?: number
+  // Docker may also list digest-only pulls here, even after every tag moved on.
+  readonly RepoTags?: ReadonlyArray<string> | null
+  readonly RepoDigests?: ReadonlyArray<string> | null
+  readonly Size?: number
+  // What it shares with other images; -1 when Docker didn't count it.
+  readonly SharedSize?: number
+}
+
+/** BuildKit's cache, as `docker system df` reports each record. */
+export interface DockerBuildCacheRecord {
+  readonly InUse?: boolean
+  readonly Shared?: boolean
+  readonly Size?: number
+}
+
 export interface DockerImage {
   readonly Config?: {
     readonly Labels?: Readonly<Record<string, string>> | null
@@ -192,15 +229,34 @@ interface Exchange {
 export class DockerEngine {
   constructor(readonly socketPath: string) {}
 
-  version(): Effect.Effect<{ readonly Version: string }, DockerEngineError> {
+  version(): Effect.Effect<
+    {
+      readonly Version: string
+      readonly ApiVersion?: string
+      // Podman's compatible API names itself here, as "Podman Engine".
+      readonly Components?: ReadonlyArray<{ readonly Name?: string }> | null
+    },
+    DockerEngineError
+  > {
     return this.#json({ method: "GET", path: "/version" })
   }
 
   info(options: { readonly timeout?: number } = {}): Effect.Effect<
     {
       readonly Architecture?: string
+      readonly CgroupDriver?: string
+      readonly CgroupVersion?: string
+      readonly DockerRootDir?: string
       readonly KernelVersion?: string
+      readonly Labels?: ReadonlyArray<string> | null
+      // The host's memory in bytes and its CPUs, or its VM's under Docker
+      // Desktop and the like.
+      readonly MemTotal?: number
+      readonly NCPU?: number
+      // The host's /etc/os-release PRETTY_NAME and VERSION_ID.
       readonly OperatingSystem?: string
+      readonly OSType?: string
+      readonly OSVersion?: string
       readonly SecurityOptions?: ReadonlyArray<string> | null
       readonly ServerVersion?: string
     },
@@ -391,13 +447,21 @@ export class DockerEngine {
     })
   }
 
-  /** `docker update --restart=<policy>`. */
+  /** `docker update --restart=<policy>[:<maximum retries>]`. */
   setRestartPolicy(
     reference: string,
-    policy: string
+    policy: string,
+    maximumRetryCount?: number
   ): Effect.Effect<void, DockerEngineError> {
     return this.#empty({
-      body: { RestartPolicy: { Name: policy } },
+      body: {
+        RestartPolicy: {
+          Name: policy,
+          ...(maximumRetryCount !== undefined && {
+            MaximumRetryCount: maximumRetryCount,
+          }),
+        },
+      },
       method: "POST",
       path: `/containers/${segment(reference)}/update`,
     })
@@ -426,13 +490,61 @@ export class DockerEngine {
     })
   }
 
-  containerStats(reference: string): Effect.Effect<unknown, DockerEngineError> {
+  /**
+   * A container's stats. Docker waits a second for a second reading, to
+   * work out CPU use since the first, unless `oneShot` asks for the first
+   * alone, whose counters are only totals.
+   */
+  containerStats(
+    reference: string,
+    options: { readonly oneShot?: boolean } = {}
+  ): Effect.Effect<unknown, DockerEngineError> {
     return this.#json({
       maxBytes: 1024 * 1024,
       method: "GET",
-      path: `/containers/${segment(reference)}/stats${query({ stream: false })}`,
+      path: `/containers/${segment(reference)}/stats${query({
+        stream: false,
+        "one-shot": options.oneShot || undefined,
+      })}`,
       timeout: 2_500,
     })
+  }
+
+  /**
+   * Hands each event Docker reports to `onEvent`, until the effect is
+   * interrupted or Docker ends the stream: from now on, or first those it
+   * still holds from `since` (Unix seconds) onwards.
+   */
+  events(
+    filters: DockerFilters,
+    options: { readonly since?: number | undefined },
+    onEvent: (event: DockerEvent) => void
+  ): Effect.Effect<void, DockerEngineError> {
+    const lines = lineReader((line) => {
+      if (!line.trim()) return
+      // A line Docker cut short says nothing to count.
+      const event = Result.try(
+        () =>
+          // As a string, since nanoseconds since 1970 are past what a
+          // number holds exactly.
+          JSON.parse(
+            line.replace(/"timeNano":(\d+)/, '"timeNano":"$1"')
+          ) as DockerEvent
+      )
+      if (Result.isSuccess(event)) onEvent(event.success)
+    })
+    return this.#exchange({
+      method: "GET",
+      onData: (chunk) => {
+        lines.read(chunk)
+        return undefined
+      },
+      path: `/events${query({
+        filters: JSON.stringify(filters),
+        since: options.since,
+      })}`,
+      timeout: null,
+    }).pipe(Effect.asVoid)
   }
 
   resizeContainer(
@@ -499,18 +611,18 @@ export class DockerEngine {
               Effect.flatMap((archive) =>
                 archive === null
                   ? Effect.succeed(null)
-                  : Effect.tryPromise({
-                      try: () => firstTarFile(archive, maxBytes),
-                      catch: (cause) =>
-                        new DockerEngineError({
-                          cause,
-                          operation,
-                          reason:
-                            cause instanceof Error
-                              ? cause.message
-                              : "Docker returned an invalid archive",
-                        }),
-                    })
+                  : firstTarFile(archive, maxBytes).pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new DockerEngineError({
+                            cause,
+                            operation,
+                            reason: Tar.isTarError(cause)
+                              ? "Docker returned an invalid archive"
+                              : cause.message,
+                          })
+                      )
+                    )
               )
             )
       )
@@ -547,6 +659,145 @@ export class DockerEngine {
       }),
       Effect.catchIf(isDockerNotFound, () => Effect.succeed(null))
     )
+  }
+
+  /**
+   * A path in the container's filesystem as Docker archives it, a tar
+   * stream read as it arrives (`GET /containers/{id}/archive`). It answers
+   * for a container that was only created, setting up its mounts for the
+   * read. The stream ends with the archive; destroy it to stop early.
+   */
+  containerArchive(
+    reference: string,
+    path: string
+  ): Effect.Effect<Readable, DockerEngineError> {
+    const operation = "GET /containers/{id}/archive"
+    const socketPath = this.socketPath
+    return Effect.callback<Readable, DockerEngineError>((resume) => {
+      const call = request({
+        agent,
+        method: "GET",
+        path: `/containers/${segment(reference)}/archive${query({ path })}`,
+        socketPath,
+      })
+      let settled = false
+      const fail = (
+        reason: string,
+        details: { cause?: unknown; status?: number } = {}
+      ) => {
+        if (settled) return
+        settled = true
+        call.destroy()
+        resume(
+          Effect.fail(new DockerEngineError({ operation, reason, ...details }))
+        )
+      }
+      call.on("response", (response) => {
+        const status = response.statusCode ?? 500
+        if (status < 400) {
+          settled = true
+          resume(Effect.succeed(response))
+          return
+        }
+        Effect.runFork(
+          Effect.tryPromise(() => readErrorBody(response)).pipe(
+            Effect.match({
+              onFailure: (cause) =>
+                fail(`Docker closed ${operation} early`, { cause }),
+              onSuccess: (body) =>
+                fail(
+                  `Error response from daemon: ${daemonMessage(body, status)}`,
+                  { status }
+                ),
+            })
+          )
+        )
+      })
+      call.on("error", (cause) =>
+        fail(transportFailure(cause, socketPath, operation), { cause })
+      )
+      call.end()
+      return Effect.sync(() => {
+        if (!settled) {
+          settled = true
+          call.destroy()
+        }
+      })
+    })
+  }
+
+  /**
+   * Extracts a tar stream at a path in the container's filesystem, as Docker
+   * does, with each entry's owner, mode, and extended attributes
+   * (`PUT /containers/{id}/archive`). The path must exist. It works on a
+   * container that was only created.
+   */
+  putContainerArchive(
+    reference: string,
+    path: string,
+    archive: Readable
+  ): Effect.Effect<void, DockerEngineError> {
+    const operation = "PUT /containers/{id}/archive"
+    const socketPath = this.socketPath
+    return Effect.callback<void, DockerEngineError>((resume) => {
+      const call = request({
+        agent,
+        headers: { "Content-Type": "application/x-tar" },
+        method: "PUT",
+        path: `/containers/${segment(reference)}/archive${query({
+          noOverwriteDirNonDir: true,
+          path,
+        })}`,
+        socketPath,
+      })
+      let settled = false
+      const settle = (result: Effect.Effect<void, DockerEngineError>) => {
+        if (settled) return
+        settled = true
+        resume(result)
+      }
+      const fail = (
+        reason: string,
+        details: { cause?: unknown; status?: number } = {}
+      ) => {
+        archive.unpipe(call)
+        call.destroy()
+        settle(
+          Effect.fail(new DockerEngineError({ operation, reason, ...details }))
+        )
+      }
+      call.on("response", (response) => {
+        const status = response.statusCode ?? 500
+        Effect.runFork(
+          Effect.tryPromise(() => readErrorBody(response)).pipe(
+            Effect.match({
+              onFailure: (cause) =>
+                fail(`Docker closed ${operation} early`, { cause }),
+              onSuccess: (body) =>
+                status < 400
+                  ? settle(Effect.void)
+                  : fail(
+                      `Error response from daemon: ${daemonMessage(body, status)}`,
+                      { status }
+                    ),
+            })
+          )
+        )
+      })
+      call.on("error", (cause) =>
+        fail(transportFailure(cause, socketPath, operation), { cause })
+      )
+      archive.once("error", (cause) =>
+        fail(`The archive for ${operation} failed: ${cause.message}`, { cause })
+      )
+      archive.pipe(call)
+      return Effect.sync(() => {
+        if (settled) return
+        settled = true
+        archive.unpipe(call)
+        call.destroy()
+      })
+    })
   }
 
   /** `docker logs --timestamps`, read whole into stdout and stderr. */
@@ -696,17 +947,36 @@ export class DockerEngine {
         Tty: false,
         ...(options.user && { User: options.user }),
       })
-      const socket = yield* this.hijack(`/exec/${segment(created.Id)}/start`, {
-        Detach: false,
-        Tty: false,
+      return yield* this.startExecProcess(created.Id, {
+        program: command[0] ?? "exec",
+        stdin: options.stdin ?? false,
       })
-      return new DockerExecProcess(
-        socket,
-        options.stdin ?? false,
-        this.#execExitCode(created.Id),
-        command[0] ?? "exec"
-      )
     })
+  }
+
+  /**
+   * Starts a process `createExec` made without a TTY and streams its stdio,
+   * as `execProcess` does. A failure carrying the daemon's `status` means
+   * Docker refused to start it; one without may have started it.
+   */
+  startExecProcess(
+    id: string,
+    options: { readonly program: string; readonly stdin: boolean }
+  ): Effect.Effect<DockerExecProcess, DockerEngineError> {
+    return this.hijack(`/exec/${segment(id)}/start`, {
+      Detach: false,
+      Tty: false,
+    }).pipe(
+      Effect.map(
+        (socket) =>
+          new DockerExecProcess(
+            socket,
+            options.stdin,
+            this.#execExitCode(id),
+            options.program
+          )
+      )
+    )
   }
 
   /**
@@ -944,9 +1214,12 @@ export class DockerEngine {
     readonly internal?: boolean
     readonly labels?: Readonly<Record<string, string>>
     readonly subnet?: string
+    /** Docker picks an IPv6 subnet for it too. */
+    readonly ipv6?: boolean
   }): Effect.Effect<{ readonly Id: string }, DockerEngineError> {
     return this.#json({
       body: {
+        ...(options.ipv6 && { EnableIPv6: true }),
         Internal: options.internal ?? false,
         Labels: { ...options.labels },
         Name: options.name,
@@ -1015,6 +1288,49 @@ export class DockerEngine {
     }).pipe(Effect.map((answer) => answer.Volumes ?? []))
   }
 
+  /**
+   * Images and BuildKit's cache, as `docker system df -v` counts them: each
+   * image with what it shares with others. Volumes are left out, since
+   * Docker walks each to measure it.
+   */
+  imageDiskUsage(options: { readonly timeout?: number } = {}): Effect.Effect<
+    {
+      readonly BuildCache?: ReadonlyArray<DockerBuildCacheRecord> | null
+      readonly Images?: ReadonlyArray<DockerImageSummary> | null
+      // Every image's layers, counted once.
+      readonly LayersSize?: number
+    },
+    DockerEngineError
+  > {
+    return this.#json({
+      method: "GET",
+      path: "/system/df?type=image&type=build-cache",
+      timeout: options.timeout,
+    })
+  }
+
+  /**
+   * `docker builder prune`: BuildKit's cache that no build is using, of
+   * every builder on the daemon, the host's own builds' too.
+   */
+  pruneBuildCache(bounds?: {
+    readonly hours: number
+    readonly minFreeBytes: number
+  }): Effect.Effect<{ readonly SpaceReclaimed?: number }, DockerEngineError> {
+    return this.#json({
+      method: "POST",
+      path:
+        "/build/prune" +
+        (bounds
+          ? query({
+              "min-free-space": bounds.minFreeBytes,
+              filters: JSON.stringify({ until: [bounds.hours + "h"] }),
+            })
+          : ""),
+      timeout: 10 * 60_000,
+    })
+  }
+
   inspectVolume(name: string): Effect.Effect<DockerVolume, DockerEngineError> {
     return this.#json({ method: "GET", path: `/volumes/${segment(name)}` })
   }
@@ -1025,7 +1341,7 @@ export class DockerEngine {
 
   listImages(
     options: { readonly filters?: DockerFilters } = {}
-  ): Effect.Effect<ReadonlyArray<{ readonly Id: string }>, DockerEngineError> {
+  ): Effect.Effect<ReadonlyArray<DockerImageSummary>, DockerEngineError> {
     return this.#json({
       method: "GET",
       path: `/images/json${query({
@@ -1118,11 +1434,17 @@ export class DockerEngine {
     })
   }
 
-  /** `docker image rm --force`. */
-  removeImage(reference: string): Effect.Effect<void, DockerEngineError> {
+  /**
+   * `docker image rm`. Unforced, Docker refuses (409) while any container,
+   * even a stopped one, uses the image, or while other tags still name it.
+   */
+  removeImage(
+    reference: string,
+    options: { readonly force: boolean }
+  ): Effect.Effect<void, DockerEngineError> {
     return this.#empty({
       method: "DELETE",
-      path: `/images/${imageSegment(reference)}${query({ force: true })}`,
+      path: `/images/${imageSegment(reference)}${query({ force: options.force || undefined })}`,
       timeout: 90_000,
     })
   }
@@ -1744,6 +2066,18 @@ function operationName(exchange: Exchange): string {
   return `${exchange.method} ${exchange.path.split("?")[0] ?? exchange.path}`
 }
 
+// The body Docker answered with, at most an error's worth.
+async function readErrorBody(response: Readable): Promise<Buffer> {
+  const chunks: Array<Buffer> = []
+  let size = 0
+  for await (const chunk of response) {
+    const buffer = Buffer.from(chunk as Uint8Array)
+    size += buffer.length
+    if (size <= MAX_ERROR_BYTES) chunks.push(buffer)
+  }
+  return Buffer.concat(chunks)
+}
+
 function daemonMessage(body: Buffer, status: number): string {
   const text = body.toString("utf8").trim()
   // Docker occasionally answers with plain text, such as from a proxy.
@@ -1813,50 +2147,37 @@ export function ensureImage(
 }
 
 // The file at the start of a container archive, which holds just the path
-// asked for.
+// asked for. Each body is read before the entry stream moves on, as
+// `Tar.decode` requires, and the whole archive is read so a truncated one
+// fails rather than yielding a partial file.
 function firstTarFile(
   archive: Buffer,
   maxBytes: number
-): Promise<{ bytes: Buffer; modifiedAt: number }> {
-  return new Promise((resolve, reject) => {
-    const extractor = createTarExtractor()
-    let settled = false
-    const settle = (result: () => void) => {
-      if (settled) return
-      settled = true
-      result()
-      extractor.destroy()
-    }
-    extractor.on("entry", (header, stream, next) => {
-      if (header.type !== "file") {
-        stream.resume()
-        settle(() => reject(new Error("Path is not a file")))
-        return
+): Effect.Effect<{ bytes: Buffer; modifiedAt: number }, Error | Tar.TarError> {
+  let first: { bytes: Buffer; modifiedAt: number } | undefined
+  return Stream.make(new Uint8Array(archive)).pipe(
+    Stream.pipeThroughChannel(Tar.decode()),
+    Stream.mapEffect((entry) => {
+      if (first !== undefined) return Stream.runDrain(entry.body)
+      if (entry.header.type !== "File") {
+        return Effect.fail(new Error("Path is not a file"))
       }
-      if ((header.size ?? 0) > maxBytes) {
-        stream.resume()
-        settle(() => reject(new Error("File is too large for an icon")))
-        return
+      if (entry.header.size > maxBytes) {
+        return Effect.fail(new Error("File is too large for an icon"))
       }
-      const chunks: Array<Buffer> = []
-      stream.on("data", (chunk: unknown) => {
-        if (Buffer.isBuffer(chunk)) chunks.push(chunk)
+      return Effect.map(Stream.runCollect(entry.body), (chunks) => {
+        const bytes = Bytes.concat(chunks)
+        first = {
+          bytes: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+          modifiedAt: entry.header.mtime.getTime(),
+        }
       })
-      stream.on("end", () => {
-        settle(() =>
-          resolve({
-            bytes: Buffer.concat(chunks),
-            modifiedAt: header.mtime?.getTime() ?? 0,
-          })
-        )
-        next()
-      })
-      stream.on("error", (error) => settle(() => reject(error)))
-    })
-    extractor.on("finish", () =>
-      settle(() => reject(new Error("Docker returned an empty archive")))
+    }),
+    Stream.runDrain,
+    Effect.flatMap(() =>
+      first === undefined
+        ? Effect.fail(new Error("Docker returned an empty archive"))
+        : Effect.succeed(first)
     )
-    extractor.on("error", (error) => settle(() => reject(error)))
-    extractor.end(archive)
-  })
+  )
 }

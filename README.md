@@ -1,105 +1,96 @@
-# Kiln
+<p align="center">
+  <a href="https://kiln.site"><img src="apps/marketing/src/assets/app-icon-192.png" width="88" height="88" alt="Kiln"></a>
+</p>
 
-Kiln is a self-hosted platform for managing apps, databases, and game servers. Hearth is the web panel; Relay is the agent that runs on each host.
+<h1 align="center">Kiln</h1>
 
-## Images
+<p align="center">
+  <strong>The panel for everything.</strong><br>
+  Deploy apps from GitHub, host game servers, and manage databases on your own machines.
+</p>
 
-```text
-ghcr.io/kiln-site/hearth:latest
-ghcr.io/kiln-site/relay:latest
-```
+<p align="center">
+  <a href="https://kiln.site/#kiln-file">Kiln file example</a> ·
+  <a href="docs/self-hosting.md">Self-hosting</a> ·
+  <a href="apps/cli/README.md">CLI</a> ·
+  <a href="https://discord.gg/gu76VAtSK5">Discord</a>
+</p>
 
-Nightly builds are published as `:latest-nightly`. Official Ember runtimes used by Bricks:
+<p align="center">
+  <a href="https://skills.sh/kiln-site/kiln/kiln-cli"><img src="https://skills.sh/b/kiln-site/kiln" alt="Kiln on skills.sh"></a>
+</p>
 
-```text
-ghcr.io/kiln-site/bricks-java:11
-ghcr.io/kiln-site/bricks-java:17
-ghcr.io/kiln-site/bricks-java:21
-ghcr.io/kiln-site/bricks-java:25
-ghcr.io/kiln-site/bricks-steamcmd:latest
-```
+[![Hearth’s file tree, a server configuration diff, a SQLite table and an NBT file](assets/hearth-files.gif)](https://kiln.site/#editor)
 
-## Forking and publishing
+## Self-host Kiln
 
-See [Publishing an independent distribution](docs/forking.md) for repository settings,
-CLI publishing, self-updates, and merging upstream without workflow patches.
-
-## Install
-
-Kiln needs only Docker. On the machine that will host Hearth:
+Run this on a Linux machine with at least 2 GB of RAM.
 
 ```sh
 curl -fsSL https://kiln.site/install | sh
 ```
 
-This starts a Relay in platform mode, which installs Hearth, its MySQL
-database, and a Valkey cache, pairs with that Hearth, keeps them running, and
-prints a link that creates the administrator. To add another machine, choose
-**Add Relay** in Hearth and run the command it shows there.
+Open the setup link to create your admin account. **Hearth** is the web panel.
+A **Relay** runs containers on each machine. Choose **Add Relay** in Hearth to
+connect another machine.
 
-To run the same with Compose, set `KILN_URL` in a `.env` from `.env.example`
-and start [`compose.yaml`](compose.yaml), which runs just that Relay:
+Kiln is in early development. Official images send [telemetry](docs/telemetry.md)
+by default. To opt out, replace `| sh` with `| sh -s -- --no-telemetry`.
 
-```sh
-docker compose up -d
-docker exec kiln-relay kiln-relay platform setup-url
+[Docker Compose](docs/self-hosting.md#install) · [Upgrading an old Compose stack](docs/self-hosting.md#from-kilns-old-composeyaml) · [Host access](docs/relay-runtime.md#host-access) · [Backups](docs/backups.md) · [Bricks](apps/bricks/README.md)
+
+## Host your site with just one file
+
+Add [`kiln.yaml`](apps/marketing/src/assets/kiln.yaml) beside your Dockerfile
+at the root of your GitHub repository. This example routes traffic to port 3000
+and connects MySQL and Redis without storing passwords in Git.
+
+```yaml
+format: kiln.file/v1
+alias: scores
+
+build: # Build from the repo root
+  type: dockerfile
+  path: ./Dockerfile
+
+routes: # Set your domain and app port
+  - hostname: scores.example.com
+    targetPort: 3000
+    primary: true
+
+databases: # Create MySQL and Redis
+  main:
+    brick: mysql
+  cache:
+    brick: redis
+
+environment: # Keep credentials out of Git
+  MYSQL_URL: "{{ main.url }}"
+  REDIS_URL: "{{ cache.url }}"
 ```
 
-If you started Kiln from an older `compose.yaml`, which ran each service
-itself, read [From Kiln's old compose.yaml](docs/self-hosting.md#from-kilns-old-composeyaml)
-first: this one isn't an upgrade of that stack.
+Change the hostname and port to match your site, then push to GitHub.
+Choose **Follow** when adding the App in Kiln to apply the file on every deploy.
 
-Either way, the Relay sets up and updates everything else, so set Kiln up
-one of these two ways rather than running Hearth, its database, or a Relay
-by hand. See [Self-hosting](docs/self-hosting.md) for how it works, its
-settings, and recovery.
+[Kiln file reference](docs/kiln-file.md) · [Deploy from the CLI](.agents/skills/kiln-cli/references/apps.md)
 
-## Relay access
+## CLI and coding agents
 
-The Relay workspace includes a root terminal on its Docker host, protected by
-`relay.terminal`. Set `KILN_RELAY_HOST_ACCESS=false` on the Relay to disable host
-access. Its small shell helper is created on first use and removed when host
-access is disabled. Each person's session survives page and Hearth reconnects
-and closes after the configured terminal idle timeout.
-
-The Files page browses and edits the host's files with the same browser and
-editor as server and app files, protected by `relay.files.read` and
-`relay.files.write`. It needs the host's filesystem mounted at `/host`. Someone
-with `relay.files.mount` (Relay owners and platform admins by default) can turn
-that on from the Files page, which restarts the Relay with the mount and puts it
-back as it was if that fails. With Compose, start it with
-`docker compose -f compose.yaml -f compose.host-files.yaml up -d` instead.
-Recreating the Relay from a Compose file without it removes the mount. Saving a
-host file overwrites it in place, as editors do, so its hard links and
-containers that bind-mount it see the change. Where Docker is rootless, remaps
-users, or SELinux confines the Relay, the Files page says which files it can't
-reach. Links with absolute targets resolve inside the Relay's container, so the
-Files page refuses to open them.
-
-The Database page inspects the live `/data/network/relay.sqlite` file in
-read-only mode. `relay.database.read` grants access to its state, including
-sensitive configuration. When host files are mounted, `relay.files.read` can
-read the same file through Docker's volume directory.
-
-See [Relay runtime](docs/relay-runtime.md) for how the Relay talks to Docker,
-how its health check works, and how to read its memory use.
-
-## Development
-
-Requires the Node version in `.node-version`, pnpm/Vite+, and Docker with
-Compose v2. OrbStack is optional.
+From your project on Linux or macOS, install the CLI and [agent skill](.agents/skills/kiln-cli/SKILL.md) together.
 
 ```sh
-vp install --frozen-lockfile
-pnpm dev:setup
-pnpm dev:docker
+curl -fsSL https://kiln.site/install | sh -s -- --cli --skill
 ```
 
-Open the URL printed by `dev:docker`. See the [development guide](docs/development.md)
-for worktrees, localhost ports, optional OrbStack HTTPS, and cleanup.
+Omit `--cli` for just the skill. Already have the CLI? Run `kiln skill install`
+in your project or `kiln skill show apps` to read the deployment guide offline.
 
-## License
+[All install options](apps/cli/README.md#install) · [Panel features](.agents/skills/kiln-cli/references/hearth.md)
 
-AGPL-3.0 with an optional [Commercial License](./COMMERCIAL_LICENSE.md). See [LICENSE](./LICENSE). Contributors must sign the [CLA](./CLA.md) — details in [CONTRIBUTING.md](./CONTRIBUTING.md).
+## Contributing
+
+[Development setup](docs/development.md) · [Contributing and CLA](CONTRIBUTING.md) · [Publishing a fork](docs/forking.md)
+
+[AGPL-3.0](LICENSE) · [Commercial license](COMMERCIAL_LICENSE.md)
 
 Copyright © 2026 Marco Technology Consulting Inc. (“QuartzDev”).

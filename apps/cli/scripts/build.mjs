@@ -26,7 +26,7 @@ const result = Bun.spawnSync([
   "--minify",
   "--sourcemap=linked",
   "--define",
-  `process.env.KILN_VERSION=${JSON.stringify(version)}`,
+  `process.env.KILN_VERSION=${JSON.stringify(process.env.KILN_VERSION?.trim() ? version : "")}`,
   "--define",
   `process.env.KILN_CLI_DEFAULT_URL=${JSON.stringify(defaultUrl)}`,
   "--define",

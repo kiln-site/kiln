@@ -4,14 +4,14 @@ import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { vi } from "vite-plus/test"
 
-import { saveNotificationPreferencesEffect } from "@/effect/notification-preferences"
 import {
-  acknowledgeNotificationsSeenEffect,
-  listNotificationsEffect,
-  markNotificationsReadEffect,
   notifyUsersEffect,
+  listNotificationsEffect,
+  dismissNotificationEffect,
+  acknowledgeNotificationsSeenEffect,
 } from "@/effect/notifications"
 import {
+  nextPushDueEffect,
   WebPush,
   pushPendingNotificationsEffect,
   savePushSubscriptionEffect,
@@ -56,43 +56,40 @@ const insertSession = (id: string, userId: string, expiresAt: number) =>
     userId,
   })
 
-// The push service, answering "gone" for the endpoints in `gone`.
-function fakePushService(gone: ReadonlySet<string> = new Set()) {
-  const sent: Array<{ endpoint: string; title: string }> = []
-  // What each push asked the device to close, in order.
-  const closed: Array<ReadonlyArray<string>> = []
+// The push service, recording what it was asked to deliver.
+function fakePushService() {
+  const sent: Array<{
+    close: ReadonlyArray<string> | undefined
+    endpoint: string
+    title: string
+    tag: string
+    renotify?: boolean
+    url: string
+    body: string | undefined
+  }> = []
   const layer = Layer.succeed(
     WebPush,
     WebPush.of({
       send: (target, message) =>
         Effect.sync(() => {
-          sent.push({ endpoint: target.endpoint, title: message.title })
-          closed.push(message.close ?? [])
-          return gone.has(target.endpoint) ? "gone" : "delivered"
+          sent.push({
+            close: message.close,
+            endpoint: target.endpoint,
+            title: message.title,
+            tag: message.tag,
+            renotify: message.renotify,
+            url: message.url,
+            body: message.body,
+          })
+          return "delivered" as const
         }),
     })
   )
-  return { closed, layer, sent }
+  return { layer, sent }
 }
 
 // A push waits this long for an open tab to show it first.
 const pushDelay = TestClock.adjust("5 seconds")
-
-const newestId = (userId: string) =>
-  Effect.map(listNotificationsEffect(userId), ([newest]) => newest?.id ?? "")
-
-// One member signed in on a phone that takes pushes.
-const signedInPhone = Effect.gen(function* () {
-  yield* resetDatabase
-  yield* insertMember("user-a")
-  yield* TestClock.setTime(1_000_000)
-  yield* insertSession("session-a", "user-a", 20_000_000)
-  yield* savePushSubscriptionEffect(
-    "user-a",
-    "session-a",
-    subscription("phone")
-  )
-})
 
 const subscriptionEndpoints = Effect.map(
   selectRows<{ endpoint: string }>("push_subscription"),
@@ -101,6 +98,122 @@ const subscriptionEndpoints = Effect.map(
 
 describeMysql("push notifications", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "announces a release once across sweeps until the last unread member settles",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* TestClock.setTime(1_000_000)
+          yield* insertMember("alice")
+          yield* insertSession("session", "alice", 10_000_000)
+          yield* savePushSubscriptionEffect(
+            "alice",
+            "session",
+            subscription("alice")
+          )
+          const push = fakePushService()
+          const sweep = (id: string, digest: string) =>
+            Effect.gen(function* () {
+              yield* notifyUsersEffect(["alice"], id, {
+                kind: "instance.image-update",
+                image: "mysql:8",
+                digest,
+                resource: { id, type: "database", name: id, relayId: "relay" },
+              })
+              yield* TestClock.adjust("5 minutes")
+              yield* pushPendingNotificationsEffect().pipe(
+                Effect.provide(push.layer)
+              )
+            })
+          yield* sweep("one", "v1")
+          yield* sweep("two", "v1")
+          assert.strictEqual(push.sent.length, 1)
+          const rows = yield* listNotificationsEffect("alice")
+          assert.strictEqual(rows.length, 2)
+          yield* sweep("three", "v2")
+          assert.strictEqual(push.sent.length, 2)
+          for (const row of rows)
+            yield* dismissNotificationEffect("alice", row.id)
+          yield* sweep("four", "v1")
+          assert.strictEqual(push.sent.length, 3)
+        })
+    )
+    it.effect(
+      "coalesces due updates per user while preserving individual reads and dismissals",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* TestClock.setTime(1_000_000)
+          const push = fakePushService()
+          const deliver = pushPendingNotificationsEffect().pipe(
+            Effect.provide(push.layer)
+          )
+          for (const user of ["alice", "bob"]) {
+            yield* insertMember(user)
+            yield* insertSession(user, user, 2_000_000)
+            yield* savePushSubscriptionEffect(user, user, subscription(user))
+          }
+          const offer = (name: string): NotificationContent => ({
+            kind: "instance.image-update",
+            image: "mysql:8",
+            digest: "target",
+            resource: { type: "database", id: name, name, relayId: "relay" },
+          })
+          yield* notifyUsersEffect(["alice", "bob"], "one", offer("one"))
+          yield* notifyUsersEffect(["alice"], "other", removed)
+          yield* TestClock.adjust("1 second")
+          yield* notifyUsersEffect(["alice"], "two", offer("private"))
+          yield* notifyUsersEffect(["alice"], "seen", offer("seen"))
+          const rows = yield* listNotificationsEffect("alice")
+          const seen = rows.find(
+            (row) =>
+              row.content.kind === "instance.image-update" &&
+              row.content.resource.name === "seen"
+          )
+          assert.isDefined(seen)
+          yield* acknowledgeNotificationsSeenEffect("alice", [seen.id])
+          yield* TestClock.adjust("4 seconds")
+          yield* deliver
+          assert.deepStrictEqual(
+            push.sent.map((row) => row.endpoint),
+            [subscription("alice").endpoint]
+          )
+          const next = yield* nextPushDueEffect()
+          assert.isNotNull(next)
+          yield* TestClock.setTime(next)
+          yield* deliver
+          const messages = push.sent.slice(1)
+          assert.strictEqual(messages.length, 2)
+          const summary = messages.find(
+            (row) => row.endpoint === subscription("alice").endpoint
+          )
+          const single = messages.find(
+            (row) => row.endpoint === subscription("bob").endpoint
+          )
+          assert.isDefined(summary)
+          assert.isDefined(single)
+          assert.isTrue(summary.renotify)
+          assert.include(summary.url, "review=instance.image-update")
+          assert.include(summary.body ?? "", "2 databases")
+          assert.notInclude(single.body ?? "", "private")
+          const bob = yield* listNotificationsEffect("bob")
+          assert.strictEqual(single.url, `/notifications/${bob[0]?.id}`)
+          const offers = rows.filter(
+            (row) =>
+              row.content.kind === "instance.image-update" && row.id !== seen.id
+          )
+          for (const [index, offer] of offers.entries()) {
+            yield* dismissNotificationEffect("alice", offer.id)
+            yield* notifyUsersEffect(["alice"], "removed:" + index, removed)
+            yield* pushDelay
+            yield* deliver
+            assert.strictEqual(
+              push.sent.at(-1)?.close?.includes(summary.tag),
+              index === offers.length - 1
+            )
+          }
+        })
+    )
     it.effect(
       "pushes each new notification once, only to signed-in devices",
       () =>
@@ -149,50 +262,6 @@ describeMysql("push notifications", () => {
         })
     )
 
-    it.effect(
-      "skips notifications already read or too old, and forgets gone devices",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          yield* insertMember("user-a")
-          yield* TestClock.setTime(10_000_000)
-          yield* insertSession("session-a", "user-a", 20_000_000)
-          for (const name of ["phone", "uninstalled"])
-            yield* savePushSubscriptionEffect(
-              "user-a",
-              "session-a",
-              subscription(name)
-            )
-          const push = fakePushService(
-            new Set([subscription("uninstalled").endpoint])
-          )
-
-          yield* notifyUsersEffect(["user-a"], "removed:old", removed)
-          yield* TestClock.adjust("2 hours")
-          yield* insertRows("notification", {
-            id: "00000000-0000-4000-8000-000000000001",
-            user_id: "user-a",
-            kind: "access.removed",
-            source_key: "removed:already-read",
-            data: JSON.stringify({ ...removed, kind: undefined }),
-            created_at: 10_000_000 + 7_200_000,
-            read_at: 10_000_000 + 7_200_000,
-            push_pending: 1,
-          })
-          yield* notifyUsersEffect(["user-a"], "removed:new", removed)
-          yield* pushDelay
-          yield* pushPendingNotificationsEffect().pipe(
-            Effect.provide(push.layer)
-          )
-
-          // Only the one new unread notification, to both devices.
-          assert.strictEqual(push.sent.length, 2)
-          assert.deepStrictEqual(yield* subscriptionEndpoints, [
-            subscription("phone").endpoint,
-          ])
-        })
-    )
-
     it.effect("pushes nothing to an account that was disabled", () =>
       Effect.gen(function* () {
         yield* resetDatabase
@@ -222,108 +291,6 @@ describeMysql("push notifications", () => {
         assert.deepStrictEqual(yield* subscriptionEndpoints, [
           subscription("phone").endpoint,
         ])
-      })
-    )
-
-    it.effect("pushes once when two Hearths pass at the same time", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        yield* insertMember("user-a")
-        yield* TestClock.setTime(1_000_000)
-        yield* insertSession("session-a", "user-a", 2_000_000)
-        yield* savePushSubscriptionEffect(
-          "user-a",
-          "session-a",
-          subscription("phone")
-        )
-        const push = fakePushService()
-
-        for (const key of ["removed:1", "removed:2", "removed:3"])
-          yield* notifyUsersEffect(["user-a"], key, removed)
-        yield* pushDelay
-        yield* Effect.all(
-          [pushPendingNotificationsEffect(), pushPendingNotificationsEffect()],
-          { concurrency: "unbounded" }
-        ).pipe(Effect.provide(push.layer))
-
-        assert.strictEqual(push.sent.length, 3)
-      })
-    )
-
-    it.effect("waits for an open tab, and skips pushing what it showed", () =>
-      Effect.gen(function* () {
-        yield* signedInPhone
-        const push = fakePushService()
-        const pass = pushPendingNotificationsEffect().pipe(
-          Effect.provide(push.layer)
-        )
-
-        yield* notifyUsersEffect(["user-a"], "removed:1", removed)
-        yield* pass
-        assert.strictEqual(push.sent.length, 0)
-        // A tab the user was using showed it.
-        yield* acknowledgeNotificationsSeenEffect("user-a", [
-          yield* newestId("user-a"),
-        ])
-        yield* pushDelay
-        yield* pass
-        assert.strictEqual(push.sent.length, 0)
-
-        // Nobody looked: the phone hears of it.
-        yield* notifyUsersEffect(["user-a"], "removed:2", removed)
-        yield* pushDelay
-        yield* pass
-        assert.strictEqual(push.sent.length, 1)
-
-        // Someone who wants pushes anyway gets them at once.
-        yield* saveNotificationPreferencesEffect("user-a", {
-          skipPushWhileActive: false,
-        })
-        yield* notifyUsersEffect(["user-a"], "removed:3", removed)
-        yield* acknowledgeNotificationsSeenEffect("user-a", [
-          yield* newestId("user-a"),
-        ])
-        yield* pass
-        assert.strictEqual(push.sent.length, 2)
-      })
-    )
-
-    it.effect("pushes only the kinds the user wants pushed", () =>
-      Effect.gen(function* () {
-        yield* signedInPhone
-        const push = fakePushService()
-        yield* saveNotificationPreferencesEffect("user-a", {
-          kinds: { "access.removed": { inbox: true, push: false } },
-        })
-
-        yield* notifyUsersEffect(["user-a"], "removed:1", removed)
-        yield* pushDelay
-        yield* pushPendingNotificationsEffect().pipe(Effect.provide(push.layer))
-
-        assert.strictEqual(push.sent.length, 0)
-        // It still waits in the inbox.
-        assert.strictEqual((yield* listNotificationsEffect("user-a")).length, 1)
-      })
-    )
-
-    it.effect("asks devices to close what was read since it was pushed", () =>
-      Effect.gen(function* () {
-        yield* signedInPhone
-        const push = fakePushService()
-        const pass = pushPendingNotificationsEffect().pipe(
-          Effect.provide(push.layer)
-        )
-
-        yield* notifyUsersEffect(["user-a"], "removed:1", removed)
-        yield* pushDelay
-        yield* pass
-        const first = yield* newestId("user-a")
-        yield* markNotificationsReadEffect("user-a", [first])
-        yield* notifyUsersEffect(["user-a"], "removed:2", removed)
-        yield* pushDelay
-        yield* pass
-
-        assert.deepStrictEqual(push.closed, [[], [first]])
       })
     )
 

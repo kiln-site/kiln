@@ -1,3 +1,6 @@
+import { DatabaseValueUses } from "@/components/shared-values"
+import { sharedValuesKey } from "@/components/value-source"
+import { FinalBackupFields } from "@/components/final-backup-fields"
 import { instanceInventoryScope } from "@/lib/instance-inventory"
 import { useInstanceState } from "@/lib/instance-state"
 import * as React from "react"
@@ -24,19 +27,28 @@ import {
 import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 
-import { databaseFileRootId } from "@workspace/contracts"
+import {
+  DATABASE_DUMP_HEAD_BYTES,
+  databaseDumpRefusal,
+  databaseFinalBackupProblem,
+  databaseFileRootId,
+} from "@workspace/contracts"
 
 import {
   showDatabaseOperationError,
   type ManagedDatabase,
 } from "@/components/database/database-presentation"
+import {
+  DeleteConfirmationFields,
+  useDeleteConfirmation,
+} from "@/components/delete-confirmation-fields"
+import { deleteInstanceConfirmed } from "@/lib/instance-actions"
 import { downloadRelayFile, uploadRelayFile } from "@/lib/relay-file-transfer"
 import {
   managedDatabaseCredentialQueryOptions,
   queryKeys,
 } from "@/lib/query-options"
 import {
-  deleteManagedDatabase,
   exportManagedDatabase,
   importManagedDatabase,
   rotateManagedDatabasePassword,
@@ -199,6 +211,7 @@ function RotateDatabasePasswordDialog({
       await queryClient.invalidateQueries({
         queryKey: queryKeys.databases.credential(database.relayId, database.id),
       })
+      await queryClient.invalidateQueries({ queryKey: sharedValuesKey })
       showToast({ message: "Database password rotated", type: "success" })
       onOpenChange(false)
     },
@@ -217,6 +230,7 @@ function RotateDatabasePasswordDialog({
             connect until you give it the new password.
           </DialogDescription>
         </DialogHeader>
+        <DatabaseValueUses id={database.id} />
         {rotate.error ? (
           <p className="text-xs text-destructive">{rotate.error.message}</p>
         ) : null}
@@ -313,6 +327,7 @@ export function ImportDatabaseDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
+  const queryClient = useQueryClient()
   const [file, setFile] = React.useState<File | null>(initialFile)
   // How much of the dump has reached the Relay, until it all has.
   const [uploaded, setUploaded] = React.useState<number | null>(null)
@@ -342,6 +357,10 @@ export function ImportDatabaseDialog({
         type: "success",
       })
       onOpenChange(false)
+      // What it holds now is what its disk usage shows.
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.databases.container(database.relayId, database.id),
+      })
     },
   })
 
@@ -411,27 +430,16 @@ export function ImportDatabaseDialog({
 // way.
 export const DATABASE_DUMP_ACCEPT = ".sql,.dmp,application/sql,text/plain"
 
-// A text dump, or a PostgreSQL custom-format dump (pg_dump -Fc), which starts
-// with "PGDMP" and goes through pg_restore. Any other binary file isn't a
-// dump we can import. Only the start of the file is read, however large.
+// Only the start of the file is read, however large.
 async function checkDatabaseDump(
   file: File,
   engine: ManagedDatabase["engine"]
 ): Promise<void> {
-  const bytes = new Uint8Array(await file.slice(0, 64 * 1024).arrayBuffer())
-  if (new TextDecoder().decode(bytes.subarray(0, 5)) === "PGDMP") {
-    if (engine !== "postgres") {
-      throw new Error(
-        "This is a PostgreSQL custom-format dump, which only a PostgreSQL database can import"
-      )
-    }
-    return
-  }
-  if (bytes.includes(0)) {
-    throw new Error(
-      "This file isn't a text SQL dump or a PostgreSQL custom-format dump"
-    )
-  }
+  const head = new Uint8Array(
+    await file.slice(0, DATABASE_DUMP_HEAD_BYTES).arrayBuffer()
+  )
+  const refusal = databaseDumpRefusal(head, engine)
+  if (refusal) throw new Error(refusal)
 }
 
 // Deletes every table and row and keeps the database, its login, and its
@@ -528,10 +536,18 @@ export function DeleteDatabaseDialog({
   onDeleted,
   onOpenChange,
 }: {
+  // What its Relay holds of it, where the page knows. Hearth refuses a
+  // backup that can't be taken by the same rule, saying why.
   database: Pick<
     ManagedDatabase,
     "id" | "name" | "relayId" | "permissions" | "engine" | "databaseName"
-  >
+  > &
+    Partial<
+      Pick<
+        ManagedDatabase,
+        "inventoryStatus" | "observedState" | "provisioning"
+      >
+    >
   open: boolean
   // Runs before the database lists refresh, so a page showing the database
   // can leave first.
@@ -539,11 +555,33 @@ export function DeleteDatabaseDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const queryClient = useQueryClient()
+  const confirmation = useDeleteConfirmation(database.name)
+  // A final backup is offered only when a live dump can be taken, by the
+  // rule Hearth refuses one asked of anything else.
+  const backupProblem = databaseFinalBackupProblem(
+    database.engine,
+    database.inventoryStatus === "missing"
+      ? "missing"
+      : database.provisioning
+        ? "provisioning"
+        : database.inventoryStatus === "available"
+          ? (database.observedState ?? null)
+          : null
+  )
+  const backupUnavailable = backupProblem && `${backupProblem}.`
+  const supportsBackup = backupUnavailable === null
+  const [createBackup, setCreateBackup] = React.useState(supportsBackup)
+  const [backupDestination, setBackupDestination] = React.useState("local")
   const remove = useMutation({
     mutationFn: () =>
-      deleteManagedDatabase({
-        data: { databaseId: database.id, relayId: database.relayId },
-      }),
+      deleteInstanceConfirmed(
+        { id: database.id, kind: "database", relayId: database.relayId },
+        {
+          ...confirmation.input,
+          createBackup: supportsBackup && createBackup,
+          storageId: backupDestination === "local" ? null : backupDestination,
+        }
+      ),
     onSuccess: async () => {
       onDeleted?.()
       queryClient.removeQueries({
@@ -557,46 +595,75 @@ export function DeleteDatabaseDialog({
     },
   })
 
+  // Not while it's deleting: the request carries on either way.
+  const close = (next: boolean) => {
+    if (!remove.isPending) onOpenChange(next)
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={close}>
       <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Delete {database.name}?</DialogTitle>
-          <DialogDescription>
-            The container, isolated network, persistent data volume,
-            credentials, and access grants will be permanently removed.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="flex items-start gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs light:bg-destructive/10">
-          <CircleAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
-          This action cannot be undone. Export a SQL dump first if you need a
-          recovery copy.
-        </div>
-        {remove.error ? (
-          <p className="text-xs text-destructive">{remove.error.message}</p>
-        ) : null}
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          <Button
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (confirmation.ready && !remove.isPending) remove.mutate()
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Delete {database.name}?</DialogTitle>
+            <DialogDescription>
+              The container, isolated network, persistent data volume,
+              credentials, and access grants will be permanently removed.
+              Schedules left with nothing else to run on are deleted too.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex items-start gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs light:bg-destructive/10">
+            <CircleAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
+            This action cannot be undone.
+          </div>
+          <FinalBackupFields
+            available={supportsBackup}
+            createBackup={createBackup}
+            destination={backupDestination}
+            hint="A live dump, while the database is running. Connected Apps and game servers can still write until it is deleted; later writes may not be backed up."
+            label="Back up database before deleting"
+            open={open}
+            pending={remove.isPending}
+            unavailable={backupUnavailable ?? undefined}
+            onCreateBackupChange={setCreateBackup}
+            onDestinationChange={setBackupDestination}
+          />
+          <DeleteConfirmationFields
+            confirmation={confirmation}
             disabled={remove.isPending}
-            type="button"
-            variant="destructive"
-            onClick={() => remove.mutate()}
-          >
-            {remove.isPending ? (
-              <LoaderCircle className="animate-spin" />
-            ) : (
-              <Trash2 />
-            )}
-            Delete database
-          </Button>
-        </DialogFooter>
+          />
+          {remove.error ? (
+            <p className="text-xs text-destructive">{remove.error.message}</p>
+          ) : null}
+          <DialogFooter>
+            <Button
+              disabled={remove.isPending}
+              type="button"
+              variant="ghost"
+              onClick={() => close(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              disabled={remove.isPending || !confirmation.ready}
+              type="submit"
+              variant="destructive"
+            >
+              {remove.isPending ? (
+                <LoaderCircle className="animate-spin" />
+              ) : (
+                <Trash2 />
+              )}
+              Delete database
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   )

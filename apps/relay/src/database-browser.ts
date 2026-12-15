@@ -1,4 +1,9 @@
-import { type ChildProcess, fork } from "node:child_process"
+import {
+  type ChildProcess,
+  fork,
+  spawn,
+  type SpawnOptions,
+} from "node:child_process"
 import { constants as fsConstants } from "node:fs"
 import { access, lstat, open, stat } from "node:fs/promises"
 import type { Duplex } from "node:stream"
@@ -25,6 +30,7 @@ import type {
 import { RelayDatabaseBrowserError } from "./effect/errors.js"
 import { promiseEffect } from "./effect/promise.js"
 import type { FilesystemDriver } from "./files.js"
+import { relayRoleProcess } from "./relay-executable.js"
 
 const WORKER_TIMEOUT = "20 seconds"
 const WORKER_IDLE = "30 seconds"
@@ -52,25 +58,19 @@ export class DatabaseBrowser {
   }
 }
 
-// A database outside any file root, such as the Relay's own state. It is
-// always opened, and reported, read-only.
-export function readDatabaseFile(path: string, request: DatabaseReadRequest) {
-  return runDatabase(path, request, "inspect")
-}
-
 function runDatabase(
   path: string,
   request: DatabaseReadRequest | DatabaseWriteRequest,
-  mode: "inspect" | "read" | "write"
+  mode: "read" | "write"
 ) {
   return Effect.gen(function* () {
     yield* assertSqliteFile(path)
-    const writable =
-      mode !== "inspect" &&
-      (yield* promiseEffect(() => access(path, fsConstants.W_OK)).pipe(
-        Effect.map(() => true),
-        Effect.catch(() => Effect.succeed(false))
-      ))
+    const writable = yield* promiseEffect(() =>
+      access(path, fsConstants.W_OK)
+    ).pipe(
+      Effect.map(() => true),
+      Effect.catch(() => Effect.succeed(false))
+    )
     if (mode === "write" && !writable) {
       return yield* Effect.fail(
         RelayDatabaseBrowserError.make({
@@ -302,24 +302,46 @@ function exchange(
   )
 }
 
+// The workers alive now, for the Relay's memory metrics.
+const liveWorkers = new Set<ChildProcess>()
+
+/** Process IDs of the database browser's workers that are running. */
+export function databaseBrowserWorkerPids(): ReadonlyArray<number> {
+  const pids: Array<number> = []
+  for (const worker of liveWorkers) {
+    // One that failed to start has no process ID and never exits.
+    if (worker.pid === undefined) liveWorkers.delete(worker)
+    else pids.push(worker.pid)
+  }
+  return pids
+}
+
 function spawnWorker() {
-  const development = import.meta.url.endsWith(".ts")
-  const entry = new URL(
-    development
-      ? "./database-browser-worker.ts"
-      : "./database-browser-worker.mjs",
-    import.meta.url
-  )
-  return fork(fileURLToPath(entry), [], {
-    // Production workers start without the Relay's flags; development loads
-    // tsx explicitly so the TypeScript entry also runs under tests.
-    execArgv: [
-      ...(development ? ["--import", "tsx"] : []),
-      "--disable-warning=ExperimentalWarning",
-    ],
+  const worker = startWorker()
+  liveWorkers.add(worker)
+  worker.once("exit", () => liveWorkers.delete(worker))
+  return worker
+}
+
+function startWorker() {
+  const options = {
     serialization: "advanced",
     stdio: ["ignore", "inherit", "inherit", "pipe", "ipc"],
-  })
+  } satisfies SpawnOptions
+  // The Relay's own executable in its worker role. Development and tests
+  // run the TypeScript entry through tsx instead.
+  if (!import.meta.url.endsWith(".ts")) {
+    const worker = relayRoleProcess("database-browser-worker")
+    return spawn(worker.command, worker.args, options)
+  }
+  return fork(
+    fileURLToPath(new URL("./database-browser-worker.ts", import.meta.url)),
+    [],
+    {
+      ...options,
+      execArgv: ["--import", "tsx", "--disable-warning=ExperimentalWarning"],
+    }
+  )
 }
 
 function stopWorker(worker: ChildProcess) {

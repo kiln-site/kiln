@@ -1,19 +1,18 @@
+import { instanceAliasSchema } from "@workspace/contracts"
 import { createServerFn } from "@tanstack/react-start"
 import {
   type Brick,
   type BrickRecipe,
   brickIdExceedsRecommendedLength,
   brickSchema,
+  redactedBrickInputs,
   brickSourceSchema,
+  instanceIdSchema,
   relayCreateInstanceSchema,
   relayInstanceNameSchema,
-  relayInstanceSchema,
   relayIdSchema,
-  relayNetworkingSchema,
   relaySnapshotSchema,
   relayUpdateInstanceStartupSchema,
-  resolveResourceLimits,
-  resourceLimitsEqual,
 } from "@workspace/contracts"
 import { z } from "zod"
 
@@ -23,28 +22,16 @@ import {
   listUserGrants,
   requireRelayPermission,
 } from "@/lib/access-control"
-import {
-  instanceScope,
-  resolveScopeAuthorization,
-} from "@/lib/scope-authorization.server"
 import { grantHasPermission } from "@/lib/permissions"
 import type { AccessGrant } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { hydrateBrickIcon } from "@/lib/brick-catalog-source.server"
-import {
-  listCustomBricksEffect,
-  saveCustomBrickEffect,
-} from "@/effect/custom-bricks"
+import { listCustomBricksEffect } from "@/effect/custom-bricks"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { listPersistedRelays } from "@/lib/relay-registry"
 import { listMcJarVersionsEffect } from "@/effect/mcjarfiles"
-import { provisionServer } from "@/lib/server-provisioning.server"
 import { runAppEffect } from "@/effect/runtime"
-import {
-  invalidateRelayCache,
-  relayCachePolicy,
-  writeRelayCache,
-} from "@/lib/relay-client"
+import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { visibleBrickCatalogs } from "@/server/brick-catalogs.server"
 import {
@@ -53,14 +40,14 @@ import {
   requestRelay,
   requiredRelay,
 } from "@/server/bricks.server"
-import { provisionInstanceDomainBestEffort } from "@/server/domains.server"
-import { publishRealtimeChange } from "@/lib/realtime-source.server"
-import { relayResourceLimitsRequest } from "@/lib/resource-limits.server"
+// Server-only: used inside handlers alone, so none of it reaches a page.
 import {
-  startupPowerPermission,
-  startupResourceLimitsChanged,
-  startupConfigurationChanged,
-} from "@/lib/startup-permissions"
+  changeInstanceStartup,
+  createGameServerFor,
+  requireBrickSourcePermission,
+  requireRelayProvisionAccess,
+  saveCustom,
+} from "@/server/game-server-changes.server"
 export {
   startupPowerPermission,
   startupResourceLimitsChanged,
@@ -79,14 +66,12 @@ export const hearthCreateInstanceInputSchema = relayCreateInstanceSchema
     ...relayInputSchema.shape,
     idempotencyKey: z.uuid(),
     name: relayInstanceNameSchema,
+    alias: instanceAliasSchema.optional(),
   })
   .strict()
-const networkingInputSchema = relayNetworkingSchema.extend(
-  relayInputSchema.shape
-)
 const recipeInputSchema = relayInputSchema.extend({ source: brickSourceSchema })
 const instanceInputSchema = relayInputSchema.extend({
-  instanceId: z.string().regex(/^[a-f0-9]{40}$/u),
+  instanceId: instanceIdSchema,
 })
 export const hearthUpdateInstanceStartupInputSchema =
   relayUpdateInstanceStartupSchema
@@ -100,7 +85,22 @@ export const hearthUpdateInstanceStartupInputSchema =
           path: ["recipeDefinition"],
         })
       }
+      if (value.limits !== undefined || value.diskLimitBytes !== undefined) {
+        context.addIssue({
+          code: "custom",
+          message: "Limits are changed on their own",
+          path: ["limits"],
+        })
+      }
     })
+
+// A custom Brick is read by whoever would run it: a Relay, for a game
+// server's, and Hearth itself with no Relay named, for an App's or a
+// group's, which it turns into what runs.
+export const customBrickInputSchema = z.object({
+  relayId: relayIdSchema.optional(),
+  source: brickSourceSchema,
+})
 
 export const getBrickCatalog = createServerFn({ method: "GET" }).handler(
   async () => {
@@ -109,10 +109,15 @@ export const getBrickCatalog = createServerFn({ method: "GET" }).handler(
       user,
       "platform.bricks.add-custom"
     )
+    // A game server's: one saved for an App is offered where Apps are.
     const customBricksPromise = canAddCustomBrick
       ? runAppEffect("customBricks.list", listCustomBricksEffect(user.id)).then(
           (bricks) =>
-            Promise.all(bricks.map((brick) => hydrateBrickIcon(brick)))
+            Promise.all(
+              bricks
+                .filter((brick) => brick.kind === "game-server")
+                .map((brick) => hydrateBrickIcon(brick))
+            )
         )
       : Promise.resolve([])
     const catalogsPromise = visibleBrickCatalogs(user)
@@ -133,9 +138,12 @@ export const getBrickCatalog = createServerFn({ method: "GET" }).handler(
     })
     const catalogs = await catalogsPromise
     const sources = new Set<string>()
+    // Game servers', which this lists the Relays for.
     const bricks = catalogs.flatMap((catalog) =>
       catalog.bricks.filter((brick) => {
-        if (sources.has(brick.source)) return false
+        if (brick.kind !== "game-server" || sources.has(brick.source)) {
+          return false
+        }
         sources.add(brick.source)
         return true
       })
@@ -195,36 +203,9 @@ export const getBrickVersions = createServerFn({ method: "GET" })
 
 export const createBrickInstance = createServerFn({ method: "POST" })
   .validator(hearthCreateInstanceInputSchema)
-  .handler(async ({ data }) => {
-    const user = await requireEligibleResourceUser()
-    const relay = await requiredRelay(data.relayId)
-    await requireRelayProvisionAccess(user, relay)
-    const recipeDefinition = await requiredVisibleRecipeDefinition(
-      user,
-      data.recipe
-    )
-    const { idempotencyKey, limits, relayId: _, ...createInput } = data
-    const input = relayCreateInstanceSchema.parse({
-      ...createInput,
-      ...relayResourceLimitsRequest(
-        relay.id,
-        {
-          cpuMillis: null,
-          diskBytes: createInput.diskLimitBytes,
-          memoryBytes: null,
-        },
-        limits
-      ),
-      recipeDefinition,
-    })
-    return provisionServer({
-      create: input,
-      idempotencyKey,
-      ownerId: user.id,
-      relay,
-      requestedBy: user.id,
-    })
-  })
+  .handler(async ({ data }) =>
+    createGameServerFor({ user: await requireEligibleResourceUser() }, data)
+  )
 
 export const getInstanceRecipe = createServerFn({ method: "GET" })
   .validator(instanceInputSchema)
@@ -258,154 +239,19 @@ export const getInstanceStartup = createServerFn({ method: "GET" })
     getInstanceStartupHandler(await requireEligibleResourceUser(), data)
   )
 
-export function startupNetworkChanged(
-  existing: z.infer<typeof relayInstanceSchema>["tailscale"],
-  input: {
-    reinstall?: boolean
-    tailscale?: z.infer<typeof relayInstanceSchema>["tailscale"]
-  }
-): boolean {
-  // Reinstall preserves the applied network configuration. Compare fields,
-  // not JSON order, so a repeated settings object remains a no-op.
-  return (
-    !input.reinstall &&
-    input.tailscale !== undefined &&
-    (input.tailscale.enabled !== existing.enabled ||
-      input.tailscale.subdomain !== existing.subdomain)
-  )
-}
-
 export const updateInstanceStartup = createServerFn({ method: "POST" })
   .validator(hearthUpdateInstanceStartupInputSchema)
-  .handler(async ({ data }) => {
-    const user = await requireEligibleResourceUser()
-    const relay = await requiredRelay(data.relayId)
-    // Startup weighs read, configuration, limits, network, and power authority.
-    // Resolve the grants once and answer every check from the local set.
-    const authorization = await resolveScopeAuthorization({
-      scope: instanceScope(relay.id, data.instanceId),
-      user,
+  .handler(async ({ data }) =>
+    runOperationPromise(changeInstanceStartup, data, {
+      user: await requireEligibleResourceUser(),
     })
-    authorization.require("instance.configuration.read")
-    const existing = await requiredRelayInstance(relay, data.instanceId)
-    const submittedRecipe = data.recipe
-    const recipeChanged =
-      !data.reinstall &&
-      isBrickSourceChange(existing.brickSource, submittedRecipe)
-    const recipeDefinition = recipeChanged
-      ? await requiredVisibleRecipeDefinition(user, submittedRecipe)
-      : null
-    const networkChanged = startupNetworkChanged(existing.tailscale, data)
-    let configurationChanged = Boolean(data.reinstall || recipeChanged)
-    const requestedLimits =
-      data.limits ??
-      (data.diskLimitBytes === undefined
-        ? undefined
-        : { diskBytes: data.diskLimitBytes })
-    let limitsChanged =
-      !data.reinstall &&
-      !resourceLimitsEqual(
-        resolveResourceLimits(existing.limits, requestedLimits),
-        existing.limits
-      )
-    if (!data.reinstall) {
-      const { brick: previousRecipe } = await loadInstanceRecipe(
-        relay,
-        existing
-      )
-      const nextRecipe = recipeDefinition ?? previousRecipe
-      configurationChanged ||= startupConfigurationChanged(
-        previousRecipe,
-        nextRecipe,
-        existing.variables ?? {},
-        data.variables ?? {}
-      )
-      limitsChanged ||= startupResourceLimitsChanged(
-        previousRecipe,
-        nextRecipe,
-        existing.variables ?? {},
-        data.variables ?? {}
-      )
-    }
-    if (networkChanged) authorization.require("instance.network.write")
-    if (configurationChanged)
-      authorization.require("instance.configuration.write")
-    if (limitsChanged) authorization.require("instance.limits.write")
-    // Applying unchanged settings still rebuilds the container. A read grant
-    // alone must never authorize this mutation.
-    if (
-      !configurationChanged &&
-      !limitsChanged &&
-      !networkChanged &&
-      !authorization.allows("instance.configuration.write") &&
-      !authorization.allows("instance.limits.write")
-    ) {
-      authorization.require("instance.network.write")
-    }
-    const powerPermission = startupPowerPermission(existing, data)
-    if (powerPermission) authorization.require(powerPermission)
-    const {
-      diskLimitBytes: _diskLimitBytes,
-      limits: _limits,
-      recipeDefinition: _untrustedRecipeDefinition,
-      ...trustedData
-    } = data
-    const input = relayUpdateInstanceStartupSchema.parse({
-      ...trustedData,
-      ...(data.reinstall
-        ? {}
-        : relayResourceLimitsRequest(
-            relay.id,
-            existing.limits,
-            requestedLimits
-          )),
-      ...(recipeDefinition ? { recipeDefinition } : {}),
-    })
-    const instance = relayInstanceSchema.parse(
-      await requestRelay(
-        relay,
-        `/v1/instances/${encodeURIComponent(data.instanceId)}/startup`,
-        {
-          method: "PUT",
-          body: JSON.stringify(input),
-        },
-        360_000,
-        user.id
-      )
-    )
-    await provisionInstanceDomainBestEffort(instance, relay.id)
-    await runAppEffect(
-      "relay.snapshot.invalidate",
-      invalidateRelayCache(relayCachePolicy.snapshot(relay.id))
-    )
-    publishRealtimeChange({
-      instance,
-      relayId: relay.id,
-      type: "instance.upsert",
-    })
-    return instance
-  })
+  )
 
 function recipePreview(brick: z.infer<typeof brickSchema>) {
   const { iconSvg: _iconSvg, ...recipe } = brick
   return {
     ...recipe,
-    variables: Object.fromEntries(
-      Object.entries(brick.variables).map(([name, variable]) => [
-        name,
-        variable.sensitive
-          ? {
-              ...variable,
-              ...(variable.default === undefined
-                ? {}
-                : { default: "[redacted]" }),
-              ...(variable.options === undefined
-                ? {}
-                : { options: variable.options.map(() => "[redacted]") }),
-            }
-          : variable,
-      ])
-    ),
+    ...(recipe.inputs ? { inputs: redactedBrickInputs(recipe.inputs) } : {}),
   }
 }
 
@@ -431,26 +277,12 @@ export const loadBrickRecipe = createServerFn({ method: "POST" })
   })
 
 export const saveCustomBrick = createServerFn({ method: "POST" })
-  .validator(recipeInputSchema)
-  .handler(async ({ data }) => {
-    const user = await requireEligibleResourceUser()
-    requireBrickSourcePermission(user, "platform.bricks.add-custom")
-    const relay = await requiredRelay(data.relayId)
-    await requireRelayProvisionAccess(user, relay)
-
-    const imported = await requestRelay(
-      relay,
-      `/v1/bricks/recipe?source=${encodeURIComponent(data.source)}`
-    )
-    const { brick: parsedBrick, brickIdExceedsRecommendation } =
-      parseImportedBrickFromRelay(imported)
-    const brick = await hydrateBrickIcon(parsedBrick)
-    const saved = await runAppEffect(
-      "customBricks.save",
-      saveCustomBrickEffect(user.id, brick)
-    )
-    return { brick: saved, brickIdExceedsRecommendation }
-  })
+  .validator(customBrickInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(saveCustom, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
 
 export function parseImportedBrickFromRelay(value: unknown): {
   brick: Brick
@@ -464,36 +296,6 @@ export function parseImportedBrickFromRelay(value: unknown): {
     ),
   }
 }
-
-export const configureBrickNetworking = createServerFn({ method: "POST" })
-  .validator(networkingInputSchema)
-  .handler(async ({ data }) => {
-    const user = await requireEligibleResourceUser()
-    const relay = await requiredRelay(data.relayId)
-    await requireRelayPermission({
-      user,
-      relayId: relay.id,
-      permission: "relay.configure",
-    })
-    const input = relayNetworkingSchema.parse(data)
-    const networking = relayNetworkingSchema.parse(
-      await requestRelay(
-        relay,
-        "/v1/networking",
-        {
-          method: "PUT",
-          body: JSON.stringify(input),
-        },
-        240_000,
-        user.id
-      )
-    )
-    await runAppEffect(
-      "relay.networking.cache",
-      writeRelayCache(relayCachePolicy.networking(relay.id), networking)
-    )
-    return networking
-  })
 
 function canProvisionOnRelay(
   user: AuthenticatedUser,
@@ -511,26 +313,6 @@ function canProvisionOnRelay(
   )
 }
 
-async function requireRelayProvisionAccess(
-  user: AuthenticatedUser,
-  relay: PersistedRelay
-): Promise<void> {
-  await requireRelayPermission({
-    user,
-    relayId: relay.id,
-    permission: "instance.create",
-  })
-}
-
-function requireBrickSourcePermission(
-  user: AuthenticatedUser,
-  permission: "platform.bricks.add-custom"
-): void {
-  if (!hasPlatformPermission(user, permission)) {
-    throw new Error("This action requires Bring your own Relay access")
-  }
-}
-
 export function isBrickSourceChange(
   existingSource: string | null | undefined,
   submittedSource: string | undefined
@@ -538,54 +320,7 @@ export function isBrickSourceChange(
   return submittedSource !== undefined && submittedSource !== existingSource
 }
 
-async function requiredVisibleRecipeDefinition(
-  user: AuthenticatedUser,
-  source: string
-) {
-  const definition = await visibleRecipeDefinition(user, source)
-  if (!definition) {
-    throw new Error("This Brick is not available in your catalogs")
-  }
-  return definition
-}
-
 export function brickRecipeDefinition(brick: Brick): BrickRecipe {
   const { iconSvg: _iconSvg, source: _source, ...definition } = brick
   return definition
-}
-
-async function visibleRecipeDefinition(
-  user: AuthenticatedUser,
-  source: string
-) {
-  const canUseCustomBricks = hasPlatformPermission(
-    user,
-    "platform.bricks.add-custom"
-  )
-  const [catalogs, customBricks] = await Promise.all([
-    visibleBrickCatalogs(user),
-    canUseCustomBricks
-      ? runAppEffect("customBricks.list", listCustomBricksEffect(user.id))
-      : Promise.resolve([]),
-  ])
-  const brick = [
-    ...catalogs.flatMap((catalog) => catalog.bricks),
-    ...customBricks,
-  ].find((candidate) => candidate.source === source)
-  if (!brick) return null
-  return brickRecipeDefinition(brick)
-}
-
-async function requiredRelayInstance(
-  relay: PersistedRelay,
-  instanceId: string
-) {
-  const snapshot = relaySnapshotSchema.parse(
-    await requestRelay(relay, "/v1/snapshot")
-  )
-  const instance = snapshot.instances.find(
-    (candidate) => candidate.id === instanceId
-  )
-  if (!instance) throw new Error("Instance not found")
-  return instance
 }

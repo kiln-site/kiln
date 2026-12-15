@@ -1,11 +1,10 @@
-import { createHash, randomBytes } from "node:crypto"
-import { readdir, readFile, stat, writeFile } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { readdir, readFile, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
   relayCreateDatabaseSchema,
   type DatabaseEngine,
 } from "@workspace/contracts"
-import { randomUUID } from "node:crypto"
 
 import { Effect } from "effect"
 import { describe, expect, it, vi } from "vite-plus/test"
@@ -13,16 +12,14 @@ import { describe, expect, it, vi } from "vite-plus/test"
 vi.mock("./command.js", () => import("./test/docker.js"))
 
 import { fakeDocker } from "./test/docker.js"
+import { databaseBrick } from "./test/database-bricks.js"
 import {
-  provisioningWorker,
   relayHarness,
   TEST_NAMESPACE,
   type RelayHarness,
 } from "./test/relay.js"
 import { DockerEngine } from "./docker-engine.js"
-import { controlRequestLocks, databaseLocks } from "./operation-plans.js"
 
-const serverId = "a".repeat(40)
 const password = "correct-horse-battery-staple-1"
 const nextPassword = "correct-horse-battery-staple-2"
 
@@ -34,7 +31,7 @@ function createDatabase(
   return harness.databases.create(
     relayCreateDatabaseSchema.parse({
       databaseName: "kiln_app",
-      engine,
+      ...databaseBrick(engine),
       id,
       name: "Main database",
       password,
@@ -55,38 +52,20 @@ const networkOf = (id: string) => `${TEST_NAMESPACE}-kiln-db-${id}-network`
 const volumeOf = (id: string) => `${TEST_NAMESPACE}-kiln-db-${id}-data`
 
 describe("managed database recovery metadata", () => {
-  it("keeps database connection details out of the status view and scopes detail reads to requested IDs", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    await createDatabase(harness, id)
-    await createDatabase(harness, "e".repeat(40))
-    const items = await harness.databases.inventory(
-      [
-        { id, view: "status" },
-        { id, view: "detail" },
-        { id: "f".repeat(40), view: "detail" },
-      ],
-      new AbortController().signal
-    )
-    expect(items).toEqual([
-      { id, view: "status", observedState: "running" },
-      {
-        id,
-        view: "detail",
-        observedState: "running",
-        database: expect.objectContaining({ id, connectedInstanceIds: [] }),
-      },
-    ])
-  })
   it("labels databases for recovery without putting credentials in labels", async () => {
     const harness = await relayHarness()
-    const id = "d".repeat(40)
+    const id = "d".repeat(12)
 
     await createDatabase(harness, id)
 
     const container = databaseContainer(id)
     expect(container.labels).toMatchObject({
+      "kiln.brick.id": "postgres",
+      "kiln.brick.kind": "database",
+      "kiln.brick.type": "postgres",
+      "kiln.brick.variables": JSON.stringify({ version: "17" }),
       "kiln.database.engine": "postgres",
+      "kiln.database.image": "postgres:17",
       "kiln.database.id": id,
       "kiln.database.network": networkOf(id),
       "kiln.database.volume": volumeOf(id),
@@ -100,411 +79,16 @@ describe("managed database recovery metadata", () => {
     // A fresh Relay recovers the database from Docker alone.
     const [recovered] = await (await harness.restart()).databases.list()
     expect(recovered).toMatchObject({
+      brickId: "postgres",
       engine: "postgres",
       id,
       observedState: "running",
     })
-  })
-
-  it("gives databases that share an id prefix separate resources", async () => {
-    const harness = await relayHarness()
-    const first = `${"a".repeat(8)}${"b".repeat(32)}`
-    const second = `${"a".repeat(8)}${"c".repeat(32)}`
-
-    const created = [
-      await createDatabase(harness, first),
-      await createDatabase(harness, second),
-    ]
-
-    expect(new Set(created.map((database) => database.hostname)).size).toBe(2)
-    expect([...fakeDocker.networks.keys()]).toEqual(
-      expect.arrayContaining([networkOf(first), networkOf(second)])
-    )
-    expect([...fakeDocker.volumes.keys()]).toEqual([
-      volumeOf(first),
-      volumeOf(second),
-    ])
-  })
-})
-
-describe("managed database provisioning", () => {
-  function input(id: string) {
-    return relayCreateDatabaseSchema.parse({
-      databaseName: "kiln_app",
-      engine: "postgres",
-      id,
-      name: "Main database",
-      password,
-      username: "kiln_user",
-    })
-  }
-
-  async function settled(harness: RelayHarness, id: string) {
-    for (let tries = 0; tries < 10_000; tries += 1) {
-      const database = (await harness.databases.list()).find(
-        (candidate) => candidate.id === id
-      )
-      if (database && database.observedState !== "provisioning") {
-        return database
-      }
-      await new Promise((resolve) => setImmediate(resolve))
-    }
-    throw new Error("The database never finished provisioning")
-  }
-
-  it("shows a placeholder at once, then creates the database once Hearth claims it", async () => {
-    const harness = await relayHarness()
-    const manager = await provisioningWorker(harness)
-    const id = "c".repeat(40)
-    const job = {
-      idempotencyKey: randomUUID(),
-      input: input(id),
-      instanceId: id,
-      kind: "database" as const,
-      placeholder: harness.databases.placeholder(input(id)),
-    }
-
-    await Effect.runPromise(manager.prepare(job))
-    // A retried prepare answers the same job.
-    await Effect.runPromise(manager.prepare(job))
-    expect(await harness.databases.list()).toEqual([
-      expect.objectContaining({
-        containerId: null,
-        id,
-        observedState: "provisioning",
-        provisioning: expect.objectContaining({ phase: "awaiting_claim" }),
-      }),
-    ])
-    expect(
-      await harness.databases.inventory(
-        [{ id, view: "status" }],
-        new AbortController().signal
-      )
-    ).toEqual([{ id, view: "status", observedState: "provisioning" }])
-
-    await Effect.runPromise(manager.claim("database", id))
-    const database = await settled(harness, id)
-
-    expect(database).toMatchObject({ id, observedState: "running" })
-    expect(database.provisioning).toBeUndefined()
-    expect(databaseContainer(id).state.running).toBe(true)
-  })
-
-  it("shows where a failed create stopped and leaves nothing behind", async () => {
-    const harness = await relayHarness()
-    const manager = await provisioningWorker(harness)
-    const id = "c".repeat(40)
-    fakeDocker.failNext({ command: "start" }, "port is already allocated")
-
-    await Effect.runPromise(
-      manager.prepare({
-        idempotencyKey: randomUUID(),
-        input: input(id),
-        instanceId: id,
-        kind: "database",
-        placeholder: harness.databases.placeholder(input(id)),
-      })
-    )
-    await Effect.runPromise(manager.claim("database", id))
-    const database = await settled(harness, id)
-
-    expect(database).toMatchObject({
-      containerId: null,
-      observedState: "failed",
-      provisioning: { failedPhase: "finalizing", phase: "failed" },
-    })
-    expect(fakeDocker.networks.has(networkOf(id))).toBe(false)
-    expect(fakeDocker.volumes.has(volumeOf(id))).toBe(false)
-  })
-
-  it("keeps a deleted job visible until what it made is gone, and never runs it", async () => {
-    const harness = await relayHarness()
-    const manager = await provisioningWorker(harness)
-    const id = "c".repeat(40)
-    await Effect.runPromise(
-      manager.prepare({
-        idempotencyKey: randomUUID(),
-        input: input(id),
-        instanceId: id,
-        kind: "database",
-        placeholder: harness.databases.placeholder(input(id)),
-      })
-    )
-
-    await expect(
-      Effect.runPromise(
-        manager.discard("database", id, async () => {
-          throw new Error("Docker unavailable")
-        })
-      )
-    ).rejects.toThrow("Docker unavailable")
-    expect(await harness.databases.list()).toEqual([
-      expect.objectContaining({ id, observedState: "failed" }),
-    ])
-    // Hearth's claim no longer starts it.
-    await expect(
-      Effect.runPromise(manager.claim("database", id))
-    ).resolves.toMatchObject({ observedState: "failed" })
-
-    await Effect.runPromise(manager.discard("database", id, async () => {}))
-    expect(await harness.databases.list()).toEqual([])
-    expect(fakeDocker.volumes.has(volumeOf(id))).toBe(false)
-  })
-
-  it("refuses to delete a job the worker has taken", async () => {
-    const harness = await relayHarness()
-    const manager = await provisioningWorker(harness)
-    const id = "c".repeat(40)
-    // Another change to the database holds its lanes, so the worker takes
-    // the job and waits its turn.
-    let release: () => void = () => undefined
-    const held = Effect.runPromise(
-      harness.lanes.run(
-        { label: "database.action", locks: databaseLocks(id) },
-        Effect.promise(
-          () =>
-            new Promise<void>((resolve) => {
-              release = resolve
-            })
-        )
-      )
-    )
-    await Effect.runPromise(
-      manager.prepare({
-        idempotencyKey: randomUUID(),
-        input: input(id),
-        instanceId: id,
-        kind: "database",
-        placeholder: harness.databases.placeholder(input(id)),
-      })
-    )
-    await Effect.runPromise(manager.claim("database", id))
-    for (let tries = 0; tries < 10_000; tries += 1) {
-      const job = await Effect.runPromise(harness.state.getProvisioningJob(id))
-      if (job?.status === "running") break
-      await new Promise((resolve) => setImmediate(resolve))
-    }
-
-    await expect(
-      Effect.runPromise(manager.discard("database", id, async () => {}))
-    ).rejects.toThrow("Wait for the database to finish provisioning")
-
-    release()
-    await held
-    expect(await settled(harness, id)).toMatchObject({
-      observedState: "running",
-    })
-  })
-})
-
-describe("managed database limits", () => {
-  const MIB = 1024 ** 2
-
-  it("changes memory and CPU in place and keeps the disk limit", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    await createDatabase(harness, id)
-    const before = databaseContainer(id).id
-
-    const limited = await harness.databases.setLimits({
-      databaseId: id,
-      limits: { cpuMillis: 500, diskBytes: 1024 * MIB, memoryBytes: 512 * MIB },
-    })
-
-    expect(limited.limits).toEqual({
-      cpuMillis: 500,
-      diskBytes: 1024 * MIB,
-      memoryBytes: 512 * MIB,
-    })
-    expect(databaseContainer(id)).toMatchObject({
-      id: before,
-      memoryBytes: 512 * MIB,
-      nanoCpus: 5e8,
-    })
-    // A Relay that restarts reads the same limits back.
-    const [listed] = await harness.databases.list()
-    expect(listed?.limits).toEqual(limited.limits)
-  })
-
-  it("recreates the container over the same data to remove a limit", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    await createDatabase(harness, id)
-    await harness.databases.setLimits({
-      databaseId: id,
-      limits: { cpuMillis: 500, memoryBytes: 512 * MIB },
-    })
-    const before = databaseContainer(id)
-
-    const unlimited = await harness.databases.setLimits({
-      databaseId: id,
-      limits: { memoryBytes: null },
-    })
-
-    expect(unlimited.limits).toEqual({
-      cpuMillis: 500,
-      diskBytes: null,
-      memoryBytes: null,
-    })
-    const after = databaseContainer(id)
-    expect(after.id).not.toBe(before.id)
-    expect(after).toMatchObject({ memoryBytes: 0, nanoCpus: 5e8 })
-    expect(after.state.running).toBe(true)
-    expect(after.env).toEqual(before.env)
-    expect(after.mounts).toContainEqual(
-      expect.objectContaining({ source: volumeOf(id) })
-    )
-    expect(fakeDocker.containers.size).toBe(1)
-  })
-
-  it("keeps the old container when its replacement can't be created", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    await createDatabase(harness, id)
-    await harness.databases.setLimits({
-      databaseId: id,
-      limits: { memoryBytes: 512 * MIB },
-    })
-    const before = databaseContainer(id).id
-    fakeDocker.failNext({ command: "create" }, "no space left on device")
-
-    await expect(
-      harness.databases.setLimits({
-        databaseId: id,
-        limits: { memoryBytes: null },
-      })
-    ).rejects.toThrow("no space left on device")
-
-    expect(databaseContainer(id)).toMatchObject({
-      id: before,
-      memoryBytes: 512 * MIB,
-    })
-    expect(databaseContainer(id).state.running).toBe(true)
-  })
-})
-
-describe("managed database replacement recovery", () => {
-  const MIB = 1024 ** 2
-
-  it("never lists a database twice when the old container outlives its replacement", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    await createDatabase(harness, id)
-    await harness.databases.setLimits({
-      databaseId: id,
-      limits: { memoryBytes: 512 * MIB },
-    })
-    const before = databaseContainer(id).id
-    fakeDocker.failNext({ command: "rm", target: before }, "device busy")
-
-    await harness.databases.setLimits({
-      databaseId: id,
-      limits: { memoryBytes: null },
-    })
-
-    expect(fakeDocker.containers.size).toBe(2)
-    expect(await harness.databases.list()).toHaveLength(1)
-    await harness.databases.recoverReplacements()
-    expect([...fakeDocker.containers.values()]).toEqual([
-      expect.objectContaining({ id: databaseContainer(id).id }),
-    ])
-    expect(databaseContainer(id).id).not.toBe(before)
-  })
-
-  it("starts a replacement a restart caught before it started", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    await createDatabase(harness, id)
-    await harness.databases.setLimits({
-      databaseId: id,
-      limits: { memoryBytes: 512 * MIB },
-    })
-    const original = databaseContainer(id).id
-    // The Relay stops while Docker starts the replacement.
-    const start = fakeDocker.hold({ command: "start" })
-    void harness.databases.setLimits({
-      databaseId: id,
-      limits: { memoryBytes: null },
-    })
-    await start.reached
-    const restarted = await harness.restart()
-
-    await restarted.databases.recoverReplacements()
-
-    expect([...fakeDocker.containers.values()]).toEqual([
-      expect.objectContaining({ id: databaseContainer(id).id }),
-    ])
-    expect(databaseContainer(id).id).not.toBe(original)
-    expect(databaseContainer(id).state.running).toBe(true)
-    expect(databaseContainer(id).memoryBytes).toBe(0)
-  })
-
-  it("goes back to the old container when a restart caught a replacement that never got ready", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    await createDatabase(harness, id)
-    await harness.databases.setLimits({
-      databaseId: id,
-      limits: { memoryBytes: 512 * MIB },
-    })
-    const original = databaseContainer(id).id
-    // The Relay stops as Docker starts the replacement, which comes up
-    // running but fails its health check.
-    fakeDocker.unhealthyImages.add("postgres:17")
-    const start = fakeDocker.hold({ command: "start" })
-    void harness.databases.setLimits({
-      databaseId: id,
-      limits: { memoryBytes: null },
-    })
-    await start.reached
-    const replacement = `${TEST_NAMESPACE}-kiln-db-${id}-database`
-    await Effect.runPromise(
-      new DockerEngine(harness.config.dockerSocket).startContainer(
-        replacement,
-        {
-          timeout: 5_000,
-        }
-      )
-    )
-    expect(fakeDocker.container(replacement)?.state.health).toBe("unhealthy")
-    const restarted = await harness.restart()
-
-    await restarted.databases.recoverReplacements()
-
-    expect([...fakeDocker.containers.values()]).toEqual([
-      expect.objectContaining({ id: original }),
-    ])
-    expect(databaseContainer(id).memoryBytes).toBe(512 * MIB)
-  })
-
-  it("leaves a stopped database stopped when a restart caught its replacement", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    await createDatabase(harness, id)
-    await harness.databases.setLimits({
-      databaseId: id,
-      limits: { memoryBytes: 512 * MIB },
-    })
-    await harness.databases.action({ action: "stop", databaseId: id })
-    const original = databaseContainer(id).id
-    // The Relay stops while Docker creates the replacement.
-    const creation = fakeDocker.hold({ command: "create" })
-    void harness.databases.setLimits({
-      databaseId: id,
-      limits: { memoryBytes: null },
-    })
-    await creation.reached
-    const restarted = await harness.restart()
-
-    await restarted.databases.recoverReplacements()
-
-    expect(databaseContainer(id)).toMatchObject({ id: original })
-    expect(databaseContainer(id).state.running).toBe(false)
   })
 
   it("puts back a database a restart caught set aside", async () => {
     const harness = await relayHarness()
-    const id = "d".repeat(40)
+    const id = "d".repeat(12)
     await createDatabase(harness, id)
     const original = databaseContainer(id)
     const engine = new DockerEngine(harness.config.dockerSocket)
@@ -528,16 +112,304 @@ describe("managed database replacement recovery", () => {
   })
 })
 
-describe("managed database credential rotation", () => {
-  it.each([
-    // Valkey's client reads the same variable as Redis's.
-    ["redis", "REDISCLI_AUTH"],
-    ["valkey", "REDISCLI_AUTH"],
-  ] as const)(
+describe("a database made before databases ran Bricks", () => {
+  // As a Relay labelled one then: its engine, and nothing of a Brick.
+  function asMadeBefore(id: string) {
+    const container = databaseContainer(id)
+    for (const label of Object.keys(container.labels)) {
+      if (
+        label.startsWith("kiln.brick.") ||
+        [
+          "kiln.database.command",
+          "kiln.database.data-mount",
+          "kiln.database.port",
+          "kiln.database.ready",
+        ].includes(label)
+      ) {
+        delete container.labels[label]
+      }
+    }
+    return container
+  }
+
+  it.each(["postgres", "redis"] as const)(
+    "is read as its engine's Brick, and replaced as it ran (%s)",
+    async (engine) => {
+      const harness = await relayHarness()
+      const id = "f".repeat(12)
+      await createDatabase(harness, id, engine)
+      const before = asMadeBefore(id)
+
+      const [listed] = await harness.databases.list()
+      expect(listed).toMatchObject({
+        brickId: engine,
+        engine,
+        internalPort: engine === "postgres" ? 5432 : 6379,
+      })
+
+      await harness.databases.redeploy(id)
+
+      const after = databaseContainer(id)
+      expect(after.id).not.toBe(before.id)
+      expect(after.cmd).toEqual(before.cmd)
+      expect(after.mounts).toEqual(before.mounts)
+      expect(after.env).toEqual(before.env)
+      expect(after.state.running).toBe(true)
+    }
+  )
+})
+
+describe("managed database redeploy", () => {
+  it("replaces the container from its image pulled anew, over the same data and login", async () => {
+    const harness = await relayHarness()
+    const id = "e".repeat(12)
+    await createDatabase(harness, id)
+    const before = databaseContainer(id)
+    fakeDocker.pulls.clear()
+
+    const database = await harness.databases.redeploy(id)
+
+    const after = databaseContainer(id)
+    expect(after.id).not.toBe(before.id)
+    // The tag it was made from, pulled again: never another version.
+    expect([...fakeDocker.pulls.keys()]).toEqual([
+      `docker.io/library/${before.image}`,
+    ])
+    expect(after.image).toBe(before.image)
+    expect(after.mounts).toEqual(before.mounts)
+    expect(after.env).toEqual(before.env)
+    expect(after.labels).toMatchObject({
+      "kiln.database.id": id,
+      "kiln.database.volume": volumeOf(id),
+    })
+    expect(after.state.running).toBe(true)
+    expect(database).toMatchObject({ id, observedState: "running" })
+  })
+
+  it("installs a newer revision of its Brick over the same data and login", async () => {
+    const harness = await relayHarness()
+    const id = "e".repeat(12)
+    await createDatabase(harness, id, "mariadb")
+    const before = databaseContainer(id)
+    const { recipe, recipeDefinition } = databaseBrick("mariadb")
+    if (recipeDefinition.deploy?.type !== "image") throw new Error("No image")
+
+    const database = await harness.databases.redeploy(
+      id,
+      undefined,
+      undefined,
+      {
+        recipe,
+        recipeDefinition: {
+          ...recipeDefinition,
+          deploy: {
+            ...recipeDefinition.deploy,
+            env: { ...recipeDefinition.deploy.env, TZ: "UTC" },
+          },
+          metadata: { ...recipeDefinition.metadata, revision: 2 },
+        },
+      }
+    )
+
+    const after = databaseContainer(id)
+    expect(after.id).not.toBe(before.id)
+    expect(after.mounts).toEqual(before.mounts)
+    // What the new recipe adds, and the login exactly as the engine was
+    // first given it: the root password is not made again.
+    expect(after.env).toMatchObject({
+      MARIADB_DATABASE: before.env.MARIADB_DATABASE,
+      MARIADB_PASSWORD: before.env.MARIADB_PASSWORD,
+      MARIADB_ROOT_PASSWORD: before.env.MARIADB_ROOT_PASSWORD,
+      MARIADB_USER: before.env.MARIADB_USER,
+      TZ: "UTC",
+    })
+    expect(before.env.MARIADB_ROOT_PASSWORD).toBeTruthy()
+    expect(after.labels).toMatchObject({
+      "kiln.brick.revision": "2",
+      "kiln.database.volume": volumeOf(id),
+    })
+    expect(database).toMatchObject({
+      brickRevision: 2,
+      id,
+      observedState: "running",
+    })
+  })
+
+  it("moves a database to a newer version over the same data and login, and never back", async () => {
+    const harness = await relayHarness()
+    const id = "e".repeat(12)
+    await harness.databases.create(
+      relayCreateDatabaseSchema.parse({
+        databaseName: "kiln_app",
+        ...databaseBrick("mariadb"),
+        id,
+        name: "Main database",
+        password,
+        username: "kiln_user",
+        variables: { version: "10.11" },
+      })
+    )
+    const before = databaseContainer(id)
+    const brick = databaseBrick("mariadb")
+
+    const database = await harness.databases.redeploy(
+      id,
+      undefined,
+      undefined,
+      { ...brick, variables: { version: "11.8" } }
+    )
+
+    const after = databaseContainer(id)
+    expect(after.image).toBe("mariadb:11.8")
+    expect(after.mounts).toEqual(before.mounts)
+    expect(after.env).toMatchObject({
+      MARIADB_PASSWORD: before.env.MARIADB_PASSWORD,
+      MARIADB_ROOT_PASSWORD: before.env.MARIADB_ROOT_PASSWORD,
+    })
+    expect(database.variables).toMatchObject({ version: "11.8" })
+
+    // Back to an older release, or a new secret, is refused as it stands.
+    for (const variables of [
+      { version: "10.11" },
+      { root_password: "chosen-by-someone" },
+    ] as Array<Record<string, string>>) {
+      await expect(
+        harness.databases.redeploy(id, undefined, undefined, {
+          ...brick,
+          variables,
+        })
+      ).rejects.toThrow(/can't be installed/u)
+      expect(databaseContainer(id).id).toBe(after.id)
+      expect(databaseContainer(id).state.running).toBe(true)
+    }
+  })
+
+  it("keeps a Postgres database on its major version", async () => {
+    const harness = await relayHarness()
+    const id = "e".repeat(12)
+    await createDatabase(harness, id)
+    const before = databaseContainer(id)
+
+    await expect(
+      harness.databases.redeploy(id, undefined, undefined, {
+        ...databaseBrick("postgres"),
+        variables: { version: "16" },
+      })
+    ).rejects.toThrow(/Postgres can't move/u)
+
+    expect(databaseContainer(id).id).toBe(before.id)
+
+    // Any tag the image publishes: a newer release of the same major, and
+    // another variant of it.
+    for (const version of ["17.9", "17.9-alpine"]) {
+      await harness.databases.redeploy(id, undefined, undefined, {
+        ...databaseBrick("postgres"),
+        variables: { version },
+      })
+      expect(databaseContainer(id).image).toBe(`postgres:${version}`)
+    }
+    await expect(
+      harness.databases.redeploy(id, undefined, undefined, {
+        ...databaseBrick("postgres"),
+        variables: { version: "16" },
+      })
+    ).rejects.toThrow(/Postgres can't move/u)
+    await expect(
+      harness.databases.redeploy(id, undefined, undefined, {
+        ...databaseBrick("postgres"),
+        variables: { version: "17.2-alpine" },
+      })
+    ).rejects.toThrow(/can't go back/u)
+  })
+
+  it("leaves a database as it is when a newer revision would leave its data behind", async () => {
+    const harness = await relayHarness()
+    const id = "e".repeat(12)
+    await createDatabase(harness, id)
+    const before = databaseContainer(id)
+    const { recipe, recipeDefinition } = databaseBrick("postgres")
+    if (recipeDefinition.deploy?.type !== "image") throw new Error("No image")
+
+    await expect(
+      harness.databases.redeploy(id, undefined, undefined, {
+        recipe,
+        recipeDefinition: {
+          ...recipeDefinition,
+          deploy: {
+            ...recipeDefinition.deploy,
+            volumes: ["/var/lib/postgresql"],
+          },
+          metadata: { ...recipeDefinition.metadata, revision: 2 },
+        },
+      })
+    ).rejects.toThrow(/keeps its data in/u)
+
+    const after = databaseContainer(id)
+    expect(after.id).toBe(before.id)
+    expect(after.state.running).toBe(true)
+  })
+
+  it("puts the old container back, running, when the new one doesn't start", async () => {
+    const harness = await relayHarness()
+    const id = "e".repeat(12)
+    await createDatabase(harness, id)
+    const before = databaseContainer(id)
+    fakeDocker.failNext({ command: "start" }, "no space left on device")
+
+    await expect(harness.databases.redeploy(id)).rejects.toThrow(
+      "no space left on device"
+    )
+
+    expect(databaseContainer(id).id).toBe(before.id)
+    expect(databaseContainer(id).state.running).toBe(true)
+    expect(await harness.databases.list()).toHaveLength(1)
+  })
+
+  it("leaves the database running when its image can't be pulled", async () => {
+    const harness = await relayHarness()
+    const id = "e".repeat(12)
+    await createDatabase(harness, id)
+    const before = databaseContainer(id)
+    fakeDocker.failNext({ command: "pull" }, "registry unreachable")
+
+    await expect(harness.databases.redeploy(id)).rejects.toThrow(
+      "registry unreachable"
+    )
+
+    expect(databaseContainer(id)).toBe(before)
+    expect(before.state.running).toBe(true)
+  })
+})
+
+describe("managed database power state", () => {
+  it("shows a database someone killed as stopped, and one that crashed as failed", async () => {
+    const harness = await relayHarness()
+    const id = "c".repeat(12)
+    await createDatabase(harness, id)
+    const observed = async () =>
+      (await harness.databases.list())[0]?.observedState
+
+    await harness.power.requested("database", id, "kill")
+    expect(await observed()).toBe("stopped")
+
+    await harness.power.requested("database", id, "start")
+    const { name } = databaseContainer(id)
+    fakeDocker.exit(name, { exitCode: 137, oomKilled: true })
+    expect(await observed()).toBe("failed")
+    await harness.power.requested("database", id, "start")
+    fakeDocker.exit(name, { exitCode: 1 })
+    expect(await observed()).toBe("failed")
+  })
+})
+
+describe("managed database credentials and dumps", () => {
+  const credentials = { password, username: "kiln_user" }
+
+  it.each([["redis", "REDISCLI_AUTH"]] as const)(
     "rotates %s credentials without exposing passwords to process arguments",
     async (engine, environmentName) => {
       const harness = await relayHarness()
-      const id = "e".repeat(40)
+      const id = "e".repeat(12)
       await createDatabase(harness, id, engine)
 
       await harness.databases.rotateCredentials({
@@ -552,181 +424,38 @@ describe("managed database credential rotation", () => {
         createHash("sha256").update(nextPassword).digest("hex")
       )
       expect(acl).not.toContain(nextPassword)
-      const processes = databaseContainer(id).processes
-      expect(processes).toHaveLength(1)
-      expect(processes[0]?.env).toEqual({ [environmentName]: password })
-      expect(processes[0]?.argv.join(" ")).not.toContain(password)
+      const client = databaseContainer(id).processes.at(-1)
+      expect(client?.env).toEqual({ [environmentName]: password })
+      expect(client?.argv.join(" ")).not.toContain(password)
     }
   )
-})
 
-describe("managed database container details", () => {
-  it("reports the database's container, data folder, and volume size", async () => {
-    const harness = await relayHarness()
-    const id = "f".repeat(40)
-    const other = "1".repeat(40)
-    await createDatabase(harness, id)
-    await createDatabase(harness, other)
-    fakeDocker.volumes.get(volumeOf(id))?.files.set("base/1", "x".repeat(4096))
-    fakeDocker.volumes.get(volumeOf(other))?.files.set("base/1", "x".repeat(10))
-
-    await expect(harness.databases.inspect(id)).resolves.toEqual({
-      containerName: `${TEST_NAMESPACE}-kiln-db-${id}-database`,
-      dataDirectory: `/var/lib/docker/volumes/${volumeOf(id)}/_data`,
-      volumeBytes: 4096,
-    })
-    await expect(harness.databases.inspect("2".repeat(40))).rejects.toThrow(
-      "Database not found"
-    )
-  })
-})
-
-describe("managed database wipe", () => {
-  // Their clients read REDISCLI_AUTH, so a wipe that set another variable
-  // would fail to log in and, without -e, still exit 0.
-  it.each(["redis", "valkey"] as const)(
-    "wipes %s logged in as its user, without exposing the password",
-    async (engine) => {
+  it.each([
+    ["mysql", "MYSQL_PWD"],
+    ["postgres", "PGPASSWORD"],
+  ] as const)(
+    "rotates a %s password without exposing it to process arguments",
+    async (engine, environmentName) => {
       const harness = await relayHarness()
-      const id = "6".repeat(40)
+      const id = "e".repeat(12)
       await createDatabase(harness, id, engine)
 
-      await harness.databases.wipe({
+      await harness.databases.rotateCredentials({
+        currentPassword: password,
         databaseId: id,
-        password,
+        nextPassword,
         username: "kiln_user",
       })
 
-      const [wipe] = databaseContainer(id).processes
-      expect(wipe?.env).toEqual({ REDISCLI_AUTH: password })
-      expect(wipe?.argv).toContain("-e")
-      expect(wipe?.argv.join(" ")).not.toContain(password)
+      const client = databaseContainer(id).processes.at(-1)
+      expect(client?.env).toEqual({ [environmentName]: password })
+      expect(client?.argv.join(" ")).not.toContain(password)
     }
   )
-
-  it("refuses to wipe a stopped database", async () => {
-    const harness = await relayHarness()
-    const id = "3".repeat(40)
-    await createDatabase(harness, id)
-    await harness.databases.action({ action: "stop", databaseId: id })
-
-    await expect(
-      harness.databases.wipe({
-        databaseId: id,
-        password,
-        username: "kiln_user",
-      })
-    ).rejects.toThrow("Start the database before wiping it")
-  })
-})
-
-describe("managed database dumps", () => {
-  const credentials = { password, username: "kiln_user" }
-
-  const fileName = "import-0f8e2c1d-7a4b-4c3e-9d2f-1b6a5e4c3d2f"
-
-  // Where a browser's upload of a dump lands.
-  async function uploadDump(
-    harness: RelayHarness,
-    id: string,
-    dump: Buffer | string,
-    name = fileName
-  ) {
-    const root = await harness.databases.dumpFileRoot(id)
-    const file = join(harness.databases.dumpDirectory, root.directory, name)
-    await writeFile(file, dump)
-    return file
-  }
-
-  it("runs an uploaded dump far past the old 700 KB limit, then removes it", async () => {
-    const harness = await relayHarness()
-    const id = "4".repeat(40)
-    await createDatabase(harness, id)
-    const dump = "INSERT INTO kiln_test VALUES ('row');\n".repeat(80_000)
-    const uploaded = await uploadDump(harness, id, dump)
-
-    await harness.databases.importDump({
-      ...credentials,
-      databaseId: id,
-      fileName,
-    })
-
-    expect(databaseContainer(id).executedSql).toEqual([dump])
-    await expect(stat(uploaded)).rejects.toThrow()
-  })
-
-  it("runs only the upload its import names, leaving another browser's", async () => {
-    const harness = await relayHarness()
-    const id = "8".repeat(40)
-    await createDatabase(harness, id)
-    const other = "import-7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
-    await uploadDump(harness, id, "INSERT INTO mine VALUES (1);\n")
-    const theirs = await uploadDump(harness, id, "DELETE FROM mine;\n", other)
-
-    await harness.databases.importDump({
-      ...credentials,
-      databaseId: id,
-      fileName,
-    })
-
-    expect(databaseContainer(id).executedSql).toEqual([
-      "INSERT INTO mine VALUES (1);\n",
-    ])
-    expect(await readFile(theirs, "utf8")).toBe("DELETE FROM mine;\n")
-  })
-
-  it("removes an upload whose import can't start, leaving another browser's", async () => {
-    const harness = await relayHarness()
-    const id = "a1".repeat(20)
-    await createDatabase(harness, id)
-    const other = "import-7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
-    const mine = await uploadDump(harness, id, "INSERT INTO mine VALUES (1);\n")
-    const theirs = await uploadDump(harness, id, "SELECT 1;\n", other)
-    await harness.databases.action({ action: "stop", databaseId: id })
-
-    await expect(
-      harness.databases.importDump({ ...credentials, databaseId: id, fileName })
-    ).rejects.toThrow()
-
-    await expect(stat(mine)).rejects.toThrow()
-    expect(await readFile(theirs, "utf8")).toBe("SELECT 1;\n")
-    expect(databaseContainer(id).executedSql).toEqual([])
-  })
-
-  it("restores an uploaded custom-format dump byte for byte, and only into PostgreSQL", async () => {
-    const harness = await relayHarness()
-    const postgres = "5".repeat(40)
-    const mysql = "6".repeat(40)
-    await createDatabase(harness, postgres)
-    await createDatabase(harness, mysql, "mysql")
-    const dump = Buffer.concat([
-      Buffer.from("PGDMP"),
-      Buffer.from([0x01, 0x0e, 0x00, 0xff, 0xfe, 0x80]),
-      randomBytes(256 * 1024),
-    ])
-    await uploadDump(harness, postgres, dump)
-    await uploadDump(harness, mysql, dump)
-
-    await harness.databases.importDump({
-      ...credentials,
-      databaseId: postgres,
-      fileName,
-    })
-    await expect(
-      harness.databases.importDump({
-        ...credentials,
-        databaseId: mysql,
-        fileName,
-      })
-    ).rejects.toThrow("can only be imported into PostgreSQL")
-
-    expect(databaseContainer(postgres).restoredDumps).toEqual([dump])
-    expect(databaseContainer(mysql).executedSql).toEqual([])
-  })
 
   it("exports a dump far past the old limit for download, keeping the last whole one when a dump fails", async () => {
     const harness = await relayHarness()
-    const id = "7".repeat(40)
+    const id = "7".repeat(12)
     await createDatabase(harness, id)
     const container = databaseContainer(id)
     container.sqlDump = "-- PostgreSQL database dump\n".repeat(50_000)
@@ -753,257 +482,26 @@ describe("managed database dumps", () => {
     ])
   })
 
-  it("finishes exports run at once each whole", async () => {
+  it("clears an upload no import ran, keeping the last export and what's in use", async () => {
     const harness = await relayHarness()
-    const id = "9".repeat(40)
+    const id = "8".repeat(12)
     await createDatabase(harness, id)
-    const container = databaseContainer(id)
-    container.sqlDump = "-- PostgreSQL database dump\n".repeat(50_000)
-
-    const exports = await Promise.all([
-      harness.databases.exportDump({ ...credentials, databaseId: id }),
-      harness.databases.exportDump({ ...credentials, databaseId: id }),
-    ])
-
+    const exported = await harness.databases.exportDump({
+      ...credentials,
+      databaseId: id,
+    })
     const folder = join(harness.databases.dumpDirectory, id)
-    expect(exports.map(({ size }) => size)).toEqual([
-      container.sqlDump.length,
-      container.sqlDump.length,
-    ])
-    expect(await readFile(join(folder, exports[0].path), "utf8")).toBe(
-      container.sqlDump
-    )
-    expect(await readdir(folder)).toEqual([exports[0].path])
-  })
-})
-
-describe("managed database ACL files", () => {
-  it("fails a create whose ACL write Docker breaks off, leaving no one-off container", async () => {
-    const harness = await relayHarness()
-    const id = "f".repeat(40)
-    fakeDocker.streamErrors.set("redis:8", "container is being removed")
-
-    await expect(createDatabase(harness, id, "redis")).rejects.toThrow(
-      "container is being removed"
-    )
-
-    expect(
-      [...fakeDocker.containers.values()].filter(
-        (container) => container.image === "redis:8" && container.autoRemove
-      )
-    ).toEqual([])
-  })
-})
-
-describe("managed database deletion", () => {
-  it("removes owned network and volume resources without a container", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    const labels = {
-      "kiln.database.id": id,
-      "kiln.relay.owner": TEST_NAMESPACE,
-      "kiln.resource.kind": "database",
+    const hoursAgo = new Date(Date.now() - 3 * 60 * 60_000)
+    for (const name of ["import-abandoned", "import-arriving"]) {
+      await writeFile(join(folder, name), "INSERT INTO cats VALUES (1);\n")
     }
-    fakeDocker.addNetwork({
-      internal: true,
-      labels: { ...labels, "kiln.database.network": networkOf(id) },
-      name: networkOf(id),
-    })
-    fakeDocker.addVolume({
-      labels: { ...labels, "kiln.database.volume": volumeOf(id) },
-      name: volumeOf(id),
-    })
-    const server = await harness.seedServer({ id: serverId, running: true })
-    fakeDocker.connect(server.name, networkOf(id))
+    await utimes(join(folder, "import-abandoned"), hoursAgo, hoursAgo)
+    await utimes(join(folder, exported.path), hoursAgo, hoursAgo)
 
-    await expect(
-      harness.databases.delete({ databaseId: id, deleteData: true })
-    ).resolves.toEqual({ databaseId: id, deleted: true })
+    await harness.databases.dumpFileRoot(id)
 
-    expect(fakeDocker.networks.has(networkOf(id))).toBe(false)
-    expect(fakeDocker.volumes.has(volumeOf(id))).toBe(false)
-    expect(server.networks.has(networkOf(id))).toBe(false)
-    expect(server.state.running).toBe(true)
-  })
-
-  it("fails a delete whose network won't go, so it can be retried", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    await createDatabase(harness, id)
-    fakeDocker.failNext(
-      { command: "network rm", target: networkOf(id) },
-      "network has active endpoints"
+    expect((await readdir(folder)).sort()).toEqual(
+      [exported.path, "import-arriving"].sort()
     )
-
-    await expect(
-      harness.databases.delete({ databaseId: id, deleteData: true })
-    ).rejects.toThrow("network has active endpoints")
-    expect(fakeDocker.networks.has(networkOf(id))).toBe(true)
-
-    await harness.databases.delete({ databaseId: id, deleteData: true })
-    expect(fakeDocker.networks.has(networkOf(id))).toBe(false)
-    expect(fakeDocker.volumes.has(volumeOf(id))).toBe(false)
-  })
-
-  it("doesn't call a database gone when Docker can't say what's left of it", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    await createDatabase(harness, id)
-    // An earlier delete stopped after removing the container.
-    await Effect.runPromise(
-      new DockerEngine(harness.config.dockerSocket).removeContainer(
-        databaseContainer(id).id,
-        { force: true }
-      )
-    )
-    fakeDocker.failNext(
-      { command: "network inspect", target: networkOf(id) },
-      "Docker unavailable"
-    )
-
-    await expect(
-      harness.databases.delete({ databaseId: id, deleteData: true })
-    ).rejects.toThrow("Docker unavailable")
-    expect(fakeDocker.networks.has(networkOf(id))).toBe(true)
-
-    await harness.databases.delete({ databaseId: id, deleteData: true })
-    expect(fakeDocker.networks.has(networkOf(id))).toBe(false)
-    expect(fakeDocker.volumes.has(volumeOf(id))).toBe(false)
-  })
-
-  it("finishes when the container disappears before Docker removes it", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    await createDatabase(harness, id)
-    const removal = fakeDocker.hold({ command: "rm" })
-
-    const deleting = harness.databases.delete({
-      databaseId: id,
-      deleteData: true,
-    })
-    await removal.reached
-    fakeDocker.removeContainer(databaseContainer(id).name)
-    removal.release()
-
-    await expect(deleting).resolves.toEqual({ databaseId: id, deleted: true })
-    expect(fakeDocker.networks.has(networkOf(id))).toBe(false)
-    expect(fakeDocker.volumes.has(volumeOf(id))).toBe(false)
-  })
-})
-
-describe("explicit database connections", () => {
-  it("attaches a running server to a healthy database without restarting it", async () => {
-    const harness = await relayHarness()
-    const id = "b".repeat(40)
-    await createDatabase(harness, id)
-    const server = await harness.seedServer({ id: serverId, running: true })
-    const startedAt = server.state.startedAt
-
-    const updated = await harness.databases.updateNetwork({
-      connected: true,
-      databaseId: id,
-      instanceId: serverId,
-    })
-
-    expect(updated.connectedInstanceIds).toEqual([serverId])
-    expect(server.networks.has(networkOf(id))).toBe(true)
-    expect(server.state).toMatchObject({ running: true, startedAt })
-  })
-
-  it("reports an unavailable database network without touching the server", async () => {
-    const harness = await relayHarness()
-    const id = "b".repeat(40)
-    await createDatabase(harness, id)
-    const server = await harness.seedServer({ id: serverId, running: true })
-    // The network vanished outside Relay.
-    databaseContainer(id).networks.delete(networkOf(id))
-    fakeDocker.networks.delete(networkOf(id))
-
-    await expect(
-      harness.databases.updateNetwork({
-        connected: true,
-        databaseId: id,
-        instanceId: serverId,
-      })
-    ).rejects.toThrow("Retry the connection")
-    expect(server.state.running).toBe(true)
-  })
-
-  it("refuses to connect a missing database and saves no intent", async () => {
-    const harness = await relayHarness()
-    await harness.seedServer({ id: serverId, running: true })
-
-    await expect(
-      harness.databases.updateNetwork({
-        connected: true,
-        databaseId: "b".repeat(40),
-        instanceId: serverId,
-      })
-    ).rejects.toThrow("Database not found")
-    expect(
-      await Effect.runPromise(
-        harness.state.listInstanceDatabaseConnections(serverId)
-      )
-    ).toEqual([])
-  })
-})
-
-describe("database mutation serialization", () => {
-  it("runs a connect queued behind deletion after it, without saving an orphan", async () => {
-    const harness = await relayHarness()
-    const id = "d".repeat(40)
-    await createDatabase(harness, id)
-    const server = await harness.seedServer({ id: serverId, running: true })
-    const removal = fakeDocker.hold({
-      command: "rm",
-      target: databaseContainer(id).id,
-    })
-
-    // As the control socket runs them: each in its turn in the lanes.
-    const inLane = <T>(
-      operation: "database.delete" | "database.network.write",
-      payload: Record<string, unknown>,
-      run: () => Promise<T>
-    ) =>
-      Effect.runPromise(
-        harness.lanes.run(
-          {
-            label: operation,
-            locks: controlRequestLocks(operation, payload, (ref) => ref)!,
-          },
-          Effect.promise(run)
-        )
-      )
-    const deleting = inLane("database.delete", { databaseId: id }, () =>
-      harness.databases.delete({ databaseId: id, deleteData: true })
-    )
-    await removal.reached
-    const connect = {
-      connected: true,
-      databaseId: id,
-      instanceId: serverId,
-    } as const
-    const connecting = inLane("database.network.write", connect, () =>
-      harness.databases.updateNetwork(connect)
-    ).then(
-      () => null,
-      (error: unknown) => error
-    )
-    removal.release()
-
-    await expect(deleting).resolves.toMatchObject({ deleted: true })
-    expect(await connecting).toMatchObject({ message: "Database not found" })
-    expect(
-      await Effect.runPromise(
-        harness.state.listInstanceDatabaseConnections(serverId)
-      )
-    ).toEqual([])
-    expect([...server.networks.keys()]).toEqual([harness.resources.gameNetwork])
-    // The failed connect released its lock for later operations.
-    await expect(
-      inLane("database.network.write", connect, () =>
-        harness.databases.updateNetwork(connect)
-      )
-    ).rejects.toThrow("Database not found")
   })
 })

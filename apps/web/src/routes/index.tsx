@@ -1,5 +1,5 @@
-import { databaseRouteIdFromSelection } from "@/lib/database-route"
-import { relayRouteIdFromSelection } from "@/lib/relay-route"
+import { databaseIdFromSelection } from "@/lib/database-route"
+import { relayIdFromSelection } from "@/lib/relay-route"
 import { firstAccessibleAppHref } from "@/lib/navigation-destinations"
 import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import { createFileRoute, redirect } from "@tanstack/react-router"
@@ -14,11 +14,7 @@ import {
   relayReachabilityQueryOptions,
   serverDirectoryQueryOptions,
 } from "@/lib/query-options"
-import {
-  relayInstanceRouteIdentifier,
-  resolveCanonicalRelayInstance,
-  resolveRelayInstance,
-} from "@/lib/relay-selectors"
+import { findRelayInstance } from "@/lib/relay-selectors"
 import { getInvitationPreview } from "@/server/access"
 import { getAuthState } from "@/server/auth"
 import {
@@ -43,16 +39,13 @@ export const Route = createFileRoute("/")({
     // A sign-in abandoned at two-factor, or a revoked session, can leave
     // other accounts signed in on this browser with none active.
     if (!state.user && (await resumeBrowserAccountSession())) {
-      throw redirect({ href: search.redirect?.startsWith("/") ? search.redirect : "/" })
+      throw redirect({
+        href: search.redirect?.startsWith("/") ? search.redirect : "/",
+      })
     }
     if (state.user && search.addAccount && !state.user.isDevelopmentBypass) {
       await rememberActiveBrowserAccountSession()
-      return {
-        ...state,
-        addingAccount: true,
-        invitationEmail: undefined,
-        invitationSignup: false,
-      }
+      return { ...state, addingAccount: true, invitationEmail: undefined }
     }
     if (!state.user) {
       const reference = invitationReferenceFromRedirect(search.redirect)
@@ -62,12 +55,13 @@ export const Route = createFileRoute("/")({
             () => null
           )
         : null
-      const invitationSignup = Boolean(invitation && !invitation.accountExists)
+      // A new person sets up their account on the invitation itself.
+      if (invitation && !invitation.accountExists && search.redirect)
+        throw redirect({ href: search.redirect })
       return {
         ...state,
         addingAccount: false,
         invitationEmail: invitation?.email,
-        invitationSignup,
       }
     }
     if (!isAccountEnabled(state.user) || !isAccountVerified(state.user)) {
@@ -96,8 +90,8 @@ export const Route = createFileRoute("/")({
       context.queryClient.ensureQueryData(serverDirectoryQueryOptions()),
       getUiPreferences(),
     ])
-    const rememberedDatabase = databaseRouteIdFromSelection(
-      uiPreferences.selectedInstanceRouteId
+    const rememberedDatabase = databaseIdFromSelection(
+      uiPreferences.selectedInstance
     )
     if (rememberedDatabase) {
       throw redirect({
@@ -105,9 +99,7 @@ export const Route = createFileRoute("/")({
         params: { databaseId: rememberedDatabase },
       })
     }
-    const rememberedRelay = relayRouteIdFromSelection(
-      uiPreferences.selectedInstanceRouteId
-    )
+    const rememberedRelay = relayIdFromSelection(uiPreferences.selectedInstance)
     if (rememberedRelay) {
       throw redirect({
         to: "/relay/$relayId",
@@ -124,50 +116,29 @@ export const Route = createFileRoute("/")({
       }
       throw redirect({ href: firstAccessibleAppHref(capabilities) })
     }
-    const rememberedResolution = resolveCanonicalRelayInstance(
+    const rememberedInstance = findRelayInstance(
       instances,
-      uiPreferences.selectedInstanceRouteId
+      uiPreferences.selectedInstance
     )
-    const rememberedAliasResolution = resolveRelayInstance(
-      instances,
-      uiPreferences.selectedInstanceRouteId
-    )
-    const rememberedInstance =
-      rememberedResolution.status === "found"
-        ? rememberedResolution.instance
-        : null
-    const rememberedRouteIdentifier = rememberedInstance
-      ? relayInstanceRouteIdentifier(instances, rememberedInstance)
-      : null
-    if (!rememberedInstance || !rememberedRouteIdentifier) {
-      const collisionSearch =
-        rememberedResolution.status === "ambiguous"
-          ? rememberedAliasResolution.status === "found"
-            ? rememberedAliasResolution.instance.shortId
-            : uiPreferences.selectedInstanceRouteId
-          : null
-      throw redirect({
-        href: collisionSearch
-          ? `/infra/servers?search=${encodeURIComponent(collisionSearch)}`
-          : "/infra/servers",
-      })
-    }
+    if (!rememberedInstance) throw redirect({ to: "/infra/servers" })
     throw redirect({
       to: "/server/$serverId/console",
-      params: {
-        serverId: rememberedRouteIdentifier,
-      },
+      params: { serverId: rememberedInstance.id },
     })
   },
-  head: ({ match }) => ({
+  loader: async ({ parentMatchPromise }) => ({
+    homeUrl: (await parentMatchPromise).loaderData?.homeUrl,
+  }),
+  head: ({ loaderData, match }) => ({
+    // Sign-up links and signed-out redirects add queries to this one page.
+    // Search engines should list it once, without them.
+    links: loaderData?.homeUrl
+      ? [{ rel: "canonical", href: loaderData.homeUrl }]
+      : [],
     meta: [
       {
         title: pageTitle(
-          match.context.invitationSignup
-            ? "Create Account"
-            : match.context.addingAccount
-              ? "Add Account"
-              : "Sign In"
+          match.context.addingAccount ? "Add Account" : "Sign In"
         ),
       },
     ],
@@ -182,7 +153,6 @@ function LoginRoute() {
     developmentBypassEnabled,
     emailDeliveryEnabled,
     invitationEmail,
-    invitationSignup,
     setupRequired,
     setupTokenRequired,
     signupEnabled,
@@ -190,18 +160,17 @@ function LoginRoute() {
   return (
     <AuthPage
       addingAccount={addingAccount}
-      key={`${invitationEmail ?? ""}:${invitationSignup ? "signup" : "signin"}:${search.forgot ? "forgot" : ""}`}
+      key={`${invitationEmail ?? ""}:${search.forgot ? "forgot" : ""}`}
       developmentBypassEnabled={developmentBypassEnabled && !addingAccount}
       emailDeliveryEnabled={emailDeliveryEnabled}
       initialEmail={invitationEmail ?? search.email}
-      lockedEmail={invitationSignup ? invitationEmail : undefined}
-      initialMode={invitationSignup ? "claim" : undefined}
+      lockedEmail={invitationEmail}
       forgotPassword={Boolean(search.forgot)}
       redirectPath={search.redirect}
       setupRequired={setupRequired}
       setupToken={search.setup}
       setupTokenRequired={setupTokenRequired}
-      signupEnabled={signupEnabled || invitationSignup}
+      signupEnabled={signupEnabled}
       verified={Boolean(search.verified)}
     />
   )

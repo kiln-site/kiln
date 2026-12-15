@@ -56,14 +56,14 @@ const table = () => databaseTable("icon")
 function subjectKeys(subject: IconSubject): [string, string, string] {
   return [
     subject.kind,
-    subject.kind === "user" ? "" : subject.relayId,
+    subject.kind === "user" || subject.kind === "group" ? "" : subject.relayId,
     subject.id,
   ]
 }
 
 function subjectFromRow(row: IconIndexRow): IconSubject {
-  return row.subject_kind === "user"
-    ? { kind: "user", id: row.subject_id }
+  return row.subject_kind === "user" || row.subject_kind === "group"
+    ? { kind: row.subject_kind, id: row.subject_id }
     : { kind: row.subject_kind, relayId: row.relay_id, id: row.subject_id }
 }
 

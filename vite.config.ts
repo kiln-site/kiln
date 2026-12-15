@@ -40,12 +40,8 @@ export default defineConfig({
         rules: { "kiln/effect-recovery": "off" },
       },
     ],
-    // Only the unavailable-tsrs fallback enables compiler diagnostics here.
-    // Ordinary `vp check` runs semantic lint rules without a second typecheck.
-    options: {
-      typeAware: true,
-      typeCheck: process.env.KILN_TYPECHECK_FALLBACK === "1",
-    },
+    // `vp check` runs semantic lint rules; `vp run typecheck` checks types.
+    options: { typeAware: true, typeCheck: false },
   },
   test: {
     // Repository tooling tests; workspace packages run their own via `vp run -r test`.

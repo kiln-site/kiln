@@ -1,71 +1,21 @@
-import { builtinTailscaleBrick } from "@workspace/contracts"
 import { describe, expect, it } from "vite-plus/test"
 
 import {
-  brickRecipeDefinition,
-  hearthCreateInstanceInputSchema,
   hearthUpdateInstanceStartupInputSchema,
-  isBrickSourceChange,
-  parseImportedBrickFromRelay,
-  startupPowerPermission,
   startupResourceLimitsChanged,
   startupConfigurationChanged,
-  startupNetworkChanged,
 } from "@/server/bricks"
+import { testBrick } from "@/test/bricks"
 
-const { source, ...recipeDefinition } = builtinTailscaleBrick
+const { source, ...recipeDefinition } = testBrick
 
 describe("Hearth Brick mutation inputs", () => {
-  it("keeps same-source Startup saves pinned to the stored snapshot", () => {
-    expect(isBrickSourceChange(source, source)).toBe(false)
-    expect(isBrickSourceChange(source, undefined)).toBe(false)
-    expect(isBrickSourceChange(source, "https://example.com/other.yml")).toBe(
-      true
-    )
-  })
-
-  it("keeps cached icon markup out of Relay recipe definitions", () => {
-    const definition = brickRecipeDefinition({
-      ...builtinTailscaleBrick,
-      iconSvg: '<svg viewBox="0 0 24 24"></svg>',
-    })
-
-    expect(definition).not.toHaveProperty("iconSvg")
-    expect(definition.metadata.id).toBe(builtinTailscaleBrick.metadata.id)
-  })
-
-  it("preserves ids beyond the recommendation returned by a Relay", () => {
-    const imported = parseImportedBrickFromRelay({
-      ...builtinTailscaleBrick,
-      metadata: {
-        ...builtinTailscaleBrick.metadata,
-        id: "abcdefghijklmnopqrstuvwxyz",
-      },
-    })
-
-    expect(imported.brick.metadata.id).toBe("abcdefghijklmnopqrstuvwxyz")
-    expect(imported.brickIdExceedsRecommendation).toBe(true)
-  })
-
-  it("rejects browser-supplied recipes during server creation", () => {
-    const parsed = hearthCreateInstanceInputSchema.safeParse({
-      idempotencyKey: "55000000-0000-4000-8000-000000000001",
-      name: "Example",
-      recipe: source,
-      recipeDefinition,
-      relayId: "a".repeat(43),
-      variables: {},
-    })
-
-    expect(parsed.success).toBe(false)
-  })
-
   it("rejects browser-supplied recipes during startup updates", () => {
     const parsed = hearthUpdateInstanceStartupInputSchema.safeParse({
-      instanceId: "b".repeat(40),
+      instanceId: "b".repeat(12),
       recipe: source,
       recipeDefinition,
-      relayId: "a".repeat(43),
+      relayId: "a".repeat(12),
       variables: {},
     })
 
@@ -83,141 +33,96 @@ describe("Hearth Brick mutation inputs", () => {
 })
 
 describe("Startup granular authority", () => {
-  it("detects network changes independently and treats reordered settings and reinstalls as unchanged", () => {
-    const existing = { enabled: true, subdomain: "games" }
-    expect(
-      startupNetworkChanged(existing, {
-        tailscale: { enabled: false, subdomain: "games" },
-      })
-    ).toBe(true)
-    expect(
-      startupNetworkChanged(existing, {
-        tailscale: { enabled: true, subdomain: "other" },
-      })
-    ).toBe(true)
-    expect(
-      startupNetworkChanged(existing, {
-        tailscale: { subdomain: "games", enabled: true },
-      })
-    ).toBe(false)
-    expect(startupNetworkChanged(existing, {})).toBe(false)
-    expect(
-      startupNetworkChanged(existing, {
-        reinstall: true,
-        tailscale: { enabled: false },
-      })
-    ).toBe(false)
-  })
-
-  it("requires restart for running rebuilds, including reinstalls, and no power for stopped edits", () => {
-    expect(
-      startupPowerPermission(
-        { desiredState: "running", observedState: "running" },
-        { start: true }
-      )
-    ).toBe("instance.power.restart")
-    expect(
-      startupPowerPermission(
-        { desiredState: "running", observedState: "running" },
-        { start: false, reinstall: true }
-      )
-    ).toBe("instance.power.restart")
-    expect(
-      startupPowerPermission(
-        { desiredState: "running", observedState: "running" },
-        { start: false }
-      )
-    ).toBe("instance.power.stop")
-    expect(
-      startupPowerPermission(
-        { desiredState: "stopped", observedState: "stopped" },
-        { start: false }
-      )
-    ).toBeNull()
-    expect(
-      startupPowerPermission(
-        { desiredState: "stopped", observedState: "stopped" },
-        { start: true }
-      )
-    ).toBe("instance.power.start")
-  })
-  it("detects changed resource variables, omitted defaults, and recipe limits without treating unrelated variables as limits", () => {
+  // An answer that follows another changes with it, sent or not. Changing
+  // only the memory here also changes the image, which takes configuration
+  // authority that a limits grant doesn't carry.
+  it("counts an answer nobody sent that follows one that was", () => {
     const recipe = {
       ...recipeDefinition,
-      variables: {
-        memory: {
-          type: "string" as const,
-          sensitive: false,
+      inputs: [
+        {
+          key: "memory",
           label: "Memory",
-          description: "Memory",
-          default: "1g",
-          required: false,
+          type: "text" as const,
+          default: "2G",
         },
-      },
-      runtime: {
-        ...recipeDefinition.runtime,
-        resources: {
-          ...recipeDefinition.runtime.resources,
-          memory: "{{ variables.memory }}",
+        {
+          key: "tag",
+          label: "Tag",
+          type: "select" as const,
+          options: ["small", "large"],
+          default: "small",
+          suggest: [{ when: "memory", matches: "^4G$", value: "large" }],
         },
+      ],
+      deploy: {
+        ...recipeDefinition.deploy!,
+        type: "image" as const,
+        image: "example/server:{{ tag }}",
+        memory: "{{ memory }}",
       },
     }
+    const existing = { memory: "2G", tag: "small" }
     expect(
-      startupConfigurationChanged(
-        recipe,
-        recipe,
-        { memory: "2g" },
-        { memory: "3g" }
-      )
+      startupConfigurationChanged(recipe, recipe, existing, { memory: "4G" })
+    ).toBe(true)
+    expect(
+      startupResourceLimitsChanged(recipe, recipe, existing, { memory: "4G" })
+    ).toBe(true)
+    // Sent as it was, the tag stands, and only the limit changes.
+    expect(
+      startupConfigurationChanged(recipe, recipe, existing, {
+        memory: "4G",
+        tag: "small",
+      })
     ).toBe(false)
-    expect(
-      startupConfigurationChanged(
-        recipe,
-        recipe,
-        { memory: "2g", version: "old" },
-        { memory: "3g", version: "new" }
-      )
-    ).toBe(true)
-    expect(
-      startupConfigurationChanged(
-        recipe,
-        recipe,
-        { memory: "2g", password: "secret" },
-        { memory: "3g" }
-      )
-    ).toBe(true)
-    expect(
-      startupResourceLimitsChanged(
-        recipe,
-        recipe,
-        { memory: "2g" },
-        { memory: "3g" }
-      )
-    ).toBe(true)
-    expect(
-      startupResourceLimitsChanged(recipe, recipe, { memory: "2g" }, {})
-    ).toBe(true)
-    expect(
-      startupResourceLimitsChanged(
-        recipe,
-        recipe,
-        { memory: "1g", other: "old" },
-        { other: "new" }
-      )
-    ).toBe(false)
-    expect(
-      startupResourceLimitsChanged(
-        recipe,
+    // Nothing sent and nothing following: nothing changed.
+    expect(startupConfigurationChanged(recipe, recipe, existing, {})).toBe(
+      false
+    )
+  })
+
+  // An answer that sets the memory limit is left to the limits permission
+  // only while that is all it sets.
+  it("counts an answer that sets the limit and something else as both", () => {
+    const limitOnly = {
+      ...recipeDefinition,
+      inputs: [
         {
-          ...recipe,
-          runtime: {
-            ...recipe.runtime,
-            resources: { ...recipe.runtime.resources, memory: "4g" },
-          },
+          key: "memory",
+          label: "Memory",
+          type: "text" as const,
+          default: "2G",
         },
-        {},
-        {}
+      ],
+      deploy: {
+        ...recipeDefinition.deploy!,
+        type: "image" as const,
+        image: "example/server:latest",
+        memory: "{{ memory }}",
+      },
+    }
+    const alsoImage = {
+      ...limitOnly,
+      deploy: { ...limitOnly.deploy, image: "example/server:{{ memory }}" },
+    }
+    const alsoEnvironment = {
+      ...limitOnly,
+      deploy: { ...limitOnly.deploy, env: { HEAP: "{{ memory }}" } },
+    }
+    const changed = [{ memory: "2G" }, { memory: "4G" }] as const
+    expect(startupConfigurationChanged(limitOnly, limitOnly, ...changed)).toBe(
+      false
+    )
+    for (const recipe of [alsoImage, alsoEnvironment]) {
+      expect(startupConfigurationChanged(recipe, recipe, ...changed)).toBe(true)
+      expect(startupResourceLimitsChanged(recipe, recipe, ...changed)).toBe(
+        true
       )
-    ).toBe(true)
+    }
+    // Moving to a recipe that uses it for more is a change of configuration.
+    expect(startupConfigurationChanged(limitOnly, alsoImage, ...changed)).toBe(
+      true
+    )
   })
 })

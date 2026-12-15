@@ -1,23 +1,66 @@
 import { Option, Result, Schema } from "effect"
+import type { ReactNode } from "react"
 
 import type { IdentityStatusPresentation } from "@/components/identity-name"
 import type { InstanceNameInstance } from "@/components/instance-name-presentation"
 
 export type InstancePickerKind = InstanceNameInstance["kind"]
 
-export interface InstancePickerItem {
+/** A saved or newly entered storage endpoint. */
+export interface EndpointPickerIdentity {
+  id: string
+  kind: "endpoint"
+}
+
+/** A volume on a Relay. */
+export interface VolumePickerIdentity {
+  id: string
+  kind: "volume"
+  relayId: string
+}
+
+/** A group of instances, listed for what it keeps together. */
+export interface GroupPickerIdentity {
+  id: string
+  kind: "group"
+}
+
+export type InstancePickerIdentity =
+  | InstanceNameInstance
+  | VolumePickerIdentity
+  | GroupPickerIdentity
+
+export type PickerIdentity =
+  | InstancePickerIdentity
+  | EndpointPickerIdentity
+  | { kind: "variable"; id: string }
+
+export interface InstancePickerItem<
+  Identity extends PickerIdentity = InstanceNameInstance,
+> {
+  /** Drawn in place of an instance's card, for what isn't an instance. */
+  card?: ReactNode
   disabled?: boolean
   /** Set by the picker from the user's favorites. */
   favorite?: boolean
-  identity: InstanceNameInstance
+  identity: Identity
   key: string
   meta: string
   name: string
   /** Extra text matched by search, such as IDs or versions. */
   searchText?: string
+  /**
+   * Other rows this one stands for, by key, in a list where several are
+   * chosen: it is ticked when all of them are, part-ticked when some are,
+   * and choosing it is choosing them.
+   */
+  stands?: ReadonlyArray<string>
   /** A status in place of the instance's live state, such as Kiln's. */
   status?: IdentityStatusPresentation
 }
+
+export type AnyInstancePickerItem = InstancePickerItem<InstancePickerIdentity>
+export type AnyPickerItem = InstancePickerItem<PickerIdentity>
 
 export type InstancePickerFilterGroup = "favorite" | "type"
 
@@ -25,7 +68,7 @@ export interface InstancePickerFilter {
   group: InstancePickerFilterGroup
   id: string
   label: string
-  matches: (item: InstancePickerItem) => boolean
+  matches: (item: AnyPickerItem) => boolean
 }
 
 export const favoriteInstancePickerFilter: InstancePickerFilter = {
@@ -60,9 +103,33 @@ export const instancePickerFilters: ReadonlyArray<InstancePickerFilter> = [
   },
   {
     group: "type",
+    id: "tunnel",
+    label: "Tunnels",
+    matches: (item) => item.identity.kind === "tunnel",
+  },
+  {
+    group: "type",
+    id: "group",
+    label: "Groups",
+    matches: (item) => item.identity.kind === "group",
+  },
+  {
+    group: "type",
+    id: "volume",
+    label: "Volumes",
+    matches: (item) => item.identity.kind === "volume",
+  },
+  {
+    group: "type",
     id: "relay",
     label: "Relays",
     matches: (item) => item.identity.kind === "relay",
+  },
+  {
+    group: "type",
+    id: "variable",
+    label: "Variables",
+    matches: (item) => item.identity.kind === "variable",
   },
   favoriteInstancePickerFilter,
 ]
@@ -72,7 +139,7 @@ export const defaultInstancePickerFilterIds: ReadonlyArray<string> = []
 
 /** Filters worth offering for this set of items. */
 export function availableInstancePickerFilters(
-  items: ReadonlyArray<InstancePickerItem>
+  items: ReadonlyArray<AnyPickerItem>
 ): ReadonlyArray<InstancePickerFilter> {
   const kinds = new Set(items.map((item) => item.identity.kind))
   return instancePickerFilters.filter(
@@ -85,7 +152,7 @@ export function availableInstancePickerFilters(
  * Filters combine with OR inside a group and AND across groups, so
  * "Game Servers + Databases + Favorites" means favorite game servers or databases.
  */
-export function filterInstancePickerItems<T extends InstancePickerItem>(
+export function filterInstancePickerItems<T extends AnyPickerItem>(
   items: ReadonlyArray<T>,
   activeFilters: ReadonlyArray<InstancePickerFilter>
 ): ReadonlyArray<T> {

@@ -10,6 +10,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { Clock, Effect, Option, Schema, Scope } from "effect"
 
 import {
+  peerTransferAction,
   RelayPeerTransferGrantSchema,
   relayPeerTransferProofTranscript,
   type RelayPeerTransferGrant,
@@ -22,7 +23,7 @@ import {
   traceParentSpan,
 } from "../../effect/runtime.js"
 import type { RelayStateStore } from "../../effect/state.js"
-import { actionsForRole, fileTransferAction } from "../../permissions.js"
+import { actionsForRole } from "../../permissions.js"
 import type { TransferGate } from "../gate.js"
 import {
   parseByteRange,
@@ -98,7 +99,7 @@ export function peerTransferRoute(
     const { grant } = credentials
     if (
       grant.transferId !== transferId ||
-      grant.audience !== options.identity.fingerprint ||
+      grant.audience !== options.identity.id ||
       grant.expiresAt <= now ||
       grant.issuedAt > now + 5_000 ||
       grant.expiresAt - grant.issuedAt > MAX_GRANT_LIFETIME_MS
@@ -113,7 +114,7 @@ export function peerTransferRoute(
     if (
       !client ||
       !actionsForRole(client.role, client.actions).includes(
-        fileTransferAction(source.rootId, "download")
+        peerTransferAction(source.rootId, "serve")
       ) ||
       !verify(
         null,
@@ -140,7 +141,7 @@ export function peerTransferRoute(
         null,
         Buffer.from(
           relayPeerTransferProofTranscript({
-            audience: options.identity.fingerprint,
+            audience: options.identity.id,
             method,
             nonce: credentials.nonce,
             range: request.headers.range ?? "",

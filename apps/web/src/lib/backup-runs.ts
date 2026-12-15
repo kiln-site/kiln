@@ -1,3 +1,10 @@
+import {
+  appIdSchema,
+  backupTargetKindSchema,
+  backupTargetSchema,
+  relayIdSchema,
+  type BackupTargetKind,
+} from "@workspace/contracts"
 import { z } from "zod"
 
 import type { CursorPage } from "@/lib/cursor-page"
@@ -8,19 +15,26 @@ export type BackupRunSort = (typeof backupRunSorts)[number]
 export type BackupRunSortDirection = "asc" | "desc"
 export type BackupRunStatus = "active" | "available" | "failed"
 
-const backupRunTargetKindSchema = z.enum(["database", "instance", "platform"])
+const backupRunTargetKindSchema = backupTargetKindSchema
 
 /** One backup target, or every target of a kind, including future ones. */
 export const backupRunScopeSchema = z.union([
   z.strictObject({
     kind: backupRunTargetKindSchema,
-    relayId: z.string().min(1).max(43),
-    targetId: z.string().min(1).max(120),
+    relayId: relayIdSchema,
+    targetId: backupTargetSchema.shape.id,
   }),
   z.strictObject({ kind: backupRunTargetKindSchema }),
 ])
 
+/** What one App owns or uses: its own volumes and Kiln volumes. */
+export const backupRunAppSchema = z.strictObject({
+  appId: appIdSchema,
+  relayId: relayIdSchema,
+})
+
 export const backupRunsQuerySchema = z.strictObject({
+  app: backupRunAppSchema.nullable().optional(),
   cursor: z.string().min(1).max(2_048).nullable().optional(),
   direction: z.enum(["asc", "desc"]).default("desc"),
   scope: backupRunScopeSchema.nullable().optional(),
@@ -39,6 +53,8 @@ export interface BackupRunOrderKey {
 
 export interface BackupRunArtifact {
   bytes: number | null
+  /** Uploaded by its Relay, and waiting for Hearth to see it in the bucket. */
+  checking: boolean
   checksumSha256: string | null
   error: string | null
   /** Why this copy failed, when the Relay could tell; see `backupFailureCodes`. */
@@ -56,10 +72,15 @@ export interface BackupRun {
     | "database_dump"
     | "platform_bundle"
     | "restic_snapshot"
+    | "tar_archive"
   backupMode: "full" | "incremental"
+  /** The backups started with it, as an App's volumes are. */
+  batchId: string | null
   bytes: number | null
   checksumSha256: string | null
   completedAt: string | null
+  /** A volume: taken live, or with what uses it stopped. */
+  consistency: "live" | "stopped" | null
   createdAt: string
   filename: string | null
   id: string
@@ -72,7 +93,7 @@ export interface BackupRun {
   status: "available" | "deleted" | "deleting" | "failed" | "queued" | "running"
   storageId: string | null
   targetId: string
-  targetKind: "database" | "instance" | "platform"
+  targetKind: BackupTargetKind
   taskBytesCompleted: number
   taskBytesTotal: number | null
   taskCurrentArtifactId: string | null
@@ -100,6 +121,7 @@ export type BackupRunsPage = CursorPage<BackupRun>
 
 export function normalizeBackupRunsQuery(input: BackupRunsQuery) {
   return {
+    app: input.app ?? null,
     cursor: input.cursor ?? null,
     direction: input.direction,
     scope: input.scope ?? null,
@@ -113,6 +135,7 @@ export function backupRunsQueryFingerprint(
   input: Omit<ReturnType<typeof normalizeBackupRunsQuery>, "cursor">
 ): string {
   return JSON.stringify({
+    app: input.app,
     direction: input.direction,
     scope: input.scope,
     search: input.search,

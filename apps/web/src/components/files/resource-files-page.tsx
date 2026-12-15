@@ -13,13 +13,17 @@ import { warmFilePreviewModule } from "@/lib/workspace-module-preloads"
 export function ResourceFilesPage({
   instance,
   route,
+  rootPath,
   filePath,
+  canDelete,
   canWrite,
   connected,
 }: {
   instance: FileWorkspaceInstance
   route: { id: string; kind: "app" | "relay" }
+  rootPath?: string
   filePath?: string
+  canDelete: boolean
   canWrite: boolean
   connected: boolean
 }) {
@@ -52,9 +56,11 @@ export function ResourceFilesPage({
       key={`${instance.relayId}:${instance.id}`}
       instance={instance}
       route={route}
+      rootPath={rootPath}
       active
       routeFilePath={filePath}
       canShare={false}
+      canDelete={canDelete}
       canWrite={canWrite}
       relayConnected={connected}
       openTreeOnEntry

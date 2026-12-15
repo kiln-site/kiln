@@ -1,31 +1,60 @@
-import type { AccessPermission } from "@workspace/contracts"
+import { instanceKind, type AccessPermission } from "@workspace/contracts"
 
+import { loadInstanceUpdatesEffect } from "@/effect/instance-updates"
+import { loadAppGitHubSourceEffect } from "@/effect/app-deployments"
+import { listRelayAppConfigsEffect } from "@/effect/managed-apps"
+import { listRegistryTagsEffect } from "@/effect/registry-tags"
 import { runAppEffect } from "@/effect/runtime"
 import {
   loadSecurityFindingsEffect,
+  loadSecuritySummaryEffect,
   loadSecurityTargetsEffect,
   requestSecurityScanEffect,
-  resourceSecuritySummary,
   securityResourceNamesEffect,
+  securityScansPausedEffect,
 } from "@/effect/security"
 import { isPlatformAdmin, listUserGrants } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { listPersistedRelaysEffect } from "@/lib/relay-registry"
+import {
+  parseImageReference,
+  suggestImageTags,
+  type ImageTagSuggestion,
+} from "@/lib/image-tags"
 import { effectiveScopePermissions } from "@/lib/resource-permissions"
 import {
   scanRelaySoon,
   securityNotifyPermissions,
+  setSecurityScansPausedEffect,
 } from "@/lib/security-scans.server"
 import {
+  groupSecurityFindings,
   parseSecurityScope,
   securityScopeKey,
+  securityVerdict,
   type ResourceSecuritySummary,
+  type SecurityFix,
+  type SecurityItem,
+  type SecurityPackage,
   type SecurityResource,
   type SecurityOverview,
   type SecurityTarget,
 } from "@/lib/security"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
+import { promiseEffect } from "@/effect/promise"
+import {
+  operation,
+  platformAdministrator,
+  runOperationPromise,
+  signedIn,
+} from "@/operations/operation"
+import { authorizedAppFor } from "@/server/app-access"
 import { requireEligibleResourceUser } from "@/server/auth"
+
+// Rows read for one inventory's rollup: past any real image or host, and a
+// limit on one that isn't. Only so many of each package's are sent.
+const FINDINGS_READ = 20_000
+const FINDINGS_SHOWN_PER_PACKAGE = 40
 
 // Who sees what Kiln found in a resource: anyone who can see the resource.
 // The Relay's host and Kiln's own services are the Relay's.
@@ -57,6 +86,7 @@ async function securityAccess(user: AuthenticatedUser) {
     }).has(permission)
   return {
     relayIds,
+    holds,
     canScan: (target: Parameters<typeof holds>[0]) =>
       holds(target, securityNotifyPermissions[target.resourceType]),
     canView: (target: Parameters<typeof holds>[0]) =>
@@ -80,59 +110,228 @@ function inScope(
         parsed.resourceId === target.resourceId
 }
 
-async function visibleFindings(
-  user: AuthenticatedUser,
-  scope: string | null,
-  options: { limit?: number; own?: boolean } = {}
-) {
-  const access = await securityAccess(user)
-  const targets = (
-    await runAppEffect(
-      "security.loadTargets",
-      loadSecurityTargetsEffect(access.relayIds)
-    )
-  ).filter(
-    (target) =>
-      access.canView(target) && inScope(target, scope, options.own ?? false)
+type LoadedTarget = Awaited<ReturnType<typeof runSecurityTargets>>[number]
+
+function runSecurityTargets(relayIds: ReadonlyArray<string>) {
+  return runAppEffect(
+    "security.loadTargets",
+    loadSecurityTargetsEffect(relayIds)
   )
-  const inventories = new Map<
-    string,
-    { relayId: string; sbomKey: string; targetKeys: Array<string> }
-  >()
-  for (const target of targets) {
-    const key = `${target.relayId}/${target.sbomKey}`
-    const inventory = inventories.get(key) ?? {
-      relayId: target.relayId,
-      sbomKey: target.sbomKey,
-      targetKeys: [],
-    }
-    inventory.targetKeys.push(target.targetKey)
-    inventories.set(key, inventory)
-  }
-  const { findings, summary } = await runAppEffect(
-    "security.loadFindings",
-    loadSecurityFindingsEffect([...inventories.values()], options.limit)
-  )
-  return { access, findings, summary, targets }
 }
 
+// What the viewer may see in the scope. A scope is on one Relay, so only that
+// one is read: this runs for every resource page.
+async function visibleTargets(
+  user: AuthenticatedUser,
+  scope: string | null,
+  own = false
+) {
+  const access = await securityAccess(user)
+  const parsed = scope === null ? null : parseSecurityScope(scope)
+  const relayIds = parsed
+    ? access.relayIds.filter((id) => id === parsed.relayId)
+    : access.relayIds
+  const targets = (await runSecurityTargets(relayIds)).filter(
+    (target) => access.canView(target) && inScope(target, scope, own)
+  )
+  return { access, targets }
+}
+
+const uniqueInventories = (targets: ReadonlyArray<LoadedTarget>) => [
+  ...new Map(
+    targets.map((target) => [
+      `${target.relayId}/${target.sbomKey}`,
+      { relayId: target.relayId, sbomKey: target.sbomKey },
+    ])
+  ).values(),
+]
+
 export async function getSecurityOverviewHandler(input: {
+  own?: boolean
   scope: string | null
 }): Promise<SecurityOverview> {
   const user = await requireEligibleResourceUser()
-  const { access, findings, summary, targets } = await visibleFindings(
+  const { access, targets } = await visibleTargets(
     user,
-    input.scope
+    input.scope,
+    input.own ?? false
   )
+  const [summary, resources, fixes] = await Promise.all([
+    runAppEffect(
+      "security.loadSummary",
+      loadSecuritySummaryEffect(uniqueInventories(targets))
+    ),
+    securityResources(targets),
+    securityFixes(access, targets),
+  ])
   return {
-    findings,
-    resources: await securityResources(targets),
+    items: securityItems(targets, resources, fixes),
+    resources,
     summary,
     scannable: [
       ...new Set(targets.filter(access.canScan).map((target) => target.scope)),
     ],
-    targets: targets.map(({ sbomKey: _sbomKey, ...target }) => target),
   }
+}
+
+// `docker.io/library/nginx@sha256:…` as anyone would write it.
+function readableImage(image: string): string {
+  const [name = image] = image.split("@")
+  return name.replace(/^(?:docker\.io\/)?(?:library\/)?/u, "")
+}
+
+// One entry per image on each Relay, however many resources run it, and per
+// host. Another Relay's copy of an image is its own entry: Hearth can't verify
+// what a Relay says an image holds, so one can't speak for the other.
+function securityItems(
+  targets: ReadonlyArray<LoadedTarget>,
+  resources: ReadonlyArray<SecurityResource>,
+  fixes: ReadonlyMap<string, SecurityFix>
+): Array<SecurityItem> {
+  const named = new Map(resources.map((resource) => [resource.scope, resource]))
+  const items = new Map<string, SecurityItem>()
+  for (const target of targets) {
+    const host = target.sbomKey === "host"
+    const key = `${target.relayId}/${target.sbomKey}`
+    const item = items.get(key) ?? {
+      checkedAt: target.checkedAt,
+      counts: target.counts,
+      error: target.error,
+      fixable: target.fixable,
+      fixableCritical: target.fixableCritical,
+      inventory: { relayId: target.relayId, sbomKey: target.sbomKey },
+      key,
+      kind: host ? ("host" as const) : ("image" as const),
+      knownExploited: target.knownExploited,
+      name: host
+        ? (target.distro ?? "Host")
+        : readableImage(target.image ?? target.sbomKey),
+      packages: target.packages,
+      status: target.status,
+      uses: [],
+      verdict: target.status === "checked" ? securityVerdict(target) : null,
+    }
+    const resource = named.get(target.scope)
+    const fix = fixes.get(target.targetKey)
+    if (fix) {
+      // Docker names a deployed image by its digest; its app, as it was set.
+      if ("image" in fix && fix.image) item.name = fix.image
+      item.uses.push({
+        component:
+          target.component && target.component !== "app" && !host
+            ? target.component
+            : null,
+        fix,
+        name: resource?.name ?? target.resourceId,
+        relayId: target.relayId,
+        relayName: resource?.relayName ?? "Relay",
+        resourceId: target.resourceId,
+        resourceType: target.resourceType,
+        running: target.running,
+        scope: target.scope,
+      })
+    }
+    items.set(key, item)
+  }
+  return [...items.values()]
+}
+
+// What fixes each target, from what Hearth knows of where it came from. Apps
+// are read once per Relay, not per target.
+async function securityFixes(
+  access: Awaited<ReturnType<typeof securityAccess>>,
+  targets: ReadonlyArray<LoadedTarget>
+) {
+  const appRelays = [
+    ...new Set(
+      targets
+        .filter((target) => target.resourceType === "app")
+        .map((target) => target.relayId)
+    ),
+  ]
+  const apps = new Map(
+    (
+      await Promise.all(
+        appRelays.map((relayId) =>
+          runAppEffect(
+            "security.fixes.apps",
+            listRelayAppConfigsEffect(relayId)
+          )
+        )
+      )
+    )
+      .flat()
+      .map((app) => [app.appId, app])
+  )
+  const imageUpdates = await runAppEffect(
+    "security.fixes.imageUpdates",
+    loadInstanceUpdatesEffect(
+      [...apps.values()]
+        .filter((app) => app.config.sourceType === "image")
+        .map((app) => app.appId)
+    )
+  )
+  const githubApps = [...apps.values()].filter(
+    (app) => app.config.sourceType === "github"
+  )
+  const sources = new Map(
+    await Promise.all(
+      githubApps.map(
+        async (app) =>
+          [
+            app.appId,
+            await runAppEffect(
+              "security.fixes.github",
+              loadAppGitHubSourceEffect(app.appId)
+            ),
+          ] as const
+      )
+    )
+  )
+  const fixFor = (target: LoadedTarget): SecurityFix => {
+    switch (target.resourceType) {
+      case "relay":
+        return target.sbomKey === "host"
+          ? {
+              allowed: access.holds(target, "relay.terminal"),
+              kind: "host-packages",
+            }
+          : { kind: "kiln-update" }
+      case "database":
+        return { kind: "database" }
+      case "instance":
+        return { kind: "game-server" }
+      case "app": {
+        const app = apps.get(target.resourceId)
+        // Taking an update is a deploy; another version changes the App's
+        // configuration first.
+        const mayDeploy = access.holds(target, "instance.deploy")
+        const mayChange = mayDeploy && access.holds(target, "app.manage")
+        const { sourceType } = app?.config ?? {}
+        if (sourceType === "image") {
+          const update = imageUpdates.get(target.resourceId)
+          const image = app?.config.image ?? target.image ?? ""
+          return update?.state === "available" && update.latestDigest
+            ? { allowed: mayDeploy, image, kind: "deploy-update" }
+            : { allowed: mayChange, image, kind: "change-version" }
+        }
+        const source = sources.get(target.resourceId)
+        return {
+          kind: "rebuild",
+          repository: source
+            ? { branch: source.branch, name: source.repository }
+            : null,
+          source:
+            sourceType === "compose"
+              ? "compose"
+              : source
+                ? "github"
+                : "dockerfile",
+        }
+      }
+    }
+  }
+  return new Map(targets.map((target) => [target.targetKey, fixFor(target)]))
 }
 
 // The resources the targets belong to, with their names, and their Relays,
@@ -167,10 +366,8 @@ async function securityResources(
       if (resources.has(scope)) continue
       resources.set(scope, {
         id: resource.id,
-        kind: resource.type === "instance" ? "server" : resource.type,
-        name:
-          relayNames?.get(`${resource.type}:${resource.id}`) ??
-          resource.id.slice(0, 8),
+        kind: instanceKind(resource.type),
+        name: relayNames?.get(`${resource.type}:${resource.id}`) ?? resource.id,
         relayId: target.relayId,
         relayName,
         scope,
@@ -187,12 +384,55 @@ export async function getResourceSecurityHandler(input: {
   if (!parseSecurityScope(input.scope)) return null
   // A Relay's page speaks for its host and Kiln's services, not everything
   // it runs.
-  const { findings, summary, targets } = await visibleFindings(
-    user,
-    input.scope,
-    { limit: 3, own: true }
+  const { targets } = await visibleTargets(user, input.scope, true)
+  const checked = targets.filter((target) => target.checkedAt !== null)
+  if (!checked.length) return null
+  const summary = await runAppEffect(
+    "security.loadSummary",
+    loadSecuritySummaryEffect(uniqueInventories(checked))
   )
-  return resourceSecuritySummary(targets, findings, summary)
+  return {
+    ...summary,
+    checkedAt: Math.min(...checked.map((target) => target.checkedAt ?? 0)),
+    verdict: securityVerdict(summary),
+  }
+}
+
+/** One inventory's packages, for someone who may see what runs it. */
+export async function getSecurityPackagesHandler(input: {
+  relayId: string
+  sbomKey: string
+}): Promise<Array<SecurityPackage>> {
+  const user = await requireEligibleResourceUser()
+  const access = await securityAccess(user)
+  const visible =
+    access.relayIds.includes(input.relayId) &&
+    (await runSecurityTargets([input.relayId])).some(
+      (target) => target.sbomKey === input.sbomKey && access.canView(target)
+    )
+  if (!visible) throw new Error("You can't see this image's vulnerabilities")
+  const findings = await runAppEffect(
+    "security.loadFindings",
+    loadSecurityFindingsEffect(input.relayId, input.sbomKey, FINDINGS_READ)
+  )
+  return groupSecurityFindings(findings, FINDINGS_SHOWN_PER_PACKAGE)
+}
+
+/** Newer versions of the image an app runs, as its registry lists them. */
+export async function getSecurityImageVersionsHandler(input: {
+  appId: string
+  relayId: string
+}): Promise<{ image: string; suggestions: Array<ImageTagSuggestion> }> {
+  const user = await requireEligibleResourceUser()
+  const { app } = await authorizedAppFor(user, input, "app.read")
+  const { image } = app.config
+  const reference = parseImageReference(image)
+  if (!reference) return { image, suggestions: [] }
+  const tags = await runAppEffect(
+    "security.registryTags",
+    listRegistryTagsEffect(reference)
+  )
+  return { image, suggestions: suggestImageTags(reference, tags) }
 }
 
 /**
@@ -200,8 +440,42 @@ export async function getResourceSecurityHandler(input: {
  * now, collecting the host's again for a Relay, or everything the user may
  * scan without a scope.
  */
+// Scanning now only records what's due and wakes the scanner, which does
+// the scans in its own time; it holds nothing, and is an operation for its
+// trace and audit.
+const scanNow = operation<{ readonly scope: string | null }>()({
+  name: "security.scanNow",
+  doing: "Asking for a security scan",
+  authorize: ({ user }) => signedIn(user),
+  locks: () => [],
+  run: ({ context: user, input }) =>
+    promiseEffect(() => scanSecurityNowFor(user, input)),
+  // What was asked to be scanned: the scope's resource, or everything.
+  audit: ({ input }) => {
+    const scope = input.scope === null ? null : parseSecurityScope(input.scope)
+    return scope
+      ? {
+          id: scope.resourceId,
+          kind: scope.resourceType,
+          relayId: scope.relayId,
+        }
+      : { id: "all", kind: "security" }
+  },
+})
+
 export async function scanSecurityNowHandler(input: { scope: string | null }) {
-  const user = await requireEligibleResourceUser()
+  return runOperationPromise(scanNow, input, {
+    user: await requireEligibleResourceUser(),
+  })
+}
+
+async function scanSecurityNowFor(
+  user: AuthenticatedUser,
+  input: { scope: string | null }
+) {
+  if (await runAppEffect("security.scansPaused", securityScansPausedEffect())) {
+    throw new Error("Scans are paused")
+  }
   const access = await securityAccess(user)
   const parsed = input.scope === null ? null : parseSecurityScope(input.scope)
   if (input.scope !== null && !parsed) throw new Error("Unknown scope")
@@ -253,4 +527,44 @@ export async function scanSecurityNowHandler(input: { scope: string | null }) {
     })
   }
   return { scopes: scopes.length }
+}
+
+/** Whether scans are paused everywhere, and whether the viewer may change it. */
+export async function getSecurityScanSettingsHandler(): Promise<{
+  canChange: boolean
+  paused: boolean
+}> {
+  const user = await requireEligibleResourceUser()
+  return {
+    canChange: isPlatformAdmin(user),
+    paused: await runAppEffect(
+      "security.scansPaused",
+      securityScansPausedEffect()
+    ),
+  }
+}
+
+// One Hearth-wide setting that no lane guards: pausing twice is pausing.
+const setScansPaused = operation<{ readonly paused: boolean }>()({
+  name: "security.setScansPaused",
+  doing: "Changing whether security scans run",
+  authorize: ({ user }) => platformAdministrator(user),
+  locks: () => [],
+  run: ({ input }) => setSecurityScansPausedEffect(input.paused),
+  audit: () => ({ id: "all", kind: "security" }),
+  publish: () =>
+    publishRealtimeChange({
+      audience: { kind: "authenticated" },
+      topics: ["security"],
+      type: "hearth.invalidate",
+    }),
+})
+
+export async function setSecurityScansPausedHandler(input: {
+  paused: boolean
+}) {
+  await runOperationPromise(setScansPaused, input, {
+    user: await requireEligibleResourceUser(),
+  })
+  return { paused: input.paused }
 }

@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process"
+import { createReadStream } from "node:fs"
 import {
+  lstat,
   mkdir,
   readdir,
   readFile,
@@ -8,38 +10,43 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { text as readText } from "node:stream/consumers"
 
 import type {
   AppConfig,
   AppPort,
   RelayApp,
-  RelayAppDeploymentLog,
-  RelayAppDeploymentRead,
-  RelayAppImageCheck,
-  RelayAppImageCheckResult,
-  RelayAppAction,
+  RelayDeploymentLog,
+  RelayInstanceImageCheckResult,
   RelayAppContainer,
   RelayAppDeployment,
   RelayAppLimits,
-  RelayAppNetwork,
   RelayConsoleLevel,
   RelayConsoleLine,
   ProvisioningWorkPhase,
   RelayCreateApp,
   RelayDeleteApp,
   RelayDeployApp,
+  RelayPowerAction,
   RelayInventoryLookup,
   RelayInventoryItem,
   ResourceLimits,
   ServiceResourceLimits,
 } from "@workspace/contracts"
 import {
+  appEnvironmentReserved,
+  appEnvironmentUnreadLine,
+  appEnvironmentVariables,
+  appMountFileName,
   appServiceNameSchema,
   CPU_LIMIT_MILLIS_PER_CORE,
   NO_RESOURCE_LIMITS,
+  relayAppDeploymentSchema,
   relayAppSchema,
+  relayConsoleLineSchema,
 } from "@workspace/contracts"
 import { Effect, Predicate, Result } from "effect"
+import { z } from "zod"
 
 import { commandLines } from "./command.js"
 import {
@@ -48,20 +55,36 @@ import {
   repositoryName,
   type ImageReference,
 } from "./docker-reference.js"
+import {
+  installedRevision,
+  registryLookups,
+  repositoryDigests,
+} from "./image-checks.js"
 import type { RelayConfig } from "./config.js"
 import { consoleLineCharacters } from "./console-frames.js"
 import { parseConsoleLine } from "./console-parsing.js"
+import type { DatabaseConnections } from "./database-connections.js"
+import type { DeploymentLogs } from "./deployment-logs.js"
+import type { HostPort, HostPorts } from "./host-ports.js"
 import { databaseNetworkName } from "./databases.js"
 import {
   MAX_CONSOLE_HISTORY_CHARACTERS,
   type DockerConsoleSession,
 } from "./docker.js"
-import { createContainer, ramInBytes } from "./docker-container-spec.js"
+import type { DockerCleanup } from "./docker-cleanup.js"
+import { dockerfileProgress } from "./dockerfile-progress.js"
+import {
+  createContainer,
+  ramInBytes,
+  WORKLOAD_SLICE_LABEL,
+  type ContainerSpec,
+} from "./docker-container-spec.js"
 import {
   DockerEngine,
   isDockerNotFound,
   type DockerEngineError,
 } from "./docker-engine.js"
+import { RelayRefusalError } from "./effect/errors.js"
 import {
   ensuringPromise,
   forkPromise,
@@ -76,8 +99,16 @@ import {
   shared,
   type OperationLanes,
 } from "./operation-lanes.js"
+import {
+  currentId,
+  instanceIdFrom,
+  physicalKey,
+  physicalShortKey,
+} from "./instance-keys.js"
 import { appLifecycleLocks } from "./operation-plans.js"
 import { provisioningStatus } from "./provisioning.js"
+import { containerExitedCleanly } from "./power-state.js"
+import { containerPower } from "./resource-power.js"
 import {
   checkOutRepository,
   checkoutDirectory,
@@ -90,14 +121,39 @@ import {
   type ResourceAllocations,
   widestResourceLimits,
 } from "./resource-limits.js"
+import { appBuildTags } from "./docker-image-retention.js"
 import {
   APP_SERVICE,
   relayOwnerLabel,
+  relayOwnerLabels,
   relayOwnsLabels,
   relayResourceNames,
   type RelayResourceNames,
 } from "./relay-resources.js"
-import { relayVolumeDockerName } from "./volumes.js"
+import { composeMadeVolume, relayVolumeDockerName } from "./volumes.js"
+
+/**
+ * The Kiln volumes Apps' Compose files declare, as the Relay's volumes keep
+ * them (`RelayVolumes.composeVolumes`).
+ */
+export interface AppComposeVolumes {
+  /** The ID of the volume an App's file keeps `key` on. */
+  id(appId: string, key: string): string
+  /** Which of those IDs have no volume yet, so making it holds its lane. */
+  absent(ids: ReadonlyArray<string>): Promise<ReadonlyArray<string>>
+  /**
+   * The volume for each key, made on first use, and named as the App's
+   * unless `named` is false.
+   */
+  ensure(
+    appId: string,
+    appName: string,
+    keys: ReadonlyArray<string>,
+    named: boolean
+  ): Promise<ReadonlyMap<string, { dockerName: string; id: string }>>
+  /** Names exactly these once a deployment has taken over. */
+  settle(appId: string, keys: ReadonlyArray<string>): Promise<void>
+}
 
 // Apps are found by their labels, like databases: the Relay keeps nothing
 // about them besides their data directory and the logs of their recent
@@ -114,13 +170,13 @@ const COMMIT_LABEL = "kiln.app.commit"
 const IMAGE_LABEL = "kiln.app.image"
 const IMAGE_DIGEST_LABEL = "kiln.app.image.digest"
 const COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
-// The console stream that follows an app's deployments; its services'
-// streams are `service:<name>`.
+// The console stream that follows an app's deployments; `deployment:<id>`
+// shows only that one while it's the latest, and its services' streams are
+// `service:<name>`.
 export const APP_DEPLOYMENT_STREAM = "deployment"
+const DEPLOYMENT_STREAM_PREFIX = `${APP_DEPLOYMENT_STREAM}:`
 const SERVICE_STREAM_PREFIX = "service:"
 const MAX_DEPLOYMENT_LINES = 5_000
-// Finished deployments' logs kept per app, newest first.
-const KEPT_DEPLOYMENTS = 20
 const PULL_TIMEOUT_MS = 15 * 60_000
 const BUILD_TIMEOUT_MS = 30 * 60_000
 // Where the Relay image installs buildx, as a plugin Compose finds too.
@@ -130,13 +186,66 @@ const SETTLE_MS = 3_000
 // How long a container's health check may take to pass, past its settle.
 const HEALTH_TIMEOUT_MS = 10 * 60_000
 const HEALTH_POLL_MS = 1_000
-// Variables Docker and Compose read themselves; an app's environment can't
-// steer the Relay's own Docker client with them.
-const RESERVED_ENVIRONMENT =
-  /^(?:PATH|HOME|DOCKER_\w*|COMPOSE_\w*|BUILDKIT_\w*|BUILDX_\w*)$/u
+
+// The health check an App's configuration gives its container, as its
+// Brick's `ready` command. While it starts it is checked every two
+// seconds, so it is ready as soon as it answers, and no failure counts
+// against it for as long as a deployment waits (`HEALTH_TIMEOUT_MS`): a
+// slow first start gets all of that, not a shorter time of Docker's.
+// Once it has passed it is checked twice a minute, and three failures in
+// a row make it unhealthy. It takes the place of a check the image has.
+function appHealthcheck(
+  config: Pick<AppConfig, "healthcheck">
+): Pick<ContainerSpec, "healthcheck"> {
+  return config.healthcheck
+    ? {
+        healthcheck: {
+          command: config.healthcheck.command,
+          intervalMs: 30_000,
+          retries: 3,
+          startIntervalMs: 2_000,
+          startPeriodMs: HEALTH_TIMEOUT_MS,
+          timeoutMs: 10_000,
+        },
+      }
+    : {}
+}
+
+interface ContainerHealth {
+  Status: string
+  Log?: Array<{ ExitCode: number; Output?: string }> | null
+}
+
+// A probe may print credentials, its command or an entire response. Only
+// report recognized failures, never copy its output into a deployment log.
+function probeDiagnostic(raw: string | undefined): string | null {
+  if (typeof raw !== "string") return null
+  const output = raw.slice(0, 4_096)
+  const status =
+    /\b(?:HTTP(?:\/\d(?:\.\d)?)?|The requested URL returned error:)\s+([345]\d{2})\b/iu.exec(
+      output
+    )
+  if (status) return `HTTP ${status[1]}`
+  if (/connection refused|ECONNREFUSED/iu.test(output))
+    return "connection refused"
+  if (/timed out|exceeded timeout|ETIMEDOUT/iu.test(output)) return "timed out"
+  if (/failed to connect|couldn't connect/iu.test(output))
+    return "connection failed"
+  if (/could not resolve host|bad address|ENOTFOUND/iu.test(output))
+    return "host lookup failed"
+  if (
+    /command not found|executable file not found|(?:curl|wget): not found/iu.test(
+      output
+    )
+  )
+    return "command not found"
+  return null
+}
 
 interface ContainerInspect {
   Config: {
+    /** The ports it says it listens on, as `80/tcp`. */
+    ExposedPorts?: Record<string, unknown> | null
     Image: string
     Labels: Record<string, string | undefined> | null
     Tty?: boolean
@@ -162,7 +271,7 @@ interface ContainerInspect {
   }
   State: {
     ExitCode: number
-    Health?: { Status: string }
+    Health?: ContainerHealth
     OOMKilled?: boolean
     Restarting?: boolean
     Running: boolean
@@ -173,13 +282,10 @@ interface ContainerInspect {
 
 interface AppContainer extends RelayAppContainer {
   appId: string
-  limits: NonNullable<RelayAppContainer["limits"]>
-  mounts: NonNullable<RelayAppContainer["mounts"]>
   deploymentId: string | null
   health: string | null
   // The digest an image app deployed, from its label.
   imageDigest: string | null
-  imageId: string | null
   networkMode: string | null
   oomKilled: boolean
   // Exited since it started, and Docker restarted it or is about to.
@@ -204,7 +310,7 @@ export interface AppRoutePlan {
 }
 
 // What deploys join each service to besides its own network: its Traefik
-// routes, and the Tailscale networks its services are members of.
+// routes, and the tailnets its services are members of.
 /** Where an app's limits are kept and counted with every instance's. */
 export interface AppLimitStores {
   readonly allocations: ResourceAllocations
@@ -212,6 +318,13 @@ export interface AppLimitStores {
 }
 
 export interface AppNetworking {
+  /** The ports published on the host, to claim an App's among them. */
+  readonly hostPorts: HostPorts
+  /**
+   * Puts an app's services back at their addresses on their Tailscale
+   * networks, logging any it can't.
+   */
+  readonly reattachTailscale: (appId: string) => Promise<void>
   readonly routes: (appId: string) => Promise<AppRoutePlan>
   readonly tailscale: (
     appId: string
@@ -237,8 +350,17 @@ export class AppDriver {
   readonly #restoring = new Map<string, Promise<void>>()
   // Wakes whatever follows an app when its deployment or containers change.
   readonly #waiters = new Map<string, Set<() => void>>()
+  // How many deployments began replacing each app's containers this run.
+  readonly #replacements = new Map<string, number>()
   readonly #lanes: OperationLanes
   readonly #limits: AppLimitStores
+  readonly #connections: DatabaseConnections
+  readonly #cleanup: DockerCleanup
+  readonly #volumeIds: (
+    dockerNames: ReadonlyArray<string>
+  ) => Promise<ReadonlyArray<string>>
+  readonly #composeVolumes: AppComposeVolumes
+  readonly #deploymentLogs: DeploymentLogs
 
   /**
    * Callers hold the App's lane locks for each change; a deployment's build
@@ -249,8 +371,21 @@ export class AppDriver {
     hostDataDirectory: () => Promise<string>,
     networking: AppNetworking,
     lanes: OperationLanes,
-    limits: AppLimitStores
+    limits: AppLimitStores,
+    connections: DatabaseConnections,
+    /** The managed volumes with these Docker names, by ID. */
+    volumeIds: (
+      dockerNames: ReadonlyArray<string>
+    ) => Promise<ReadonlyArray<string>>,
+    composeVolumes: AppComposeVolumes,
+    cleanup: DockerCleanup,
+    /** Where each deployment's log is saved once it ends. */
+    deploymentLogs: DeploymentLogs
   ) {
+    this.#cleanup = cleanup
+    this.#deploymentLogs = deploymentLogs
+    this.#volumeIds = volumeIds
+    this.#composeVolumes = composeVolumes
     this.#config = config
     this.#engine = new DockerEngine(config.dockerSocket)
     this.#resources = relayResourceNames(config)
@@ -258,6 +393,18 @@ export class AppDriver {
     this.#lanes = lanes
     this.#limits = limits
     this.#networking = networking
+    this.#connections = connections
+    // Every service of a connected app joins the database's network, under
+    // its name on the app's own.
+    connections.useMembers("app", async (appId) => {
+      const containers = await this.#appContainers(appId)
+      if (containers.length === 0 && !(await this.#networks()).includes(appId))
+        return null
+      return containers.filter(joinsNetworks).map((container) => ({
+        aliases: this.#serviceAliases(appId, container.service),
+        container: container.id,
+      }))
+    })
     // Every container counts its memory and CPU.
     limits.allocations.register(APP_KIND, async () =>
       (await this.#existing()).flatMap((app) =>
@@ -265,10 +412,8 @@ export class AppDriver {
           id: app.id,
           limits: {
             ...NO_RESOURCE_LIMITS,
-            ...(container.limits && {
-              cpuMillis: container.limits.cpuMillis,
-              memoryBytes: container.limits.memoryBytes,
-            }),
+            cpuMillis: container.limits.cpuMillis,
+            memoryBytes: container.limits.memoryBytes,
           },
         }))
       )
@@ -306,6 +451,7 @@ export class AppDriver {
     return relayAppSchema.parse({
       connectedDatabaseIds: [],
       containers: [],
+      savedDatabaseIds: [],
       dataDirectory: this.#appDirectory(input.id),
       deployment: null,
       hostname: this.#hostname(input.id),
@@ -313,7 +459,6 @@ export class AppDriver {
       network: this.#networkName(input.id),
       observedState: "provisioning",
       provisioning: { attempt: 0, error: null, phase: "awaiting_claim" },
-      shortId: input.id.slice(0, 8),
       status: provisioningStatus("awaiting_claim", "app"),
     })
   }
@@ -412,6 +557,17 @@ export class AppDriver {
       throw new Error("App already exists")
     }
     await this.#ensureResources(input.id)
+    // Saved, for its deployments to join: it has no containers yet, and a
+    // database created with it may have no network yet. One deleted since
+    // Hearth asked stays deleted.
+    for (const databaseId of input.databaseIds ?? []) {
+      if (!(await this.#connections.databaseExists(databaseId))) continue
+      await this.#connections.set(
+        { id: input.id, kind: "app" },
+        databaseId,
+        true
+      )
+    }
     return this.get(input.id)
   }
 
@@ -421,7 +577,10 @@ export class AppDriver {
     const app = await this.get(input.appId)
     // Check after the await, so two deploys sent together can't both pass.
     if (this.#deployments.get(input.appId)?.state === "running") {
-      throw new Error("A deployment is already running")
+      throw RelayRefusalError.make({
+        code: "state_conflict",
+        message: "A deployment is already running",
+      })
     }
     const deployment: Deployment = {
       abort: new AbortController(),
@@ -469,6 +628,21 @@ export class AppDriver {
             },
             promiseEffect(() => this.#runDeployment(input, deployment))
           )
+          // Try to make room before taking the App lifecycle lane.
+          .pipe((run) =>
+            input.config.sourceType === "image"
+              ? run
+              : Effect.andThen(
+                  this.#cleanup.beforeBuild((used) =>
+                    this.#log(
+                      input.appId,
+                      deployment,
+                      `Disk is ${used}% full. Cleaning up before the build.`
+                    )
+                  ),
+                  run
+                )
+          )
           // The whole deployment, from its wait for the app's lifecycle lock
           // through each step.
           .pipe((run) =>
@@ -476,8 +650,8 @@ export class AppDriver {
               "relay.app_id": input.appId,
               "relay.app.deployment_id": deployment.id,
               "relay.app.source": input.config.sourceType,
+              // The commit, not the repository, which names its owner.
               ...(input.github && {
-                "relay.app.github.repository": input.github.repository,
                 "relay.app.github.commit": input.github.commit,
               }),
             })
@@ -499,27 +673,113 @@ export class AppDriver {
     return this.get(input.appId)
   }
 
+  /**
+   * How many deployments have begun replacing an app's containers since the
+   * Relay started. A schedule's power steps give way once it moves, as they
+   * do when someone changes the app's power.
+   */
+  replacements(appId: string): number {
+    return this.#replacements.get(appId) ?? 0
+  }
+
+  #noteReplacement(appId: string): void {
+    this.#replacements.set(appId, this.replacements(appId) + 1)
+  }
+
   /** Stops a running deployment, so a delete doesn't wait for its build. */
   abortDeployment(appId: string): void {
     this.#deployments.get(appId)?.abort.abort()
   }
 
-  async action(input: RelayAppAction): Promise<RelayApp> {
+  /**
+   * Stops an App being deleted and keeps Docker from starting it again on
+   * its own. Each container's restart policy is passed to `record` before
+   * it's changed, so a Relay that stops partway can still put it back.
+   */
+  async quietForDeletion(
+    appId: string,
+    record: (
+      policies: Record<string, { maximumRetryCount: number; name: string }>
+    ) => Promise<void>
+  ): Promise<void> {
+    // Freezing is a power decision too. Persist it before stopping anything,
+    // so a stopped backup from before the deletion cannot restart this App
+    // after the deletion is cancelled, even across a Relay restart.
+    await Effect.runPromise(
+      this.#limits.state.bumpAppPowerRevision(appId, Date.now())
+    )
+    const containers = await this.#appContainers(appId)
+    for (const { id } of containers) {
+      const inspected = await docker(this.#engine.inspectContainer(id))
+      const policy = inspected.HostConfig?.RestartPolicy
+      if (!policy?.Name || policy.Name === "no") continue
+      await record({
+        [id]: {
+          maximumRetryCount: policy.MaximumRetryCount ?? 0,
+          name: policy.Name,
+        },
+      })
+      await docker(this.#engine.setRestartPolicy(id, "no"))
+    }
+    if (containers.some((container) => container.running)) {
+      await this.action({ action: "stop", appId })
+    }
+  }
+
+  /**
+   * Gives an App's containers back the restart policies freezing took. A
+   * container that's gone has nothing to give back; any other failure is
+   * thrown, so the freeze stays for letting it go again.
+   */
+  async restoreRestartPolicies(
+    policies: Readonly<
+      Record<
+        string,
+        { readonly maximumRetryCount: number; readonly name: string }
+      >
+    >
+  ): Promise<void> {
+    for (const [container, policy] of Object.entries(policies)) {
+      await docker(
+        this.#engine
+          .setRestartPolicy(
+            container,
+            policy.name,
+            policy.name === "on-failure" ? policy.maximumRetryCount : undefined
+          )
+          .pipe(
+            Effect.catchIf(
+              (error) => error.status === 404,
+              () => Effect.void
+            )
+          )
+      )
+    }
+  }
+
+  async action(input: {
+    action: RelayPowerAction
+    appId: string
+  }): Promise<RelayApp> {
     const containers = await this.#appContainers(input.appId)
-    if (containers.length === 0) throw new Error("Deploy the app first")
+    if (containers.length === 0) {
+      throw RelayRefusalError.make({
+        code: "state_conflict",
+        message: "Deploy the app first",
+      })
+    }
+    // A service that lost its Tailscale address takes it again as it starts.
+    if (input.action !== "stop") {
+      await this.#networking.reattachTailscale(input.appId)
+    }
     const engine = this.#engine
     await docker(
       Effect.forEach(
-        containers,
-        ({ id }) =>
-          input.action === "stop"
-            ? engine.stopContainer(id, { seconds: 30, timeout: 90_000 })
-            : input.action === "start"
-              ? engine.startContainer(id, { timeout: 120_000 })
-              : engine.restartContainer(id, {
-                  seconds: 30,
-                  timeout: 150_000,
-                }),
+        // Docker refuses to kill a stopped container; it's already down.
+        input.action === "kill"
+          ? containers.filter((container) => container.running)
+          : containers,
+        ({ id }) => containerPower(engine, id, input.action),
         { concurrency: "unbounded", discard: true }
       )
     )
@@ -630,8 +890,11 @@ export class AppDriver {
             locks: [exclusive(laneKeys.allocations)],
           },
           promiseEffect(async () => {
-            await this.#assertLimitsFit(appId, services)
             const containers = await this.#appContainers(appId)
+            const keeps = combinedLimits(
+              containers.map((container) => container.limits)
+            ).memoryBytes
+            await this.#assertLimitsFit(appId, services, [], keeps)
             const running = containers
               .filter((container) => container.running)
               .map((container) => container.limits)
@@ -640,7 +903,7 @@ export class AppDriver {
               running.length > 0 &&
               (await recoverPromise(
                 () =>
-                  this.#assertLimitsFit(appId, services, running).then(
+                  this.#assertLimitsFit(appId, services, running, null).then(
                     () => true
                   ),
                 () => false
@@ -679,13 +942,22 @@ export class AppDriver {
     appId: string,
     services: ReadonlyArray<ServiceResourceLimits>,
     // Containers that keep running beside the new ones.
-    alongside: ReadonlyArray<ServiceResourceLimits> = []
+    alongside: ReadonlyArray<ServiceResourceLimits>,
+    // The App's memory limits now, all together, which it may keep however
+    // full the node has since become.
+    keepsMemoryBytes: number | null
   ): Promise<void> {
     const [filesystem, others] = await Promise.all([
       statfs(this.#config.rootDirectory),
       this.#limits.allocations.others(APP_KIND, appId),
     ])
     const nodeDiskBytes = filesystem.blocks * filesystem.bsize
+    const allocations = this.#limits.allocations
+    const requested = combinedLimits(services).memoryBytes
+    const keeps =
+      keepsMemoryBytes !== null &&
+      requested !== null &&
+      requested <= keepsMemoryBytes
     // Each service's memory counts against the node, with the others'.
     const allocated: Array<typeof NO_RESOURCE_LIMITS> = [
       ...others,
@@ -694,7 +966,9 @@ export class AppDriver {
     for (const service of services) {
       const limits = { ...NO_RESOURCE_LIMITS, ...service }
       assertResourceLimitsFit({
+        assignableMemoryBytes: allocations.assignableMemoryBytes,
         currentDiskBytes: null,
+        currentMemoryBytes: keeps ? limits.memoryBytes : null,
         limits,
         nodeDiskBytes,
         others: allocated,
@@ -716,18 +990,19 @@ export class AppDriver {
       await this.delete({ appId, deleteData: true })
       return
     }
+    await this.#connections.forgetMember({ id: appId, kind: "app" })
     await rm(this.#appDirectory(appId), { force: true, recursive: true })
   }
 
+  /**
+   * Deletes an App: its containers, networks, built images, and its folder.
+   * Never a volume: the Kiln volumes it used are no App's, and stay. Safe to run again after it stopped
+   * partway, as when the Relay stopped after its containers went: each step
+   * finds what's left. Says it's deleted only once its folder is gone.
+   */
   async delete(input: RelayDeleteApp) {
     this.abortDeployment(input.appId)
     const containers = await this.#appContainers(input.appId)
-    if (
-      containers.length === 0 &&
-      !(await this.#networks()).includes(input.appId)
-    ) {
-      throw new Error("App not found")
-    }
     const engine = this.#engine
     await docker(
       Effect.forEach(
@@ -741,34 +1016,42 @@ export class AppDriver {
         { concurrency: "unbounded", discard: true }
       )
     )
-    const project = [
-      `com.docker.compose.project=${this.#composeProject(input.appId)}`,
-    ]
     // Rolled deployments' projects too.
     await this.#removeComposeNetworks(input.appId, null)
-    if (input.deleteData) {
-      for (const volume of await docker(
-        engine.listVolumes({ filters: { label: project } })
-      )) {
-        await docker(engine.removeVolume(volume.Name).pipe(Effect.ignore))
-      }
-    }
     await this.#removeNetwork(this.#networkName(input.appId))
+    await this.#connections.forgetMember({ id: input.appId, kind: "app" })
     // Built images are only cleanup; failing to remove them doesn't stop
     // the app's removal.
     await docker(
       engine
-        .listImages({ filters: { label: [`${ID_LABEL}=${input.appId}`] } })
+        .listImages({
+          filters: { label: [`${ID_LABEL}=${physicalKey(input.appId)}`] },
+        })
         .pipe(
           Effect.flatMap((images) =>
             Effect.forEach(
               images,
-              (image) => engine.removeImage(image.Id).pipe(Effect.ignore),
+              (image) =>
+                Effect.forEach(
+                  relayOwnsLabels(this.#config, image.Labels ?? null)
+                    ? appBuildTags(image, input.appId)
+                    : [],
+                  (tag) =>
+                    engine
+                      .removeImage(tag, { force: false })
+                      .pipe(Effect.ignore),
+                  { discard: true }
+                ),
               { discard: true }
             )
           ),
           Effect.ignore
         )
+    )
+    await Effect.runPromise(
+      this.#limits.state
+        .forgetAppDeploymentImages(input.appId, null)
+        .pipe(Effect.ignore)
     )
     await rm(this.#dockerfilePath(input.appId), { force: true })
     await rm(this.#mountDirectory(input.appId), {
@@ -780,52 +1063,18 @@ export class AppDriver {
         force: true,
         recursive: true,
       })
+      if (await pathExists(this.#appDirectory(input.appId))) {
+        throw new Error("The App's folder is still there; delete it again")
+      }
     }
-    await rm(this.#deploymentDirectory(input.appId), {
-      force: true,
-      recursive: true,
-    })
-    await rm(join(this.#config.dataDirectory, "app-sources", input.appId), {
-      force: true,
-      recursive: true,
-    })
+    await this.#deploymentLogs.remove({ id: input.appId, kind: "app" })
+    await rm(
+      join(this.#config.dataDirectory, "app-sources", physicalKey(input.appId)),
+      { force: true, recursive: true }
+    )
     this.#deployments.delete(input.appId)
     this.#wake(input.appId)
     return { appId: input.appId, deleted: true }
-  }
-
-  async updateNetwork(input: RelayAppNetwork): Promise<RelayApp> {
-    await this.get(input.appId)
-    const desired = await this.#databaseNetworks(input.databaseIds)
-    const missing = input.databaseIds.filter((id) => !desired.has(id))
-    if (missing.length > 0) {
-      throw new Error(`Database ${missing[0]!.slice(0, 8)} was not found`)
-    }
-    const wanted = new Set(desired.values())
-    for (const container of await this.#appContainers(input.appId)) {
-      if (!joinsNetworks(container)) continue
-      const attached = container.networks.filter((network) =>
-        this.#isDatabaseNetwork(network)
-      )
-      for (const network of wanted) {
-        if (attached.includes(network)) continue
-        await docker(
-          this.#engine.connectNetwork(network, container.id, {
-            aliases: [this.#serviceAlias(input.appId, container.service)],
-          })
-        )
-      }
-      for (const network of attached) {
-        if (wanted.has(network)) continue
-        await docker(
-          this.#engine
-            .disconnectNetwork(network, container.id)
-            .pipe(Effect.ignore)
-        )
-      }
-    }
-    this.#wake(input.appId)
-    return this.get(input.appId)
   }
 
   // The newest container of one of an app's services, for its terminal.
@@ -844,7 +1093,7 @@ export class AppDriver {
   async fileRoot(appId: string): Promise<AppFileRoot> {
     await this.get(appId)
     await mkdir(this.#appDirectory(appId), { recursive: true })
-    return { directory: appId, id: appId }
+    return { directory: physicalKey(appId), id: appId }
   }
 
   // An app's console output: the log of its latest deployment, or one of
@@ -861,6 +1110,13 @@ export class AppDriver {
     if (!stream || stream === APP_DEPLOYMENT_STREAM) {
       await this.#restoreDeployment(appId)
       return this.#deploymentSession(appId)
+    }
+    if (stream.startsWith(DEPLOYMENT_STREAM_PREFIX)) {
+      await this.#restoreDeployment(appId)
+      const id = stream.slice(DEPLOYMENT_STREAM_PREFIX.length)
+      return this.#deployments.get(appId)?.id === id
+        ? this.#deploymentSession(appId)
+        : this.#idleSession(appId)
     }
     if (!stream.startsWith(SERVICE_STREAM_PREFIX)) {
       throw new Error("Unknown app log stream")
@@ -972,6 +1228,9 @@ export class AppDriver {
     const startedAt = Date.now()
     const log = (text: string, level: RelayConsoleLevel = "info") =>
       this.#log(input.appId, deployment, text, level)
+    // The volumes its Compose file declares that Kiln keeps, by their keys.
+    let declared: ReadonlyArray<string> = []
+    let builtImageId: string | null = null
     const outcome = await Effect.runPromise(
       Effect.result(
         promiseEffect(async () => {
@@ -996,40 +1255,62 @@ export class AppDriver {
             config.sourceType === "compose" ||
             input.github?.build === "compose"
           ) {
-            await this.#deployCompose(input, deployment, host, checkout, mounts)
+            declared = await this.#deployCompose(
+              input,
+              deployment,
+              host,
+              checkout,
+              mounts
+            )
           } else {
-            const image =
-              config.sourceType === "image"
-                ? await traceRelayPromise("relay.apps.deployment.pull", () =>
-                    this.#pullImage(input, deployment)
-                  )
-                : await traceRelayPromise("relay.apps.deployment.build", () =>
-                    this.#buildImage(input, deployment, checkout)
-                  ).then((reference) => ({ labels: {}, reference }))
-            // Its one service's limits count once the image is ready.
-            await this.#reserving(
+            // Before the image, so a port that's taken costs no build.
+            await this.#publishing(
               input.appId,
-              [
-                config.serviceLimits[APP_SERVICE] ?? {
-                  cpuMillis: null,
-                  memoryBytes: null,
-                },
-              ],
-              (surge) =>
-                traceRelayPromise("relay.apps.deployment.replace", () =>
-                  this.#replaceContainer(
-                    input,
-                    deployment,
-                    image,
-                    host,
-                    mounts.filter(
-                      (mount) =>
-                        mount.service === null || mount.service === APP_SERVICE
+              config.ports.map(({ hostPort, protocol }) => ({
+                port: hostPort,
+                protocol,
+              })),
+              async () => {
+                const image =
+                  config.sourceType === "image"
+                    ? await traceRelayPromise(
+                        "relay.apps.deployment.pull",
+                        () => this.#pullImage(input, deployment)
+                      )
+                    : await traceRelayPromise(
+                        "relay.apps.deployment.build",
+                        () => this.#buildImage(input, deployment, checkout)
+                      ).then(({ reference, imageId }) => {
+                        builtImageId = imageId
+                        return { labels: {}, reference }
+                      })
+                // Its one service's limits count once the image is ready.
+                await this.#reserving(
+                  input.appId,
+                  [
+                    config.serviceLimits[APP_SERVICE] ?? {
+                      cpuMillis: null,
+                      memoryBytes: null,
+                    },
+                  ],
+                  (surge) =>
+                    traceRelayPromise("relay.apps.deployment.replace", () =>
+                      this.#replaceContainer(
+                        input,
+                        deployment,
+                        image,
+                        host,
+                        mounts.filter(
+                          (mount) =>
+                            mount.service === null ||
+                            mount.service === APP_SERVICE
+                        ),
+                        surge
+                      )
                     ),
-                    surge
-                  )
-                ),
-              { surge: true }
+                  { surge: true }
+                )
+              }
             )
           }
         })
@@ -1045,7 +1326,42 @@ export class AppDriver {
         : errorMessage(outcome.failure)
     if (message === null) log(`Deployment finished in ${seconds}s`)
     else log(`Deployment failed after ${seconds}s: ${message}`, "error")
+    if (message === null) {
+      // It names the volumes its Compose file declares now, and no others:
+      // none, deployed from an image or a Dockerfile. A failed deployment
+      // leaves those named before, which its old containers may mount.
+      await this.#composeVolumes.settle(input.appId, declared)
+      // Its images are kept while it's among the newest few; older
+      // deployments' go once it's finished, in the background
+      // (docker-cleanup.ts).
+      const imageIds = (await this.#appContainers(input.appId)).flatMap(
+        (container) =>
+          container.deploymentId === deployment.id && container.imageId
+            ? [container.imageId]
+            : []
+      )
+      await Effect.runPromise(
+        this.#cleanup.recordDeployment({
+          appId: input.appId,
+          deploymentId: deployment.id,
+          imageIds,
+          failed: false,
+        })
+      )
+    } else if (builtImageId) {
+      await Effect.runPromise(
+        this.#cleanup.recordDeployment({
+          appId: input.appId,
+          deploymentId: deployment.id,
+          imageIds: [builtImageId],
+          failed: true,
+        })
+      )
+    }
     await this.#finishDeployment(input.appId, deployment, message)
+    if (message === null || builtImageId) {
+      Effect.runFork(this.#cleanup.pruneAppImages(input.appId))
+    }
   }
 
   async #finishDeployment(
@@ -1067,23 +1383,18 @@ export class AppDriver {
     this.#wake(appId)
   }
 
-  // Writes a finished deployment's log, keeping the newest few per app. A
-  // log that can't be written only costs its history.
+  // Saves a finished deployment's log among the app's latest.
   async #saveDeployment(appId: string, deployment: Deployment) {
-    const directory = this.#deploymentDirectory(appId)
-    await Effect.runPromise(
-      promiseEffect(async () => {
-        await mkdir(directory, { recursive: true, mode: 0o700 })
-        const { abort: _abort, characters: _characters, ...saved } = deployment
-        await writeFile(
-          join(directory, `${deployment.id}.json`),
-          JSON.stringify(saved),
-          { mode: 0o600 }
-        )
-        const older = (await deploymentFiles(directory)).slice(KEPT_DEPLOYMENTS)
-        for (const file of older)
-          await rm(join(directory, file), { force: true })
-      }).pipe(Effect.ignore)
+    const {
+      abort: _abort,
+      characters: _characters,
+      dropped,
+      lines,
+      ...saved
+    } = deployment
+    await this.#deploymentLogs.save(
+      { id: appId, kind: "app" },
+      { deployment: saved, dropped, lines }
     )
   }
 
@@ -1107,48 +1418,13 @@ export class AppDriver {
   }
 
   async #readDeployment(appId: string) {
-    const [latest] = await Effect.runPromise(
-      promiseEffect(() =>
-        deploymentFiles(this.#deploymentDirectory(appId))
-      ).pipe(Effect.orElseSucceed((): Array<string> => []))
+    const restored = await this.#deploymentLogs.latest(
+      { id: appId, kind: "app" },
+      savedDeploymentSchema
     )
-    const restored = latest
-      ? await this.#savedDeployment(appId, latest.slice(0, -".json".length))
-      : null
     if (restored && !this.#deployments.has(appId)) {
-      this.#deployments.set(appId, restored)
+      this.#deployments.set(appId, restoredDeployment(restored))
     }
-  }
-
-  // A finished deployment's saved log, or null if it isn't kept.
-  async #savedDeployment(
-    appId: string,
-    deploymentId: string
-  ): Promise<Deployment | null> {
-    if (!/^\d{14}$/u.test(deploymentId)) return null
-    const file = join(this.#deploymentDirectory(appId), `${deploymentId}.json`)
-    return Effect.runPromise(
-      promiseEffect(async () => {
-        const saved = JSON.parse(await readFile(file, "utf8")) as Omit<
-          Deployment,
-          "abort" | "characters" | "commit" | "rolling"
-        > &
-          Partial<Pick<Deployment, "commit" | "rolling">>
-        const deployment: Deployment = {
-          ...saved,
-          abort: new AbortController(),
-          characters: saved.lines.reduce(
-            (total, line) => total + consoleLineCharacters(line),
-            0
-          ),
-          // Logs saved before deployments recorded these.
-          commit: saved.commit ?? null,
-          rolling: saved.rolling ?? null,
-        }
-        trimDeploymentLog(deployment)
-        return deployment
-      }).pipe(Effect.orElseSucceed(() => null))
-    )
   }
 
   /**
@@ -1156,19 +1432,25 @@ export class AppDriver {
    * whose log the Relay kept. Null once it no longer keeps it.
    */
   async readDeployment(
-    input: RelayAppDeploymentRead
-  ): Promise<RelayAppDeploymentLog> {
-    await this.#restoreDeployment(input.appId)
-    const latest = this.#deployments.get(input.appId)
-    const deployment =
-      latest?.id === input.deploymentId
-        ? latest
-        : await this.#savedDeployment(input.appId, input.deploymentId)
-    if (!deployment) return null
+    appId: string,
+    deploymentId: string
+  ): Promise<RelayDeploymentLog> {
+    await this.#restoreDeployment(appId)
+    const latest = this.#deployments.get(appId)
+    if (latest?.id !== deploymentId) {
+      return this.#deploymentLogs.read({ id: appId, kind: "app" }, deploymentId)
+    }
     return {
-      deployment: deploymentSummary(deployment),
-      dropped: deployment.dropped,
-      lines: deployment.lines,
+      deployment: {
+        error: latest.error,
+        finishedAt: latest.finishedAt,
+        id: latest.id,
+        rolling: latest.rolling,
+        startedAt: latest.startedAt,
+        state: latest.state,
+      },
+      dropped: latest.dropped,
+      lines: latest.lines,
     }
   }
 
@@ -1176,25 +1458,30 @@ export class AppDriver {
    * What each image app's tag names in its registry now, against the
    * digest its container runs. Apps naming the same image share one lookup,
    * and an app mid-deployment, or whose container runs another image than
-   * the one named, needs none.
+   * the one named, needs none. One that names no image, built from a
+   * Dockerfile or run as a Compose project, has nothing to look up: it is
+   * asked about for the Brick its containers say they were deployed from.
    */
   async checkImages(
-    input: RelayAppImageCheck,
+    apps: ReadonlyArray<{ appId: string; image: string | null }>,
     signal: AbortSignal
-  ): Promise<Array<RelayAppImageCheckResult>> {
+  ): Promise<Array<RelayInstanceImageCheckResult>> {
     const containers = await this.#containers(
       undefined,
-      input.apps.map((app) => app.appId),
+      apps.map((app) => app.appId),
       signal
     )
-    const checks = input.apps.map(({ appId, image }) => {
-      const reference = Result.try(() => parseImageReference(image))
+    const checks = apps.map(({ appId, image }) => {
+      const reference =
+        image === null ? null : Result.try(() => parseImageReference(image))
       // The container serving the app: a deployment's replacement only
-      // takes over once it's healthy, and no check runs during one.
+      // takes over once it's healthy, and no check runs during one. Any
+      // service of a Compose project says the same Brick.
       const container = containers
         .filter(
           (candidate) =>
-            candidate.appId === appId && candidate.service === APP_SERVICE
+            candidate.appId === appId &&
+            (image === null || candidate.service === APP_SERVICE)
         )
         .sort(
           (left, right) =>
@@ -1208,12 +1495,13 @@ export class AppDriver {
       const lookup =
         !deploying &&
         container &&
+        reference !== null &&
         Result.isSuccess(reference) &&
         reference.success.digest === undefined &&
         sameImage(container.image, reference.success)
           ? normalizedReference(reference.success)
           : null
-      return { appId, container, deploying, lookup, reference }
+      return { appId, container, deploying, image, lookup, reference }
     })
     const wanted = new Set(
       checks.flatMap(({ lookup }) => (lookup === null ? [] : [lookup]))
@@ -1223,11 +1511,13 @@ export class AppDriver {
         Effect.forEach(
           [...wanted],
           (name) =>
-            this.#engine.distributionDigest(name).pipe(
-              Effect.result,
-              Effect.map((result) => [name, result] as const)
-            ),
-          { concurrency: 4 }
+            registryLookups
+              .withPermits(1)(this.#engine.distributionDigest(name))
+              .pipe(
+                Effect.result,
+                Effect.map((result) => [name, result] as const)
+              ),
+          { concurrency: "unbounded" }
         ),
         signal
       )
@@ -1235,39 +1525,65 @@ export class AppDriver {
     return Promise.all(
       checks.map(
         async ({
-          appId,
+          appId: id,
           container,
           deploying,
+          image,
           lookup,
           reference,
-        }): Promise<RelayAppImageCheckResult> => {
-          if (Result.isFailure(reference)) {
+        }): Promise<RelayInstanceImageCheckResult> => {
+          if (reference !== null && Result.isFailure(reference)) {
             return {
-              appId,
               error: "The image isn't a valid reference",
+              id,
               status: "error",
             }
           }
-          if (deploying) return { appId, status: "deploying" }
-          if (!container) return { appId, status: "not_deployed" }
+          if (deploying) return { id, status: "deploying" }
+          if (!container) return { id, status: "not_deployed" }
+          // The Brick its container was deployed from, said with whatever
+          // the image check finds.
+          const source = container.labels["kiln.brick.source"]
+          const brick = source
+            ? {
+                brick: {
+                  revision: installedRevision(container.labels),
+                  source,
+                },
+              }
+            : {}
+          // A digest never moves, and no image has nothing that could.
+          if (
+            image === null ||
+            reference === null ||
+            reference.success.digest !== undefined
+          ) {
+            return { ...brick, id, status: "pinned" }
+          }
           // Its own lookup only: another app naming the same image says
           // nothing of what this one runs.
           const found = lookup === null ? undefined : latest.get(lookup)
-          if (!found) return { appId, status: "changed" }
+          if (!found) return { ...brick, id, status: "changed" }
           if (Result.isFailure(found)) {
             return {
-              appId,
+              ...brick,
               error: found.failure.reason.slice(0, 500),
+              id,
               status: "error",
             }
           }
           return {
-            appId,
+            ...brick,
+            id,
+            image,
             latestDigest: found.success,
+            // The digest it deployed, or for a container deployed before
+            // Kiln labelled that, the digests its image was pulled as.
             runningDigests: container.imageDigest
               ? [container.imageDigest]
-              : await this.#repositoryDigests(
-                  container,
+              : await repositoryDigests(
+                  this.#engine,
+                  container.imageId ?? null,
                   reference.success,
                   signal
                 ),
@@ -1276,39 +1592,6 @@ export class AppDriver {
         }
       )
     )
-  }
-
-  /**
-   * The digests a container's image was pulled as from its repository, for
-   * one deployed before Kiln labelled the digest it runs.
-   */
-  async #repositoryDigests(
-    container: AppContainer,
-    reference: ImageReference,
-    signal: AbortSignal
-  ): Promise<Array<string>> {
-    if (!container.imageId) return []
-    const image = await docker(
-      this.#engine
-        .inspectImage<{
-          RepoDigests?: Array<string> | null
-        } | null>(container.imageId)
-        .pipe(Effect.catchIf(isDockerNotFound, () => Effect.succeed(null))),
-      signal
-    )
-    const repository = repositoryName(reference)
-    return (image?.RepoDigests ?? []).flatMap((entry) => {
-      const parsed = Result.try(() => parseImageReference(entry))
-      return Result.isSuccess(parsed) &&
-        parsed.success.digest !== undefined &&
-        repositoryName(parsed.success) === repository
-        ? [parsed.success.digest]
-        : []
-    })
-  }
-
-  #deploymentDirectory(appId: string): string {
-    return join(this.#config.dataDirectory, "app-deployments", appId)
   }
 
   // The commit a GitHub deployment builds, unpacked in the Relay's data
@@ -1321,7 +1604,7 @@ export class AppDriver {
     const github = input.github!
     const directory = checkoutDirectory(
       this.#config.dataDirectory,
-      input.appId,
+      physicalKey(input.appId),
       deployment.id
     )
     this.#log(
@@ -1348,7 +1631,11 @@ export class AppDriver {
   // whose services may bind files from them, whichever deployment left
   // them running; removes every other, a Dockerfile's once it's built.
   async #cleanCheckouts(appId: string) {
-    const root = join(this.#config.dataDirectory, "app-sources", appId)
+    const root = join(
+      this.#config.dataDirectory,
+      "app-sources",
+      physicalKey(appId)
+    )
     await Effect.runPromise(
       promiseEffect(async () => {
         const inUse = new Set(
@@ -1451,8 +1738,9 @@ export class AppDriver {
     deployment: Deployment,
     checkout: string | null
   ) {
-    const tag = `kiln-app-${input.appId}:${deployment.id}`
+    const tag = `kiln-app-${physicalKey(input.appId)}:${deployment.id}`
     let dockerfile = this.#dockerfilePath(input.appId)
+    let source = input.config.dockerfile
     let context = this.#appDirectory(input.appId)
     if (checkout && input.github) {
       const found = await checkoutFile(checkout, input.github.path)
@@ -1461,6 +1749,9 @@ export class AppDriver {
       }
       dockerfile = found
       context = checkout
+      // Bound the text used for stage names even if the selected file
+      // is huge. Buildx still reads the whole file itself.
+      source = await readText(createReadStream(found, { end: 256 * 1024 - 1 }))
     } else {
       await mkdir(join(this.#config.dataDirectory, "app-builds"), {
         recursive: true,
@@ -1468,15 +1759,19 @@ export class AppDriver {
       })
       await writeFile(dockerfile, input.config.dockerfile, { mode: 0o600 })
     }
-    this.#log(input.appId, deployment, `Building ${tag}`)
-    await this.#stream(
+    this.#log(
       input.appId,
       deployment,
+      `Building ${tag}${input.noCache ? " without the cache" : ""}`
+    )
+    const progress = dockerfileProgress(source)
+    await commandLines(
       BUILDX,
       [
         "build",
         "--progress",
         "plain",
+        ...(input.noCache ? ["--no-cache"] : []),
         ...labelArguments(this.#imageLabels(input.appId)),
         "--tag",
         tag,
@@ -1484,13 +1779,37 @@ export class AppDriver {
         dockerfile,
         context,
       ],
+      (line) => this.#logOutput(input.appId, deployment, progress(line)),
       // Docker's own builder, which loads the image into Docker.
       {
         env: { ...process.env, BUILDX_BUILDER: "default" },
+        signal: deployment.abort.signal,
         timeout: BUILD_TIMEOUT_MS,
       }
     )
-    return tag
+    const imageId = await Effect.runPromise(
+      this.#engine.inspectImage(tag).pipe(
+        Effect.map((image) => image.Id),
+        Effect.orElseSucceed(() => null)
+      )
+    )
+    return { reference: tag, imageId }
+  }
+
+  // Holds the host ports a deployment publishes while it makes the
+  // containers that bind them, and refuses one something else holds: another
+  // App or a game server, running or stopped. The App's own containers don't
+  // count, since the deployment replaces them.
+  async #publishing<A>(
+    appId: string,
+    ports: ReadonlyArray<HostPort>,
+    run: () => Promise<A>
+  ): Promise<A> {
+    const release = await this.#networking.hostPorts.claim(
+      ports,
+      (container) => container.Labels?.[ID_LABEL] === physicalKey(appId)
+    )
+    return ensuringPromise(run, release)
   }
 
   async #replaceContainer(
@@ -1508,12 +1827,9 @@ export class AppDriver {
     const previous = await this.#appContainers(input.appId)
     const name = this.#containerName(input.appId, null, deployment.id)
     const hostname = this.#hostname(input.appId)
+    const aliases = this.#serviceAliases(input.appId, APP_SERVICE)
     const environment = this.#environment(input.appId, deployment, config)
-    const databases = await this.#connectableDatabases(
-      input.appId,
-      deployment,
-      config.databaseIds
-    )
+    const databases = await this.#connectableDatabases(input.appId, deployment)
     const routes = await this.#networking.routes(input.appId)
     const tailscale = (await this.#networking.tailscale(input.appId)).filter(
       (membership) => membership.service === APP_SERVICE
@@ -1526,23 +1842,29 @@ export class AppDriver {
         ? "it publishes ports on the Relay"
         : tailscale.length > 0
           ? "it has a Tailscale address"
-          : (mountsRollingBlocker(mounts) ??
+          : ((input.storageGateway
+              ? "only one writer can use the storage path"
+              : null) ??
+            mountsRollingBlocker(mounts) ??
             (!surge ? "the node can't hold both copies at once" : null))
     const rolling = running && blocker === null
     deployment.rolling = rolling
     if (running && blocker) {
       log(`Stopping the running container first, since ${blocker}`)
     }
-    await docker(
+    this.#noteReplacement(input.appId)
+    const { Id: id } = await docker(
       createContainer(this.#engine, {
         command: shellWords(config.command),
         env: environment,
+        ...appHealthcheck(config),
         hostname,
         image: image.reference,
         ...containerLimitSpec({
           ...NO_RESOURCE_LIMITS,
           ...config.serviceLimits[APP_SERVICE],
         }),
+        ...this.#limits.allocations.workloadSpec(),
         labels: {
           ...routes.labels(APP_SERVICE),
           ...image.labels,
@@ -1550,7 +1872,8 @@ export class AppDriver {
             input.appId,
             APP_SERVICE,
             deployment.id,
-            deployment.commit
+            deployment.commit,
+            input.brick
           ),
         },
         mounts: mounts.map((mount) => ({
@@ -1567,7 +1890,7 @@ export class AppDriver {
         // on its network only once it's healthy, so bundled Traefik sends it
         // nothing before then.
         network: {
-          aliases: rolling ? [] : [hostname],
+          aliases: rolling ? [] : aliases,
           name: this.#networkName(input.appId),
         },
         ports: config.ports.map((port) => ({
@@ -1583,34 +1906,30 @@ export class AppDriver {
       ...databases,
       ...(routes.network ? [routes.network] : []),
     ]) {
-      await docker(
-        this.#engine.connectNetwork(network, name, { aliases: [hostname] })
-      )
+      await docker(this.#engine.connectNetwork(network, id, { aliases }))
     }
     // Tailscale members keep their address, which the new container takes
     // once the previous one stops.
     for (const membership of tailscale) {
       await docker(
-        this.#engine.connectNetwork(membership.network, name, {
-          aliases: [hostname],
+        this.#engine.connectNetwork(membership.network, id, {
+          aliases,
           ipv4Address: membership.address,
         })
       )
     }
-    const start = () => this.#startContainer(input.appId, deployment, name)
+    const start = async () => {
+      await docker(this.#engine.startContainer(id, { timeout: 120_000 }))
+      log(`Started ${name}`)
+      await this.#awaitHealthy(input.appId, deployment, [id], false)
+    }
     if (!rolling) {
-      await this.#replacing(input.appId, deployment, previous, [name], start)
+      await this.#replacing(input.appId, deployment, previous, [id], start)
       return
     }
     await this.#rollingOver(input.appId, deployment, previous, start, () =>
-      this.#takeAlias(this.#networkName(input.appId), name, hostname)
+      this.#takeAlias(this.#networkName(input.appId), id, aliases)
     )
-  }
-
-  async #startContainer(appId: string, deployment: Deployment, name: string) {
-    await docker(this.#engine.startContainer(name, { timeout: 120_000 }))
-    this.#log(appId, deployment, `Started ${name}`)
-    await this.#awaitHealthy(appId, deployment, [name], false)
   }
 
   /**
@@ -1639,7 +1958,7 @@ export class AppDriver {
     if (Result.isFailure(switched)) {
       for (const container of await this.#appContainers(appId)) {
         if (container.deploymentId !== deployment.id) continue
-        await this.#removeContainer(container.id)
+        await this.#removeContainer(appId, container.id)
       }
       this.#log(appId, deployment, "Keeping the running containers", "warn")
       throw switched.failure
@@ -1655,15 +1974,19 @@ export class AppDriver {
         )
       }
       this.#log(appId, deployment, `Removing ${container.name}`)
-      await this.#removeContainer(container.id)
+      await this.#removeContainer(appId, container.id)
     }
   }
 
   // Gives a running container a name on a network it joined without it.
-  async #takeAlias(network: string, container: string, alias: string) {
+  async #takeAlias(
+    network: string,
+    container: string,
+    aliases: ReadonlyArray<string>
+  ) {
     await docker(this.#engine.disconnectNetwork(network, container))
     await docker(
-      this.#engine.connectNetwork(network, container, { aliases: [alias] })
+      this.#engine.connectNetwork(network, container, { aliases: [...aliases] })
     )
   }
 
@@ -1673,22 +1996,47 @@ export class AppDriver {
   async #awaitHealthy(
     appId: string,
     deployment: Deployment,
-    names: ReadonlyArray<string>,
+    ids: ReadonlyArray<string>,
     exitedCleanly: boolean
   ) {
     await sleep(SETTLE_MS, deployment.abort.signal)
     const deadline = Date.now() + HEALTH_TIMEOUT_MS
     const waiting = new Set<string>()
+    const logProbe = (name: string, health: ContainerHealth) => {
+      const probe = Array.isArray(health.Log) ? health.Log.at(-1) : undefined
+      if (
+        !probe ||
+        !Number.isSafeInteger(probe.ExitCode) ||
+        probe.ExitCode === 0
+      ) {
+        return
+      }
+      const reason = probeDiagnostic(probe.Output)
+      this.#log(
+        appId,
+        deployment,
+        `Last health check for ${name} reported exit code ${probe.ExitCode}${reason ? ` (${reason})` : ""}`,
+        "error"
+      )
+    }
     // Every container is checked each round, so one that passed and then
     // failed while another started can't hand over a broken project.
     for (;;) {
-      const starting: Array<string> = []
-      for (const name of names) {
-        const [container] = this.#appContainer(
-          await docker(this.#engine.inspectContainer<ContainerInspect>(name))
+      let starting: { name: string; health: ContainerHealth } | undefined
+      for (const id of ids) {
+        const inspected = await docker(
+          this.#engine.inspectContainer<ContainerInspect>(id)
         )
+        const [container] = this.#appContainer(inspected)
+        if (
+          container?.appId !== appId ||
+          container.deploymentId !== deployment.id
+        ) {
+          throw new Error("The container doesn't belong to this deployment")
+        }
+        const { name } = container
+        const health = inspected.State.Health
         const exited =
-          !container ||
           container.restarted ||
           (!container.running && !(exitedCleanly && container.exitCode === 0))
         if (exited) {
@@ -1698,19 +2046,14 @@ export class AppDriver {
             `${name} exited right after starting:`,
             "error"
           )
-          await this.#tailLogs(
-            appId,
-            deployment,
-            container?.id ?? name,
-            container?.tty ?? false
-          )
+          await this.#tailLogs(appId, deployment, container.id, container.tty)
           throw new Error(
-            container?.restarted
+            container.restarted
               ? `${name} keeps exiting, and Docker keeps restarting it`
-              : `${name} exited with code ${container?.exitCode ?? "unknown"}`
+              : `${name} exited with code ${container.exitCode ?? "unknown"}`
           )
         }
-        if (container.health === "unhealthy") {
+        if (health?.Status === "unhealthy") {
           this.#log(
             appId,
             deployment,
@@ -1718,9 +2061,10 @@ export class AppDriver {
             "error"
           )
           await this.#tailLogs(appId, deployment, container.id, container.tty)
+          logProbe(name, health)
           throw new Error(`${name} failed its health check`)
         }
-        if (container.running && container.health === "starting") {
+        if (container.running && health?.Status === "starting") {
           if (!waiting.has(name)) {
             waiting.add(name)
             this.#log(
@@ -1729,13 +2073,14 @@ export class AppDriver {
               `Waiting for ${name} to pass its health check`
             )
           }
-          starting.push(name)
+          starting ??= { name, health }
         }
       }
-      if (starting.length === 0) break
+      if (!starting) break
       if (Date.now() >= deadline) {
+        logProbe(starting.name, starting.health)
         throw new Error(
-          `${starting[0]} didn't pass its health check within 10 minutes`
+          `${starting.name} didn't pass its health check within 10 minutes`
         )
       }
       await sleep(HEALTH_POLL_MS, deployment.abort.signal)
@@ -1756,6 +2101,7 @@ export class AppDriver {
     created: ReadonlyArray<string>,
     start: () => Promise<void>
   ) {
+    this.#noteReplacement(appId)
     const running = previous.filter((container) => container.running)
     for (const container of running) {
       this.#log(appId, deployment, `Stopping ${container.name}`)
@@ -1778,7 +2124,7 @@ export class AppDriver {
               .map((container) => container.id)
           : []
       for (const container of new Set([...created, ...failed])) {
-        await this.#removeContainer(container)
+        await this.#removeContainer(appId, container)
       }
       for (const container of running) {
         this.#log(appId, deployment, `Restarting ${container.name}`, "warn")
@@ -1792,21 +2138,20 @@ export class AppDriver {
     }
     for (const container of previous) {
       this.#log(appId, deployment, `Removing ${container.name}`)
-      await this.#removeContainer(container.id)
+      await this.#removeContainer(appId, container.id)
     }
   }
 
   // With its anonymous volumes, such as those its image declares: a
   // container keeps nothing past its replacement but what the config mounts.
-  async #removeContainer(container: string) {
-    await docker(
-      this.#engine
-        .removeContainer(container, {
-          force: true,
-          timeout: 90_000,
-          volumes: true,
-        })
-        .pipe(Effect.ignore)
+  // One Docker won't remove is tried again later (docker-cleanup.ts).
+  async #removeContainer(appId: string, container: string) {
+    await Effect.runPromise(
+      this.#cleanup.removeContainer(container, {
+        owner: { id: appId, kind: "app" },
+        reason: "replaced by a deployment",
+        volumes: true,
+      })
     )
   }
 
@@ -1856,14 +2201,18 @@ export class AppDriver {
       this.#log(input.appId, deployment, text, level)
     const base = this.#composeProject(input.appId)
     const directory = this.#appDirectory(input.appId)
-    const hostDirectory = join(host, "apps", input.appId)
+    const hostDirectory = join(host, "apps", physicalKey(input.appId))
     // A pasted Compose file's relative paths are in the app's own folder on
     // the Relay; a repository's in its own folder of the checkout, so its
     // builds and binds read the repository's files.
     let file = input.config.compose
     let projectDirectory = directory
     const binds = [{ host: hostDirectory, relay: directory }]
+    // The checkout is this deployment's alone, so the running copy can't
+    // write to what it binds from there.
+    let ownCheckout: string | null = null
     if (checkout && input.github) {
+      ownCheckout = checkout
       const found = await checkoutFile(checkout, input.github.path)
       if (!found) {
         throw new Error(`The repository has no file at ${input.github.path}`)
@@ -1871,14 +2220,21 @@ export class AppDriver {
       file = await readFile(found, "utf8")
       projectDirectory = join(checkout, dirname(input.github.path))
       binds.push({
-        host: join(host, "app-sources", input.appId, deployment.id),
+        host: join(
+          host,
+          "app-sources",
+          physicalKey(input.appId),
+          deployment.id
+        ),
         relay: checkout,
       })
     }
     const environment = {
       ...process.env,
       ...this.#environment(input.appId, deployment, input.config),
-      KILN_APP_ID: input.appId,
+      // For interpolating names in the Compose file, so it's what the App's
+      // resources are named after (instance-keys.ts).
+      KILN_APP_ID: physicalKey(input.appId),
     }
     // The standalone Compose binary, which `docker compose` runs.
     const composeArguments = (project: string) => [
@@ -1903,109 +2259,248 @@ export class AppDriver {
       )
     log("Reading Compose file")
     const normalized = await readConfig(base)
-    const databases = await this.#connectableDatabases(
-      input.appId,
-      deployment,
-      input.config.databaseIds
-    )
-    const routes = await this.#networking.routes(input.appId)
-    const tailscale = await this.#networking.tailscale(input.appId)
-    const options = {
-      appId: input.appId,
-      binds,
-      commit: deployment.commit,
-      databases,
-      deploymentId: deployment.id,
-      mounts,
-      routes,
-      serviceLimits: input.config.serviceLimits,
-      tailscale,
-    }
-    const previous = await this.#appContainers(input.appId)
-    const running = previous.some((container) => container.running)
-    const blocker =
-      mountsRollingBlocker(mounts) ??
-      composeRollingBlocker(normalized, tailscale)
-    if (running && blocker) {
-      log(`Stopping the running containers first, since ${blocker}`)
-    }
-    // Every service counts, with the limits the Compose file sets for those
-    // Kiln leaves alone.
-    const reserve = (
-      prepared: ComposeProject,
-      apply: (surge: boolean) => Promise<void>,
-      surge = false
-    ) =>
-      this.#reserving(
+    const kept = await this.#keepComposeVolumes(input, base, normalized)
+    await this.#publishing(input.appId, composeHostPorts(normalized), () =>
+      this.#holdingComposeVolumes(
         input.appId,
-        Object.values(prepared.services).map(composeServiceLimits),
-        (fits) =>
-          traceRelayPromise("relay.apps.deployment.composeUp", () =>
-            apply(fits)
-          ),
-        { surge }
-      )
-    if (running && blocker === null) {
-      // Its own project, so its networks and containers stand apart from
-      // the running ones until it takes over.
-      const project = `${base}-${deployment.id}`
-      const prepared = this.#prepareCompose(await readConfig(project), {
-        ...options,
-        deferAliases: true,
-      })
-      log(`Services: ${Object.keys(prepared.services).join(", ")}`)
-      let rolled = false
-      await reserve(
-        prepared,
-        async (surge) => {
-          if (!surge) {
-            log(
-              "Stopping the running containers first, since the node can't hold both copies at once"
-            )
-            return
-          }
-          rolled = await this.#rollCompose(
-            input,
-            deployment,
-            composeArguments(project),
-            environment,
-            prepared,
-            previous
+        base,
+        normalized,
+        kept,
+        async () => {
+          const databases = await this.#connectableDatabases(
+            input.appId,
+            deployment
           )
-        },
-        true
+          const routes = await this.#networking.routes(input.appId)
+          const tailscale = await this.#networking.tailscale(input.appId)
+          const options = {
+            appId: input.appId,
+            binds,
+            brick: input.brick,
+            commit: deployment.commit,
+            databases,
+            peers: await this.#connectablePeers(input, deployment),
+            deploymentId: deployment.id,
+            kept,
+            mounts,
+            noCache: input.noCache === true,
+            routes,
+            serviceLimits: input.config.serviceLimits,
+            tailscale,
+          }
+          const previous = await this.#appContainers(input.appId)
+          const running = previous.some((container) => container.running)
+          const blocker =
+            (input.storageGateway
+              ? "only one writer can use the storage path"
+              : null) ??
+            mountsRollingBlocker(mounts) ??
+            composeRollingBlocker(normalized, tailscale, ownCheckout)
+          if (running && blocker) {
+            log(`Stopping the running containers first, since ${blocker}`)
+          }
+          // Every service counts, with the limits the Compose file sets for those
+          // Kiln leaves alone.
+          const reserve = (
+            prepared: ComposeProject,
+            apply: (surge: boolean) => Promise<void>,
+            surge = false
+          ) =>
+            this.#reserving(
+              input.appId,
+              Object.values(prepared.services).map(composeServiceLimits),
+              (fits) =>
+                traceRelayPromise("relay.apps.deployment.composeUp", () =>
+                  apply(fits)
+                ),
+              { surge }
+            )
+          if (input.noCache) log("Building without the cache")
+          if (running && blocker === null) {
+            // Its own project, so its networks and containers stand apart from
+            // the running ones until it takes over.
+            const project = `${base}-${deployment.id}`
+            const prepared = this.#prepareCompose(await readConfig(project), {
+              ...options,
+              deferAliases: true,
+            })
+            log(`Services: ${Object.keys(prepared.services).join(", ")}`)
+            let rolled = false
+            await reserve(
+              prepared,
+              async (surge) => {
+                if (!surge) {
+                  log(
+                    "Stopping the running containers first, since the node can't hold both copies at once"
+                  )
+                  return
+                }
+                rolled = await this.#rollCompose(
+                  input,
+                  deployment,
+                  composeArguments(project),
+                  environment,
+                  prepared,
+                  previous
+                )
+              },
+              true
+            )
+            if (rolled) {
+              deployment.rolling = true
+              await this.#removeComposeNetworks(input.appId, project)
+              return
+            }
+          }
+          deployment.rolling = false
+          const prepared = this.#prepareCompose(normalized, {
+            ...options,
+            deferAliases: false,
+          })
+          if (!running || blocker) {
+            log(`Services: ${Object.keys(prepared.services).join(", ")}`)
+          }
+          // Containers from an image or Dockerfile deployment, or a rolled one,
+          // aren't the project's, so Compose's --remove-orphans can't see them.
+          const outside = previous.filter(
+            (container) => container.labels[COMPOSE_PROJECT_LABEL] !== base
+          )
+          await reserve(prepared, () =>
+            this.#replacing(input.appId, deployment, outside, [], () =>
+              this.#composeUp(
+                input,
+                deployment,
+                composeArguments(base),
+                environment,
+                prepared
+              )
+            )
+          )
+          await this.#removeComposeNetworks(input.appId, base)
+        }
       )
-      if (rolled) {
-        deployment.rolling = true
-        await this.#removeComposeNetworks(input.appId, project)
-        return
+    )
+    return [...kept.keys()]
+  }
+
+  /**
+   * The Kiln volume each plain volume a Compose file declares is kept on,
+   * made the first time its key is deployed. A volume Compose made for the
+   * same key before Kiln kept them this way refuses the deployment: it
+   * would start empty beside its data.
+   */
+  async #keepComposeVolumes(
+    input: RelayDeployApp,
+    project: string,
+    normalized: ComposeProject
+  ) {
+    const keys = plainComposeVolumes(normalized, project)
+    if (keys.length === 0) {
+      return new Map<string, { dockerName: string; id: string }>()
+    }
+    // A volume Compose made for one of these keys, from before Kiln kept
+    // them. Looked for first: the volumes made for a deployment it refuses
+    // are there to move the data to, and aren't named as the App's, or a
+    // backup would take them, empty, for its data.
+    const old = (
+      await docker(
+        this.#engine.listVolumes({
+          filters: { label: [COMPOSE_PROJECT_LABEL] },
+        })
+      )
+    ).flatMap((volume) => {
+      const from = composeMadeVolume(this.#config, volume.Labels)
+      return from?.appId === input.appId && keys.includes(from.volume)
+        ? [{ key: from.volume, name: volume.Name }]
+        : []
+    })[0]
+    // Making a volume holds its lane; one already there is only read.
+    const absent = await this.#composeVolumes.absent(
+      keys.map((key) => this.#composeVolumes.id(input.appId, key))
+    )
+    const kept = await Effect.runPromise(
+      traceRelayEffect(
+        "relay.apps.deployment.keepVolumes",
+        this.#lanes.runNested(
+          {
+            label: "app.deployment.volumes.keep",
+            locks: absent.map((id) => exclusive(laneKeys.volume(id))),
+          },
+          promiseEffect(() =>
+            this.#composeVolumes.ensure(
+              input.appId,
+              input.name,
+              keys,
+              old === undefined
+            )
+          )
+        ),
+        { "relay.app_id": input.appId }
+      )
+    )
+    if (old) {
+      throw new Error(
+        `"${old.key}" still has a volume from before Kiln kept a Compose file's volumes as Kiln volumes (${old.name}). Deploying would start it empty on ${kept.get(old.key)?.dockerName}. Move its data across and remove ${old.name} first: docs/app-deployments.md, "Volumes made by Compose".`
+      )
+    }
+    return kept
+  }
+
+  /**
+   * Runs what makes and starts an App's containers holding, shared, every
+   * managed volume its Compose file declares, by the Docker name Compose
+   * gives it: one named as external, one it names without (Compose reuses
+   * a volume that's already there), and one it names after the project. A
+   * Kiln volume, another App's, or its own: a restore of one holds it
+   * alone, so it comes wholly before or after, and one whose restore didn't
+   * finish refuses the deployment. Kiln's own mounts were held when it was
+   * admitted.
+   */
+  async #holdingComposeVolumes<A>(
+    appId: string,
+    project: string,
+    normalized: ComposeProject,
+    kept: ReadonlyMap<string, { dockerName: string }>,
+    run: () => Promise<A>
+  ): Promise<A> {
+    const projectName = Predicate.isString(normalized.name)
+      ? normalized.name
+      : project
+    const names = Object.entries(normalized.volumes ?? {}).map(
+      ([key, volume]) => {
+        // One Kiln keeps for it is the volume it runs with.
+        const held = kept.get(key)
+        if (held) return held.dockerName
+        if (!Predicate.isObject(volume)) return `${projectName}_${key}`
+        const external = volume.external
+        if (Predicate.isObject(external) && Predicate.isString(external.name)) {
+          return external.name
+        }
+        if (Predicate.isString(volume.name)) return volume.name
+        return external === true ? key : `${projectName}_${key}`
       }
-    }
-    deployment.rolling = false
-    const prepared = this.#prepareCompose(normalized, {
-      ...options,
-      deferAliases: false,
-    })
-    if (!running || blocker) {
-      log(`Services: ${Object.keys(prepared.services).join(", ")}`)
-    }
-    // Containers from an image or Dockerfile deployment, or a rolled one,
-    // aren't the project's, so Compose's --remove-orphans can't see them.
-    const outside = previous.filter(
-      (container) => container.labels[COMPOSE_PROJECT_LABEL] !== base
     )
-    await reserve(prepared, () =>
-      this.#replacing(input.appId, deployment, outside, [], () =>
-        this.#composeUp(
-          input,
-          deployment,
-          composeArguments(base),
-          environment,
-          prepared
-        )
+    if (names.length === 0) return run()
+    const locks = (await this.#volumeIds(names)).map((id) =>
+      shared(laneKeys.volume(id))
+    )
+    const refused = () => this.#lanes.refusalFor("app.deployment", locks)
+    const before = refused()
+    if (before) throw new Error(before)
+    return Effect.runPromise(
+      traceRelayEffect(
+        "relay.apps.deployment.volumes",
+        this.#lanes.runNested(
+          { label: "app.deployment.volumes", locks },
+          Effect.suspend(() => {
+            // A restore it waited for may have left one unfinished.
+            const after = refused()
+            return after ? Effect.fail(new Error(after)) : promiseEffect(run)
+          })
+        ),
+        { "relay.app_id": appId }
       )
     )
-    await this.#removeComposeNetworks(input.appId, base)
   }
 
   async #composeUp(
@@ -2039,7 +2534,7 @@ export class AppDriver {
       deployment,
       (await this.#appContainers(input.appId))
         .filter((container) => container.deploymentId === deployment.id)
-        .map((container) => container.name),
+        .map((container) => container.id),
       true
     )
   }
@@ -2058,6 +2553,7 @@ export class AppDriver {
     prepared: ComposeProject,
     previous: ReadonlyArray<AppContainer>
   ): Promise<boolean> {
+    this.#noteReplacement(input.appId)
     const run = (command: ReadonlyArray<string>) =>
       this.#stream(
         input.appId,
@@ -2077,15 +2573,7 @@ export class AppDriver {
       )
     const discard = async () => {
       for (const container of await created()) {
-        await docker(
-          this.#engine
-            .removeContainer(container.id, {
-              force: true,
-              timeout: 90_000,
-              volumes: true,
-            })
-            .pipe(Effect.ignore)
-        )
+        await this.#removeContainer(input.appId, container.id)
       }
       await this.#removeComposeNetworks(input.appId, null, project)
     }
@@ -2123,7 +2611,7 @@ export class AppDriver {
               await this.#awaitHealthy(
                 input.appId,
                 deployment,
-                (await created()).map((container) => container.name),
+                (await created()).map((container) => container.id),
                 true
               )
             },
@@ -2135,9 +2623,10 @@ export class AppDriver {
                     this.#networkName(input.appId),
                     container.name,
                     {
-                      aliases: [
-                        this.#serviceAlias(input.appId, container.service),
-                      ],
+                      aliases: this.#serviceAliases(
+                        input.appId,
+                        container.service
+                      ),
                     }
                   )
                 )
@@ -2217,12 +2706,18 @@ export class AppDriver {
     options: {
       appId: string
       binds: ReadonlyArray<{ host: string; relay: string }>
+      /** The Brick its configuration was made from, if it follows one. */
+      brick: RelayDeployApp["brick"]
       commit: string | null
       databases: ReadonlyArray<string>
+      peers: ReadonlyArray<string>
       deferAliases: boolean
       deploymentId: string
+      /** The Kiln volume each key the file declares is kept on. */
+      kept: ReadonlyMap<string, { dockerName: string }>
       // The config's mounts, beside the Compose file's own.
       mounts: ReadonlyArray<ConfigMount>
+      noCache: boolean
       routes: AppRoutePlan
       serviceLimits: AppConfig["serviceLimits"]
       tailscale: ReadonlyArray<{
@@ -2232,9 +2727,9 @@ export class AppDriver {
       }>
     }
   ): ComposeProject {
-    // Databases and the Traefik edge, joined under the service's alias.
     const joined = [
       ...options.databases,
+      ...options.peers,
       ...(options.routes.network ? [options.routes.network] : []),
     ]
     // A path in the data directory or checkout, as Docker on the host sees
@@ -2252,6 +2747,9 @@ export class AppDriver {
         )
       }
     }
+    const { labels: placementLabels, ...placement } = composePlacement(
+      this.#limits.allocations.workloadSpec()
+    )
     const services: Record<string, ComposeService> = {}
     for (const [name, service] of Object.entries(normalized.services ?? {})) {
       if (!appServiceNameSchema.safeParse(name).success) {
@@ -2279,13 +2777,13 @@ export class AppDriver {
               ? {}
               : {
                   kiln_app: {
-                    aliases: [this.#serviceAlias(options.appId, name)],
+                    aliases: this.#serviceAliases(options.appId, name),
                   },
                 }),
             ...Object.fromEntries(
               joined.map((network) => [
                 network,
-                { aliases: [this.#serviceAlias(options.appId, name)] },
+                { aliases: this.#serviceAliases(options.appId, name) },
               ])
             ),
             ...Object.fromEntries(
@@ -2294,7 +2792,7 @@ export class AppDriver {
                 .map((membership) => [
                   membership.network,
                   {
-                    aliases: [this.#serviceAlias(options.appId, name)],
+                    aliases: this.#serviceAliases(options.appId, name),
                     ipv4_address: membership.address,
                   },
                 ])
@@ -2302,7 +2800,13 @@ export class AppDriver {
           }
       services[name] = {
         ...service,
+        // `up` has no flag for this; a service's build says it itself.
+        ...(options.noCache &&
+          service.build !== undefined && {
+            build: { ...(service.build as object), no_cache: true },
+          }),
         ...composeLimits(service, options.serviceLimits[name]),
+        ...placement,
         container_name: this.#containerName(
           options.appId,
           name,
@@ -2315,8 +2819,10 @@ export class AppDriver {
             options.appId,
             name,
             options.deploymentId,
-            options.commit
+            options.commit,
+            options.brick
           ),
+          ...placementLabels,
         },
         restart: service.restart ?? "unless-stopped",
         ...(service.network_mode ? {} : { networks }),
@@ -2347,10 +2853,17 @@ export class AppDriver {
     const volumes = options.mounts.filter((mount) => mount.type === "volume")
     return {
       ...normalized,
-      ...(volumes.length > 0 && {
-        // Kiln's volumes exist already, outside the project.
+      ...((volumes.length > 0 || options.kept.size > 0) && {
+        // Kiln's volumes exist already, outside the project: those the
+        // file declares, by its own keys, and those Kiln's mounts add.
         volumes: {
           ...normalized.volumes,
+          ...Object.fromEntries(
+            [...options.kept].map(([key, { dockerName }]) => [
+              key,
+              { external: true, name: dockerName },
+            ])
+          ),
           ...Object.fromEntries(
             volumes.map((mount) => [
               mount.source,
@@ -2373,21 +2886,44 @@ export class AppDriver {
     }
   }
 
-  // The networks of the app's databases that exist, logging any that don't.
+  // Deleting a group member removes its network. Compose refuses the
+  // entire project if even one declared external network is missing.
+  async #connectablePeers(
+    input: RelayDeployApp,
+    deployment: Deployment
+  ): Promise<Array<string>> {
+    if (!input.peers?.length) return []
+    const available = new Set(await this.#networks(deployment.abort.signal))
+    return input.peers.flatMap((id) => {
+      if (available.has(id)) return [this.#networkName(id)]
+      this.#log(
+        input.appId,
+        deployment,
+        `App ${id} has no network. Skipping this connection until the next deployment.`,
+        "warn"
+      )
+      return []
+    })
+  }
+
+  // The networks of the databases the app is connected to that exist,
+  // logging any that don't. Those stay connected, and join once they do.
   async #connectableDatabases(
     appId: string,
-    deployment: Deployment,
-    databaseIds: ReadonlyArray<string>
+    deployment: Deployment
   ): Promise<Array<string>> {
+    const databaseIds = (
+      await this.#connections.list({ id: appId, kind: "app" })
+    ).map((connection) => connection.databaseId)
     const networks = await this.#databaseNetworks(databaseIds)
     for (const id of databaseIds) {
       if (networks.has(id)) {
-        this.#log(appId, deployment, `Connecting database ${id.slice(0, 8)}`)
+        this.#log(appId, deployment, `Connecting database ${id}`)
       } else {
         this.#log(
           appId,
           deployment,
-          `Database ${id.slice(0, 8)} was not found; skipping it`,
+          `Database ${id} has no network now; it joins on a later deploy`,
           "warn"
         )
       }
@@ -2414,32 +2950,30 @@ export class AppDriver {
     return found
   }
 
+  // Read as Hearth reads it (app-environment.ts in contracts), without the
+  // variables Docker and Compose read themselves.
   #environment(
     appId: string,
     deployment: Deployment,
     config: AppConfig
   ): Record<string, string> {
-    const environment: Record<string, string> = {}
-    for (const [index, raw] of config.environment.split("\n").entries()) {
-      const line = raw.trim()
-      if (!line || line.startsWith("#")) continue
-      const match = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/u)
-      if (!match) {
-        throw new Error(`Environment line ${index + 1} is not KEY=VALUE`)
-      }
-      const [, key, value] = match
-      if (RESERVED_ENVIRONMENT.test(key!)) {
+    const unread = appEnvironmentUnreadLine(config.environment)
+    if (unread !== null) {
+      throw new Error(`Environment line ${unread} is not KEY=VALUE`)
+    }
+    const environment = new Map<string, string>()
+    for (const [key, value] of appEnvironmentVariables(config.environment)) {
+      if (appEnvironmentReserved(key)) {
         this.#log(
           appId,
           deployment,
           `Skipping reserved variable ${key}`,
           "warn"
         )
-        continue
-      }
-      environment[key!] = unquote(value!)
+      } else environment.set(key, value)
     }
-    return environment
+    // Each its own property, whatever an object would make of its name.
+    return Object.fromEntries(environment)
   }
 
   async #stream(
@@ -2465,20 +2999,32 @@ export class AppDriver {
   ) {
     const parsed = parseConsoleLine(raw)
     if (!parsed) return
-    this.#log(appId, deployment, parsed.text, level ?? parsed.level)
+    this.#appendLine(appId, deployment, {
+      level: level ?? parsed.level,
+      ...(parsed.segments && { segments: parsed.segments }),
+      text: parsed.text,
+    })
   }
 
+  // One of Kiln's own steps, as opposed to the output of what it ran.
   #log(
     appId: string,
     deployment: Deployment,
     text: string,
     level: RelayConsoleLevel = "info"
   ) {
+    this.#appendLine(appId, deployment, { level, origin: "kiln", text })
+  }
+
+  #appendLine(
+    appId: string,
+    deployment: Deployment,
+    content: Omit<RelayConsoleLine, "id" | "timestamp">
+  ) {
     const index = deployment.dropped + deployment.lines.length
-    const line = {
+    const line: RelayConsoleLine = {
+      ...content,
       id: `${deployment.id}-${index}`,
-      level,
-      text,
       timestamp: new Date().toISOString(),
     }
     deployment.lines.push(line)
@@ -2505,9 +3051,7 @@ export class AppDriver {
       (container) => container.health === "unhealthy"
     )
     const failed = containers.filter(
-      (container) =>
-        !container.running &&
-        (container.oomKilled || !stoppedCleanly(container))
+      (container) => !container.running && !stoppedCleanly(container)
     )
     const [observedState, status] =
       deployment?.state === "running"
@@ -2548,8 +3092,9 @@ export class AppDriver {
       ...new Set(
         containers.flatMap((container) =>
           container.networks.flatMap((network) => {
+            // A migrated database's network keeps its old ID's name.
             const match = this.#isDatabaseNetwork(network)
-              ? network.slice(prefix.length, prefix.length + 40)
+              ? currentId(network.slice(prefix.length, -"-network".length))
               : null
             return match ? [match] : []
           })
@@ -2558,6 +3103,9 @@ export class AppDriver {
     ]
     return relayAppSchema.parse({
       connectedDatabaseIds,
+      savedDatabaseIds: this.#connections
+        .saved({ id, kind: "app" })
+        .map((connection) => connection.databaseId),
       containers: [...containers]
         .sort(
           (left, right) =>
@@ -2567,8 +3115,11 @@ export class AppDriver {
         .map((container) => ({
           createdAt: container.createdAt,
           exitCode: container.exitCode,
+          exposedPorts: container.exposedPorts,
           id: container.id,
           image: container.image,
+          imageId: container.imageId,
+          imageReference: container.imageReference,
           labels: container.labels,
           limits: container.limits,
           mounts: container.mounts,
@@ -2581,13 +3132,12 @@ export class AppDriver {
           state: container.state,
           status: container.status,
         })),
-      dataDirectory: join(host, "apps", id),
+      dataDirectory: join(host, "apps", physicalKey(id)),
       deployment: deployment ? deploymentSummary(deployment) : null,
       hostname: this.#hostname(id),
       id,
       network: this.#networkName(id),
       observedState,
-      shortId: id.slice(0, 8),
       status,
     })
   }
@@ -2610,7 +3160,9 @@ export class AppDriver {
           all: true,
           filters: {
             label: [
-              appId ? `${ID_LABEL}=${appId}` : `${KIND_LABEL}=${APP_KIND}`,
+              appId
+                ? `${ID_LABEL}=${physicalKey(appId)}`
+                : `${KIND_LABEL}=${APP_KIND}`,
             ],
           },
         })
@@ -2621,7 +3173,10 @@ export class AppDriver {
                 .filter(
                   (container) =>
                     relayOwnsLabels(this.#config, container.Labels) &&
-                    (!ids || ids.includes(container.Labels?.[ID_LABEL] ?? ""))
+                    (!ids ||
+                      ids.includes(
+                        instanceIdFrom(container.Labels?.[ID_LABEL]) ?? ""
+                      ))
                 )
                 .map((container) => container.Id)
             )
@@ -2634,10 +3189,10 @@ export class AppDriver {
 
   #appContainer(container: ContainerInspect): Array<AppContainer> {
     const labels = container.Config.Labels ?? {}
-    const id = labels[ID_LABEL]
+    const id = instanceIdFrom(labels[ID_LABEL])
     if (
       labels[KIND_LABEL] !== APP_KIND ||
-      !id?.match(/^[a-f0-9]{40}$/u) ||
+      !id ||
       !relayOwnsLabels(this.#config, labels)
     ) {
       return []
@@ -2650,11 +3205,20 @@ export class AppDriver {
         createdAt: isoTime(container.Created),
         deploymentId: labels[DEPLOYMENT_LABEL] ?? null,
         exitCode: state.Running ? null : state.ExitCode,
+        exposedPorts: [
+          ...new Set(
+            exposedTcpPorts({
+              ...container.Config.ExposedPorts,
+              ...container.NetworkSettings?.Ports,
+            })
+          ),
+        ],
         health: state.Health?.Status ?? null,
         id: container.Id,
         image: labels[IMAGE_LABEL] ?? container.Config.Image,
         imageDigest: labels[IMAGE_DIGEST_LABEL] ?? null,
         imageId: container.Image ?? null,
+        imageReference: container.Config.Image,
         labels: Object.fromEntries(
           Object.entries(labels).flatMap(([key, value]) =>
             value === undefined ? [] : [[key, value]]
@@ -2698,11 +3262,8 @@ export class AppDriver {
       signal
     )
     return networks.flatMap(({ Labels: labels }) => {
-      const id = labels?.[ID_LABEL]
-      return id?.match(/^[a-f0-9]{40}$/u) &&
-        relayOwnsLabels(this.#config, labels)
-        ? [id]
-        : []
+      const id = instanceIdFrom(labels?.[ID_LABEL])
+      return id && relayOwnsLabels(this.#config, labels) ? [id] : []
     })
   }
 
@@ -2712,9 +3273,10 @@ export class AppDriver {
       : ""
   }
 
-  // kiln-<shortid>-<time>, or kiln-<shortid>-<service>-<time> for Compose.
+  // kiln-<id>-<time>, or kiln-<id>-<service>-<time> for Compose; an App
+  // from before 12-character IDs keeps its old ID's first 8 characters.
   #containerName(appId: string, service: string | null, stamp: string) {
-    return `${this.#prefix()}kiln-${appId.slice(0, 8)}${service ? `-${service}` : ""}-${stamp}`
+    return `${this.#prefix()}kiln-${physicalShortKey(appId)}${service ? `-${service}` : ""}-${stamp}`
   }
 
   #networkName(appId: string): string {
@@ -2722,15 +3284,17 @@ export class AppDriver {
   }
 
   #composeProject(appId: string): string {
-    return `${this.#prefix()}kiln-app-${appId}`
+    return this.#resources.appComposeProject(appId)
   }
 
   #hostname(appId: string): string {
-    return `app-${appId.slice(0, 8)}`
+    return `app-${physicalShortKey(appId)}`
   }
 
-  #serviceAlias(appId: string, service: string): string {
-    return this.#resources.appAlias(appId, service)
+  // Its names on a network; one from before 12-character IDs answers to
+  // its old name and its new one.
+  #serviceAliases(appId: string, service: string): Array<string> {
+    return this.#resources.appAliases(appId, service)
   }
 
   #databaseNetworkPrefix(): string {
@@ -2741,22 +3305,28 @@ export class AppDriver {
     const prefix = this.#databaseNetworkPrefix()
     return (
       network.startsWith(prefix) &&
-      /^[a-f0-9]{40}-network$/u.test(network.slice(prefix.length))
+      /^(?:[a-f0-9]{40}|[a-f0-9]{12})-network$/u.test(
+        network.slice(prefix.length)
+      )
     )
   }
 
   #appDirectory(appId: string): string {
-    return join(this.rootDirectory, appId)
+    return join(this.rootDirectory, physicalKey(appId))
   }
 
   #dockerfilePath(appId: string): string {
-    return join(this.#config.dataDirectory, "app-builds", `${appId}.Dockerfile`)
+    return join(
+      this.#config.dataDirectory,
+      "app-builds",
+      `${physicalKey(appId)}.Dockerfile`
+    )
   }
 
   // Where the files an app's config mounts are written, apart from its data
   // directory so the app can't reach them there.
   #mountDirectory(appId: string): string {
-    return join(this.#config.dataDirectory, "app-mounts", appId)
+    return join(this.#config.dataDirectory, "app-mounts", physicalKey(appId))
   }
 
   // The config's mounts as Docker takes them: volumes by their Docker name,
@@ -2804,7 +3374,8 @@ export class AppDriver {
           break
         case "file":
           await mkdir(directory, { recursive: true })
-          await writeFile(join(directory, mount.id), source.content)
+          const file = appMountFileName(mount.id, source.content)
+          await writeFile(join(directory, file), source.content)
           mounts.push({
             kind: "file",
             readOnly,
@@ -2812,9 +3383,9 @@ export class AppDriver {
             source: join(
               host,
               "app-mounts",
-              input.appId,
+              physicalKey(input.appId),
               deployment.id,
-              mount.id
+              file
             ),
             target,
             type: "bind",
@@ -2827,7 +3398,7 @@ export class AppDriver {
 
   #resourceLabels(appId: string): Record<string, string> {
     const labels: Record<string, string> = {
-      [ID_LABEL]: appId,
+      [ID_LABEL]: physicalKey(appId),
       [KIND_LABEL]: APP_KIND,
       "kiln.relay.owned": "true",
     }
@@ -2839,18 +3410,27 @@ export class AppDriver {
     return labels
   }
 
+  // Whose build it is, so a cleanup on a host with another Relay leaves
+  // that one's alone (docker-cleanup.ts).
   #imageLabels(appId: string): Record<string, string> {
-    return { [ID_LABEL]: appId }
+    return { [ID_LABEL]: physicalKey(appId), ...relayOwnerLabels(this.#config) }
   }
 
   #containerLabels(
     appId: string,
     service: string,
     deploymentId: string,
-    commit: string | null
+    commit: string | null,
+    // The Brick its configuration was made from, on every container of
+    // the deployment.
+    brick?: RelayDeployApp["brick"]
   ): Record<string, string> {
     return {
       ...this.#resourceLabels(appId),
+      ...(brick && {
+        "kiln.brick.revision": String(brick.revision),
+        "kiln.brick.source": brick.source,
+      }),
       ...(commit && { [COMMIT_LABEL]: commit }),
       [DEPLOYMENT_LABEL]: deploymentId,
       [SERVICE_LABEL]: service,
@@ -2887,11 +3467,53 @@ interface ComposeService {
   labels?: Record<string, string>
   network_mode?: string
   networks?: Record<string, unknown>
-  ports?: Array<{ published?: unknown; [key: string]: unknown }>
+  ports?: Array<{
+    protocol?: unknown
+    published?: unknown
+    [key: string]: unknown
+  }>
   secrets?: Array<ComposeFileReference>
   restart?: string
   volumes?: Array<{ source?: unknown; type?: string; [key: string]: unknown }>
   [key: string]: unknown
+}
+
+/**
+ * The volumes a Compose file declares that Kiln keeps as Kiln volumes, by
+ * their keys: those a service mounts that the file leaves to Compose to
+ * make, under the name Compose would give them. One the file names itself,
+ * marks external, or gives a driver or its options is the file's own, and
+ * stays as it says.
+ */
+function plainComposeVolumes(
+  normalized: ComposeProject,
+  project: string
+): Array<string> {
+  const projectName = Predicate.isString(normalized.name)
+    ? normalized.name
+    : project
+  const mounted = new Set(
+    Object.values(normalized.services ?? {}).flatMap((service) =>
+      (service.volumes ?? []).flatMap((volume) =>
+        volume.type === "volume" && typeof volume.source === "string"
+          ? [volume.source]
+          : []
+      )
+    )
+  )
+  return Object.entries(normalized.volumes ?? {}).flatMap(([key, volume]) => {
+    // Any key Compose took, which read the file before this did.
+    if (!mounted.has(key)) return []
+    if (!Predicate.isObject(volume)) return [key]
+    const options = volume.driver_opts
+    return volume.external ||
+      (Predicate.isString(volume.name) &&
+        volume.name !== `${projectName}_${key}`) ||
+      (volume.driver !== undefined && volume.driver !== "local") ||
+      (Predicate.isObject(options) && Object.keys(options).length > 0)
+      ? []
+      : [key]
+  })
 }
 
 interface ComposeProject {
@@ -3003,17 +3625,66 @@ function fileMounts(
   }
 }
 
+// The host ports a Compose file publishes. One it leaves Docker to choose,
+// or to pick from a range, is whichever is free when it starts.
+function composeHostPorts(project: ComposeProject): Array<HostPort> {
+  return Object.values(project.services ?? {}).flatMap((service) =>
+    (service.ports ?? []).flatMap((port): Array<HostPort> => {
+      const published = Number(port.published)
+      const protocol = port.protocol ?? "tcp"
+      return Number.isInteger(published) &&
+        published > 0 &&
+        (protocol === "tcp" || protocol === "udp")
+        ? [{ port: published, protocol }]
+        : []
+    })
+  )
+}
+
 // Why two copies of a Compose project can't run side by side, if they
-// can't: they would share or lose a volume's data, fight over a host port
-// or Tailscale address, or share another container's network.
+// can't: they would share or lose a volume's data, both write to a path on
+// the node, fight over a host port or Tailscale address, or share another
+// container's network. A path in the deployment's own checkout is new to it.
 function composeRollingBlocker(
   project: ComposeProject,
-  tailscale: ReadonlyArray<{ service: string }>
+  tailscale: ReadonlyArray<{ service: string }>,
+  checkout: string | null
 ): string | null {
+  // Compose keeps `..` in an absolute path, which could lead back out.
+  const shared = (source: unknown) =>
+    !(
+      checkout !== null &&
+      typeof source === "string" &&
+      (source === checkout || source.startsWith(`${checkout}/`)) &&
+      !source.split("/").includes("..")
+    )
   for (const [name, service] of Object.entries(project.services ?? {})) {
     // Even read-only: a rolled project names its own volumes anew.
     if (service.volumes?.some((volume) => volume.type === "volume")) {
       return `${name} keeps data in a volume`
+    }
+    if (
+      service.volumes?.some(
+        (volume) =>
+          volume.type === "bind" &&
+          volume.read_only !== true &&
+          shared(volume.source)
+      )
+    ) {
+      return `${name} writes to a path on the node`
+    }
+    // What a container outside the project mounts, both copies would share.
+    if (
+      Array.isArray(service.volumes_from) &&
+      service.volumes_from.some(
+        (from) =>
+          typeof from === "string" &&
+          from.startsWith("container:") &&
+          // The access comes after the name, which may itself be "ro".
+          from.split(":")[2] !== "ro"
+      )
+    ) {
+      return `${name} writes to another container's volumes`
     }
     if (service.ports?.some((port) => port.published !== undefined)) {
       return `${name} publishes ports on the Relay`
@@ -3116,16 +3787,16 @@ function shellWords(input: string): Array<string> {
   return words
 }
 
-function unquote(value: string): string {
-  const trimmed = value.trim()
-  if (
-    trimmed.length >= 2 &&
-    (trimmed[0] === '"' || trimmed[0] === "'") &&
-    trimmed.at(-1) === trimmed[0]
-  ) {
-    return trimmed.slice(1, -1)
-  }
-  return trimmed
+// The TCP ports a container says it listens on, from Docker's `80/tcp`
+// keys: what its image exposes, and what it publishes.
+function exposedTcpPorts(
+  exposed: Readonly<Record<string, unknown>> | null | undefined
+): Array<number> {
+  return Object.keys(exposed ?? {}).flatMap((key) => {
+    const [, number, protocol = "tcp"] =
+      /^(\d{1,5})(?:\/([a-z]+))?$/u.exec(key) ?? []
+    return number !== undefined && protocol === "tcp" ? [Number(number)] : []
+  })
 }
 
 function publishedPorts(container: ContainerInspect): Array<AppPort> {
@@ -3151,8 +3822,9 @@ function publishedPorts(container: ContainerInspect): Array<AppPort> {
 // Stopped by Kiln or its own process, rather than crashed.
 function stoppedCleanly(container: AppContainer): boolean {
   return (
-    container.exitCode === null ||
-    [0, 130, 137, 143].includes(container.exitCode)
+    !container.oomKilled &&
+    (container.exitCode === null ||
+      containerExitedCleanly(container.exitCode, false))
   )
 }
 
@@ -3247,11 +3919,29 @@ function deploymentStamp(earlier: ReadonlyArray<string | undefined>): string {
 
 // A directory's deployment logs, newest first: their names are their UTC
 // start times.
-async function deploymentFiles(directory: string): Promise<Array<string>> {
-  return (await readdir(directory))
-    .filter((file) => /^\d{14}\.json$/u.test(file))
-    .sort()
-    .reverse()
+// An App's deployment as its saved log has it, with what restoring it as
+// the latest needs beside what every kind's log records.
+const savedDeploymentSchema = z.object({
+  deployment: relayAppDeploymentSchema,
+  dropped: z.number().int().nonnegative(),
+  lines: z.array(relayConsoleLineSchema),
+})
+
+function restoredDeployment(
+  saved: z.infer<typeof savedDeploymentSchema>
+): Deployment {
+  const deployment: Deployment = {
+    ...saved.deployment,
+    abort: new AbortController(),
+    characters: saved.lines.reduce(
+      (total, line) => total + consoleLineCharacters(line),
+      0
+    ),
+    dropped: saved.dropped,
+    lines: saved.lines,
+  }
+  trimDeploymentLog(deployment)
+  return deployment
 }
 
 // Drops a deployment log's oldest lines past its line or character budget.
@@ -3335,6 +4025,26 @@ function composeNumber(
     : null
 }
 
+// Where a service's container runs, as Compose sets it. Kiln's placement
+// replaces anything the Compose file says, which can't name a parent even
+// when Kiln has none for it: the label is how the Relay finds what could
+// start in the node's workload slice.
+function composePlacement(
+  placement: Pick<ContainerSpec, "cgroupParent" | "oomScoreAdj">
+): {
+  cgroup_parent: string | undefined
+  labels: Record<string, string>
+  oom_score_adj: number | undefined
+} {
+  return {
+    cgroup_parent: placement.cgroupParent,
+    labels: placement.cgroupParent
+      ? { [WORKLOAD_SLICE_LABEL]: placement.cgroupParent }
+      : {},
+    oom_score_adj: placement.oomScoreAdj,
+  }
+}
+
 // A service's limits as Compose sets them; a limit Kiln doesn't set leaves
 // the Compose file's own. Compose refuses a service whose `mem_limit` and
 // `deploy.resources.limits` differ, so a set limit replaces both.
@@ -3394,4 +4104,19 @@ function withProvisioning(
     }
   })
   return [...listed, ...pending.values()]
+}
+
+// Only a path that isn't there counts as gone; anything else unreadable
+// fails.
+async function pathExists(path: string): Promise<boolean> {
+  return Effect.runPromise(
+    Effect.tryPromise({ try: () => lstat(path), catch: (cause) => cause }).pipe(
+      Effect.as(true),
+      Effect.catchIf(
+        (cause) =>
+          cause instanceof Error && "code" in cause && cause.code === "ENOENT",
+        () => Effect.succeed(false)
+      )
+    )
+  )
 }

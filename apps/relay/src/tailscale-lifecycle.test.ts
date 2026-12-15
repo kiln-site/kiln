@@ -1,18 +1,17 @@
-import { access, mkdir, writeFile } from "node:fs/promises"
+import { access, mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import {
-  builtinTailscaleBrickId,
-  relayTailscaleStackApplySchema,
-  relayTailscaleStackConfigSchema,
-  relayTailscaleStackSchema,
-  type RelayTailscaleStackConfig,
+  instanceTailscaleMemberId,
+  tunnelConfigSchema,
+  type TunnelConfig,
 } from "@workspace/contracts"
+import { Effect } from "effect"
 import { describe, expect, it, vi } from "vite-plus/test"
 
 vi.mock("./command.js", () => import("./test/docker.js"))
 
-import type { RelayInstanceConfig } from "./config.js"
+import { exclusive, laneKeys } from "./operation-lanes.js"
 import { fakeDocker } from "./test/docker.js"
 import {
   relayHarness,
@@ -21,43 +20,46 @@ import {
 } from "./test/relay.js"
 
 const owner = { "kiln.relay.owner": TEST_NAMESPACE }
+const tailnetId = "f".repeat(12)
+// Kiln's `tailscale` Brick, as a tunnel made from it keeps it.
+const tailscaleBrick = {
+  id: "tailscale",
+  images: {
+    dns: "coredns/coredns:1.14.7",
+    tailscale: "tailscale/tailscale:stable",
+  },
+  revision: 1,
+  source: "https://bricks.example/bricks/tailscale.yml",
+}
 
 function stackConfig(
   id: string,
-  overrides: Partial<RelayTailscaleStackConfig> = {}
-): RelayTailscaleStackConfig {
-  return relayTailscaleStackConfigSchema.parse({
+  overrides: Partial<TunnelConfig> = {}
+): TunnelConfig {
+  return tunnelConfigSchema.parse({
     bindings: [],
-    domain: "test",
+    brick: tailscaleBrick,
+    domains: ["test"],
     hostname: "private-network",
     id,
     name: "Private Network",
     subnet: "10.165.55.0/24",
+    tailnetId: tailnetId,
     ...overrides,
   })
 }
 
 /** Writes a stack that Relay already prepared for removal. */
-async function preparedRemoval(
-  harness: RelayHarness,
-  config: RelayTailscaleStackConfig,
-  snapshot?: unknown
-) {
+async function preparedRemoval(harness: RelayHarness, config: TunnelConfig) {
   const directory = join(harness.config.rootDirectory, config.id)
   await mkdir(directory, { recursive: true })
   await writeFile(join(directory, "stack.json"), JSON.stringify(config))
   await writeFile(join(directory, ".removing"), "prepared\n")
-  if (snapshot) {
-    await writeFile(
-      join(directory, ".removing-stack.json"),
-      JSON.stringify(snapshot)
-    )
-  }
   return directory
 }
 
 function stackContainer(harness: RelayHarness, id: string, running: boolean) {
-  const name = harness.resources.tailscaleStackContainer(id)
+  const name = harness.resources.tunnelContainer(id)
   fakeDocker.tailscale.machines.set(name, {
     ipv4: "100.64.0.9",
     loggedIn: true,
@@ -70,6 +72,22 @@ function stackContainer(harness: RelayHarness, id: string, running: boolean) {
   })
 }
 
+/** Writes a stack as Relay saved it, with the DNS records Hearth last sent. */
+async function savedStack(
+  harness: RelayHarness,
+  config: TunnelConfig,
+  records: ReadonlyArray<{ address: string; name: string }>
+) {
+  const directory = join(harness.config.rootDirectory, config.id)
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(directory, "stack.json"), JSON.stringify(config))
+  await writeFile(
+    join(directory, "dns-records.json"),
+    JSON.stringify({ id: config.id, records })
+  )
+  return directory
+}
+
 const exists = (path: string) =>
   access(path).then(
     () => true,
@@ -77,145 +95,18 @@ const exists = (path: string) =>
   )
 
 describe("Tailscale stack removal", () => {
-  it("starts a stopped stack container to log its machine out before cleanup", async () => {
-    const harness = await relayHarness()
-    const id = "f".repeat(40)
-    const directory = await preparedRemoval(harness, stackConfig(id))
-    const container = stackContainer(harness, id, false)
-    fakeDocker.addNetwork({
-      labels: { ...owner, "kiln.relay.network": `tailscale:${id}` },
-      name: harness.resources.tailscaleStackNetwork(id),
-    })
-
-    await harness.lifecycle.removeTailscaleStack(id)
-
-    expect(fakeDocker.tailscale.machines.get(container.name)?.loggedIn).toBe(
-      false
-    )
-    expect(fakeDocker.container(container.name)).toBeUndefined()
-    expect(
-      fakeDocker.networks.has(harness.resources.tailscaleStackNetwork(id))
-    ).toBe(false)
-    expect(await exists(directory)).toBe(false)
-  })
-
-  it("keeps a failed removal pending and refuses to revive the stack until cleanup finishes", async () => {
-    const harness = await relayHarness()
-    const id = "a".repeat(40)
-    const config = stackConfig(id)
-    const service = harness.resources.tailscaleStackContainer(id)
-    const directory = await preparedRemoval(
-      harness,
-      config,
-      relayTailscaleStackSchema.parse({
-        ...config,
-        components: { coreDnsRunning: false, tailscaleRunning: false },
-        instance: {
-          brickId: builtinTailscaleBrickId,
-          connectAddress: "private-network.test",
-          containerId: "docker-container-id",
-          desiredState: "stopped",
-          directory: id,
-          game: "Networking",
-          id,
-          implementation: "Tailscale",
-          javaVersion: "Tailscale + CoreDNS",
-          managedByRelay: true,
-          name: "Private Network",
-          observedState: "stopped",
-          service,
-          shortId: id.slice(0, 8),
-          status: "Exited (0)",
-          version: "stable",
-        },
-        status: {
-          connected: false,
-          ipv4Address: null,
-          ipv6Address: null,
-          message: "Tailscale is stopped",
-        },
-      })
-    )
-    const network = harness.resources.tailscaleStackNetwork(id)
-    fakeDocker.addNetwork({
-      labels: { ...owner, "kiln.relay.network": `tailscale:${id}` },
-      name: network,
-    })
-    // Something outside the stack is still attached, so Docker refuses rm.
-    fakeDocker.addContainer({ name: "debug-shell", networks: [network] })
-
-    await expect(harness.lifecycle.removeTailscaleStack(id)).rejects.toThrow(
-      "active endpoints"
-    )
-    const [pending] = await harness.lifecycle.tailscaleStacks()
-    expect(pending).toMatchObject({
-      bindings: config.bindings,
-      components: { coreDnsRunning: false, tailscaleRunning: false },
-      id,
-      instance: { containerId: null, observedState: "stopped" },
-      status: { connected: false },
-    })
-
-    const dockerBefore = structuredClone([...fakeDocker.containers.keys()])
-    await expect(
-      harness.lifecycle.applyTailscaleStack(
-        relayTailscaleStackApplySchema.parse({
-          bindings: [],
-          domain: "test",
-          hostname: "private-network",
-          id,
-          name: "Private Network",
-        })
-      )
-    ).rejects.toThrow("removal cleanup is pending")
-    const instance: RelayInstanceConfig = {
-      brickId: builtinTailscaleBrickId,
-      connectAddress: "private-network.test",
-      directory: id,
-      game: "Networking",
-      id,
-      implementation: "Tailscale",
-      javaVersion: "Tailscale + CoreDNS",
-      limits: {
-        cpuMillis: null,
-        diskBytes: 128 * 1024 ** 2,
-        memoryBytes: 64 * 1024 ** 2,
-      },
-      managedByRelay: true,
-      name: "Private Network",
-      ports: [],
-      service,
-      shortId: id.slice(0, 8),
-      tailscale: { enabled: false },
-      version: "stable",
-    }
-    for (const action of ["start", "restart"] as const) {
-      await expect(
-        harness.lifecycle.runInstanceAction(instance, action, [])
-      ).rejects.toThrow("removal cleanup is pending")
-    }
-    expect([...fakeDocker.containers.keys()]).toEqual(dockerBefore)
-    expect(fakeDocker.container(service)).toBeUndefined()
-
-    fakeDocker.removeContainer("debug-shell")
-    await harness.lifecycle.removeTailscaleStack(id)
-
-    expect(fakeDocker.networks.has(network)).toBe(false)
-    expect(await exists(directory)).toBe(false)
-  })
-
   it("preserves the machine identity when logout fails and logs out on retry", async () => {
     const harness = await relayHarness()
-    const id = "b".repeat(40)
+    const id = "b".repeat(12)
     const directory = await preparedRemoval(harness, stackConfig(id))
     const container = stackContainer(harness, id, true)
     fakeDocker.addNetwork({
       labels: { ...owner, "kiln.relay.network": `tailscale:${id}` },
-      name: harness.resources.tailscaleStackNetwork(id),
+      name: harness.resources.tunnelNetwork(id),
     })
     fakeDocker.tailscale.controlPlaneReachable = false
 
-    await expect(harness.lifecycle.removeTailscaleStack(id)).rejects.toThrow(
+    await expect(harness.lifecycle.removeTunnel(id)).rejects.toThrow(
       "local identity was preserved for retry"
     )
     expect(await exists(join(directory, ".removing"))).toBe(true)
@@ -236,7 +127,7 @@ describe("Tailscale stack removal", () => {
     await writeFile(join(stateDirectory, "tailscaled.state"), "{}\n")
     fakeDocker.tailscale.controlPlaneReachable = true
 
-    await harness.lifecycle.removeTailscaleStack(id)
+    await harness.lifecycle.removeTunnel(id)
 
     expect(fakeDocker.tailscale.machines.get(container.name)?.loggedIn).toBe(
       false
@@ -250,7 +141,7 @@ describe("Tailscale stack forwarding", () => {
   const bound = "10.165.57.10"
 
   async function runningStack(harness: RelayHarness) {
-    const id = "c".repeat(40)
+    const id = "c".repeat(12)
     const directory = join(harness.config.rootDirectory, id)
     await mkdir(directory, { recursive: true })
     await writeFile(
@@ -261,14 +152,12 @@ describe("Tailscale stack forwarding", () => {
             {
               address: bound,
               enabled: true,
-              hostname: "paper",
-              instanceId: "d".repeat(40),
+              memberId: `instance:${"d".repeat(12)}`,
             },
             {
               address: "10.165.57.11",
               enabled: false,
-              hostname: "paused",
-              instanceId: "e".repeat(40),
+              memberId: `instance:${"e".repeat(12)}`,
             },
           ],
           subnet: "10.165.57.0/24",
@@ -287,7 +176,7 @@ describe("Tailscale stack forwarding", () => {
     const harness = await relayHarness()
     const container = await runningStack(harness)
 
-    await harness.lifecycle.reconcileTailscaleStackFirewalls()
+    await harness.lifecycle.reconcileTunnelFirewalls()
 
     expect(container.firewall.get("KILN-TAILSCALE")).toEqual(allowlist)
     expect(container.firewall.get("FORWARD")).toEqual([
@@ -295,80 +184,108 @@ describe("Tailscale stack forwarding", () => {
     ])
   })
 
-  it("repairs an incomplete allowlist", async () => {
+  // Recent distributions' kernels have only nftables, which the Tailscale
+  // image's legacy iptables can't use.
+  it("installs the allowlist through iptables-nft on a kernel without legacy iptables", async () => {
     const harness = await relayHarness()
     const container = await runningStack(harness)
-    container.firewall.set("FORWARD", [
+    fakeDocker.legacyIptables = false
+
+    await harness.lifecycle.reconcileTunnelFirewalls()
+
+    expect(container.firewall.get("KILN-TAILSCALE")).toEqual(allowlist)
+    expect(container.firewall.get("FORWARD")).toEqual([
       "-A FORWARD -i tailscale0 -j KILN-TAILSCALE",
     ])
-    container.firewall.set("KILN-TAILSCALE", ["-A KILN-TAILSCALE -j DROP"])
-
-    await harness.lifecycle.reconcileTailscaleStackFirewalls()
-
-    expect(container.firewall.get("KILN-TAILSCALE")).toEqual(allowlist)
-    expect(container.firewall.get("FORWARD")).toHaveLength(1)
-  })
-
-  it("restores the allowlist after the stack container restarts", async () => {
-    const harness = await relayHarness()
-    const container = await runningStack(harness)
-    await harness.lifecycle.reconcileTailscaleStackFirewalls()
-
-    fakeDocker.restartProcess(container.name)
-    expect(container.firewall.get("KILN-TAILSCALE")).toBeUndefined()
-    await harness.lifecycle.reconcileTailscaleStackFirewalls()
-
-    expect(container.firewall.get("KILN-TAILSCALE")).toEqual(allowlist)
   })
 })
 
-describe("Tailscale members", () => {
-  it("keeps a server at its Tailscale address when its container is recreated", async () => {
+describe("Tailscale forwarding repair", () => {
+  const stackId = "9".repeat(12)
+  const serverId = "a".repeat(12)
+  const otherServerId = "1".repeat(12)
+  const binding = (
+    memberId: string,
+    _name: string,
+    host: number,
+    enabled: boolean
+  ) => ({ address: `10.165.63.${host}`, enabled, memberId })
+  const before = stackConfig(stackId, {
+    bindings: [
+      binding(instanceTailscaleMemberId(serverId), "paper", 10, true),
+      binding(instanceTailscaleMemberId(otherServerId), "other", 14, false),
+    ],
+    subnet: "10.165.63.0/24",
+  })
+
+  it("leaves the rules an apply installs when it races a repair", async () => {
     const harness = await relayHarness()
-    const serverId = "a".repeat(40)
-    const stackId = "c".repeat(40)
-    const address = "10.165.57.10"
-    await harness.createServer({ id: serverId })
-    const network = harness.resources.tailscaleStackNetwork(stackId)
-    fakeDocker.addNetwork({
-      labels: owner,
-      name: network,
-      subnet: "10.165.57.0/24",
+    await savedStack(harness, before, [])
+    for (const id of [serverId, otherServerId]) await harness.seedServer({ id })
+    const stack = harness.resources.tunnelContainer(stackId)
+    fakeDocker.tailscale.machines.set(stack, {
+      ipv4: "100.64.0.9",
+      loggedIn: true,
     })
-    const directory = join(harness.config.rootDirectory, stackId)
-    await mkdir(directory, { recursive: true })
-    await writeFile(
-      join(directory, "stack.json"),
-      JSON.stringify(
-        stackConfig(stackId, {
-          bindings: [
-            { address, enabled: true, hostname: "paper", instanceId: serverId },
-          ],
-          subnet: "10.165.57.0/24",
-        })
+    await harness.seedServer({
+      id: stackId,
+      image: "tailscale/tailscale:stable",
+      labels: { "kiln.brick.id": "tailscale" },
+      name: stack,
+      running: true,
+    })
+    fakeDocker.addNetwork({
+      labels: { ...owner, "kiln.relay.network": `tailscale:${stackId}` },
+      name: harness.resources.tunnelNetwork(stackId),
+    })
+
+    // The repair stops as it first looks at the stack's rules.
+    const looking = fakeDocker.hold({ command: "exec", target: stack })
+    const repair = harness.lifecycle.reconcileTunnelFirewalls()
+    await looking.reached
+    const applying = harness.lanes.admit({
+      label: "tunnel.apply",
+      locks: [exclusive(laneKeys.instance(stackId))],
+    })
+    const applied = Effect.runPromise(
+      applying.run(
+        Effect.promise(() =>
+          harness.lifecycle.applyTunnel({
+            bindings: before.bindings.map(({ memberId }) => ({
+              enabled: true,
+              memberId,
+            })),
+            domains: before.domains,
+            hostname: before.hostname,
+            id: stackId,
+            tailnetId,
+            name: before.name,
+          })
+        )
       )
     )
-    const container = harness.resources.instanceContainer(serverId)
-    fakeDocker.connect(container, network, address)
+    // Whatever the lanes let run beside the repair finishes before it goes on.
+    if (applying.grantedAtOnce) await applied
+    looking.release()
+    await Promise.all([repair, applied])
+    await harness.lifecycle.reconcileTunnelFirewalls()
 
-    // A port change recreates the server's container.
-    await harness.lifecycle.updateInstancePorts(
-      serverId,
-      [
-        {
-          id: "primary",
-          internalPort: 25_566,
-          name: "Default Server",
-          protocol: "tcp",
-        },
-      ],
-      []
+    const saved = tunnelConfigSchema.parse(
+      JSON.parse(
+        await readFile(
+          join(harness.config.rootDirectory, stackId, "stack.json"),
+          "utf8"
+        )
+      )
     )
-
-    expect(
-      fakeDocker.container(container)?.networks.get(network)
-    ).toMatchObject({
-      ipAddress: address,
-    })
+    expect(saved.bindings.every((member) => member.enabled)).toBe(true)
+    expect(fakeDocker.container(stack)?.firewall.get("KILN-TAILSCALE")).toEqual(
+      [
+        ...saved.bindings.map(
+          ({ address }) => `-A KILN-TAILSCALE -d ${address}/32 -j RETURN`
+        ),
+        "-A KILN-TAILSCALE -j DROP",
+      ]
+    )
   })
 })

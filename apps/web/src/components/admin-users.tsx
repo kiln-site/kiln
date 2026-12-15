@@ -9,9 +9,7 @@ import {
 import {
   keepPreviousData,
   useInfiniteQuery,
-  useMutation,
   useQuery,
-  useQueryClient,
 } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
@@ -28,20 +26,11 @@ import {
 } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@workspace/ui/components/dialog"
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
-import { showToast } from "@workspace/ui/components/sonner"
 import {
   Tooltip,
   TooltipContent,
@@ -62,6 +51,12 @@ import { InstanceKindCounts } from "@/components/instance-kind-counts"
 import { RelativeTime } from "@/components/relative-time"
 import { UserAccessDialog } from "@/components/user-access-dialog"
 import {
+  AcceptInvitationsDialog,
+  RemoveUserDialog,
+  UserStatusDialog,
+} from "@/components/user-account-dialogs"
+import { UserDialog } from "@/components/user-dialog"
+import {
   UserActionButton,
   UserRowIdentity,
 } from "@/components/user-table-parts"
@@ -75,23 +70,9 @@ import {
   type DataTableSearchStore,
 } from "@/lib/data-table-search"
 import { useCursorDataTableSource } from "@/lib/data-table-source"
-import { roleLabel, roleRank, stateLabel } from "@/lib/managed-user"
+import { roleLabel, stateLabel } from "@/lib/managed-user"
 import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
-import {
-  grantOrInviteAccess,
-  removePlatformAccess,
-  revokeAccessInvitation,
-} from "@/server/access"
-import {
-  decideResourceInvitation,
-  updateResourceAccess,
-} from "@/server/resource-access"
-import {
-  getUserAccess,
-  listUsers,
-  setUserStatus,
-  type ManagedUser,
-} from "@/server/users"
+import { listUsers, type ManagedUser } from "@/server/users"
 
 const pageSize = 50
 const helper = createDataTableColumnHelper<ManagedUser>()
@@ -99,17 +80,45 @@ const userKey = (user: ManagedUser) => user.id
 const initialTableState = { sorting: [{ id: "role", desc: false }] }
 
 type UserAction =
+  | { kind: "open"; userId: string }
   | { kind: "manage"; userId: string }
   | { kind: "add" }
   | { kind: "remove"; user: ManagedUser }
   | { kind: "status"; user: ManagedUser }
   | { kind: "accept"; user: ManagedUser }
 
-export const AdminUsers = memo(function AdminUsers() {
+/**
+ * Every person in Kiln, for platform administrators. Clicking one opens their
+ * dialog; pass `openUserId` and `onOpenUser` to keep which one is open in the
+ * page's address.
+ */
+export const AdminUsers = memo(function AdminUsers({
+  openUserId,
+  onOpenUser,
+}: {
+  openUserId?: string
+  onOpenUser?: (userId: string | null) => void
+}) {
   const [searchStore] = useState(() => createDataTableSearchStore())
-  const [action, setAction] = useState<UserAction | null>(null)
-  const add = useCallback(() => setAction({ kind: "add" }), [])
-  const close = useCallback(() => setAction(null), [])
+  const [action, setLocalAction] = useState<UserAction | null>(null)
+  const openedId = onOpenUser
+    ? openUserId
+    : action?.kind === "open"
+      ? action.userId
+      : undefined
+  const setAction = useCallback(
+    (next: UserAction | null) => {
+      if (next?.kind === "open" && onOpenUser) onOpenUser(next.userId)
+      else setLocalAction(next)
+    },
+    [onOpenUser]
+  )
+  const add = useCallback(() => setAction({ kind: "add" }), [setAction])
+  const close = useCallback(() => setLocalAction(null), [])
+  const closeOpened = useCallback(
+    () => (onOpenUser ? onOpenUser(null) : setLocalAction(null)),
+    [onOpenUser]
+  )
   return (
     <DataTableWorkspace
       toolbar={
@@ -129,7 +138,9 @@ export const AdminUsers = memo(function AdminUsers() {
       }
     >
       <UserTable searchStore={searchStore} onAction={setAction} />
-      {action?.kind === "manage" || action?.kind === "add" ? (
+      {openedId ? (
+        <UserDialog userId={openedId} onClose={closeOpened} />
+      ) : action?.kind === "manage" || action?.kind === "add" ? (
         <UserAccessDialog
           userId={action.kind === "manage" ? action.userId : undefined}
           platform
@@ -225,13 +236,16 @@ const UserTable = memo(function UserTable({
               width: "minmax(13rem,1.2fr)",
             }),
           }),
-          helper.accessor("createdAt", {
-            header: "Added",
+          helper.accessor((user) => user.lastActiveAt ?? "", {
+            id: "lastActive",
+            header: "Last active",
             sortFn: "text",
             cell: ({ row }) => (
-              <UserAdded user={row.original} onAction={onAction} />
+              <UserLastActive user={row.original} onAction={onAction} />
             ),
-            meta: dataTableColumnMeta({ hideBelow: "xl", width: "8rem" }),
+            // Replaces when they were added, which their dialog shows, so the
+            // person keeps room beside it.
+            meta: dataTableColumnMeta({ hideBelow: "xl", width: "9.5rem" }),
           }),
           helper.display({
             id: "actions",
@@ -244,7 +258,7 @@ const UserTable = memo(function UserTable({
                 onAction={onAction}
               />
             ),
-            // The whole cell sits above the row's manage button, so a click
+            // The whole cell sits above the row's open button, so a click
             // that misses an action doesn't open the dialog instead.
             meta: dataTableColumnMeta(
               { width: { base: "7.25rem" } },
@@ -261,22 +275,22 @@ const UserTable = memo(function UserTable({
   )
   return (
     <DataTable
-        definition={definition}
-        source={source}
-        emptyState={
-          <DataTableEmptyState
-            icon={
-              <Users className="size-6 text-muted-foreground/45 light:text-muted-foreground/72" />
-            }
-            title={search ? "No users match your search" : "No users"}
-            description={
-              search
-                ? "Try a name or email address."
-                : "Add a user to invite them to Kiln."
-            }
-          />
-        }
-      />
+      definition={definition}
+      source={source}
+      emptyState={
+        <DataTableEmptyState
+          icon={
+            <Users className="size-6 text-muted-foreground/45 light:text-muted-foreground/72" />
+          }
+          title={search ? "No users match your search" : "No users"}
+          description={
+            search
+              ? "Try a name or email address."
+              : "Add a user to invite them to Kiln."
+          }
+        />
+      }
+    />
   )
 })
 
@@ -292,15 +306,15 @@ const UserCell = memo(function UserCell({
       userId={user.id}
       name={user.name}
       email={user.email}
-      openLabel={`Manage ${user.name}`}
-      onOpen={() => onAction({ kind: "manage", userId: user.id })}
+      openLabel={`Open ${user.name}`}
+      onOpen={() => onAction({ kind: "open", userId: user.id })}
     />
   )
 })
 
-// Positioned so its full date shows on hover above the row's manage button;
-// a click still manages the user.
-const UserAdded = memo(function UserAdded({
+// Positioned so its full date shows on hover above the row's open button;
+// a click still opens the user.
+const UserLastActive = memo(function UserLastActive({
   user,
   onAction,
 }: {
@@ -310,12 +324,19 @@ const UserAdded = memo(function UserAdded({
   return (
     <span
       className="relative cursor-pointer"
-      onClick={() => onAction({ kind: "manage", userId: user.id })}
+      onClick={() => onAction({ kind: "open", userId: user.id })}
     >
-      <RelativeTime
-        className="type-meta text-foreground"
-        timestamp={Date.parse(user.createdAt)}
-      />
+      {user.lastActiveAt ? (
+        <RelativeTime
+          className="type-meta text-foreground"
+          timestamp={Date.parse(user.lastActiveAt)}
+        />
+      ) : (
+        // Signing out deletes a session, so no session isn't "never".
+        <span className="type-meta text-muted-foreground">
+          —<span className="sr-only">No signed-in session</span>
+        </span>
+      )}
     </span>
   )
 })
@@ -379,7 +400,7 @@ const UserHoldings = memo(function UserHoldings({
       {pending ? (
         <Tooltip>
           <TooltipTrigger asChild>
-            {/* Above the row's manage button, so it can be clicked on its own. */}
+            {/* Above the row's open button, so it can be clicked on its own. */}
             <button
               type="button"
               aria-label={`Accept ${pending} invitation${pending === 1 ? "" : "s"} for ${user.name}`}
@@ -479,253 +500,3 @@ const UserActions = memo(function UserActions({
     </DataTableActionGroup>
   )
 })
-
-function invalidateUsers(client: ReturnType<typeof useQueryClient>) {
-  void client.invalidateQueries({ queryKey: ["users"] })
-  void client.invalidateQueries({ queryKey: ["resource-access"] })
-  void client.invalidateQueries({ queryKey: ["access"] })
-}
-
-function RemoveUserDialog({
-  user,
-  onClose,
-}: {
-  user: ManagedUser
-  onClose: () => void
-}) {
-  const client = useQueryClient()
-  const remove = useMutation({
-    // Every grant is revoked through the same path as the Access page, so
-    // each Relay hears about it; then platform access and invitations go.
-    mutationFn: async () => {
-      const access = await getUserAccess({ data: { userId: user.id } })
-      // Ownership can arrive after the table loaded, and removal would leave
-      // it in place, so check again before changing anything.
-      if (access.user.access.owned)
-        throw new Error(
-          `${user.name} owns resources now. Transfer them before removing.`
-        )
-      for (const grant of access.grants)
-        await updateResourceAccess({
-          data: {
-            ...grant.scope,
-            id: grant.id,
-            revision: grant.revision,
-            revoke: true,
-            selections: [],
-            presetIds: [],
-            builtinKeys: [],
-          },
-        })
-      for (const id of access.platformInvitationIds)
-        await revokeAccessInvitation({ data: { id } })
-      if (access.user.role === "admin" || access.user.role === "relay_creator")
-        await removePlatformAccess({ data: { userId: user.id } })
-    },
-    onSuccess: () => {
-      invalidateUsers(client)
-      showToast({ type: "success", message: `${user.name} removed` })
-      onClose()
-    },
-    onError: (error) => {
-      invalidateUsers(client)
-      showToast({ type: "error", message: error.message })
-    },
-  })
-  const pending = user.state === "pending"
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !remove.isPending) onClose()
-      }}
-    >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Remove {user.name}?</DialogTitle>
-          <DialogDescription>
-            {pending
-              ? "Their invitations are cancelled and they're taken off this list. You can invite them again later."
-              : "They lose access to every Relay, game server, and database, and their platform role and open invitations are removed. Their account stays, so they can still sign in; disable it to stop that."}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            disabled={remove.isPending}
-            onClick={onClose}
-          >
-            Cancel
-          </Button>
-          <Button
-            variant="destructive"
-            disabled={remove.isPending}
-            onClick={() => remove.mutate()}
-          >
-            {remove.isPending ? "Removing…" : "Remove"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function UserStatusDialog({
-  user,
-  onClose,
-}: {
-  user: ManagedUser
-  onClose: () => void
-}) {
-  const client = useQueryClient()
-  const enabled = user.status === "enabled"
-  const update = useMutation({
-    mutationFn: () =>
-      setUserStatus({
-        data: { userId: user.id, status: enabled ? "disabled" : "enabled" },
-      }),
-    onSuccess: () => {
-      invalidateUsers(client)
-      showToast({
-        type: "success",
-        message: `${user.name} ${enabled ? "disabled" : "enabled"}`,
-      })
-      onClose()
-    },
-    onError: (error) => showToast({ type: "error", message: error.message }),
-  })
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !update.isPending) onClose()
-      }}
-    >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>
-            {enabled ? "Disable" : "Enable"} {user.name}?
-          </DialogTitle>
-          <DialogDescription>
-            {enabled
-              ? "They're signed out and can't sign in until you enable them again. Their access is kept."
-              : "They can sign in again with the access they had."}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            disabled={update.isPending}
-            onClick={onClose}
-          >
-            Cancel
-          </Button>
-          <Button
-            variant={enabled ? "destructive" : "default"}
-            disabled={update.isPending}
-            onClick={() => update.mutate()}
-          >
-            {enabled ? "Disable account" : "Enable account"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function AcceptInvitationsDialog({
-  user,
-  onClose,
-}: {
-  user: ManagedUser
-  onClose: () => void
-}) {
-  const client = useQueryClient()
-  const count = user.access.pending + (user.invitedRole ? 1 : 0)
-  const accept = useMutation({
-    // Resource invitations are accepted for them and recorded as accepted by
-    // you. A platform role has no accept path, so it is assigned and its
-    // invitation cancelled.
-    mutationFn: async () => {
-      const access = await getUserAccess({ data: { userId: user.id } })
-      let accepted = 0
-      for (const grant of access.grants)
-        if (
-          grant.relayEnabled &&
-          grant.state === "pending" &&
-          grant.invitationId
-        ) {
-          await decideResourceInvitation({
-            data: { id: grant.invitationId, decision: "accept", force: true },
-          })
-          accepted += 1
-        }
-      const invited = access.user.invitedRole
-      if (invited) {
-        // Like accepting it themselves, never trade a stronger role they
-        // already hold for the one the invitation offered.
-        if (roleRank(invited) > roleRank(access.user.role))
-          await grantOrInviteAccess({
-            data: { userId: user.id, email: user.email, accessType: invited },
-          })
-        for (const id of access.platformInvitationIds)
-          await revokeAccessInvitation({ data: { id } })
-        accepted += 1
-      }
-      return accepted
-    },
-    onSuccess: (accepted) => {
-      invalidateUsers(client)
-      showToast({
-        type: accepted ? "success" : "info",
-        message: accepted
-          ? `Accepted for ${user.name}`
-          : `${user.name} has no open invitations left`,
-      })
-      onClose()
-    },
-    onError: (error) => {
-      invalidateUsers(client)
-      showToast({ type: "error", message: error.message })
-    },
-  })
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !accept.isPending) onClose()
-      }}
-    >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>
-            Accept {count === 1 ? "invitation" : `${count} invitations`} for{" "}
-            {user.name}?
-          </DialogTitle>
-          <DialogDescription>
-            They get this access right away, without accepting it themselves.
-            {user.invitedRole
-              ? ` That includes the ${roleLabel(user.invitedRole)} role.`
-              : ""}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            disabled={accept.isPending}
-            onClick={onClose}
-          >
-            Cancel
-          </Button>
-          <Button disabled={accept.isPending} onClick={() => accept.mutate()}>
-            {accept.isPending
-              ? "Accepting…"
-              : count === 1
-                ? "Accept invitation"
-                : "Accept invitations"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}

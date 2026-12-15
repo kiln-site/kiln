@@ -13,7 +13,8 @@ const Metadata = Schema.Struct({
   connectAddress: Schema.String,
   publicHost: Schema.optionalKey(Schema.String),
   publicPort: Schema.optionalKey(Schema.Number),
-  tailscaleEnabled: Schema.Boolean,
+  // Where it listens in its container, as a tunnel name reaches it.
+  brickPrimaryPort: Schema.optionalKey(Schema.Number),
 })
 const MetadataJson = Schema.fromJsonString(Metadata)
 
@@ -28,7 +29,7 @@ export type DirectoryInstance = Pick<
   | "connectAddress"
   | "publicHost"
   | "publicPort"
-  | "tailscale"
+  | "brickPrimaryPort"
 >
 
 export function instanceDirectoryMetadata(instance: DirectoryInstance) {
@@ -44,7 +45,9 @@ export function instanceDirectoryMetadata(instance: DirectoryInstance) {
     ...(instance.publicPort === undefined
       ? {}
       : { publicPort: instance.publicPort }),
-    tailscaleEnabled: instance.tailscale.enabled,
+    ...(instance.brickPrimaryPort === undefined
+      ? {}
+      : { brickPrimaryPort: instance.brickPrimaryPort }),
   })
 }
 
@@ -82,7 +85,7 @@ export const listInstanceDirectoryEffect = Effect.fn(
       {
         id: row.instance_id,
         relayId: row.relay_id,
-        name: row.name ?? row.instance_id.slice(0, 8),
+        name: row.name ?? row.instance_id,
         ...metadata,
         brickId: metadata.brickId ?? undefined,
       },

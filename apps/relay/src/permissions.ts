@@ -1,8 +1,7 @@
 import {
-  appIdFromFileRoot,
-  databaseIdFromFileRoot,
-  isRelayFileRoot,
+  fileRootOwner,
   relayReadOnlyMachineActions,
+  type FileRootOwner,
 } from "@workspace/contracts"
 import { Schema } from "effect"
 
@@ -16,7 +15,6 @@ export const relayActions = [
   "relay.audit.read",
   "relay.logs.read",
   "relay.terminal",
-  "relay.database.read",
   "relay.files.read",
   "relay.files.write",
   "relay.files.mount",
@@ -32,22 +30,15 @@ export const relayActions = [
   "database.read",
   "database.create",
   "database.delete",
-  "database.power",
   "database.credentials.rotate",
   "database.network.write",
+  "database.network.public-port.write",
   "database.dump.export",
   "database.dump.import",
-  "database.logs.read",
   "app.read",
   "app.create",
   "app.manage",
   "app.delete",
-  "app.logs.read",
-  "app.terminal",
-  "app.files.read",
-  "app.files.write",
-  "app.files.download",
-  "app.files.upload",
   "backup.read",
   "backup.create",
   "backup.download",
@@ -63,6 +54,8 @@ export const relayActions = [
   "instance.power.stop",
   "instance.power.restart",
   "instance.power.kill",
+  "instance.deploy",
+  "instance.limits.write",
   "instance.console.read",
   "instance.console.write",
   "instance.sftp.connect",
@@ -80,6 +73,7 @@ export const relayActions = [
   "instance.network.write",
   "instance.logs.read",
   "instance.logs.share",
+  "instance.terminal",
 ] as const
 
 export type RelayAction = (typeof relayActions)[number]
@@ -117,6 +111,8 @@ export function fileMutationAction(
       return "instance.files.delete"
     case "rename":
       return "instance.files.rename"
+    case "mkdir":
+      return "instance.files.create"
     case "duplicate":
     case "archive":
     case "unarchive":
@@ -126,24 +122,23 @@ export function fileMutationAction(
   }
 }
 
+// The host's files take one action to read and one to change. A game
+// server's and an App's take an action for each operation
+// (`actionForRequest`), so they have no row here.
+const fileRootActions = {
+  relay: { read: "relay.files.read", write: "relay.files.write" },
+} as const satisfies Partial<
+  Record<FileRootOwner["kind"], Record<"read" | "write", RelayAction>>
+>
+
 /**
- * The action that moves files out of or into a file root: a game server's,
- * an App's data (`app:<appId>`), a database's dumps (`database:<id>`), or
- * the host's.
+ * The action reading or changing a file root's files takes, where its kind
+ * has one for each. Null for a game server's root or an App's.
  */
-export function fileTransferAction(
+export function fileRootAction(
   rootId: string,
-  direction: "download" | "upload"
-): RelayAction {
-  const upload = direction === "upload"
-  if (isRelayFileRoot(rootId)) {
-    return upload ? "relay.files.upload" : "relay.files.download"
-  }
-  if (databaseIdFromFileRoot(rootId) !== null) {
-    return upload ? "database.dump.import" : "database.dump.export"
-  }
-  if (appIdFromFileRoot(rootId) !== null) {
-    return upload ? "app.files.upload" : "app.files.download"
-  }
-  return upload ? "instance.files.upload" : "instance.files.download"
+  access: "read" | "write"
+): RelayAction | null {
+  const { kind } = fileRootOwner(rootId)
+  return kind === "relay" ? fileRootActions[kind][access] : null
 }

@@ -1,3 +1,4 @@
+import { ResourceType } from "@workspace/contracts"
 import { Schema } from "effect"
 
 export class DatabaseError extends Schema.TaggedError<DatabaseError>()(
@@ -93,16 +94,11 @@ export class CliAccessError extends Schema.TaggedError<CliAccessError>()(
       "invalid_request",
       "not_found",
       "rate_limited",
-      "relay_operation_failed",
-      "relay_unavailable",
-      "sftp_unavailable",
       "slow_down",
       "unexpected_error",
     ]),
     message: Schema.String,
     retryable: Schema.Boolean,
-    detail: Schema.optional(Schema.String),
-    requestId: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   }
 ) {}
@@ -113,6 +109,24 @@ export class AuthenticationError extends Schema.TaggedError<AuthenticationError>
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
   }
+) {}
+
+/** Too many wrong account passwords lately: none is checked until it passes. */
+export class PasswordAttemptsError extends Schema.TaggedError<PasswordAttemptsError>()(
+  "PasswordAttemptsError",
+  { message: Schema.String }
+) {}
+
+/** Too many wrong two-factor codes lately: none is checked until it passes. */
+export class TwoFactorAttemptsError extends Schema.TaggedError<TwoFactorAttemptsError>()(
+  "TwoFactorAttemptsError",
+  { message: Schema.String }
+) {}
+
+/** Something asks for a fresh second factor the account hasn't set up. */
+export class TwoFactorRequiredError extends Schema.TaggedError<TwoFactorRequiredError>()(
+  "TwoFactorRequiredError",
+  { message: Schema.String }
 ) {}
 
 export class RelayUnavailableError extends Schema.TaggedError<RelayUnavailableError>()(
@@ -145,6 +159,26 @@ export class PermissionDeniedError extends Schema.TaggedError<PermissionDeniedEr
   { message: Schema.String }
 ) {}
 
+/**
+ * What was asked can't be done as asked, as a verb an instance's kind
+ * doesn't have or a value its kind doesn't take. Its message says why, for
+ * whoever asked.
+ */
+export class InvalidRequestError extends Schema.TaggedError<InvalidRequestError>()(
+  "InvalidRequestError",
+  { message: Schema.String }
+) {}
+
+/**
+ * What was asked can't be done while its target is as it is, as restoring
+ * into a game server that runs. Its message says what to do, for whoever
+ * asked.
+ */
+export class StateConflictError extends Schema.TaggedError<StateConflictError>()(
+  "StateConflictError",
+  { message: Schema.String }
+) {}
+
 export class ResourceNotFoundError extends Schema.TaggedError<ResourceNotFoundError>()(
   "ResourceNotFoundError",
   {
@@ -159,11 +193,62 @@ export class DomainConfigurationError extends Schema.TaggedError<DomainConfigura
   { message: Schema.String }
 ) {}
 
+/**
+ * A Kiln file that can't be used as it is written, or a change by hand to
+ * what one set. Said to whoever wrote the file or asked for the change.
+ */
+export class KilnFileError extends Schema.TaggedError<KilnFileError>()(
+  "KilnFileError",
+  {
+    message: Schema.String,
+    /**
+     * The same in Hearth's words alone, when `message` carries a parser's,
+     * GitHub's or a Relay's own, or quotes the file: what is said where
+     * only Hearth's words go. One without it says nothing else.
+     */
+    summary: Schema.optional(Schema.String),
+  }
+) {}
+
+/**
+ * A hostname that's taken: by another game server or app (its `holder`), or
+ * by a DNS record Kiln didn't make.
+ */
+export class HostnameInUseError extends Schema.TaggedError<HostnameInUseError>()(
+  "HostnameInUseError",
+  {
+    holder: Schema.NullOr(
+      Schema.Struct({
+        relayId: Schema.String,
+        resourceId: Schema.String,
+        resourceType: ResourceType,
+      })
+    ),
+    hostname: Schema.String,
+    message: Schema.String,
+  }
+) {}
+
 export class ExternalServiceError extends Schema.TaggedError<ExternalServiceError>()(
   "ExternalServiceError",
   {
     service: Schema.String,
     message: Schema.String,
+    /**
+     * Why the service turned the request away, when `message` is Hearth's
+     * own words for it and none of the service's: safe to say to whoever
+     * asked. Left out for any other failure, whose message may quote the
+     * service.
+     */
+    refusal: Schema.optional(
+      Schema.Literals([
+        "forbidden",
+        "not_found",
+        "not_included",
+        "rate_limited",
+        "too_large",
+      ])
+    ),
     cause: Schema.optional(Schema.Defect()),
   }
 ) {}
@@ -199,10 +284,12 @@ export type AppError =
   | DatabaseError
   | ExternalServiceError
   | FilePinLimitError
+  | InvalidRequestError
   | PermissionDeniedError
   | RelayResponseError
   | RelayUnavailableError
   | ResourceNotFoundError
+  | StateConflictError
   | TailscaleOrchestrationError
 
 /**

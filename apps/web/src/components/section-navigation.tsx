@@ -114,10 +114,17 @@ function SectionDrawer<TSection extends SectionNavigationItem>({
   const [open, setOpen] = React.useState(false)
   const close = React.useCallback(() => setOpen(false), [])
   const pathname = useLocation({ select: (location) => location.pathname })
-  const current = sections.find(
-    (section) =>
-      pathname === section.to || pathname.startsWith(`${section.to}/`)
-  )
+  // The closest match, so a section at its parent's path, like Kiln's
+  // Overview, doesn't claim its siblings.
+  let current: TSection | undefined
+  for (const section of sections) {
+    if (
+      (pathname === section.to || pathname.startsWith(`${section.to}/`)) &&
+      section.to.length > (current?.to.length ?? -1)
+    ) {
+      current = section
+    }
+  }
   return (
     <Drawer open={open} onOpenChange={setOpen}>
       <DrawerTrigger className="relative flex h-10 w-full items-center gap-2 px-3 text-xs font-medium text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:bg-primary focus-visible:bg-accent/50 focus-visible:outline-none md:hidden">

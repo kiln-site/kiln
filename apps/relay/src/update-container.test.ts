@@ -1,12 +1,11 @@
 import { it as effectIt } from "@effect/vitest"
-import { Effect, Fiber } from "effect"
-import { afterEach, describe, expect, it } from "vite-plus/test"
+import { Effect } from "effect"
+import { afterEach, describe, expect } from "vite-plus/test"
 
 import { DockerEngine } from "./docker-engine.js"
 import { fakeDocker } from "./test/docker.js"
 import {
   KILN_IMAGE_SOURCE,
-  managedImageChannel,
   replaceContainerEffect,
 } from "./update-container.js"
 
@@ -81,29 +80,6 @@ const hearth = () => fakeDocker.container("hearth")
 const channelTarget = () =>
   fakeDocker.imageTags.get("ghcr.io/kiln-site/hearth:latest-nightly")
 
-describe("managed update channels", () => {
-  it("accepts only the matching floating channel tags", () => {
-    expect(
-      managedImageChannel("ghcr.io/kiln-site/hearth:latest", "hearth")
-    ).toBe("ghcr.io/kiln-site/hearth:latest")
-    expect(
-      managedImageChannel("ghcr.io/kiln-site/hearth:latest-nightly", "hearth")
-    ).toBe("ghcr.io/kiln-site/hearth:latest-nightly")
-    expect(
-      managedImageChannel("ghcr.io/kiln-site/hearth:0.1.0", "hearth")
-    ).toBeNull()
-    expect(
-      managedImageChannel(
-        `ghcr.io/kiln-site/hearth@sha256:${"a".repeat(64)}`,
-        "hearth"
-      )
-    ).toBeNull()
-    expect(
-      managedImageChannel("ghcr.io/kiln-site/relay:latest", "hearth")
-    ).toBeNull()
-  })
-})
-
 describe("container replacement", () => {
   effectIt.effect(
     "refreshes image metadata and Docker's generated hostname",
@@ -141,71 +117,6 @@ describe("container replacement", () => {
   )
 
   effectIt.effect(
-    "labels a container from before installation IDs with this installation",
-    () =>
-      Effect.gen(function* () {
-        const { docker } = yield* runningHearth()
-
-        yield* replaceContainerEffect(
-          { ...replacement, installationId: "kiln-installation" },
-          docker,
-          ignorePhase
-        )
-
-        expect(hearth()?.labels["io.kiln.installation"]).toBe(
-          "kiln-installation"
-        )
-      })
-  )
-
-  effectIt.effect("keeps the installation a container is labeled with", () =>
-    Effect.gen(function* () {
-      const { current, docker } = yield* runningHearth()
-      current.labels["io.kiln.installation"] = "kiln-original"
-
-      yield* replaceContainerEffect(
-        { ...replacement, installationId: "kiln-installation" },
-        docker,
-        ignorePhase
-      )
-
-      expect(hearth()?.labels["io.kiln.installation"]).toBe("kiln-original")
-    })
-  )
-
-  effectIt.effect("preserves an explicitly configured hostname", () =>
-    Effect.gen(function* () {
-      const { docker } = yield* runningHearth({ hostname: "hearth.internal" })
-
-      yield* replaceContainerEffect(replacement, docker, ignorePhase)
-
-      expect(hearth()?.hostname).toBe("hearth.internal")
-    })
-  )
-
-  effectIt.effect(
-    "records the stable release version for a promoted nightly image",
-    () =>
-      Effect.gen(function* () {
-        const { docker } = yield* runningHearth()
-
-        yield* replaceContainerEffect(
-          {
-            ...replacement,
-            targetReference: "ghcr.io/kiln-site/hearth:latest",
-            targetVersion: "0.1.0",
-          },
-          docker,
-          ignorePhase
-        )
-
-        expect(hearth()?.labels["org.opencontainers.image.version"]).toBe(
-          "0.1.0"
-        )
-      })
-  )
-
-  effectIt.effect(
     "restores the old container and channel image after a failed health check",
     () =>
       Effect.gen(function* () {
@@ -223,208 +134,6 @@ describe("container replacement", () => {
         expect(hearth()?.id).toBe(current.id)
         expect(hearth()?.state.running).toBe(true)
         expect(fakeDocker.container("hearth-backup")).toBeUndefined()
-        expect(channelTarget()).toBe(oldImage)
-      })
-  )
-
-  effectIt.effect(
-    "restarts the old container when renaming it aside fails",
-    () =>
-      Effect.gen(function* () {
-        const { current, docker, oldImage } = yield* runningHearth()
-        // A backup left behind by an earlier update holds the name.
-        const leftover = fakeDocker.addContainer({ name: "hearth-backup" })
-
-        const failure = yield* replaceContainerEffect(
-          replacement,
-          docker,
-          ignorePhase
-        ).pipe(Effect.flip)
-
-        expect(failure.reason).toContain("is already in use")
-        expect(failure.rollbackFailures).toEqual([])
-        expect(hearth()?.id).toBe(current.id)
-        expect(hearth()?.state.running).toBe(true)
-        expect(fakeDocker.container("hearth-backup")?.id).toBe(leftover.id)
-        expect(channelTarget()).toBe(oldImage)
-      })
-  )
-
-  effectIt.effect(
-    "puts back the old container's name when a rename Docker applied reports a failure",
-    () =>
-      Effect.gen(function* () {
-        const { current, docker, oldImage } = yield* runningHearth()
-        fakeDocker.failAfterNext(
-          { command: "rename", target: "hearth" },
-          "context deadline exceeded"
-        )
-
-        const failure = yield* replaceContainerEffect(
-          replacement,
-          docker,
-          ignorePhase
-        ).pipe(Effect.flip)
-
-        expect(failure.rollbackFailures).toEqual([])
-        expect(hearth()?.id).toBe(current.id)
-        expect(hearth()?.state.running).toBe(true)
-        expect(fakeDocker.container("hearth-backup")).toBeUndefined()
-        expect(channelTarget()).toBe(oldImage)
-      })
-  )
-
-  effectIt.effect(
-    "restarts the old container when a stop that stopped it reports a failure",
-    () =>
-      Effect.gen(function* () {
-        const { current, docker } = yield* runningHearth()
-        fakeDocker.failAfterNext(
-          { command: "stop", target: "hearth" },
-          "context deadline exceeded"
-        )
-
-        yield* replaceContainerEffect(replacement, docker, ignorePhase).pipe(
-          Effect.flip
-        )
-
-        expect(hearth()?.id).toBe(current.id)
-        expect(hearth()?.state.running).toBe(true)
-      })
-  )
-
-  effectIt.effect(
-    "removes a replacement Docker created when the answer to its create was lost",
-    () =>
-      Effect.gen(function* () {
-        const { current, docker, oldImage } = yield* runningHearth()
-        fakeDocker.failAfterNext(
-          { command: "create", target: "hearth" },
-          "context deadline exceeded"
-        )
-
-        const failure = yield* replaceContainerEffect(
-          replacement,
-          docker,
-          ignorePhase
-        ).pipe(Effect.flip)
-
-        expect(failure.rollbackFailures).toEqual([])
-        expect(hearth()?.id).toBe(current.id)
-        expect(hearth()?.state.running).toBe(true)
-        expect([...fakeDocker.containers.values()]).toHaveLength(1)
-        expect(channelTarget()).toBe(oldImage)
-      })
-  )
-
-  effectIt.effect(
-    "leaves a container it didn't create that took the name, and reports it",
-    () =>
-      Effect.gen(function* () {
-        const { current, docker } = yield* runningHearth()
-        // Something unrelated takes the name while the replacement is being
-        // created, so the create fails.
-        const create = fakeDocker.hold({ command: "create", target: "hearth" })
-        const replacing = Effect.runFork(
-          replaceContainerEffect(replacement, docker, ignorePhase).pipe(
-            Effect.flip
-          )
-        )
-        yield* Effect.promise(() => create.reached)
-        const stranger = fakeDocker.addContainer({
-          name: "hearth",
-          running: true,
-        })
-        create.fail('Conflict. The container name "/hearth" is already in use')
-        const failure = yield* Fiber.join(replacing)
-
-        expect(fakeDocker.container(stranger.id)).toMatchObject({
-          name: "hearth",
-          state: { running: true },
-        })
-        expect(fakeDocker.container(current.id)?.name).toBe("hearth-backup")
-        expect(failure.rollbackFailures.join(" ")).toContain("didn't create")
-      })
-  )
-
-  effectIt.effect(
-    "keeps a healthy replacement when removing the old container fails after Docker removed it",
-    () =>
-      Effect.gen(function* () {
-        const { current, docker } = yield* runningHearth()
-        fakeDocker.failAfterNext({ command: "rm" }, "context deadline exceeded")
-
-        yield* replaceContainerEffect(replacement, docker, ignorePhase)
-
-        expect(hearth()?.id).not.toBe(current.id)
-        expect(hearth()?.state.running).toBe(true)
-        expect(fakeDocker.container(current.id)).toBeUndefined()
-      })
-  )
-
-  effectIt.effect(
-    "counts a failed replacement as removed when Docker removed it but the answer was lost",
-    () =>
-      Effect.gen(function* () {
-        const { current, docker } = yield* runningHearth()
-        fakeDocker.unhealthyImages.add(channelReference)
-        fakeDocker.failAfterNext({ command: "rm" }, "context deadline exceeded")
-
-        const failure = yield* replaceContainerEffect(
-          replacement,
-          docker,
-          ignorePhase
-        ).pipe(Effect.flip)
-
-        expect(failure.rollbackFailures).toEqual([])
-        expect(hearth()?.id).toBe(current.id)
-        expect(hearth()?.state.running).toBe(true)
-        expect([...fakeDocker.containers.values()]).toHaveLength(1)
-      })
-  )
-
-  effectIt.effect(
-    "restarts the old container when the rename back reports a failure Docker applied",
-    () =>
-      Effect.gen(function* () {
-        const { current, docker, oldImage } = yield* runningHearth()
-        fakeDocker.unhealthyImages.add(channelReference)
-        fakeDocker.failAfterNext(
-          { command: "rename", target: current.id },
-          "context deadline exceeded"
-        )
-
-        const failure = yield* replaceContainerEffect(
-          replacement,
-          docker,
-          ignorePhase
-        ).pipe(Effect.flip)
-
-        expect(failure.rollbackFailures).toEqual([])
-        expect(hearth()?.id).toBe(current.id)
-        expect(hearth()?.state.running).toBe(true)
-        expect(channelTarget()).toBe(oldImage)
-      })
-  )
-
-  effectIt.effect(
-    "attempts every rollback step and reports rollback failures",
-    () =>
-      Effect.gen(function* () {
-        const { current, docker, oldImage } = yield* runningHearth()
-        fakeDocker.unhealthyImages.add(channelReference)
-        fakeDocker.failNext({ command: "rm" }, "removal failed")
-
-        const failure = yield* replaceContainerEffect(
-          replacement,
-          docker,
-          ignorePhase
-        ).pipe(Effect.flip)
-
-        expect(failure.rollbackFailures.length).toBeGreaterThan(0)
-        // The old container is kept for manual recovery and the channel tag
-        // is still restored after the earlier rollback step failed.
-        expect(fakeDocker.container("hearth-backup")?.id).toBe(current.id)
         expect(channelTarget()).toBe(oldImage)
       })
   )

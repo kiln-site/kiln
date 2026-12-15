@@ -23,11 +23,12 @@ import {
   relaySystemUpdateSchema,
   type RelaySystemUpdate,
 } from "@workspace/contracts"
-import { Effect, Semaphore } from "effect"
+import { Clock, Effect, Metric, Schedule, Semaphore } from "effect"
 
 import { runContainer } from "./docker-container-spec.js"
 import { DockerEngine, isDockerNotFound } from "./docker-engine.js"
 import { RelayNotFoundError, RelaySystemUpdateError } from "./effect/errors.js"
+import { RELAY_EXECUTABLE } from "./relay-executable.js"
 import {
   KILN_INSTALLATION_LABEL,
   kilnComponent,
@@ -37,14 +38,47 @@ import {
 
 const STALE_UPDATE_MS = 10 * 60_000
 const ORPHAN_LOCK_MS = 30_000
+// How long the installer waits for a replacement before leaving it to run.
+const REPLACEMENT_WAIT_MS = 20 * 60_000
+// How often the Relay reads the records on disk again, for updates another
+// process started: the installer's.
+const RECORDS_REREAD_MS = 60_000
+
+/**
+ * Hearth and Relay updates this Relay ran, by how they ended. Each is
+ * counted once, by whichever Relay process first finds it finished, which
+ * marks it counted in its records; for a Relay's own update that's its
+ * replacement, or the Relay put back when it was rolled back.
+ */
+const finishedUpdates = Metric.counter("relay.update.finished", {
+  description: "Hearth and Relay updates the Relay ran that finished",
+  attributes: { unit: "{update}" },
+  incremental: true,
+})
+
+/** The channel the Relay's own container follows, as eligibility sees it. */
+export type RelayUpdateChannel =
+  | "latest"
+  | "latest-nightly"
+  // This distribution's image, pinned to a version or digest.
+  | "pinned"
+  // Not one Kiln updates: another registry, a local build, or another
+  // installation's.
+  | "external"
+  // Not in a container Docker can inspect, as when run from source.
+  | "unknown"
 
 interface ContainerInspect {
   Config: {
+    Env?: Array<string> | null
     Hostname?: string
     Image: string
     Labels: Record<string, string | undefined> | null
   }
   Id: string
+  // Its image's ID.
+  Image: string
+  Mounts?: Array<{ Destination?: string }> | null
   Name: string
 }
 
@@ -52,6 +86,7 @@ interface ImageInspect {
   Config?: {
     Labels?: Record<string, string | undefined> | null
   }
+  Id?: string
 }
 
 interface HelperInspect {
@@ -63,6 +98,10 @@ interface HelperInspect {
 export interface UpdateOperation {
   batchId?: string
   component: KilnComponent
+  // Counted in `relay.update.finished` once it finishes, however long the
+  // Relay is down meanwhile. Records from before the count don't have it,
+  // and are never counted.
+  countable?: boolean
   error: string | null
   phase?: string
   finishedAt: string | null
@@ -70,10 +109,19 @@ export interface UpdateOperation {
   // Labels a replacement whose container predates installation IDs.
   installationId?: string
   previousImage: string
+  // The image ID it ran before, kept after a successful update for a
+  // downgrade (docker-cleanup.ts). Records from before don't have it.
+  previousImageId?: string
+  // The Relay image its helper ran, by digest. Records from before, and a
+  // Relay's own replacement, which runs its target image, don't have it.
+  helperImage?: string
   requestedImage: string
   // The Hearth request that started it, so a browser that lost the reply
   // can find it in the Relay's snapshot.
   requestId?: string
+  // A failed update whose target was put back as it was. Records from
+  // before don't say.
+  rolledBack?: boolean
   startedAt: string
   status: "failed" | "running" | "succeeded"
   targetContainer: string
@@ -86,9 +134,21 @@ interface UpdateBatch {
   operationIds: Array<string>
 }
 
+/** What Docker cleanup must know of updates; see `cleanupState`. */
+export interface UpdateCleanupState {
+  readonly finishedHelpers: ReadonlySet<string>
+  readonly kept: ReadonlySet<string>
+  readonly named: ReadonlySet<string>
+  readonly targets: ReadonlySet<string>
+  readonly updating: boolean
+}
+
 interface InstallationIdentity {
   readonly installationId?: string | null
   readonly installationIdConfigured?: boolean
+  // The Relay's own container: whatever its labels say, it's this
+  // installation's.
+  readonly ownContainerId?: string | null
 }
 
 interface SystemUpdateTargetInput {
@@ -107,16 +167,25 @@ export class SystemUpdateManager {
   readonly #engine: DockerEngine
   #activeBatch: { id: string } | null = null
   // The latest update of each component. Records on disk are merged in on
-  // the first read.
+  // the first read, and again each RECORDS_REREAD_MS.
   readonly #latest = new Map<KilnComponent, UpdateOperation>()
-  #latestLoaded = false
+  #latestLoadedAt: number | null = null
   // Updates this process is still starting. Their helper isn't launched yet,
   // so `status` doesn't take its absence for a helper that stopped.
   readonly #starting = new Set<string>()
+  readonly #ownContainer: Effect.Effect<string | null>
+  #ownContainerId: string | null = null
+  // Finished updates this process has counted, or found counted or not
+  // countable.
+  readonly #counted = new Set<string>()
+  readonly #relayId: () => string
 
   // Why a container may not be updated now, such as a Hearth held stopped
   // for an offline restore; null when it may.
   readonly #refuseTarget: (container: string) => Effect.Effect<string | null>
+  readonly #recordOperations: (
+    write: Effect.Effect<void, RelaySystemUpdateError>
+  ) => Effect.Effect<void, RelaySystemUpdateError>
 
   constructor(
     config: {
@@ -125,18 +194,54 @@ export class SystemUpdateManager {
       gitRepository?: string
       installationId?: string | null
       installationIdConfigured?: boolean
+      // Read on each use, as pairing can change it.
+      nodeId?: string
     },
     options: {
       refuseTarget?: (container: string) => Effect.Effect<string | null>
+      /** The ID of the Relay's own container, or null when it can't tell. */
+      ownContainer?: Effect.Effect<string | null>
+      /**
+       * Writes a batch's records where Docker cleanup can't be deciding
+       * meanwhile, so it either sees them or is done before the pulls.
+       */
+      recordOperations?: (
+        write: Effect.Effect<void, RelaySystemUpdateError>
+      ) => Effect.Effect<void, RelaySystemUpdateError>
     } = {}
   ) {
     this.#refuseTarget = options.refuseTarget ?? (() => Effect.succeed(null))
+    this.#ownContainer = options.ownContainer ?? Effect.succeed(null)
+    this.#recordOperations = options.recordOperations ?? ((write) => write)
     this.#engine = new DockerEngine(
       config.dockerSocket ?? "/var/run/docker.sock"
     )
     this.#gitRepository = config.gitRepository ?? DEFAULT_KILN_GIT_REPO
     this.#installation = config
     this.#operationsDirectory = join(config.dataDirectory, "updates")
+    this.#relayId = () => config.nodeId ?? ""
+  }
+
+  // Found once: the Relay's container doesn't change while it runs. Asked
+  // again while unknown, as a Docker hiccup mustn't hide it for good.
+  #identity(): Effect.Effect<InstallationIdentity> {
+    return Effect.suspend(() =>
+      this.#ownContainerId
+        ? Effect.succeed(this.#ownContainerId)
+        : this.#ownContainer.pipe(
+            Effect.tap((id) =>
+              Effect.sync(() => {
+                this.#ownContainerId = id
+              })
+            )
+          )
+    ).pipe(
+      Effect.map((ownContainerId) => ({
+        installationId: this.#installation.installationId,
+        installationIdConfigured: this.#installation.installationIdConfigured,
+        ownContainerId,
+      }))
+    )
   }
 
   /**
@@ -156,10 +261,33 @@ export class SystemUpdateManager {
             })
           )
       ),
-      Effect.map((inspected) =>
-        updateEligibility(inspected, this.#installation, this.#gitRepository)
+      Effect.flatMap((inspected) =>
+        this.#identity().pipe(
+          Effect.map((installation) =>
+            updateEligibility(inspected, installation, this.#gitRepository)
+          )
+        )
       ),
       Effect.withSpan("relay.systemUpdates.inspect")
+    )
+  }
+
+  /** The channel the Relay's own container follows, for its telemetry. */
+  ownUpdateChannel(): Effect.Effect<RelayUpdateChannel> {
+    // The container the Relay resolved for itself, which a custom hostname
+    // doesn't hide; its hostname when it couldn't tell.
+    return this.#identity().pipe(
+      Effect.flatMap((installation) =>
+        inspectContainerEffect(
+          this.#engine,
+          installation.ownContainerId ?? hostname()
+        ).pipe(
+          Effect.map((inspected) =>
+            updateChannel(inspected, installation, this.#gitRepository)
+          )
+        )
+      ),
+      Effect.orElseSucceed((): RelayUpdateChannel => "unknown")
     )
   }
 
@@ -196,7 +324,7 @@ export class SystemUpdateManager {
     signal?: AbortSignal
   ) {
     const engine = this.#engine
-    const installation = this.#installation
+    const identity = this.#identity()
     const gitRepository = this.#gitRepository
     const operationsDirectory = this.#operationsDirectory
     const setActiveBatch = (id: string) => {
@@ -227,6 +355,7 @@ export class SystemUpdateManager {
         const activeBatch = yield* this.#runningBatchEffect()
         const batchId = activeBatch?.id ?? randomUUID()
         const startedAt = new Date().toISOString()
+        const installation = yield* identity
         const preparedTargets = yield* Effect.forEach(
           input.targets,
           (targetInput) =>
@@ -256,7 +385,12 @@ export class SystemUpdateManager {
               ? -1
               : 1
         )
-        const operations = prepared.map(({ operation }) => operation)
+        // Each names the helper image it runs under, which may never become
+        // the Relay's own, so cleanup knows it's this Relay's.
+        const operations = prepared.map(({ operation }) => ({
+          ...operation,
+          helperImage: input.helperImage,
+        }))
 
         yield* acquireOperationLocksEffect(operationsDirectory, operations)
         for (const { id } of operations) starting.add(id)
@@ -279,11 +413,14 @@ export class SystemUpdateManager {
             }
           }
           // Recorded before the images are pulled, which can take minutes,
-          // so a Relay restarted meanwhile still knows about them.
-          yield* Effect.forEach(
-            operations,
-            (operation) => writeOperationEffect(operationsDirectory, operation),
-            { discard: true }
+          // so a Relay restarted meanwhile, and Docker cleanup, know of them.
+          yield* this.#recordOperations(
+            Effect.forEach(
+              operations,
+              (operation) =>
+                writeOperationEffect(operationsDirectory, operation),
+              { discard: true }
+            )
           )
           this.#remember(operations)
           const images = uniqueUpdateImages(input.helperImage, prepared)
@@ -420,13 +557,18 @@ export class SystemUpdateManager {
    */
   updates(): Effect.Effect<Array<RelaySystemUpdate>> {
     return Effect.gen({ self: this }, function* () {
-      if (!this.#latestLoaded) {
-        const recorded = yield* recordedOperationsEffect(
+      const now = yield* Clock.currentTimeMillis
+      let recorded: ReadonlyArray<UpdateOperation> = []
+      if (
+        this.#latestLoadedAt === null ||
+        now - this.#latestLoadedAt >= RECORDS_REREAD_MS
+      ) {
+        recorded = yield* recordedOperationsEffect(
           this.#operationsDirectory
         ).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
-              this.#latestLoaded = true
+              this.#latestLoadedAt = now
             })
           ),
           Effect.catch((cause) =>
@@ -449,9 +591,140 @@ export class SystemUpdateManager {
           ),
         { concurrency: "unbounded" }
       )
-      this.#remember(current.flatMap((operation) => operation ?? []))
+      const found = current.flatMap((operation) => operation ?? [])
+      this.#remember(found)
+      yield* this.#countFinished([...recorded, ...found])
       return Array.from(this.#latest.values()).flatMap(reportedUpdate)
     })
+  }
+
+  /**
+   * Counts each finished update once. A marker beside its record, created
+   * only if absent, says it was counted, so a Relay that restarts doesn't
+   * count it again.
+   */
+  #countFinished(
+    operations: ReadonlyArray<UpdateOperation>
+  ): Effect.Effect<void> {
+    return Effect.forEach(
+      operations,
+      (operation) => {
+        if (operation.status === "running" || this.#counted.has(operation.id)) {
+          return Effect.void
+        }
+        if (operation.countable !== true) {
+          this.#counted.add(operation.id)
+          return Effect.void
+        }
+        return markCountedEffect(this.#operationsDirectory, operation.id).pipe(
+          Effect.flatMap((marked) => {
+            this.#counted.add(operation.id)
+            if (!marked) return Effect.void
+            return Metric.update(
+              Metric.withAttributes(finishedUpdates, {
+                "relay.id": this.#relayId(),
+                "kiln.update.component": operation.component,
+                "kiln.update.outcome": updateOutcome(operation),
+                "kiln.update.to_version": operation.version,
+              }),
+              1
+            )
+          }),
+          // Counted on a later look instead.
+          Effect.catch((cause) =>
+            Effect.logWarning("A finished update couldn't be counted", cause)
+          )
+        )
+      },
+      { discard: true }
+    )
+  }
+
+  /**
+   * What Docker cleanup must know of updates, from their records on disk,
+   * so it holds for one another process runs too (docker-cleanup.ts):
+   *
+   * - `updating`: one is starting or running, before its helper exists too.
+   * - `named`: every image an update replaced, put in place, or ran its
+   *   helper from, by ID or digest: the Hearth and Relay images that are
+   *   this Relay's to remove.
+   * - `kept`: a running update's images, and the image each component ran
+   *   before its latest successful update, for a downgrade.
+   * - `finishedHelpers`: the helper containers of updates that finished.
+   * - `targets`: the containers finished updates replaced, whose set-aside
+   *   copies are this Relay's to remove.
+   */
+  cleanupState(): Effect.Effect<UpdateCleanupState> {
+    return Effect.all([
+      recordedOperationsEffect(this.#operationsDirectory, { strict: true }),
+      // Clears a finished batch this process started, as a check of its
+      // helper finds it stopped.
+      this.running(),
+    ]).pipe(
+      Effect.map(([operations, batchRunning]) => {
+        const images = (operation: UpdateOperation) => [
+          operation.requestedImage,
+          ...(operation.previousImageId ? [operation.previousImageId] : []),
+          ...(operation.helperImage ? [operation.helperImage] : []),
+        ]
+        const running = operations.filter(
+          (operation) => operation.status === "running"
+        )
+        const latest = new Map<KilnComponent, UpdateOperation>()
+        for (const operation of operations) {
+          if (operation.status !== "succeeded") continue
+          const known = latest.get(operation.component)
+          if (!known || isNewer(operation, known)) {
+            latest.set(operation.component, operation)
+          }
+        }
+        const helpers = new Map<string, boolean>()
+        for (const operation of operations) {
+          const helper = `kiln-updater-${operation.batchId ?? operation.id}`
+          helpers.set(
+            helper,
+            (helpers.get(helper) ?? true) && operation.status !== "running"
+          )
+        }
+        return {
+          finishedHelpers: new Set(
+            [...helpers].flatMap(([helper, finished]) =>
+              finished ? [helper] : []
+            )
+          ),
+          kept: new Set([
+            ...running.flatMap(images),
+            ...[...latest.values()].flatMap(
+              (operation) => operation.previousImageId ?? []
+            ),
+          ]),
+          named: new Set(operations.flatMap(images)),
+          targets: new Set(
+            operations.flatMap((operation) =>
+              operation.status === "running" ? [] : [operation.targetContainer]
+            )
+          ),
+          updating:
+            running.length > 0 || this.#starting.size > 0 || batchRunning,
+        }
+      }),
+      // A record it can't read may be a running update's, or the one that
+      // names the image to keep: cleanup leaves updates' work alone.
+      Effect.catch((cause) =>
+        Effect.logWarning(
+          "Docker cleanup leaves update leftovers alone: an update record can't be read",
+          cause
+        ).pipe(
+          Effect.as({
+            finishedHelpers: new Set<string>(),
+            kept: new Set<string>(),
+            named: new Set<string>(),
+            targets: new Set<string>(),
+            updating: true,
+          })
+        )
+      )
+    )
   }
 
   #remember(operations: ReadonlyArray<UpdateOperation>) {
@@ -492,7 +765,7 @@ export class SystemUpdateManager {
     const operationsDirectory = this.#operationsDirectory
     const starting = this.#starting
     return Effect.gen(function* () {
-      if (!/^[0-9a-f-]{36}$/u.test(id)) return null
+      if (!operationIdPattern.test(id)) return null
       const operation = yield* readOperationEffect(operationsDirectory, id)
       if (!operation) return null
       // Its helper isn't launched yet, so a missing helper means nothing.
@@ -542,10 +815,269 @@ export class SystemUpdateManager {
   }
 }
 
+const operationIdPattern = /^[0-9a-f-]{36}$/u
 const operationFilePattern = /^[0-9a-f-]{36}\.json$/u
 
+export type RelayReplacement =
+  | { readonly operation: UpdateOperation; readonly status: "finished" }
+  // Not replaced: the image is an older release than the Relay.
+  | {
+      readonly current: string
+      readonly status: "newer"
+      readonly version: string
+    }
+
+/**
+ * Replaces the Relay container `targetContainer` with one from `image`,
+ * keeping its settings and data, as Hearth's updates do, at the same
+ * release too, so running the installer again starts the Relay afresh. The
+ * installer runs this from the image it downloaded, in a one-off container
+ * with the Relay's volumes. Hearth's checks on what it may ask a Relay to
+ * run (a release digest from this distribution, for this installation, on a
+ * channel tag) don't apply: whoever runs the installer chose the image. An
+ * older release than the Relay's isn't put in, as its data may have moved
+ * on. The update takes the Relay's lock and records, so the Relay reports
+ * it and an update Hearth starts waits for it, and its helper runs on if
+ * the installer stops. Waits for the outcome.
+ */
+export const replaceRelayEffect = Effect.fn("relay.systemUpdates.replaceRelay")(
+  function* (
+    engine: DockerEngine,
+    input: {
+      // Where the Relay's data is in this container; by default, where the
+      // Relay keeps it, found from its own settings.
+      readonly dataDirectory?: string
+      readonly image: string
+      readonly targetContainer: string
+      readonly waitMs?: number
+    }
+  ) {
+    const container = yield* inspectContainerEffect(
+      engine,
+      input.targetContainer
+    )
+    const name = container.Name.replace(/^\//u, "")
+    if (
+      kilnComponent(container.Config.Labels?.["io.kiln.component"]) !== "relay"
+    ) {
+      return yield* systemUpdateFailure(
+        "replace.validate",
+        `${name} isn't a Kiln Relay`
+      )
+    }
+    const dataDirectory =
+      input.dataDirectory ?? (yield* relayDataDirectoryEffect(container))
+    const image = yield* systemUpdateEffect(
+      "replace.inspectImage",
+      engine.inspectImage<unknown>(input.image)
+    )
+    const labels = isImageInspect(image) ? (image.Config?.Labels ?? {}) : {}
+    const version = labels["org.opencontainers.image.version"]?.trim() ?? ""
+    // The image itself, as its tag can move: a rollback points the tag back
+    // at the Relay's old image, and a retry must still put in this one.
+    const imageId = isImageInspect(image) ? (image.Id ?? "") : ""
+    if (
+      labels["io.kiln.component"] !== "relay" ||
+      !isKilnReleaseVersion(version) ||
+      !imageId.startsWith("sha256:")
+    ) {
+      return yield* systemUpdateFailure(
+        "replace.validate",
+        `${input.image} isn't a Kiln Relay release`
+      )
+    }
+    // The replacement uses it by name, as the Relay did its channel tag.
+    if (input.image.includes("@")) {
+      return yield* systemUpdateFailure(
+        "replace.validate",
+        "Give the Relay image by its tag"
+      )
+    }
+    const current =
+      container.Config.Labels?.["org.opencontainers.image.version"]?.trim() ||
+      null
+    if (
+      current !== null &&
+      isKilnReleaseVersion(current) &&
+      isDefiniteReleaseDowngrade(version, current)
+    ) {
+      return { current, status: "newer", version } satisfies RelayReplacement
+    }
+
+    const directory = join(dataDirectory, "updates")
+    yield* systemUpdateOperation("replace.createDirectory", () =>
+      mkdir(directory, { recursive: true, mode: 0o700 })
+    )
+    yield* failAbandonedLockHolderEffect(engine, directory, name)
+    const batchId = randomUUID()
+    const operation: UpdateOperation = {
+      batchId,
+      component: "relay",
+      countable: true,
+      error: null,
+      finishedAt: null,
+      id: randomUUID(),
+      phase: "Preparing",
+      previousImage: container.Config.Image,
+      previousImageId: container.Image,
+      requestedImage: imageId,
+      startedAt: new Date().toISOString(),
+      status: "running",
+      targetContainer: name,
+      targetReference: input.image,
+      version,
+    }
+    yield* acquireOperationLocksEffect(directory, [operation])
+    yield* Effect.gen(function* () {
+      yield* writeOperationEffect(directory, operation)
+      yield* writeBatchEffect(directory, {
+        id: batchId,
+        operationIds: [operation.id],
+      })
+      yield* launchBatchHelperEffect(engine, {
+        batchId,
+        helperImage: imageId,
+        operationsDirectory: directory,
+        volumesFrom: container.Id,
+      })
+    }).pipe(
+      Effect.catch((cause) =>
+        failQueuedOperationsEffect(directory, [operation], cause.message).pipe(
+          Effect.andThen(Effect.fail(cause))
+        )
+      )
+    )
+
+    const outcome = yield* awaitReplacementEffect(
+      engine,
+      directory,
+      operation,
+      Date.now() + (input.waitMs ?? REPLACEMENT_WAIT_MS)
+    )
+    yield* releaseTargetLockEffect(directory, name, operation.id)
+    // It records its outcome just before it stops, and is removed once it has.
+    yield* helperStateEffect(engine, batchId).pipe(
+      Effect.repeat({
+        schedule: Schedule.spaced("500 millis"),
+        times: 60,
+        while: (state) => state === "running",
+      }),
+      Effect.andThen(cleanupCompletedBatchEffect(engine, directory, batchId)),
+      Effect.catch((cause) =>
+        Effect.logWarning("System update helper cleanup failed", cause)
+      )
+    )
+    return { operation: outcome, status: "finished" } satisfies RelayReplacement
+  }
+)
+
+// The outcome the helper records. One that stopped without recording it
+// failed, as `status` finds; one still running when time's up is left to
+// run, holding the lock.
+const awaitReplacementEffect = Effect.fnUntraced(function* (
+  engine: DockerEngine,
+  directory: string,
+  operation: UpdateOperation,
+  deadline: number
+) {
+  const batchId = operation.batchId ?? operation.id
+  while (true) {
+    yield* Effect.sleep("1 second")
+    const recorded = yield* readOperationEffect(directory, operation.id)
+    if (recorded && recorded.status !== "running") return recorded
+    if ((yield* helperStateEffect(engine, batchId)) === "stopped") {
+      // It records its outcome before it stops.
+      const last = yield* readOperationEffect(directory, operation.id)
+      if (last && last.status !== "running") return last
+      const failed: UpdateOperation = {
+        ...(last ?? operation),
+        error:
+          "The update helper stopped without reporting an outcome. Inspect its Docker logs before trying again.",
+        finishedAt: new Date().toISOString(),
+        status: "failed",
+      }
+      yield* writeOperationEffect(directory, failed)
+      return failed
+    }
+    if (Date.now() > deadline) {
+      return yield* systemUpdateFailure(
+        "replace.wait",
+        `The Relay's replacement is taking long; it carries on as kiln-updater-${batchId}`
+      )
+    }
+  }
+})
+
+// An update that holds `container`'s lock but stopped long ago without an
+// outcome, as when the installer was killed before launching its helper,
+// failed, as `status` would find. A Relay that isn't paired never asks
+// `status`, so nothing else would free its lock. Twice as long as `status`
+// waits: the Relay may still be pulling for an update it's starting, and
+// only it knows that.
+const failAbandonedLockHolderEffect = Effect.fnUntraced(function* (
+  engine: DockerEngine,
+  directory: string,
+  container: string
+) {
+  const holder = yield* systemUpdateOperation("replace.readLock", () =>
+    readFile(targetLockPath(directory, container), "utf8")
+  ).pipe(
+    Effect.map((text) => text.trim()),
+    Effect.catch(() => Effect.succeed(""))
+  )
+  if (!holder) return
+  const operation = yield* readOperationEffect(directory, holder).pipe(
+    Effect.catch(() => Effect.succeed(null))
+  )
+  const startedAt = Date.parse(operation?.startedAt ?? "")
+  if (
+    operation?.status !== "running" ||
+    !Number.isFinite(startedAt) ||
+    Date.now() - startedAt <= 2 * STALE_UPDATE_MS ||
+    (yield* helperStateEffect(engine, operation.batchId ?? operation.id)) !==
+      "stopped"
+  ) {
+    return
+  }
+  yield* writeOperationEffect(directory, {
+    ...operation,
+    error:
+      "The update helper stopped without reporting an outcome. Inspect its Docker logs before trying again.",
+    finishedAt: new Date().toISOString(),
+    status: "failed",
+  })
+  yield* releaseTargetLockEffect(directory, container, operation.id)
+})
+
+// Where the Relay keeps its data, which has to be on a volume this
+// container shares.
+const relayDataDirectoryEffect = Effect.fnUntraced(function* (
+  container: ContainerInspect
+) {
+  const configured = (container.Config.Env ?? [])
+    .filter((entry) => entry.startsWith("KILN_RELAY_DATA_DIR="))
+    .at(-1)
+    ?.slice("KILN_RELAY_DATA_DIR=".length)
+    .trim()
+  const directory = (configured || "/data").replace(/\/+$/u, "") || "/"
+  const mounted = (container.Mounts ?? []).some(({ Destination }) => {
+    const destination = Destination?.replace(/\/+$/u, "") ?? ""
+    return (
+      destination !== "" &&
+      (directory === destination || directory.startsWith(`${destination}/`))
+    )
+  })
+  if (!mounted) {
+    return yield* systemUpdateFailure(
+      "replace.validate",
+      `The Relay keeps its data in ${directory}, which isn't on a volume`
+    )
+  }
+  return directory
+})
+
 const recordedOperationsEffect = Effect.fn("relay.systemUpdates.recorded")(
-  function* (directory: string) {
+  function* (directory: string, options: { readonly strict?: boolean } = {}) {
     const names = yield* systemUpdateOperation("operations.list", () =>
       readdir(directory)
     ).pipe(
@@ -559,14 +1091,49 @@ const recordedOperationsEffect = Effect.fn("relay.systemUpdates.recorded")(
       names.filter((name) => operationFilePattern.test(name)),
       (name) =>
         readOperationEffect(directory, name.slice(0, -".json".length)).pipe(
-          // One unreadable record must not hide the others.
-          Effect.catch(() => Effect.succeed(null))
+          // One unreadable record must not hide the others, unless the
+          // caller must know of every one.
+          Effect.catch((cause) =>
+            options.strict ? Effect.fail(cause) : Effect.succeed(null)
+          )
         ),
       { concurrency: 8 }
     )
     return operations.flatMap((operation) => operation ?? [])
   }
 )
+
+// Creates the marker that says an update was counted: true when this call
+// created it, false when it was already there. `id` names a file, so only a
+// record ID is one.
+function markCountedEffect(
+  directory: string,
+  id: string
+): Effect.Effect<boolean, RelaySystemUpdateError> {
+  if (!operationIdPattern.test(id)) {
+    return systemUpdateFailure(
+      "operation.markCounted",
+      "The update operation ID is invalid"
+    )
+  }
+  return systemUpdateOperation("operation.markCounted", () =>
+    writeFile(join(directory, `${id}.counted`), "", { flag: "wx", mode: 0o600 })
+  ).pipe(
+    Effect.as(true),
+    Effect.catch((cause) =>
+      systemErrorCode(cause) === "EEXIST"
+        ? Effect.succeed(false)
+        : Effect.fail(cause)
+    )
+  )
+}
+
+function updateOutcome(
+  operation: UpdateOperation
+): "succeeded" | "rolled_back" | "failed" {
+  if (operation.status === "succeeded") return "succeeded"
+  return operation.rolledBack ? "rolled_back" : "failed"
+}
 
 function isNewer(operation: UpdateOperation, than: UpdateOperation): boolean {
   return Date.parse(operation.startedAt) > Date.parse(than.startedAt)
@@ -655,6 +1222,7 @@ const prepareUpdateEffect = Effect.fn("relay.systemUpdates.prepare")(function* (
     operation: {
       batchId,
       component: targetComponent,
+      countable: true,
       error: null,
       phase: "Preparing",
       finishedAt: null,
@@ -663,6 +1231,7 @@ const prepareUpdateEffect = Effect.fn("relay.systemUpdates.prepare")(function* (
         ? { installationId: installation.installationId }
         : {}),
       previousImage: container.Config.Image,
+      previousImageId: container.Image,
       requestedImage: input.targetImage,
       ...(requestId ? { requestId } : {}),
       startedAt,
@@ -768,7 +1337,9 @@ function launchBatchHelperEffect(
     runContainer(
       engine,
       {
-        command: ["dist/src/updater.mjs"],
+        // The new release's updater, which always runs from its image.
+        command: ["updater"],
+        entrypoint: RELAY_EXECUTABLE,
         env: {
           KILN_UPDATE_DATA_DIR: input.operationsDirectory,
           KILN_UPDATE_BATCH_ID: input.batchId,
@@ -921,12 +1492,16 @@ function updateEligibility(
   const component = kilnComponent(labels["io.kiln.component"])
   const currentImage = inspected.Config.Image
   const installationId = labels[KILN_INSTALLATION_LABEL]?.trim() || null
-  // Containers created before Kiln generated installation IDs have no label.
-  // They stay updatable unless KILN_INSTALLATION_ID asks for an exact match,
-  // and their replacement gets the label.
+  // Containers created before Kiln generated installation IDs have no label,
+  // nor does the Relay the installer starts. They stay updatable unless the
+  // installation ID is fixed (KILN_INSTALLATION_ID, or Kiln installed on this
+  // Relay) and they aren't the Relay's own, and their replacement gets the
+  // label.
   const sameInstallation =
     installationId === (installation.installationId ?? null) ||
-    (installationId === null && !installation.installationIdConfigured)
+    (installationId === null &&
+      (!installation.installationIdConfigured ||
+        inspected.Id === installation.ownContainerId))
   const official = isKilnGitRepositorySource(
     labels["org.opencontainers.image.source"],
     gitRepository
@@ -953,6 +1528,36 @@ function updateEligibility(
             : null,
     sameInstallation,
   }
+}
+
+// What `updateEligibility` makes of a container, as a channel.
+function updateChannel(
+  inspected: ContainerInspect,
+  installation: InstallationIdentity,
+  gitRepository: string
+): RelayUpdateChannel {
+  const eligibility = updateEligibility(inspected, installation, gitRepository)
+  if (eligibility.eligible) {
+    return eligibility.currentImage.endsWith(":latest-nightly")
+      ? "latest-nightly"
+      : "latest"
+  }
+  // Pinned only when it runs this distribution's own image under another
+  // tag or a digest; a mirror's or a local retag's image is external, even
+  // when it keeps the distribution's labels.
+  const repository =
+    eligibility.component &&
+    kilnImageRepository(eligibility.component, gitRepository)
+  return eligibility.sameInstallation &&
+    repository &&
+    (eligibility.currentImage.startsWith(`${repository}:`) ||
+      eligibility.currentImage.startsWith(`${repository}@`)) &&
+    isKilnGitRepositorySource(
+      inspected.Config.Labels?.["org.opencontainers.image.source"],
+      gitRepository
+    )
+    ? "pinned"
+    : "external"
 }
 
 function inspectContainerEffect(
@@ -1277,8 +1882,10 @@ function readOperationEffect(
           ),
       })
     ),
+    // Its ID names the files beside it, such as its counted marker, so
+    // it must be the one its own file is named by.
     Effect.flatMap((decoded) =>
-      isUpdateOperation(decoded)
+      isUpdateOperation(decoded) && decoded.id === id
         ? Effect.succeed(decoded)
         : systemUpdateFailure(
             "operation.decode",
@@ -1444,7 +2051,7 @@ function isContainerInspect(value: unknown): value is ContainerInspect {
 }
 
 function isImageInspect(value: unknown): value is ImageInspect {
-  if (!isRecord(value)) return false
+  if (!isRecord(value) || !optionalString(value.Id)) return false
   if (value.Config === undefined) return true
   return isRecord(value.Config) && stringRecordOrNull(value.Config.Labels)
 }
@@ -1464,14 +2071,18 @@ function isUpdateOperation(value: unknown): value is UpdateOperation {
   return (
     optionalString(value.batchId) &&
     (value.component === "hearth" || value.component === "relay") &&
+    (value.countable === undefined || typeof value.countable === "boolean") &&
     (value.error === null || typeof value.error === "string") &&
     optionalString(value.phase) &&
     (value.finishedAt === null || typeof value.finishedAt === "string") &&
     typeof value.id === "string" &&
     optionalString(value.installationId) &&
     typeof value.previousImage === "string" &&
+    optionalString(value.previousImageId) &&
+    optionalString(value.helperImage) &&
     typeof value.requestedImage === "string" &&
     optionalString(value.requestId) &&
+    (value.rolledBack === undefined || typeof value.rolledBack === "boolean") &&
     typeof value.startedAt === "string" &&
     (value.status === "failed" ||
       value.status === "running" ||

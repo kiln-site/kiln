@@ -1,6 +1,5 @@
 import type { RelayInstance, RelayNode } from "@workspace/contracts"
 import {
-  builtinTailscaleBrickId,
   relayInstanceLifecycleEventTime,
 } from "@workspace/contracts"
 
@@ -17,11 +16,10 @@ export type RelayConnectionSummary =
 /** A game server as navigation shows it: identity only, never live state. */
 export type SidebarInstance = Pick<
   RelayInstance,
-  "brickId" | "id" | "implementation" | "name" | "shortId" | "version"
+  "brickId" | "id" | "implementation" | "name" | "version"
 > & {
   relayId: string
   relayName: string
-  routeId: string
 }
 
 export type ServerListInstance = Pick<
@@ -34,18 +32,17 @@ export type ServerListInstance = Pick<
   | "name"
   | "observedState"
   | "provisioning"
-  | "shortId"
   | "version"
 > & {
   relayId: string
   relayName: string
   relayStatus: "connected" | "unreachable"
   relayUpdating?: boolean
-  routeId: string
 }
 
 export type InstanceWorkspaceInstance = Pick<
   RelayInstance,
+  | "brickId"
   | "connectAddress"
   | "game"
   | "id"
@@ -58,21 +55,19 @@ export type InstanceWorkspaceInstance = Pick<
   | "ports"
   | "publicHost"
   | "service"
-  | "shortId"
   | "status"
   | "provisioning"
   | "version"
 > & {
   relayId: string
   relayName: string
-  routeId: string
 }
 
 // What the file workspace needs of what it browses: a server, or an app's
 // data directory (whose `id` is its file root, `app:<appId>`).
 export type FileWorkspaceInstance = Pick<
   InstanceWorkspaceInstance,
-  "id" | "implementation" | "name" | "relayId" | "shortId" | "version"
+  "id" | "implementation" | "name" | "relayId" | "version"
 > & { observedState?: RelayInstance["observedState"] }
 
 export type InstanceRuntime = Pick<
@@ -95,14 +90,14 @@ export type InstanceSettingsInstance = Pick<
   | "javaVersion"
   | "limits"
   | "name"
+  | "pendingLimits"
   | "ports"
   | "provisioning"
   | "publicHost"
   | "publicPort"
   | "service"
-  | "shortId"
   | "version"
-> & { relayId: string; routeId: string }
+> & { relayId: string }
 
 export type RelayNodeSummary = Pick<RelayNode, "id" | "name">
 
@@ -126,21 +121,13 @@ export function selectRelayConnectionSummary(
 export function selectSidebarInstances(
   snapshot: RelayFleetSnapshot
 ): Array<SidebarInstance> {
-  const instances: Array<SidebarInstance> = []
-  for (const instance of snapshot.instances) {
-    if (isServerInstance(instance)) instances.push(sidebarInstance(instance))
-  }
-  return instances
+  return snapshot.instances.map(sidebarInstance)
 }
 
 export function selectSidebarInstanceCount(
   snapshot: RelayFleetSnapshot
 ): number {
-  let count = 0
-  for (const instance of snapshot.instances) {
-    if (isServerInstance(instance)) count += 1
-  }
-  return count
+  return snapshot.instances.length
 }
 
 // How many servers one Relay runs, and how many of those are running.
@@ -148,7 +135,7 @@ export function selectRelayServerCount(relayId: string) {
   return (snapshot: RelayFleetSnapshot): number => {
     let total = 0
     for (const instance of snapshot.instances) {
-      if (instance.relayId === relayId && isServerInstance(instance)) total += 1
+      if (instance.relayId === relayId) total += 1
     }
     return total
   }
@@ -164,16 +151,8 @@ function sidebarInstance(
     name: instance.name,
     relayId: instance.relayId,
     relayName: instance.relayName,
-    routeId: instance.routeId,
-    shortId: instance.shortId,
     version: instance.version,
   }
-}
-
-function isServerInstance(
-  instance: RelayFleetSnapshot["instances"][number]
-): boolean {
-  return instance.brickId !== builtinTailscaleBrickId
 }
 
 export function selectRelayConfigured(connection: RelayConnection): boolean {
@@ -214,6 +193,7 @@ export function selectInstanceWorkspaceInstance(identifier: string) {
     const instance = findRelayInstance(snapshot.instances, identifier)
     if (!instance) return null
     return {
+      brickId: instance.brickId,
       connectAddress: instance.connectAddress,
       game: instance.game,
       id: instance.id,
@@ -227,9 +207,7 @@ export function selectInstanceWorkspaceInstance(identifier: string) {
       publicHost: instance.publicHost,
       relayId: instance.relayId,
       relayName: instance.relayName,
-      routeId: instance.routeId,
       service: instance.service,
-      shortId: instance.shortId,
       status: instance.status,
       provisioning: instance.provisioning,
       version: instance.version,
@@ -280,14 +258,13 @@ export function selectInstanceSettings(instanceId: string, relayId?: string) {
         javaVersion: instance.javaVersion,
         limits: instance.limits,
         name: instance.name,
+        pendingLimits: instance.pendingLimits,
         ports: instance.ports,
         provisioning: instance.provisioning,
         publicHost: instance.publicHost,
         publicPort: instance.publicPort,
         relayId: instance.relayId,
-        routeId: instance.routeId,
         service: instance.service,
-        shortId: instance.shortId,
         version: instance.version,
       },
       node: (() => {
@@ -302,6 +279,36 @@ export function selectInstanceSettings(instanceId: string, relayId?: string) {
     }
   }
 }
+
+// Whether a game server is running, so saved limits wait on a restart or a
+// start, and the files a disk limit has to hold, rounded so usage ticking up
+// doesn't render the section.
+export function selectInstanceLimitsState(
+  instanceId: string,
+  relayId?: string
+) {
+  return (snapshot: RelayFleetSnapshot) => {
+    const instance = snapshot.instances.find(
+      (candidate) =>
+        candidate.id === instanceId &&
+        (!relayId || candidate.relayId === relayId)
+    )
+    const usedBytes = instance?.resources?.storage.usedBytes ?? null
+    return {
+      diskUsedBytes:
+        usedBytes === null
+          ? null
+          : Math.ceil(usedBytes / DISK_USED_ROUNDING) * DISK_USED_ROUNDING,
+      running:
+        instance?.desiredState === "running" ||
+        ["running", "starting", "stopping"].includes(
+          instance?.observedState ?? ""
+        ),
+    }
+  }
+}
+
+const DISK_USED_ROUNDING = 64 * 1024 ** 2
 
 export function selectInstanceObservedState(
   instanceId: string,
@@ -354,91 +361,13 @@ export function selectInstanceContainerRunning(
     )
 }
 
-export function findRelayInstance<
-  T extends { id: string; name: string; routeId?: string; shortId: string },
->(instances: Array<T>, identifier: string | null | undefined): T | undefined {
-  const resolution = resolveRelayInstance(instances, identifier)
-  return resolution.status === "found" ? resolution.instance : undefined
-}
-
-export type RelayInstanceResolution<T> =
-  | { status: "ambiguous" }
-  | { status: "found"; instance: T }
-  | { status: "not-found" }
-
-export function resolveRelayInstance<
-  T extends { id: string; name: string; routeId?: string; shortId: string },
->(
-  instances: Array<T>,
-  identifier: string | null | undefined
-): RelayInstanceResolution<T> {
-  if (!identifier) return { status: "not-found" }
-  if (/^[a-f0-9]{8}$/u.test(identifier)) {
-    return resolveRelayInstanceMatches(
-      instances.filter((instance) => instance.shortId === identifier)
-    )
-  }
-
-  // A Relay-qualified full ID names one server exactly, even where two on a
-  // Relay share a short ID.
-  const routeIdMatches = instances.filter(
-    (instance) =>
-      instance.routeId === identifier ||
-      (instance.routeId !== undefined &&
-        identifier ===
-          instance.routeId.slice(0, -instance.shortId.length) + instance.id)
-  )
-  if (routeIdMatches.length > 0) {
-    return resolveRelayInstanceMatches(routeIdMatches)
-  }
-
-  const idMatches = instances.filter((instance) => instance.id === identifier)
-  if (idMatches.length > 0) return resolveRelayInstanceMatches(idMatches)
-
-  return resolveRelayInstanceMatches(
-    instances.filter((instance) => instance.name === identifier)
-  )
-}
-
-export function resolveCanonicalRelayInstance<
-  T extends { id: string; name: string; routeId?: string; shortId: string },
->(
-  instances: Array<T>,
-  identifier: string | null | undefined
-): RelayInstanceResolution<T> {
-  const resolution = resolveRelayInstance(instances, identifier)
-  if (resolution.status !== "found") return resolution
-
-  return relayInstanceRouteIdentifier(instances, resolution.instance)
-    ? resolution
-    : { status: "ambiguous" }
-}
-
-export function relayInstanceRouteIdentifier<
-  T extends { id: string; name: string; routeId?: string; shortId: string },
->(instances: Array<T>, instance: T): string | undefined {
-  const shortIdResolution = resolveRelayInstance(instances, instance.shortId)
-  if (shortIdResolution.status === "found") return instance.shortId
-  if (!instance.routeId) return undefined
-
-  const routeIdResolution = resolveRelayInstance(instances, instance.routeId)
-  return routeIdResolution.status === "found" ? instance.routeId : undefined
-}
-
-export function findFirstCanonicalRelayInstance<
-  T extends { id: string; name: string; routeId?: string; shortId: string },
->(instances: Array<T>): T | undefined {
-  return instances.find((instance) =>
-    relayInstanceRouteIdentifier(instances, instance)
-  )
-}
-
-function resolveRelayInstanceMatches<T>(
-  matches: Array<T>
-): RelayInstanceResolution<T> {
-  if (matches.length === 0) return { status: "not-found" }
-  const instance = matches[0]
-  return matches.length === 1 && instance
-    ? { status: "found", instance }
-    : { status: "ambiguous" }
+/**
+ * The game server an ID names. An instance ID is unique across every Relay,
+ * so it names one server however many Relays the fleet has.
+ */
+export function findRelayInstance<T extends { id: string }>(
+  instances: ReadonlyArray<T>,
+  id: string | null | undefined
+): T | undefined {
+  return id ? instances.find((instance) => instance.id === id) : undefined
 }

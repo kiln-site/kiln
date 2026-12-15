@@ -1,41 +1,24 @@
 import { spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
-const tsrs = availableTsrs()
-const result = tsrs
-  ? spawnSync(process.execPath, [tsrs, "--noEmit", "--checkers", "2"], {
-      stdio: "inherit",
-    })
-  : checkWithVitePlus()
+const effectTsgo = fileURLToPath(
+  new URL(
+    "dist/effect-tsgo.cjs",
+    import.meta.resolve("@effect/tsgo/package.json")
+  )
+)
+// Name the installed tsrs version: @effect/tsgo then runs its Effect-patched
+// build of it, or fails when it has none, instead of falling back to another.
+const { version } = JSON.parse(
+  readFileSync(new URL(import.meta.resolve("tsrs/package.json")), "utf8")
+)
+const result = spawnSync(
+  process.execPath,
+  [effectTsgo, `tsrs@${version}`, "--noEmit", "--checkers", "2"],
+  { stdio: "inherit" }
+)
 
 if (result.error) console.error(result.error.message)
 if (result.signal) process.kill(process.pid, result.signal)
 process.exitCode = result.status ?? 1
-
-function availableTsrs() {
-  try {
-    const cli = fileURLToPath(
-      new URL("bin/tsrs", import.meta.resolve("tsrs/package.json"))
-    )
-    // Probe startup only. A subsequent typecheck failure must never fall back.
-    const probe = spawnSync(process.execPath, [cli, "--version"], {
-      stdio: "ignore",
-    })
-    return probe.status === 0 ? cli : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function checkWithVitePlus() {
-  console.warn("tsrs is unavailable; using Vite+ type checking.")
-  const cli = fileURLToPath(import.meta.resolve("vite-plus/bin"))
-  return spawnSync(process.execPath, [cli, "check", "--no-fmt", "--no-lint"], {
-    stdio: "inherit",
-    env: {
-      ...process.env,
-      KILN_TYPECHECK_FALLBACK: "1",
-      GOMAXPROCS: "2",
-    },
-  })
-}

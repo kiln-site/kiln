@@ -1,3 +1,4 @@
+import type { EnvironmentSuggestion } from "@/lib/environment-suggestions"
 import * as React from "react"
 import { Effect } from "effect"
 import {
@@ -17,6 +18,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
+import { cn } from "@workspace/ui/lib/utils"
+import type { SyntaxCodeEditorHandle } from "@/components/syntax-code-editor"
 import { loadSyntaxCodeEditorModule } from "@/lib/syntax-editor-module-preload"
 
 const SyntaxCodeEditor = React.lazy(async () => {
@@ -31,28 +34,46 @@ type FeedbackState = "idle" | "pending" | "success" | "error"
 
 // A code document in a dialog: a Brick recipe to read, or an app's
 // Dockerfile or Compose file to edit. Editing adds the page's own actions,
-// such as Save, to the toolbar.
+// such as Save, in a footer below the document.
 export function CodeDocumentPanel({
-  actions,
+  className,
   content,
   edit,
+  cursorAt,
+  footer,
+  alternateView,
+  viewControl,
+  editorActions,
+  editorRef,
   languagePath,
+  notice,
   noun,
   onShare,
   sourceLabel,
   sourceUrl,
   title,
+  wrapPreference,
 }: {
-  // Toolbar buttons from the page, before the panel's own.
-  actions?: React.ReactNode
+  className?: string
   content: string
+  // Where the cursor opens, such as at a definition being looked for.
+  cursorAt?: number | undefined
   edit?: {
     // The saved content, which changes are marked against.
+    suggestions?: readonly EnvironmentSuggestion[] | undefined
     original: string
     placeholder?: string
     onChange: (content: string) => void
   }
+  // Buttons from the page, below the document.
+  footer?: React.ReactNode
+  alternateView?: React.ReactNode
+  viewControl?: React.ReactNode
+  editorActions?: React.ReactNode
+  editorRef?: React.Ref<SyntaxCodeEditorHandle>
   languagePath: string
+  // A line about the document, above it.
+  notice?: React.ReactNode
   // Lowercase, as in "Copy recipe".
   noun: string
   onShare?: (content: string) => Promise<string>
@@ -60,10 +81,14 @@ export function CodeDocumentPanel({
   sourceLabel?: string
   sourceUrl?: string | null
   title: string
+  // Keeps line wrapping between visits, for documents that want it to.
+  wrapPreference?: { read: () => boolean; write: (wrapLines: boolean) => void }
 }) {
   const [copyState, setCopyState] = React.useState<FeedbackState>("idle")
   const [shareState, setShareState] = React.useState<FeedbackState>("idle")
-  const [wrapLines, setWrapLines] = React.useState(!edit)
+  const [wrapLines, setWrapLines] = React.useState(
+    () => wrapPreference?.read() ?? !edit
+  )
   const copyResetTimer = React.useRef<number | null>(null)
   const shareResetTimer = React.useRef<number | null>(null)
 
@@ -109,8 +134,18 @@ export function CodeDocumentPanel({
     )
   }
 
+  function toggleWrapLines() {
+    setWrapLines(!wrapLines)
+    wrapPreference?.write(!wrapLines)
+  }
+
   return (
-    <section className="flex h-[min(72dvh,42rem)] min-h-80 min-w-0 flex-col overflow-hidden bg-card">
+    <section
+      className={cn(
+        "flex h-[min(72dvh,42rem)] min-h-80 min-w-0 flex-col overflow-hidden bg-card",
+        className
+      )}
+    >
       <div className="flex min-h-14 shrink-0 items-center gap-2 border-b px-3 py-2 pr-12 sm:gap-3">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <FileCode2 className="size-5 shrink-0 text-primary-ink" />
@@ -118,7 +153,8 @@ export function CodeDocumentPanel({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {actions}
+          {viewControl}
+          {editorActions}
           {onShare ? (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -219,12 +255,13 @@ export function CodeDocumentPanel({
               <Button
                 type="button"
                 size="icon-sm"
+                disabled={!!alternateView}
                 variant={wrapLines ? "secondary" : "ghost"}
                 aria-label={
                   wrapLines ? "Disable line wrapping" : "Enable line wrapping"
                 }
                 aria-pressed={wrapLines}
-                onClick={() => setWrapLines((current) => !current)}
+                onClick={toggleWrapLines}
               >
                 <WrapText />
               </Button>
@@ -236,27 +273,44 @@ export function CodeDocumentPanel({
         </div>
       </div>
 
+      {notice ? (
+        <div className="type-meta shrink-0 border-b px-3 py-1.5 text-muted-foreground">
+          {notice}
+        </div>
+      ) : null}
+
       <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
-        <React.Suspense fallback={<CodeViewerLoadingState />}>
-          <SyntaxCodeEditor
-            ariaLabel={edit ? `Edit ${title}` : `View ${title}`}
-            disabled={false}
-            fontSize={edit ? 13 : 12}
-            onChange={edit?.onChange ?? ignoreEditorChange}
-            onSearchOpenChange={ignoreSearchOpenChange}
-            originalValue={edit?.original ?? content}
-            path={languagePath}
-            placeholder={edit?.placeholder}
-            redactSensitive={false}
-            readOnly={!edit}
-            searchOpen={false}
-            searchQuery=""
-            showChanges={false}
-            value={content}
-            wrapLines={wrapLines}
-          />
-        </React.Suspense>
+        {alternateView ?? (
+          <React.Suspense fallback={<CodeViewerLoadingState />}>
+            <SyntaxCodeEditor
+              ref={editorRef}
+              ariaLabel={edit ? `Edit ${title}` : `View ${title}`}
+              disabled={false}
+              fontSize={edit ? 13 : 12}
+              cursorAt={cursorAt}
+              onChange={edit?.onChange ?? ignoreEditorChange}
+              onSearchOpenChange={ignoreSearchOpenChange}
+              originalValue={edit?.original ?? content}
+              path={languagePath}
+              placeholder={edit?.placeholder}
+              suggestions={edit?.suggestions}
+              redactSensitive={false}
+              readOnly={!edit}
+              searchOpen={false}
+              searchQuery=""
+              showChanges={false}
+              value={content}
+              wrapLines={wrapLines}
+            />
+          </React.Suspense>
+        )}
       </div>
+
+      {footer ? (
+        <div className="flex shrink-0 justify-end gap-2 border-t px-3 py-2">
+          {footer}
+        </div>
+      ) : null}
     </section>
   )
 }

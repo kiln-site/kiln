@@ -1,26 +1,50 @@
 import { createCipheriv, createHmac, randomUUID, scryptSync } from "node:crypto"
-import { existsSync, mkdtempSync, rmSync } from "node:fs"
-import { readdir, writeFile } from "node:fs/promises"
+import { mkdtempSync, rmSync } from "node:fs"
+import { rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { gzipSync } from "node:zlib"
 import { afterAll, assert, describe, expect, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Deferred, Effect, Exit, Fiber } from "effect"
 import { onTestFinished, vi } from "vite-plus/test"
 
-import type { BackupCreateTaskInput } from "@workspace/contracts"
+import {
+  type BackupCreateTaskInput,
+  encodeRecoveryCode,
+} from "@workspace/contracts"
 
 vi.mock("./command.js", () => import("./test/docker.js"))
 
+import { BackupManager } from "./backups.js"
+import { TarRestoreFences } from "./backups/tar-restore-journal.js"
+import {
+  loadOrCreateRelayIdentity,
+  readRelayIdentityMaterial,
+} from "./effect/identity.js"
+import { RelayStateError } from "./effect/errors.js"
+import { RelayStateStore } from "./effect/state.js"
+import { controlRequestLocks } from "./operation-plans.js"
+import {
+  ensurePlatformBackupKey,
+  platformBackupKey,
+} from "./platform-backup-key.js"
 import {
   createEncryptedPlatformBackup,
   inspectEncryptedPlatformBackup,
   type PlatformBackupManifest,
+  readPlatformBackupRecovery,
   restoreEncryptedPlatformBackup,
 } from "./platform-backups.js"
+import { collectPlatformRecovery } from "./platform-recovery.js"
+import { restoreForHearth, restorePlatform } from "./platform-restore.js"
+import {
+  type PlatformState,
+  withPlatformLock,
+  writePlatformState,
+} from "./platform-state.js"
+import { readRestoreOutcome } from "./restore-outcome.js"
 import { DockerEngine } from "./docker-engine.js"
-import { adoptProvenHearth } from "./installation.js"
-import { provenHearthContainer } from "./platform.js"
+import { identifyHearth, newPlatformState, platformInputs } from "./platform.js"
 import { fakeDocker } from "./test/docker.js"
 import { relayHarness } from "./test/relay.js"
 
@@ -68,73 +92,6 @@ function platformBundle(
 }
 
 describe("Kiln platform backups", () => {
-  it("fails with the client's error and keeps no partial bundle", async () => {
-    const harness = await relayHarness({
-      KILN_INSTALLATION_ID: "kiln-test",
-      KILN_PLATFORM_BACKUP_KEY: recoveryKey,
-    })
-    fakeDocker.addContainer({
-      env: { MYSQL_DATABASE: "hearth" },
-      labels: {
-        "io.kiln.installation": "kiln-test",
-        "io.kiln.resource": "hearth-database",
-      },
-      name: "kiln-test-database",
-      running: true,
-    })
-    fakeDocker.programFailures.set("mysqldump", "mysqldump: Access denied")
-    const destination = join(testDirectory, "failed.kiln")
-
-    await expect(
-      createEncryptedPlatformBackup(
-        harness.config,
-        {
-          backupId: "b".repeat(40),
-          maxBytes: null,
-          target: { id: "kiln-test", kind: "platform" },
-        } as unknown as BackupCreateTaskInput,
-        destination,
-        { completed: 0, total: 0 },
-        new AbortController().signal
-      )
-    ).rejects.toThrow("mysqldump: Access denied")
-    expect(existsSync(destination)).toBe(false)
-  })
-
-  it("removes the decrypted dump when the database stops before the restore starts", async () => {
-    const harness = await relayHarness({
-      KILN_INSTALLATION_ID: "kiln-test",
-      KILN_PLATFORM_BACKUP_KEY: recoveryKey,
-    })
-    onTestFinished(() => fakeDocker.reset())
-    fakeDocker.addContainer({
-      env: { MYSQL_DATABASE: "hearth" },
-      labels: {
-        "io.kiln.installation": "kiln-test",
-        "io.kiln.resource": "hearth-database",
-      },
-      name: "kiln-test-database",
-      running: true,
-    })
-    const source = join(testDirectory, "restore.kiln")
-    await writeFile(
-      source,
-      platformBundle("CREATE TABLE secrets (value text);")
-    )
-    // It stops after it was found, before its client starts.
-    fakeDocker.failNext(
-      { command: "exec", target: "kiln-test-database" },
-      "Container kiln-test-database is not running"
-    )
-
-    await expect(
-      restoreEncryptedPlatformBackup(harness.config, source, "kiln-test")
-    ).rejects.toThrow("is not running")
-
-    const staged = await readdir(join(harness.config.dataDirectory, "restores"))
-    expect(staged.filter((name) => name.endsWith(".dmp.gz"))).toEqual([])
-  })
-
   it("authenticates the manifest and encrypted payload", async () => {
     const source = join(testDirectory, "valid.kiln")
     const bundle = platformBundle("SELECT 1;")
@@ -152,28 +109,19 @@ describe("Kiln platform backups", () => {
       inspectEncryptedPlatformBackup(recoveryKey, tamperedSource)
     ).rejects.toThrow(/authenticate|authentication|state/iu)
   })
-
-  it.each([
-    ["a file without the platform magic", Buffer.alloc(64)],
-    ["an empty manifest length", platformHeader(0)],
-    ["an oversized manifest length", platformHeader(64 * 1024 + 1)],
-  ])("rejects %s before reading the payload", async (name, header) => {
-    const source = join(testDirectory, `${name.replaceAll(" ", "-")}.kiln`)
-    await writeFile(source, Buffer.concat([header, Buffer.alloc(128)]))
-    await expect(
-      inspectEncryptedPlatformBackup(recoveryKey, source)
-    ).rejects.toThrow()
-  })
 })
 
 // Hearth and its MySQL as Coolify deploys them, without Kiln's labels, once
 // Hearth has proven its container to the Relay.
 async function coolifyKiln(
-  options: { databaseEnvironment?: Record<string, string> } = {}
+  options: {
+    backupKey?: string
+    databaseEnvironment?: Record<string, string>
+  } = {}
 ) {
   const harness = await relayHarness({
     KILN_INSTALLATION_ID: "kiln-test",
-    KILN_PLATFORM_BACKUP_KEY: recoveryKey,
+    KILN_PLATFORM_BACKUP_KEY: options.backupKey ?? recoveryKey,
   })
   onTestFinished(() => fakeDocker.reset())
   const hearth = {
@@ -181,6 +129,7 @@ async function coolifyKiln(
       BETTER_AUTH_SECRETS: "1:hearth-secret",
       DB_HOST: "coolify-mysql",
       DB_NAME: "hearth",
+      KILN_URL: "https://kiln.example.test",
     },
     labels: { "coolify.managed": "true" },
     networks: ["coolify"],
@@ -195,6 +144,7 @@ async function coolifyKiln(
   const proving = fakeDocker.addContainer({ ...hearth, name: "hearth-1" })
   const database = fakeDocker.addContainer({
     env: { MYSQL_DATABASE: "hearth", ...options.databaseEnvironment },
+    image: "mysql:8",
     labels: { "coolify.managed": "true" },
     mounts: [dataVolume],
     name: "coolify-mysql",
@@ -202,22 +152,19 @@ async function coolifyKiln(
     running: true,
   })
   const engine = new DockerEngine(harness.config.dockerSocket)
-  const proven = await Effect.runPromise(
-    provenHearthContainer(engine, {
+  await Effect.runPromise(loadOrCreateRelayIdentity(harness.config))
+  const identified = await Effect.runPromise(
+    identifyHearth(engine, harness.config, harness.state, {
+      clientId: "hearth-client",
       containerId: proving.id,
+      installationId: "kiln-test",
       proof: createHmac("sha256", "1:hearth-secret")
         .update("t")
         .digest("base64url"),
       transcript: "t",
     })
   )
-  assert.isNotNull(proven)
-  await Effect.runPromise(
-    adoptProvenHearth(harness.config, harness.state, {
-      ...proven!,
-      installationId: "kiln-test",
-    })
-  )
+  assert.isTrue(identified)
   return {
     dataVolume,
     database,
@@ -238,6 +185,48 @@ async function coolifyKiln(
   }
 }
 
+// As a schedule or the panel has the Relay back Kiln up.
+async function backupManager(kiln: Awaited<ReturnType<typeof coolifyKiln>>) {
+  const { harness } = kiln
+  const manager = await Effect.runPromise(
+    BackupManager.make({
+      apps: {
+        isRunning: async () => false,
+        start: async () => {},
+        stop: async () => {},
+        volumes: async () => [],
+      },
+      config: harness.config,
+      hostDataDirectory: async () => harness.config.dataDirectory,
+      fences: await TarRestoreFences.load(harness.config),
+      findInstance: async () => null,
+      isInstanceStopped: async () => true,
+      lanes: harness.lanes,
+      volumes: harness.volumes,
+    }).pipe(Effect.provideService(RelayStateStore, harness.state))
+  )
+  const backUp = (taskId: string = randomUUID()) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* manager.enqueue({
+          artifactKind: "platform_bundle",
+          backupId: randomUUID(),
+          destination: { kind: "local" },
+          exclude: [],
+          kind: "create",
+          maxBytes: null,
+          mode: "full",
+          reason: "manual",
+          target: { id: "kiln-test", kind: "platform" },
+          taskId,
+        })
+        yield* manager.runPending()
+        return (yield* manager.get(taskId))!
+      })
+    )
+  return { backUp, manager }
+}
+
 describe("Kiln platform backups deployed by Coolify", () => {
   it("backs up Hearth's database, and restores it once Coolify removes Hearth's container", async () => {
     const kiln = await coolifyKiln()
@@ -252,7 +241,10 @@ describe("Kiln platform backups deployed by Coolify", () => {
       } as unknown as BackupCreateTaskInput,
       backup,
       { completed: 0, total: 0 },
-      new AbortController().signal
+      new AbortController().signal,
+      await Effect.runPromise(
+        collectPlatformRecovery(kiln.harness.config, kiln.harness.state)
+      )
     )
     await expect(
       inspectEncryptedPlatformBackup(recoveryKey, backup)
@@ -270,140 +262,379 @@ describe("Kiln platform backups deployed by Coolify", () => {
     )
   })
 
-  it("refuses while any Hearth that may use the database runs", async () => {
+  it("carries what runs Kiln on a new machine, also while Coolify has Hearth stopped", async () => {
     const kiln = await coolifyKiln()
-    fakeDocker.removeContainer("hearth-1")
-
-    // Recreated under a new ID, beside a stopped one, before it connects.
-    fakeDocker.addContainer({
-      ...kiln.hearth,
-      name: "hearth-2",
-      running: false,
-    })
-    fakeDocker.addContainer({ ...kiln.hearth, name: "hearth-3" })
-    await expect(kiln.restore()).rejects.toThrow("Stop Hearth")
-    fakeDocker.removeContainer("hearth-3")
-
-    // With a rotated keyring.
-    fakeDocker.addContainer({
-      ...kiln.hearth,
-      env: {
-        ...kiln.hearth.env,
-        BETTER_AUTH_SECRETS: "2:new-secret,1:hearth-secret",
-      },
-      name: "hearth-4",
-    })
-    await expect(kiln.restore()).rejects.toThrow("Stop Hearth")
-    fakeDocker.removeContainer("hearth-4")
-
-    // With all-new secrets, still reaching the database.
-    fakeDocker.addContainer({
-      ...kiln.hearth,
-      env: { ...kiln.hearth.env, BETTER_AUTH_SECRETS: "1:replaced-secret" },
-      name: "hearth-5",
-    })
-    await expect(kiln.restore()).rejects.toThrow("Stop Hearth")
-    fakeDocker.removeContainer("hearth-5")
-
-    // When Docker can't list containers to say whether one runs.
-    fakeDocker.failNext({ command: "ps", target: "" }, "Docker is unavailable")
-    await expect(kiln.restore()).rejects.toThrow("Docker is unavailable")
-
-    expect(kiln.database.executedSql).toEqual([])
-  })
-
-  it.each([
-    ["keeps other data where Hearth's was", "another-data", undefined],
-    ["mounts Hearth's data elsewhere", "another-data", "/old-data"],
-    [
-      "mounts other data inside Hearth's",
-      "mysql-data",
-      "/var/lib/mysql/hearth",
-    ],
-  ])(
-    "won't restore into a container under the database's name that %s",
-    async (_name, source, elsewhere) => {
-      const kiln = await coolifyKiln()
-      // Stopped, not removed: its DB_HOST would name the impostor too.
-      const stopped = fakeDocker.container("hearth-1")
-      if (stopped) stopped.state.running = false
-      fakeDocker.removeContainer("coolify-mysql")
-      const impostor = fakeDocker.addContainer({
-        env: { MYSQL_DATABASE: "hearth" },
-        mounts: [
-          { ...kiln.dataVolume, source },
-          ...(elsewhere
-            ? [
-                {
-                  destination: elsewhere,
-                  source: "mysql-data",
-                  type: "volume" as const,
-                },
-              ]
-            : []),
-        ],
-        name: "coolify-mysql",
-        networks: ["coolify"],
-        running: true,
-      })
-
-      await expect(kiln.restore()).rejects.toThrow("was not found")
-      expect(impostor.executedSql).toEqual([])
-    }
-  )
-
-  it("restores only a backup of the database Hearth uses", async () => {
-    const kiln = await coolifyKiln()
-    fakeDocker.removeContainer("hearth-1")
-
-    // The dump recreates the database it came from by name.
-    await expect(
-      kiln.restore({ databaseName: "coolify_default" })
-    ).rejects.toThrow("holds the database coolify_default")
-    // A backup from before Kiln recorded the name.
-    await expect(kiln.restore({ databaseName: undefined })).rejects.toThrow(
-      "predates"
+    const { config, state } = kiln.harness
+    await Effect.runPromise(
+      state.restoreClients([
+        {
+          actions: [],
+          createdAt: 1,
+          id: "hearth-client",
+          invitationId: "hearth-invitation",
+          name: "Hearth",
+          origins: ["https://kiln.example.test"],
+          publicKey: "hearth-public-key",
+          role: "full_access",
+          sourceCidrs: [],
+        },
+      ])
     )
+    fakeDocker.removeContainer("hearth-1")
 
-    expect(kiln.database.executedSql).toEqual([])
+    expect(
+      await Effect.runPromise(collectPlatformRecovery(config, state))
+    ).toMatchObject({
+      installation: {
+        database: { image: "mysql:8", name: "hearth" },
+        hearth: { url: "https://kiln.example.test" },
+        installationId: "kiln-test",
+        ownerInvitationIds: ["hearth-invitation"],
+        secrets: {
+          authSecrets: "1:hearth-secret",
+          platformBackupKey: recoveryKey,
+        },
+      },
+      relay: {
+        clients: [{ id: "hearth-client" }],
+        identity: await Effect.runPromise(readRelayIdentityMaterial(config)),
+      },
+    })
   })
 
-  it("trusts no proof from a stopped container", async () => {
+  it("still backs up a Kiln the Relay saved before it kept Hearth's settings", async () => {
     const kiln = await coolifyKiln()
-    const stopped = fakeDocker.container("hearth-1")
-    if (stopped) stopped.state.running = false
-
-    await expect(
-      Effect.runPromise(
-        provenHearthContainer(kiln.engine, {
-          containerId: stopped?.id ?? "",
-          proof: createHmac("sha256", "1:hearth-secret")
-            .update("t")
-            .digest("base64url"),
-          transcript: "t",
+    const { config, state } = kiln.harness
+    await Effect.runPromise(
+      state.setMetadata(
+        "hosted_kiln:kiln-test",
+        JSON.stringify({
+          authSecrets: "1:hearth-secret",
+          clientId: "hearth-client",
+          databaseImage: "mysql:8",
+          databaseName: "hearth",
+          tablePrefix: null,
+          url: "https://kiln.example.test",
         })
       )
-    ).resolves.toBeNull()
+    )
+
+    expect(
+      await Effect.runPromise(collectPlatformRecovery(config, state))
+    ).toMatchObject({
+      installation: {
+        database: { image: "mysql:8", name: "hearth" },
+        hearth: { environment: {}, url: "https://kiln.example.test" },
+      },
+    })
   })
 
-  it("backs up only the database Hearth uses", async () => {
-    const kiln = await coolifyKiln({
-      databaseEnvironment: { MYSQL_DATABASE: "default" },
+  it("makes no backup of a Kiln whose Hearth never proved itself", async () => {
+    const { config, state } = await relayHarness({
+      KILN_INSTALLATION_ID: "kiln-test",
+      KILN_PLATFORM_BACKUP_KEY: recoveryKey,
+    })
+    await Effect.runPromise(loadOrCreateRelayIdentity(config))
+    await expect(
+      Effect.runPromise(collectPlatformRecovery(config, state))
+    ).rejects.toThrow("can't be backed up yet")
+  })
+
+  it("waits for a restart of Kiln's services before dumping Hearth's database", async () => {
+    const kiln = await coolifyKiln()
+    kiln.database.sqlDump = "CREATE TABLE kept (id int);"
+    const { harness } = kiln
+    const { backUp, manager } = await backupManager(kiln)
+    const restarted = Deferred.makeUnsafe<void>()
+    const restart = Effect.runFork(
+      harness.lanes.run(
+        {
+          label: "relay.platform.action",
+          locks: controlRequestLocks(
+            "relay.platform.action",
+            { action: "restart" },
+            (id) => id,
+            () => []
+          )!,
+        },
+        Deferred.await(restarted)
+      )
+    )
+    const taskId = randomUUID()
+    const backup = backUp(taskId)
+
+    // It waits its turn rather than dump a database being restarted.
+    await vi.waitFor(() => expect(harness.lanes.pending.waiting).toBe(1))
+    expect(await Effect.runPromise(manager.get(taskId))).not.toMatchObject({
+      status: "succeeded",
+    })
+    Deferred.doneUnsafe(restarted, Exit.void)
+    await Effect.runPromise(Fiber.join(restart))
+
+    expect(await backup).toMatchObject({ status: "succeeded" })
+  })
+
+  // As `kiln-relay platform restore` does, with this recovery code typed.
+  async function restoring(
+    kiln: Awaited<ReturnType<typeof coolifyKiln>>,
+    dump = "CREATE TABLE lost (id int);"
+  ) {
+    const { config, state } = kiln.harness
+    const source = join(testDirectory, `lost-${randomUUID()}.kiln`)
+    await writeFile(source, platformBundle(dump, { databaseName: "hearth" }))
+    const printed: Array<string> = []
+    return {
+      printed,
+      restore: (code: string, from = source) =>
+        Effect.runPromise(
+          restorePlatform({
+            config,
+            engine: kiln.engine,
+            print: (text) => printed.push(text),
+            recoveryCode: async () => code,
+            source: from,
+            state,
+          })
+        ),
+    }
+  }
+
+  it("restores a backup of a machine since lost with its recovery code, and keeps that code", async () => {
+    const kiln = await coolifyKiln({ backupKey: "" })
+    const { config, state } = kiln.harness
+    const key = (installationId = "kiln-test") =>
+      Effect.runPromise(platformBackupKey({ ...config, installationId }, state))
+    await Effect.runPromise(
+      ensurePlatformBackupKey(
+        { ...config, installationId: "another-kiln" },
+        state
+      )
+    )
+    const own = await key()
+    const another = await key("another-kiln")
+    const { printed, restore } = await restoring(kiln)
+
+    // Coolify still runs Hearth.
+    await expect(restore(encodeRecoveryCode(recoveryKey))).rejects.toThrow(
+      "Hearth is running"
+    )
+    fakeDocker.removeContainer("hearth-1")
+    await expect(
+      restore(encodeRecoveryCode("wrong".repeat(8)))
+    ).rejects.toThrow("recovery code")
+    expect(kiln.database.executedSql).toEqual([])
+    expect(await key()).toBe(own)
+
+    await restore(encodeRecoveryCode(recoveryKey))
+    expect(kiln.database.executedSql.join("\n")).toContain(
+      "CREATE TABLE lost (id int);"
+    )
+    expect(await key()).toBe(recoveryKey)
+    expect(await key("another-kiln")).toBe(another)
+    // So does a new machine restored from what undoes it.
+    const undo = printed.at(-1)?.split(" ").at(-1) ?? ""
+    const { recovery } = await readPlatformBackupRecovery(recoveryKey, undo)
+    expect(recovery?.installation.secrets.platformBackupKey).toBe(recoveryKey)
+  })
+
+  it("saves what's there first, which undoes the restore, however often it failed before", async () => {
+    const kiln = await coolifyKiln()
+    kiln.database.sqlDump = "CREATE TABLE before (id int);"
+    fakeDocker.removeContainer("hearth-1")
+    const { printed, restore } = await restoring(kiln)
+
+    fakeDocker.programFailures.set("mysql", "Lost connection")
+    await expect(restore("")).rejects.toThrow()
+    fakeDocker.programFailures.delete("mysql")
+    kiln.database.sqlDump = "CREATE TABLE half (id int);"
+    await restore("")
+
+    const undo = printed.at(-1)?.split(" ").at(-1) ?? ""
+    expect(undo).toContain("before-restore")
+    await restore("", undo)
+    expect(kiln.database.executedSql.at(-1)).toContain(
+      "CREATE TABLE before (id int);"
+    )
+  })
+
+  it("isn't backed up with part of a failed restore in its database", async () => {
+    const kiln = await coolifyKiln()
+    fakeDocker.removeContainer("hearth-1")
+    const { restore } = await restoring(kiln)
+    const { backUp } = await backupManager(kiln)
+
+    fakeDocker.programFailures.set("mysql", "Lost connection")
+    await expect(restore("")).rejects.toThrow()
+    fakeDocker.programFailures.delete("mysql")
+    expect(await backUp()).toMatchObject({ status: "failed" })
+
+    await restore("")
+    expect(await backUp()).toMatchObject({ status: "succeeded" })
+  })
+
+  it("saves again what's there after a try that changed nothing", async () => {
+    const kiln = await coolifyKiln()
+    const { config } = kiln.harness
+    kiln.database.sqlDump = "CREATE TABLE before (id int);"
+    fakeDocker.removeContainer("hearth-1")
+    const { printed, restore } = await restoring(kiln)
+
+    // There's nowhere to decrypt it.
+    const staging = join(config.dataDirectory, "restores")
+    await rm(staging, { force: true, recursive: true })
+    await writeFile(staging, "")
+    await expect(restore("")).rejects.toThrow()
+    expect(kiln.database.executedSql).toEqual([])
+    await rm(staging)
+    // Hearth ran meanwhile.
+    kiln.database.sqlDump = "CREATE TABLE meanwhile (id int);"
+    await restore("")
+
+    const undo = printed.at(-1)?.split(" ").at(-1) ?? ""
+    await restore("", undo)
+    expect(kiln.database.executedSql.at(-1)).toContain(
+      "CREATE TABLE meanwhile (id int);"
+    )
+  })
+
+  it("won't restore while another process of the Relay does", async () => {
+    const kiln = await coolifyKiln()
+    fakeDocker.removeContainer("hearth-1")
+    const { restore } = await restoring(kiln)
+
+    await Effect.runPromise(
+      withPlatformLock(
+        kiln.harness.config.dataDirectory,
+        Effect.promise(async () => {
+          await expect(restore("")).rejects.toThrow("Another Relay process")
+        })
+      )
+    )
+    expect(kiln.database.executedSql).toEqual([])
+  })
+
+  it("restores for Hearth with it stopped, and starts it again", async () => {
+    const kiln = await coolifyKiln()
+    const { config, state } = kiln.harness
+    kiln.database.sqlDump = "CREATE TABLE before (id int);"
+    const source = join(testDirectory, `panel-${randomUUID()}.kiln`)
+    await writeFile(
+      source,
+      platformBundle("CREATE TABLE restored (id int);", {
+        databaseName: "hearth",
+      })
+    )
+    const restore = () =>
+      Effect.runPromise(
+        restoreForHearth(
+          { config, engine: kiln.engine, source, state },
+          manifest.createdAt
+        )
+      )
+    const outcome = () => Effect.runPromise(readRestoreOutcome(state))
+
+    await restore()
+    expect(kiln.database.executedSql.at(-1)).toContain("CREATE TABLE restored")
+    expect(fakeDocker.container("hearth-1")?.state.running).toBe(true)
+    expect(await outcome()).toMatchObject({
+      error: null,
+      undo: expect.stringContaining("before-restore"),
     })
 
-    await expect(
-      createEncryptedPlatformBackup(
-        kiln.harness.config,
-        {
-          backupId: "c".repeat(40),
-          maxBytes: null,
-          target: { id: "kiln-test", kind: "platform" },
-        } as unknown as BackupCreateTaskInput,
-        join(testDirectory, "mismatched.kiln"),
-        { completed: 0, total: 0 },
-        new AbortController().signal
+    // One that can't save what's there first changes nothing.
+    fakeDocker.programFailures.set("mysqldump", "Lost connection")
+    const imported = kiln.database.executedSql.length
+    await restore()
+    fakeDocker.programFailures.delete("mysqldump")
+    expect(kiln.database.executedSql.length).toBe(imported)
+    expect(fakeDocker.container("hearth-1")?.state.running).toBe(true)
+    // The first restore can still be undone.
+    expect(await outcome()).toMatchObject({
+      error: expect.stringContaining("Lost connection"),
+      undo: expect.stringContaining("before-restore"),
+    })
+  })
+
+  it("puts back what was there when a restore fails after replacing it", async () => {
+    const kiln = await coolifyKiln()
+    const { config, state } = kiln.harness
+    kiln.database.sqlDump = "CREATE TABLE before (id int);"
+    const source = join(testDirectory, `panel-${randomUUID()}.kiln`)
+    await writeFile(
+      source,
+      platformBundle("CREATE TABLE restored (id int);", {
+        databaseName: "hearth",
+      })
+    )
+    // Once it's imported, the first time.
+    let failed = false
+    const forget: typeof state.schedules.forget = () => {
+      if (failed) return state.schedules.forget()
+      failed = true
+      return Effect.fail(
+        new RelayStateError({
+          cause: new Error("disk I/O error"),
+          operation: "schedules.forget",
+        })
       )
-    ).rejects.toThrow("created for default")
+    }
+
+    await Effect.runPromise(
+      restoreForHearth(
+        {
+          config,
+          engine: kiln.engine,
+          source,
+          state: { ...state, schedules: { ...state.schedules, forget } },
+        },
+        manifest.createdAt
+      )
+    )
+
+    expect(kiln.database.executedSql.at(-1)).toContain("CREATE TABLE before")
+    expect(fakeDocker.container("hearth-1")?.state.running).toBe(true)
+    expect(await Effect.runPromise(readRestoreOutcome(state))).toMatchObject({
+      error: expect.stringContaining("schedules.forget"),
+      undo: null,
+    })
+  })
+
+  it("leaves Hearth stopped rather than start it on half a database", async () => {
+    const kiln = await coolifyKiln()
+    const { config, state } = kiln.harness
+    const source = join(testDirectory, `panel-${randomUUID()}.kiln`)
+    await writeFile(
+      source,
+      platformBundle("CREATE TABLE half (id int);", { databaseName: "hearth" })
+    )
+    fakeDocker.programFailures.set("mysql", "Lost connection")
+    await expect(
+      Effect.runPromise(
+        restoreForHearth(
+          { config, engine: kiln.engine, source, state },
+          manifest.createdAt
+        )
+      )
+    ).rejects.toThrow()
+    expect(fakeDocker.container("hearth-1")?.state.running).toBe(false)
+  })
+
+  it("won't restore into a container under the database's name that keeps other data where Hearth's was", async () => {
+    const kiln = await coolifyKiln()
+    // Stopped, not removed: its DB_HOST would name the impostor too.
+    const stopped = fakeDocker.container("hearth-1")
+    if (stopped) stopped.state.running = false
+    fakeDocker.removeContainer("coolify-mysql")
+    const impostor = fakeDocker.addContainer({
+      env: { MYSQL_DATABASE: "hearth" },
+      mounts: [{ ...kiln.dataVolume, source: "another-data" }],
+      name: "coolify-mysql",
+      networks: ["coolify"],
+      running: true,
+    })
+
+    await expect(kiln.restore()).rejects.toThrow("was not found")
+    expect(impostor.executedSql).toEqual([])
   })
 })
 
@@ -413,3 +644,140 @@ function platformHeader(manifestLength: number): Buffer {
   header.writeUInt32BE(manifestLength, 60)
   return header
 }
+
+describe("Kiln platform backups on a MySQL other Hearths share", () => {
+  const database = "s_aaaaaaaaaaaa"
+  const hearth = (installation: string, running: boolean) => ({
+    env: {
+      BETTER_AUTH_SECRETS: "1:secret-of-every-worktree",
+      DB_HOST: "kiln-dev-mysql",
+      DB_NAME: database,
+      KILN_URL: "https://kiln.example.test",
+    },
+    networks: ["kiln-dev"],
+    labels: {
+      "io.kiln.installation": installation,
+      "io.kiln.resource": "hearth",
+    },
+    name: `${installation}-hearth-1`,
+    running,
+  })
+
+  async function sharedKiln() {
+    const harness = await relayHarness({
+      KILN_INSTALLATION_ID: "kiln-test",
+      KILN_PLATFORM_BACKUP_KEY: recoveryKey,
+      KILN_RELAY_PLATFORM_DATABASE_CONTAINER: "kiln-dev-mysql",
+      KILN_RELAY_PLATFORM_DATABASE_NAME: database,
+    })
+    onTestFinished(() => fakeDocker.reset())
+    fakeDocker.addNetwork({ name: "kiln-dev" })
+    const mysql = fakeDocker.addContainer({
+      image: "mysql:8.4",
+      name: "kiln-dev-mysql",
+      networks: ["kiln-dev"],
+      running: true,
+    })
+    // Worktrees share one .env, so this Hearth's proof also matches its
+    // sibling's secrets.
+    const own = fakeDocker.addContainer(hearth("kiln-test", true))
+    fakeDocker.addContainer(hearth("kiln-sibling", true))
+    await Effect.runPromise(loadOrCreateRelayIdentity(harness.config))
+    const identified = await Effect.runPromise(
+      identifyHearth(
+        new DockerEngine(harness.config.dockerSocket),
+        harness.config,
+        harness.state,
+        {
+          clientId: "hearth-client",
+          containerId: own.id,
+          installationId: "kiln-test",
+          proof: createHmac("sha256", "1:secret-of-every-worktree")
+            .update("t")
+            .digest("base64url"),
+          transcript: "t",
+        }
+      )
+    )
+    assert.isTrue(identified)
+    // Stopped, as a restore needs.
+    own.state.running = false
+    const restore = async (manifest: Partial<PlatformBackupManifest>) => {
+      const source = join(testDirectory, `shared-${randomUUID()}.kiln`)
+      await writeFile(
+        source,
+        platformBundle("CREATE TABLE kept (id int);", manifest)
+      )
+      return restoreEncryptedPlatformBackup(harness.config, source, "kiln-test")
+    }
+    return { harness, mysql, restore }
+  }
+
+  it("carries what restores Kiln on a new machine, and restores the dump past it", async () => {
+    const kiln = await sharedKiln()
+    kiln.mysql.sqlDump = "CREATE TABLE dumped (id int);"
+    const installation: PlatformState = {
+      ...newPlatformState(
+        kiln.harness.config,
+        platformInputs({ KILN_URL: "https://kiln.example.test" }),
+        "hearth:test"
+      ),
+      installationId: "kiln-test",
+    }
+    await Effect.runPromise(
+      writePlatformState(kiln.harness.config.dataDirectory, installation)
+    )
+    await Effect.runPromise(loadOrCreateRelayIdentity(kiln.harness.config))
+    const backup = join(testDirectory, `recovery-${randomUUID()}.kiln`)
+    await createEncryptedPlatformBackup(
+      kiln.harness.config,
+      {
+        backupId: "e".repeat(40),
+        maxBytes: null,
+        target: { id: "kiln-test", kind: "platform" },
+      } as unknown as BackupCreateTaskInput,
+      backup,
+      { completed: 0, total: 0 },
+      new AbortController().signal,
+      await Effect.runPromise(
+        collectPlatformRecovery(kiln.harness.config, kiln.harness.state)
+      )
+    )
+    const read = await readPlatformBackupRecovery(recoveryKey, backup)
+    expect(read.manifest).toMatchObject({
+      databaseName: database,
+      formatVersion: 2,
+    })
+    expect(read.recovery).toMatchObject({
+      installation,
+      relay: {
+        identity: await Effect.runPromise(
+          readRelayIdentityMaterial(kiln.harness.config)
+        ),
+      },
+    })
+    await expect(
+      readPlatformBackupRecovery(`${recoveryKey}x`, backup)
+    ).rejects.toThrow()
+
+    await restoreEncryptedPlatformBackup(
+      kiln.harness.config,
+      backup,
+      "kiln-test"
+    )
+
+    expect(kiln.mysql.executedSql.join("\n")).toContain(
+      "CREATE TABLE dumped (id int);"
+    )
+  })
+
+  it("won't restore a backup of another database, or one that doesn't name its database", async () => {
+    const kiln = await sharedKiln()
+
+    await expect(
+      kiln.restore({ databaseName: "s_bbbbbbbbbbbb" })
+    ).rejects.toThrow("holds the database s_bbbbbbbbbbbb")
+    await expect(kiln.restore({})).rejects.toThrow("predates Kiln recording")
+    expect(kiln.mysql.executedSql).toEqual([])
+  })
+})

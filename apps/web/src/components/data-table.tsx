@@ -288,11 +288,13 @@ function DataTableRowModel<TData extends RowData>({
           role="table"
           style={gridStyle}
         >
-          <MemoizedDataTableHead
-            columns={definition.columns}
-            scrollbarWidth={scrollbarWidth}
-            table={table}
-          />
+          {definition.hideHeader ? null : (
+            <MemoizedDataTableHead
+              columns={definition.columns}
+              scrollbarWidth={scrollbarWidth}
+              table={table}
+            />
+          )}
           {leadingBody}
           {hasBodyState ? (
             <DataTableStateBody
@@ -980,6 +982,17 @@ function VirtualDataTableBody<TData extends RowData>({
       virtualizationOptions.overscan ?? defaultDataTableVirtualization.overscan,
   })
 
+  const initialRowId =
+    virtualization === true ? undefined : virtualization.initialRowId
+  const revealed = React.useRef(false)
+  React.useLayoutEffect(() => {
+    if (!initialRowId || revealed.current) return
+    const index = rows.findIndex((row) => row.id === initialRowId)
+    if (index < 0) return
+    revealed.current = true
+    if (index > 0) rowVirtualizer.scrollToIndex(index, { align: "auto" })
+  }, [initialRowId, rows, rowVirtualizer])
+
   return (
     <tbody
       ref={scrollElementRef}
@@ -1248,7 +1261,7 @@ export function DataTableCheckbox({
 
 export function DataTableSelectAllCheckbox<TData extends RowData>({
   ariaLabel,
-  className = "grid size-7 place-items-center",
+  className = "grid size-7 shrink-0 place-items-center",
   id,
   table,
 }: {

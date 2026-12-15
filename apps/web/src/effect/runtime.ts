@@ -1,13 +1,23 @@
 import * as Telemetry from "@workspace/telemetry"
-import { Effect, Layer, ManagedRuntime } from "effect"
-import type { Fiber, Tracer } from "effect"
+import { Cause, Effect, Exit, Layer, ManagedRuntime } from "effect"
+import type { Context, Fiber, Tracer } from "effect"
 
 import type { AppCache } from "./cache"
 import { AppCacheLive } from "./cache"
 import type { Database } from "./database"
 import { DatabaseLive } from "./database"
-import { loadedKilnInstallationId } from "./installation"
+import {
+  installationSetupAttributes,
+  loadedKilnInstallationId,
+} from "./installation"
+import { InstanceDirectory } from "./instance-ids"
+import {
+  OperationsEngineLive,
+  type OperationsEngineService,
+} from "../operations/engine-service"
+import { startedEnvironment } from "../lib/settings"
 import { isExpectedAppError } from "../observability/error-policy"
+import { inCurrentOperation } from "../operations/current"
 
 declare const __KILN_TELEMETRY_DEFAULTS__: Telemetry.TelemetryDefaults
 
@@ -19,8 +29,8 @@ export const telemetryDefaults: Telemetry.TelemetryDefaults =
     : __KILN_TELEMETRY_DEFAULTS__
 
 const sourceCommit = import.meta.env.VITE_KILN_SOURCE_SHA
-// Built on first use, which startup holds back until the installation ID is
-// loaded.
+// Built on first use, which startup holds back until the installation ID
+// and Kiln's settings are loaded.
 const TelemetryLive = Layer.unwrap(
   Effect.sync(() => {
     const installationId = loadedKilnInstallationId()
@@ -28,47 +38,89 @@ const TelemetryLive = Layer.unwrap(
       {
         serviceName: "hearth",
         serviceVersion: import.meta.env.VITE_KILN_VERSION,
+        releaseBuild: import.meta.env.VITE_KILN_RELEASE_BUILD === true,
+        installationId,
         attributes: {
           ...(sourceCommit ? { "vcs.ref.head.revision": sourceCommit } : {}),
-          ...(installationId ? { "kiln.installation_id": installationId } : {}),
+          ...installationSetupAttributes(),
         },
       },
-      telemetryDefaults
+      telemetryDefaults,
+      startedEnvironment()
     )
   })
 )
 
-const AppLive = Layer.mergeAll(DatabaseLive, AppCacheLive, TelemetryLive)
+/** What every effect run on Hearth's runtime may use. */
+export type AppServices =
+  | AppCache
+  | Database
+  | InstanceDirectory
+  | OperationsEngineService
+
+const ServicesLive = Layer.mergeAll(
+  DatabaseLive,
+  AppCacheLive,
+  InstanceDirectory.layer.pipe(Layer.provide(DatabaseLive))
+)
+const AppLive = Layer.mergeAll(
+  OperationsEngineLive.pipe(Layer.provideMerge(ServicesLive)),
+  TelemetryLive
+)
 const runtime = ManagedRuntime.make(AppLive)
 
 /** Runtime-owned workers span individual jobs, rather than their lifetime. */
-export function forkAppWorker(
-  effect: Effect.Effect<void, never, AppCache | Database>
-) {
+export function forkAppWorker(effect: Effect.Effect<void, never, AppServices>) {
   return runtime.runFork(effect)
 }
 
-export function runAppEffect<TResult, TError>(
+export async function runAppEffect<TResult, TError>(
   name: string,
-  effect: Effect.Effect<TResult, TError, AppCache | Database>,
+  effect: Effect.Effect<TResult, TError, AppServices>,
   options?: { signal?: AbortSignal }
 ): Promise<TResult> {
-  return runtime.runPromise(
-    Telemetry.withActiveParent(Effect.withSpan(effect, name)),
+  const exit = await runtime.runPromiseExit(
+    inCurrentOperation(
+      Telemetry.withActiveParent(Effect.withSpan(effect, name))
+    ),
     options
+  )
+  if (Exit.isSuccess(exit)) return exit.value
+  // Stopped only because whoever asked gave up, as a browser does when it
+  // leaves the page: an abort, which isn't reported, rather than a failure.
+  // Anything that went wrong as well is still thrown and reported.
+  if (options?.signal?.aborted && Cause.hasInterruptsOnly(exit.cause)) {
+    throw new DOMException("The request was aborted", "AbortError")
+  }
+  throw Cause.squash(exit.cause)
+}
+
+/**
+ * This runtime's services, in the trace and operation of the promise code
+ * that asks, for an Effect HTTP app (`HttpRouter.toWebHandler`) to answer a
+ * request with: its handlers then share Hearth's one database pool,
+ * operations engine and telemetry, rather than building copies of them.
+ */
+export function appRequestContext(): Promise<Context.Context<AppServices>> {
+  return runtime.runPromise(
+    inCurrentOperation(
+      Telemetry.withActiveParent(Effect.context<AppServices>())
+    )
   )
 }
 
 /** Runs a background check, such as a worker's idle poll, without tracing it. */
 export function runAppEffectUntraced<TResult, TError>(
-  effect: Effect.Effect<TResult, TError, AppCache | Database>
+  effect: Effect.Effect<TResult, TError, AppServices>
 ): Promise<TResult> {
-  return runtime.runPromise(Effect.withTracerEnabled(effect, false))
+  return runtime.runPromise(
+    inCurrentOperation(Effect.withTracerEnabled(effect, false))
+  )
 }
 
 export function forkAppEffect<TResult, TError>(
   name: string,
-  effect: Effect.Effect<TResult, TError, AppCache | Database>
+  effect: Effect.Effect<TResult, TError, AppServices>
 ): Fiber.Fiber<TResult, unknown> {
   return runtime.runFork(effect.pipe(Effect.withSpan(name)))
 }
@@ -79,7 +131,7 @@ export function forkAppEffect<TResult, TError>(
  */
 export function forkAppEffectInTrace<TResult, TError>(
   name: string,
-  effect: Effect.Effect<TResult, TError, AppCache | Database>
+  effect: Effect.Effect<TResult, TError, AppServices>
 ): Fiber.Fiber<TResult, unknown> {
   return runtime.runFork(
     Telemetry.withActiveParent(effect.pipe(Effect.withSpan(name)))
@@ -111,6 +163,20 @@ export function reportAppError(
   runtime.runFork(
     Telemetry.withActiveParent(Telemetry.logException(cause, context))
   )
+}
+
+/**
+ * Exports a log line from code outside an effect, such as a socket handler.
+ * Logs aren't sampled, so rare events like a connection dropping are always
+ * kept, unlike their traces.
+ */
+export function logAppEvent(
+  level: "info" | "warning",
+  message: string,
+  annotations: Readonly<Record<string, string | number | boolean | null>>
+): void {
+  const log = level === "info" ? Effect.logInfo : Effect.logWarning
+  runtime.runFork(log(message).pipe(Effect.annotateLogs(annotations)))
 }
 
 export async function disposeAppRuntime(): Promise<void> {

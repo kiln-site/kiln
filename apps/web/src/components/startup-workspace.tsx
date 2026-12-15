@@ -11,22 +11,16 @@ import {
   RotateCcw,
   Save,
 } from "lucide-react"
-import type {
-  Brick,
-  BrickVariableValue,
-  RelayInstanceLimits,
+import {
+  brickAnswersProblem,
+  brickGame,
+  brickMemoryInput,
+  type Brick,
+  type BrickVariableValue,
 } from "@workspace/contracts"
 
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@workspace/ui/components/dialog"
 import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 
@@ -37,7 +31,6 @@ import {
 import { BrickVariableField } from "@/components/brick-variable-fields"
 import { MinecraftJavaVersionFields } from "@/components/minecraft-java-version-fields"
 import { BrickIcon } from "@/components/brick-icon"
-import { ResourceLimitsEditor } from "@/components/resource-limits-editor"
 import {
   useInstanceIdentity,
   useInstancePermissions,
@@ -45,11 +38,12 @@ import {
 } from "@/components/instance-workspace-context"
 import { WorkspaceSummaryCard } from "@/components/workspace-summary-card"
 import {
+  brickFields,
   canPairMinecraftJavaVersionFields,
   defaultBrickVariables,
-  unavailableMinecraftJavaVersion,
   updateBrickVariable,
-  withRecommendedMinecraftJava,
+  withBrickVariableChanged,
+  type BrickFields,
 } from "@/lib/brick-variables"
 import { managedJavaStartupFlags } from "@/lib/managed-java-flags"
 import {
@@ -61,12 +55,8 @@ import {
   invalidateRelaySnapshots,
   updateRelaySnapshots,
 } from "@/lib/server-workspace"
-import {
-  parseResourceLimitsDraft,
-  resourceLimitsDraft,
-  type ResourceLimitsCapacity,
-  type ResourceLimitsDraft,
-} from "@/lib/resource-limits"
+import { RedeployDialog } from "@/components/redeploy-dialog"
+import { deployInstanceAgain } from "@/lib/instance-actions"
 import { updateInstanceStartup } from "@/server/bricks"
 
 const emptyBricks: Array<Brick> = []
@@ -74,37 +64,39 @@ const emptyBricks: Array<Brick> = []
 type BrickView = {
   color?: string | undefined
   description: string
-  environment: Brick["runtime"]["environment"]
+  environment: Readonly<Record<string, string>>
   game: string
   id: string
   iconSvg?: string | undefined
-  memoryTemplate: string
+  /** The input its memory limit comes from, as one converted from v1 has. */
+  memoryInput: string | null
   name: string
   source: string
-  variables: Brick["variables"]
+  variables: BrickFields
 }
 
 function brickViewFromBrick(brick: Brick, source = brick.source): BrickView {
   return {
     ...(brick.metadata.color ? { color: brick.metadata.color } : {}),
-    description: brick.metadata.description,
-    environment: brick.runtime.environment,
-    game: brick.metadata.game,
+    description: brick.metadata.summary,
+    environment: brick.deploy?.env ?? {},
+    game: brickGame(brick),
     id: brick.metadata.id,
     ...(brick.iconSvg ? { iconSvg: brick.iconSvg } : {}),
-    memoryTemplate: brick.runtime.resources.memory,
+    memoryInput: brickMemoryInput(brick),
     name: brick.metadata.name,
     source,
-    variables: brick.variables,
+    variables: brickFields(brick),
   }
 }
 
 interface StartupEditing {
+  /** Deploying it again as it is, which takes a permission of its own. */
+  canDeploy: boolean
   canEdit: boolean
-  canEditConfiguration: boolean
-  canEditLimits: boolean
   canStart: boolean
   canViewConsole: boolean
+  canViewLogs: boolean
 }
 
 export function StartupWorkspace() {
@@ -119,18 +111,18 @@ export function StartupWorkspace() {
   const observedState = startupQuery.data?.instance.observedState
   const editing = React.useMemo<StartupEditing>(
     () => ({
+      canDeploy: permissions.deploy && relayConnected,
       canEdit:
-        (permissions.configurationWrite || permissions.limitsWrite) &&
+        permissions.configurationWrite &&
         relayConnected &&
         (!(
           desiredState === "running" ||
           ["running", "starting", "stopping"].includes(observedState ?? "")
         ) ||
           permissions.powerRestart),
-      canEditConfiguration: permissions.configurationWrite,
-      canEditLimits: permissions.limitsWrite,
       canStart: permissions.powerStart,
       canViewConsole: permissions.consoleRead,
+      canViewLogs: permissions.logsRead,
     }),
     [permissions, relayConnected, desiredState, observedState]
   )
@@ -164,8 +156,12 @@ export function StartupWorkspace() {
       brick={startupQuery.data.brick}
       brickSource={startupQuery.data.brickSource}
       editing={editing}
-      allocation={startupQuery.data.allocation}
-      initialLimits={startupQuery.data.instance.limits}
+      memoryBytes={
+        (
+          startupQuery.data.instance.pendingLimits ??
+          startupQuery.data.instance.limits
+        ).memoryBytes
+      }
       initialVariables={startupQuery.data.variables}
       instanceId={instance.id}
       observedState={startupQuery.data.instance.observedState}
@@ -178,8 +174,7 @@ const StartupForm = React.memo(function StartupForm({
   brick: initialBrick,
   brickSource: initialBrickSource,
   editing,
-  allocation,
-  initialLimits,
+  memoryBytes,
   initialVariables,
   instanceId,
   observedState,
@@ -188,14 +183,13 @@ const StartupForm = React.memo(function StartupForm({
   brick: Brick
   brickSource: string
   editing: StartupEditing
-  allocation: ResourceLimitsCapacity | null
-  initialLimits: RelayInstanceLimits
+  memoryBytes: number | null
   initialVariables: Record<string, BrickVariableValue>
   instanceId: string
   observedState: string
   relayId: string
 }) {
-  const { canEdit, canEditConfiguration, canEditLimits, canStart } = editing
+  const { canDeploy, canEdit, canStart } = editing
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [view, setView] = React.useState(() =>
@@ -203,17 +197,14 @@ const StartupForm = React.memo(function StartupForm({
   )
   const [variables, setVariables] =
     React.useState<Record<string, BrickVariableValue>>(initialVariables)
-  const [limitsDraft, setLimitsDraft] = React.useState(() =>
-    resourceLimitsDraft(initialLimits)
-  )
   const [swapOpen, setSwapOpen] = React.useState(false)
-  const [reinstallOpen, setReinstallOpen] = React.useState(false)
+  const [redeployOpen, setRedeployOpen] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [saved, setSaved] = React.useState(false)
 
   const catalogQuery = useQuery({
     ...brickCatalogQueryOptions(),
-    enabled: swapOpen && canEdit && canEditConfiguration,
+    enabled: swapOpen && canEdit,
   })
 
   const saveMutation = useMutation({
@@ -239,9 +230,10 @@ const StartupForm = React.memo(function StartupForm({
       window.setTimeout(() => setSaved(false), 2_000)
     },
   })
-  const reinstallMutation = useMutation({
-    mutationFn: updateInstanceStartup,
-    onSuccess: async (updated) => {
+  const redeployMutation = useMutation({
+    mutationFn: () =>
+      deployInstanceAgain({ id: instanceId, kind: "server", relayId: relayId }),
+    onSuccess: async ({ server: updated }) => {
       updateRelaySnapshots(queryClient, (current) => {
         const previous = current?.instances.find(
           (item) => item.id === updated.id && item.relayId === relayId
@@ -258,15 +250,14 @@ const StartupForm = React.memo(function StartupForm({
         }),
         invalidateRelaySnapshots(queryClient),
       ])
-      setReinstallOpen(false)
       showToast({
         type: "success",
-        message: "Brick reinstalled",
-        description: "The container was rebuilt from the current Ember image.",
+        message: "Game server redeployed",
+        description: "Its container was replaced from the Brick's image.",
       })
     },
   })
-  const pending = saveMutation.isPending || reinstallMutation.isPending
+  const pending = saveMutation.isPending || redeployMutation.isPending
   const submittingRef = React.useRef(false)
   const isRunning = observedState === "running"
 
@@ -283,7 +274,7 @@ const StartupForm = React.memo(function StartupForm({
       environment: {},
       game: "Custom",
       id: "custom",
-      memoryTemplate: "",
+      memoryInput: null,
       name: "Custom Brick",
       source,
       variables: {},
@@ -296,25 +287,10 @@ const StartupForm = React.memo(function StartupForm({
     event.preventDefault()
     if (!canEdit || pending || submittingRef.current) return
     setError(null)
-    const minecraftVersion = variables.version
-    const unavailableJavaVersion =
-      typeof minecraftVersion === "string"
-        ? unavailableMinecraftJavaVersion(
-            view.id,
-            view.variables,
-            minecraftVersion,
-            variables.java_version
-          )
-        : null
-    if (unavailableJavaVersion) {
-      setError(
-        `Minecraft ${minecraftVersion} requires Java ${unavailableJavaVersion}, but that Ember is not published yet.`
-      )
-      return
-    }
-    const parsedLimits = parseResourceLimitsDraft(limitsDraft, allocation)
-    if (canEditLimits && "error" in parsedLimits) {
-      setError(parsedLimits.error)
+    // Said here as the Relay would say it, before anything is stopped.
+    const problem = brickAnswersProblem(Object.values(view.variables), variables)
+    if (problem) {
+      setError(`${problem.message}.`)
       return
     }
     submittingRef.current = true
@@ -324,9 +300,6 @@ const StartupForm = React.memo(function StartupForm({
           saveMutation
             .mutateAsync({
               data: {
-                ...(canEditLimits && "limits" in parsedLimits
-                  ? { limits: parsedLimits.limits }
-                  : {}),
                 instanceId,
                 recipe: view.source,
                 relayId,
@@ -359,31 +332,33 @@ const StartupForm = React.memo(function StartupForm({
     )
   }
 
-  async function onReinstall() {
-    if (!canEdit || !canEditConfiguration || pending || submittingRef.current)
-      return
+  async function onRedeploy() {
+    if (!canDeploy || pending || submittingRef.current) return
     setError(null)
+    setRedeployOpen(false)
+    // Follow the deployment as it happens, as an App's is.
+    if (editing.canViewLogs) {
+      void navigate({
+        params: { serverId: instanceId },
+        to: "/server/$serverId/logs",
+      })
+    }
     submittingRef.current = true
     await Effect.runPromise(
       Effect.tryPromise({
-        try: () =>
-          reinstallMutation.mutateAsync({
-            data: {
-              instanceId,
-              reinstall: true,
-              relayId,
-            },
-          }),
+        try: () => redeployMutation.mutateAsync(),
         catch: (cause) => cause,
       }).pipe(
         Effect.catch((cause) =>
-          Effect.sync(() =>
-            setError(
+          Effect.sync(() => {
+            const message =
               cause instanceof Error
                 ? cause.message
-                : "Could not reinstall Brick"
-            )
-          )
+                : "Could not redeploy the game server"
+            // Said here for whoever stayed, and wherever they went.
+            setError(message)
+            showToast({ type: "error", message: `Redeploy failed: ${message}` })
+          })
         ),
         Effect.ensuring(
           Effect.sync(() => {
@@ -396,7 +371,7 @@ const StartupForm = React.memo(function StartupForm({
 
   // The container's memory limit replaces the Brick's memory variable,
   // which stays out of the form.
-  const memoryVariable = brickMemoryVariable(view.memoryTemplate)
+  const memoryVariable = view.memoryInput
   const catalogBrick =
     [
       ...(catalogQuery.data?.bricks ?? emptyBricks),
@@ -415,33 +390,33 @@ const StartupForm = React.memo(function StartupForm({
     <section className="min-h-0 flex-1 overflow-y-auto bg-card">
       <div className="mx-auto max-w-3xl space-y-6 px-5 py-6 sm:px-8 sm:py-8">
         <StartupSettingsForm
-          allocation={allocation}
           editing={editing}
-          error={reinstallOpen ? null : error}
+          error={error}
           isRunning={isRunning}
-          limitsDraft={limitsDraft}
+          memoryBytes={memoryBytes}
           pending={pending}
           saved={saved}
           memoryVariable={memoryVariable}
           variables={variables}
           view={view}
-          onLimitsChange={setLimitsDraft}
-          onReinstall={() => setReinstallOpen(true)}
+          onRedeploy={() => setRedeployOpen(true)}
           onSubmit={onSubmit}
           onSwap={() => setSwapOpen(true)}
           onVariableChange={(name, value) => {
-            if (!canEdit || !canEditConfiguration) return
+            if (!canEdit) return
             setVariables((current) => {
-              const updated = updateBrickVariable(current, name, value)
-              return name === "version"
-                ? withRecommendedMinecraftJava(view.id, view.variables, updated)
-                : updated
+              // What follows this answer follows it now.
+              return withBrickVariableChanged(
+                view.variables,
+                updateBrickVariable(current, name, value),
+                name
+              )
             })
           }}
         />
       </div>
 
-      {canEdit && canEditConfiguration ? (
+      {canEdit ? (
         <>
           <StartupBrickSwapDialog
             open={swapOpen}
@@ -455,20 +430,27 @@ const StartupForm = React.memo(function StartupForm({
             initial={swapInitial}
             onConfirm={applyBrickSelection}
           />
-          <StartupBrickReinstallDialog
-            brickName={initialBrick.metadata.name}
-            error={reinstallOpen ? error : null}
-            open={reinstallOpen}
-            pending={reinstallMutation.isPending}
+        </>
+      ) : null}
+      {canDeploy ? (
+        <>
+          <RedeployDialog
+            name={initialBrick.metadata.name}
+            error={null}
+            open={redeployOpen}
+            pending={false}
             onOpenChange={(open) => {
-              if (reinstallMutation.isPending) return
-              setReinstallOpen(open)
+              setRedeployOpen(open)
               if (open) setError(null)
             }}
             onConfirm={() => {
-              void onReinstall()
+              void onRedeploy()
             }}
-          />
+          >
+            Pulls the Brick's image again and replaces the container. The
+            server restarts if it is running. Its files stay on the volume,
+            and unsaved Startup changes are not applied.
+          </RedeployDialog>
         </>
       ) : null}
     </section>
@@ -476,34 +458,30 @@ const StartupForm = React.memo(function StartupForm({
 })
 
 function StartupSettingsForm({
-  allocation,
   editing,
   error,
   isRunning,
-  limitsDraft,
+  memoryBytes,
   pending,
   saved,
   memoryVariable,
   variables,
   view,
-  onLimitsChange,
-  onReinstall,
+  onRedeploy,
   onSubmit,
   onSwap,
   onVariableChange,
 }: {
-  allocation: ResourceLimitsCapacity | null
   editing: StartupEditing
   error: string | null
   isRunning: boolean
-  limitsDraft: ResourceLimitsDraft
+  memoryBytes: number | null
   pending: boolean
   saved: boolean
   memoryVariable: string | null
   variables: Record<string, BrickVariableValue>
   view: BrickView
-  onLimitsChange: (draft: ResourceLimitsDraft) => void
-  onReinstall: () => void
+  onRedeploy: () => void
   onSubmit: React.FormEventHandler<HTMLFormElement>
   onSwap: () => void
   onVariableChange: (
@@ -511,7 +489,7 @@ function StartupSettingsForm({
     value: BrickVariableValue | undefined
   ) => void
 }) {
-  const { canEdit, canEditConfiguration, canEditLimits, canStart } = editing
+  const { canDeploy, canEdit, canStart } = editing
   const variableDefinitions = view.variables
   const javaArgsDefinition = variableDefinitions.java_args
   const pairVersionAndJava =
@@ -530,7 +508,7 @@ function StartupSettingsForm({
   const managedFlags = javaArgsDefinition
     ? managedJavaStartupFlags(
         view.environment,
-        javaContainerMemory(limitsDraft),
+        javaContainerMemory(memoryBytes),
         variables,
         {
           id: view.id,
@@ -543,37 +521,21 @@ function StartupSettingsForm({
 
   return (
     <form className="space-y-6" onSubmit={onSubmit}>
-      <StartupSection
-        accessory={
-          <span className="type-technical-label text-muted-foreground">
-            Node capacity
-          </span>
-        }
-        title="Resource Limits"
-      >
-        <ResourceLimitsEditor
-          capacity={allocation}
-          disabled={!canEdit || !canEditLimits || pending}
-          draft={limitsDraft}
-          onChange={onLimitsChange}
-        />
-      </StartupSection>
-
       <StartupSection title="Brick Configuration">
         <div className="overflow-hidden rounded-xl border border-border/75 bg-background/45">
           <BrickSummary
             view={view}
-            canEdit={canEdit && canEditConfiguration}
+            canDeploy={canDeploy}
+            canEdit={canEdit}
             pending={pending}
-            onReinstall={onReinstall}
+            onRedeploy={onRedeploy}
             onSwap={onSwap}
           />
           {hasFields ? (
             <div className="space-y-3 border-t border-border/65 p-4">
               {pairVersionAndJava ? (
                 <MinecraftJavaVersionFields
-                  brickId={view.id}
-                  disabled={!canEdit || !canEditConfiguration || pending}
+                  disabled={!canEdit || pending}
                   environment={view.environment}
                   javaVersion={
                     typeof variables.java_version === "string"
@@ -598,7 +560,7 @@ function StartupSettingsForm({
               {entries.map(([name, definition]) => (
                 <BrickVariableField
                   key={name}
-                  disabled={!canEdit || !canEditConfiguration || pending}
+                  disabled={!canEdit || pending}
                   name={name}
                   definition={definition}
                   value={variables[name]}
@@ -609,11 +571,11 @@ function StartupSettingsForm({
                 <>
                   <ManagedJavaFlagsField value={managedFlags ?? ""} />
                   <BrickVariableField
-                    description={javaArgsDefinition.description.replace(
+                    description={javaArgsDefinition.help?.replace(
                       /^Extra JVM flags\.\s*/u,
                       ""
                     )}
-                    disabled={!canEdit || !canEditConfiguration || pending}
+                    disabled={!canEdit || pending}
                     name="java_args"
                     definition={javaArgsDefinition}
                     value={variables.java_args}
@@ -723,42 +685,48 @@ function StartupSection({
 
 function BrickSummary({
   view,
+  canDeploy,
   canEdit,
   pending,
-  onReinstall,
+  onRedeploy,
   onSwap,
 }: {
   view: BrickView
+  canDeploy: boolean
   canEdit: boolean
   pending: boolean
-  onReinstall: () => void
+  onRedeploy: () => void
   onSwap: () => void
 }) {
   return (
     <WorkspaceSummaryCard
       action={
-        canEdit ? (
+        canDeploy || canEdit ? (
           <div className="flex shrink-0 flex-wrap justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={pending}
-              onClick={onReinstall}
-            >
-              <RefreshCw />
-              Reinstall
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={pending}
-              onClick={onSwap}
-            >
-              <ArrowLeftRight />
-              Swap Brick
-            </Button>
+            {canDeploy ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={pending}
+                onClick={onRedeploy}
+              >
+                <RefreshCw />
+                Redeploy
+              </Button>
+            ) : null}
+            {canEdit ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={pending}
+                onClick={onSwap}
+              >
+                <ArrowLeftRight />
+                Swap Brick
+              </Button>
+            ) : null}
           </div>
         ) : null
       }
@@ -787,18 +755,8 @@ function BrickSummary({
 }
 
 /** The memory limit as Java sizes its heap from it, like `2048m`. */
-function javaContainerMemory(draft: ResourceLimitsDraft): string | undefined {
-  const gibibytes = Number(draft.memoryGiB.value)
-  return draft.memoryGiB.limited && Number.isFinite(gibibytes) && gibibytes > 0
-    ? `${Math.round(gibibytes * 1024)}m`
-    : undefined
-}
-
-function brickMemoryVariable(template: string): string | null {
-  return (
-    template.match(/^\{\{\s*variables\.([a-z][a-z0-9_]{0,47})\s*\}\}$/u)?.[1] ??
-    null
-  )
+function javaContainerMemory(bytes: number | null): string | undefined {
+  return bytes === null ? undefined : `${Math.round(bytes / 1024 ** 2)}m`
 }
 
 const StartupBrickSwapDialog = React.memo(function StartupBrickSwapDialog({
@@ -827,6 +785,7 @@ const StartupBrickSwapDialog = React.memo(function StartupBrickSwapDialog({
   if (loading) {
     return (
       <BrickSelectDialog
+        kind="game-server"
         open={open}
         onOpenChange={onOpenChange}
         relayId={relayId}
@@ -845,6 +804,7 @@ const StartupBrickSwapDialog = React.memo(function StartupBrickSwapDialog({
   if (error || (bricks.length === 0 && customBricks.length === 0)) {
     return (
       <BrickSelectDialog
+        kind="game-server"
         open={open}
         onOpenChange={onOpenChange}
         relayId={relayId}
@@ -864,6 +824,7 @@ const StartupBrickSwapDialog = React.memo(function StartupBrickSwapDialog({
 
   return (
     <BrickSelectDialog
+      kind="game-server"
       open={open}
       onOpenChange={onOpenChange}
       relayId={relayId}
@@ -878,66 +839,3 @@ const StartupBrickSwapDialog = React.memo(function StartupBrickSwapDialog({
     />
   )
 })
-
-const StartupBrickReinstallDialog = React.memo(
-  function StartupBrickReinstallDialog({
-    brickName,
-    error,
-    open,
-    pending,
-    onOpenChange,
-    onConfirm,
-  }: {
-    brickName: string
-    error: string | null
-    open: boolean
-    pending: boolean
-    onOpenChange: (open: boolean) => void
-    onConfirm: () => void
-  }) {
-    return (
-      <Dialog
-        open={open}
-        onOpenChange={(nextOpen) => {
-          if (pending) return
-          onOpenChange(nextOpen)
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Reinstall {brickName}</DialogTitle>
-            <DialogDescription>
-              Rebuilds the container from the current Ember image. World data
-              and files stay on the volume. Unsaved Startup changes are not
-              applied.
-            </DialogDescription>
-          </DialogHeader>
-          {error ? (
-            <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive light:bg-destructive/16">
-              <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
-              {error}
-            </div>
-          ) : null}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={pending}
-              onClick={() => onOpenChange(false)}
-            >
-              Cancel
-            </Button>
-            <Button type="button" disabled={pending} onClick={onConfirm}>
-              {pending ? (
-                <LoaderCircle className="animate-spin" />
-              ) : (
-                <RefreshCw />
-              )}
-              {pending ? "Reinstalling…" : "Reinstall"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    )
-  }
-)

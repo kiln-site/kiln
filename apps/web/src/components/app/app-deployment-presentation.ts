@@ -2,6 +2,8 @@ import type { IdentityStatusPresentation } from "@/components/identity-name"
 import type {
   AppDeploymentStatus,
   AppDeploymentTrigger,
+  DatabaseDeploymentTrigger,
+  ServerDeploymentTrigger,
 } from "@/effect/app-deployments"
 
 // How a recorded deployment reads, on the Deployments page and an app's
@@ -20,6 +22,13 @@ export function deploymentStatusPresentation(deployment: {
         ...(deployment.error && { detail: deployment.error }),
         label: "Failed",
         tone: "danger",
+      }
+    // A push by an account its source doesn't trust.
+    case "skipped":
+      return {
+        ...(deployment.error && { detail: deployment.error }),
+        label: "Skipped",
+        tone: "neutral",
       }
     case "unknown":
       return {
@@ -45,7 +54,29 @@ export const deploymentTriggerLabels: Record<AppDeploymentTrigger, string> = {
   poll: "New commit",
   push: "Push",
   redeploy: "Redeploy",
-  update: "Image update",
+  // Its image's, or its Brick's.
+  update: "Update",
+}
+
+export const serverDeploymentTriggerLabels: Record<
+  ServerDeploymentTrigger,
+  string
+> = {
+  brick: "Brick change",
+  install: "Install",
+  // Stored under the name it had before every kind deployed again.
+  reinstall: "Redeploy",
+  // A newer image, or a newer revision of its Brick.
+  update: "Update",
+}
+
+export const databaseDeploymentTriggerLabels: Record<
+  DatabaseDeploymentTrigger,
+  string
+> = {
+  redeploy: "Redeploy",
+  // A newer image, or a newer revision of its Brick.
+  update: "Update",
 }
 
 /** An image digest as people compare them: its first 12 hex digits. */
@@ -59,13 +90,13 @@ export function deploymentDuration(deployment: {
   startedAt: string
 }): string | null {
   if (!deployment.finishedAt) return null
-  const seconds = Math.max(
-    0,
-    Math.round(
-      (Date.parse(deployment.finishedAt) - Date.parse(deployment.startedAt)) /
-        1_000
-    )
+  return formatDuration(
+    Date.parse(deployment.finishedAt) - Date.parse(deployment.startedAt)
   )
+}
+
+export function formatDuration(milliseconds: number): string {
+  const seconds = Math.max(0, Math.round(milliseconds / 1_000))
   if (seconds < 60) return `${seconds}s`
   const minutes = Math.floor(seconds / 60)
   return `${minutes}m ${seconds % 60}s`

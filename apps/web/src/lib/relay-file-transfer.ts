@@ -6,14 +6,18 @@
  * them; the promise wrappers below run them through browser telemetry.
  */
 import { relayBrowserRequestProofTranscript } from "@workspace/contracts"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
+import { Base64Url, Hex } from "effect/encoding"
 
 import {
   currentBrowserTraceparent,
   runBrowserEffect,
 } from "@/lib/browser-telemetry"
 import type { FileArchiveFormat } from "@/lib/file-download-preferences"
-import { issueFileCapability } from "@/server/relay-capability"
+import {
+  issueFileCapability,
+  issueFilePreviewCapability,
+} from "@/server/relay-capability"
 import { saveRelayFile } from "@/server/relay"
 
 // A small text file can still be saved through Hearth when the browser
@@ -144,13 +148,19 @@ export const readRelayFileEffect = Effect.fn("RelayTransfer.read")(function* (
   input: FileTransferInput & { readonly maxBytes: number }
 ) {
   const authorization = yield* authorizeRelayFileRequest(input, "GET")
+  // One signal for the request and its body: a read stopped after the
+  // headers arrive still ends the download.
+  const controller = yield* Effect.acquireRelease(
+    Effect.sync(() => new AbortController()),
+    (controller) => Effect.sync(() => controller.abort())
+  )
   const response = yield* Effect.tryPromise({
-    try: (signal) =>
+    try: () =>
       fetch(authorization.url, {
         headers: authorization.headers,
         method: "GET",
         mode: "cors",
-        signal,
+        signal: controller.signal,
       }),
     catch: (cause) => unavailable("download", cause),
   })
@@ -175,7 +185,60 @@ export const readRelayFileEffect = Effect.fn("RelayTransfer.read")(function* (
     })
   }
   return blob
-})
+}, Effect.scoped)
+
+export interface RelayFilePreviewLink {
+  /** When the link stops working, in milliseconds since the epoch. */
+  readonly expiresAt: number
+  readonly url: string
+}
+
+/**
+ * A link the browser's own media player can follow to play a file, seeking
+ * through it with range requests. It needs no request proof, so it only
+ * reads that one file, until it expires.
+ */
+export const relayFilePreviewLinkEffect = Effect.fn("RelayTransfer.preview")(
+  function* (input: FileTransferInput) {
+    const keys = yield* pageTransferKeys
+    const issued = yield* Effect.tryPromise({
+      try: () =>
+        issueFilePreviewCapability({
+          data: {
+            instanceId: input.instanceId,
+            path: input.path,
+            publicKeyJwk: keys.publicKeyJwk,
+            relayId: input.relayId,
+          },
+        }),
+      catch: (cause) =>
+        new RelayTransferError({
+          reason: "rejected",
+          message:
+            cause instanceof Error
+              ? cause.message
+              : "Hearth could not authorize this preview",
+          cause,
+        }),
+    })
+    const url =
+      issued.proxyMode === "hearth"
+        ? new URL(
+            `/api/relays/${encodeURIComponent(input.relayId)}/browser/previews/${encodeURIComponent(input.instanceId)}`,
+            window.location.origin
+          )
+        : new URL(
+            `/v1/browser/previews/${encodeURIComponent(input.instanceId)}`,
+            issued.browserOrigin
+          )
+    url.searchParams.set("path", input.path)
+    url.searchParams.set("token", issued.capability)
+    return {
+      expiresAt: issued.expiresAt,
+      url: url.toString(),
+    } satisfies RelayFilePreviewLink
+  }
+)
 
 /**
  * Hands a file's download to the browser's own download manager, which
@@ -238,7 +301,7 @@ export const downloadRelayArchiveEffect = Effect.fn(
   const digest = yield* Effect.promise(() =>
     crypto.subtle.digest("SHA-256", new TextEncoder().encode(serializedPaths))
   )
-  const path = `@archive/${hex(new Uint8Array(digest))}`
+  const path = `@archive/${Hex.encode(new Uint8Array(digest))}`
   const authorization = yield* authorizeRelayFileRequest(
     { ...input, path },
     "POST"
@@ -360,6 +423,14 @@ export function downloadRelayArchive(
   }
 ): Promise<void> {
   return runBrowserEffect(downloadRelayArchiveEffect(input))
+}
+
+export function relayFilePreviewLink(
+  input: FileTransferInput & { signal?: AbortSignal }
+): Promise<RelayFilePreviewLink> {
+  return runBrowserEffect(relayFilePreviewLinkEffect(input), {
+    signal: input.signal,
+  })
 }
 
 export function readRelayFile(
@@ -486,7 +557,7 @@ const saveThroughHearth = Effect.fn("RelayTransfer.saveThroughHearth")(
     return {
       modifiedAt: saved.modifiedAt,
       path: saved.path,
-      sha256: hex(new Uint8Array(digest)),
+      sha256: Hex.encode(new Uint8Array(digest)),
       size: bytes.byteLength,
     } satisfies RelayUploadResult
   }
@@ -510,7 +581,6 @@ const authorizeRelayFileRequest = Effect.fn("RelayTransfer.authorize")(
                 ? "instance.files.upload"
                 : "instance.files.download",
             instanceId: input.instanceId,
-            optInV2: true,
             path: input.path,
             publicKeyJwk: keys.publicKeyJwk,
             relayId: input.relayId,
@@ -527,7 +597,10 @@ const authorizeRelayFileRequest = Effect.fn("RelayTransfer.authorize")(
         }),
     })
     const payload = yield* Schema.decodeUnknownEffect(CapabilityPayload)(
-      atobBase64Url(issued.capability.split(".", 1)[0] ?? "")
+      Result.getOrElse(
+        Base64Url.decodeString(issued.capability.split(".", 1)[0] ?? ""),
+        () => ""
+      )
     ).pipe(
       Effect.mapError(
         (cause) =>
@@ -538,7 +611,7 @@ const authorizeRelayFileRequest = Effect.fn("RelayTransfer.authorize")(
           })
       )
     )
-    const nonce = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)))
+    const nonce = Base64Url.encode(crypto.getRandomValues(new Uint8Array(32)))
     const requestedAt = Date.now()
     const proof = yield* Effect.promise(() =>
       crypto.subtle.sign(
@@ -577,8 +650,8 @@ const authorizeRelayFileRequest = Effect.fn("RelayTransfer.authorize")(
       headers: {
         Authorization: `Kiln ${issued.capability}`,
         "X-Kiln-Nonce": nonce,
-        "X-Kiln-Proof": bytesToBase64Url(new Uint8Array(proof)),
-        "X-Kiln-Public-Key": bytesToBase64Url(
+        "X-Kiln-Proof": Base64Url.encode(new Uint8Array(proof)),
+        "X-Kiln-Public-Key": Base64Url.encode(
           new TextEncoder().encode(JSON.stringify(keys.publicKeyJwk))
         ),
         "X-Kiln-Requested-At": String(requestedAt),
@@ -697,24 +770,4 @@ function failureMessage(
     onNone: () => `Relay ${operation} failed with HTTP ${status}`,
     onSome: (failure) => failure.error,
   })
-}
-
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
-    ""
-  )
-}
-
-function bytesToBase64Url(value: Uint8Array): string {
-  let binary = ""
-  for (const byte of value) binary += String.fromCharCode(byte)
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "")
-}
-
-function atobBase64Url(value: string): string {
-  const base64 = value.replaceAll("-", "+").replaceAll("_", "/")
-  return atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="))
 }

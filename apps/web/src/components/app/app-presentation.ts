@@ -1,3 +1,4 @@
+import { newestContainersFirst } from "@/lib/app-storage"
 import { instanceStatePresentation } from "@/lib/instance-state-presentation"
 import type { AppSourceType } from "@workspace/contracts"
 
@@ -106,12 +107,17 @@ export function appAddresses(
 export function appContainers(
   app: Pick<App, "containers">
 ): Array<App["containers"][number]> {
-  return [...app.containers].sort(
-    (left, right) =>
-      left.service.localeCompare(right.service) ||
-      (right.createdAt ?? "").localeCompare(left.createdAt ?? "") ||
-      left.name.localeCompare(right.name)
-  )
+  return newestContainersFirst(app.containers)
+}
+
+/**
+ * The Brick that carries the file an App runs, by name, or null: for an App
+ * that follows none, or whose Brick only names an image.
+ */
+export function carriedBy(app: {
+  brick: { name: string; written: boolean } | null
+}): string | null {
+  return app.brick?.written ? app.brick.name : null
 }
 
 export function showAppOperationError(message: string, error: Error) {

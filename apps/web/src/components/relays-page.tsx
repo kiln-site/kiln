@@ -7,6 +7,7 @@ import {
   resourceInvitationScopeKey,
   type PendingInvitationCells,
 } from "@/components/pending-resource-invitations"
+import { HistoryDialog } from "@/components/configuration-history"
 import * as React from "react"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import {
@@ -114,12 +115,9 @@ import {
 import { IdentityName } from "@/components/identity-name"
 import { InstanceCard, InstanceStatus } from "@/components/instance-card"
 import { statusColumnWidth } from "@/components/instance-name-presentation"
-import {
-  RelayMemoryCell,
-  RelayMemoryValue,
-} from "@/components/relay-memory-cell"
 import { UserIdentity } from "@/components/user-identity"
 import { relaysCollectionOptions } from "@/lib/collections/relays"
+import { canAccessRelayPermission } from "@/lib/navigation-destinations"
 import { relayAddress } from "@/lib/relay-route"
 import {
   accessCapabilitiesQueryOptions,
@@ -554,8 +552,6 @@ function RelayTable({
             <div className="flex w-full min-w-0 items-center gap-1">
               <Link
                 to="/relay/$relayId"
-                // The full ID always resolves; the route shortens it when no
-                // other Relay shares its short ID.
                 params={{ relayId: relay.id }}
                 preload="intent"
                 className={cn(
@@ -570,7 +566,7 @@ function RelayTable({
                   meta={
                     <span title={relay.id}>
                       {relay.nodeArch ?? "unknown"} <span aria-hidden>•</span>{" "}
-                      {shortRelayId(relay.id)}
+                      {relay.id}
                     </span>
                   }
                   metaClassName="font-mono"
@@ -592,28 +588,9 @@ function RelayTable({
         meta: dataTableColumnMeta({
           width: {
             base: "minmax(0,1fr)",
-            // Fit the icon, architecture, and short ID; long names truncate.
+            // Fit the icon, architecture, and ID; long names truncate.
             lg: "12rem",
           },
-        }),
-      }),
-      relayTableColumnHelper.display({
-        id: "memory",
-        header: "Memory",
-        enableSorting: false,
-        cell: ({ row }) => (
-          <RelayMemoryCell
-            connected={
-              row.original.instanceState.phase === "ready" &&
-              row.original.instanceState.observation.reachability ===
-                "connected"
-            }
-            relayId={row.original.id}
-          />
-        ),
-        meta: dataTableColumnMeta({
-          hideBelow: "lg",
-          width: "7.5rem",
         }),
       }),
       relayTableColumnHelper.accessor((relay) => relay.hostname, {
@@ -727,7 +704,15 @@ const RelayActions = React.memo(function RelayActions({
   onEdit: (relayId: string) => void
 }) {
   const menu = useRowMenuDialogs()
-  const [dialog, setDialog] = React.useState<"pause" | "remove" | null>(null)
+  const { data: canReadHistory } = useSuspenseQuery({
+    ...accessCapabilitiesQueryOptions(),
+    select: (capabilities) =>
+      canAccessRelayPermission(capabilities, relay.id, "relay.audit.read") ||
+      canAccessRelayPermission(capabilities, relay.id, "relay.configure"),
+  })
+  const [dialog, setDialog] = React.useState<
+    "history" | "pause" | "remove" | null
+  >(null)
   const pause = useRelayPauseToggle(relay)
   const togglePaused = () =>
     relay.enabled ? setDialog("pause") : void pause.toggle()
@@ -781,6 +766,13 @@ const RelayActions = React.memo(function RelayActions({
             favorite={{ id: relay.id, kind: "relay", relayId: relay.id }}
           />
           <DropdownMenuSeparator />
+          {canReadHistory ? (
+            <DropdownMenuItem
+              onSelect={menu.openAfterClose(() => setDialog("history"))}
+            >
+              Display name history
+            </DropdownMenuItem>
+          ) : null}
           <CopyIdentifierMenuItem label="Relay ID" value={relay.id} />
           <DataTablePhoneMenuItems>
             <DropdownMenuSeparator />
@@ -793,6 +785,18 @@ const RelayActions = React.memo(function RelayActions({
           </DataTablePhoneMenuItems>
         </DropdownMenuContent>
       </DropdownMenu>
+      {dialog === "history" ? (
+        <HistoryDialog
+          section="name"
+          target={{
+            kind: "relay",
+            id: relay.id,
+            relayId: relay.id,
+            name: relay.name,
+          }}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
       {dialog === "pause" ? (
         <RelayPauseDialog relay={relay} onClose={() => setDialog(null)} />
       ) : null}
@@ -846,11 +850,6 @@ const RelayEditButton = React.memo(function RelayEditButton({
 // A pending Relay shows what its row will once accepted.
 const relayPendingCells: PendingInvitationCells = {
   relay: (invitation) => <PendingInvitationCard invitation={invitation} />,
-  memory: (invitation) => (
-    <span className={pendingRowDetailClassName}>
-      <RelayMemoryValue memory={invitation.relay?.memory} />
-    </span>
-  ),
   host: ({ relay }) =>
     relay ? (
       <DataTableTextCell
@@ -1280,10 +1279,6 @@ function relayFavorite(relay: RelayTableItem): InstanceFavorite {
 
 function relayRowKey(relay: RelayTableItem): string {
   return relay.id
-}
-
-function shortRelayId(id: string): string {
-  return id.slice(0, 7)
 }
 
 function relayProxyMode(value: FormDataEntryValue | null) {

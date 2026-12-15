@@ -2,15 +2,16 @@ import {
   appFileRootId,
   type IconImageContentType,
   primaryWebRoute,
-  relayAppWebRouteStateSchema,
   relayIconMaxBytes,
+  relayInstanceWebRouteStateSchema,
   relayIconReadResultSchema,
-  relayIconReadV1Feature,
   sniffIconImage,
+  scopeType,
 } from "@workspace/contracts"
 import { logException } from "@workspace/telemetry"
 import { Cause, Clock, Effect, Fiber, Schedule } from "effect"
 
+import { loadPrimaryAddressEffect } from "@/effect/primary-addresses"
 import {
   listDetectionsEffect,
   listLinkedIconsEffect,
@@ -22,6 +23,13 @@ import {
 import { listAppRecordsEffect } from "@/effect/managed-apps"
 import { promiseEffect } from "@/effect/promise"
 import { forkAppWorker } from "@/effect/runtime"
+import {
+  exclusive,
+  instanceGroupKey,
+  partKey,
+  resourceKey,
+} from "@/operations/lanes"
+import { inLanes } from "@/operations/operation"
 import { fetchPublicHttps } from "@/lib/public-https.server"
 import {
   SERVER_ICON_PATH,
@@ -31,7 +39,7 @@ import {
 } from "@/lib/icons"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import {
-  relayConnectionFeatures,
+  relayConnected,
   relayConnectionInstances,
   relayRpc,
 } from "@/lib/relay-connection"
@@ -76,16 +84,12 @@ declare global {
 export function publishIconChange(subject: IconSubject): void {
   publishRealtimeChange({
     audience:
-      subject.kind === "user"
+      subject.kind === "user" || subject.kind === "group"
         ? { kind: "authenticated" }
         : { kind: "relays", relayIds: [subject.relayId] },
     topics: ["icons"],
     type: "hearth.invalidate",
   })
-}
-
-export function readsIcons(relayId: string): boolean {
-  return relayConnectionFeatures(relayId).has(relayIconReadV1Feature)
 }
 
 /**
@@ -104,10 +108,8 @@ export const readRelayIconEffect = Effect.fn("Icons.readRelay")(function* (
       },
   subject?: string
 ) {
-  if (!readsIcons(relay.id)) {
-    return yield* Effect.fail(
-      new Error("Update this Relay to read icons from its files")
-    )
+  if (!relayConnected(relay.id)) {
+    return yield* Effect.fail(new Error("The Relay is offline"))
   }
   const result = relayIconReadResultSchema.parse(
     yield* promiseEffect(() =>
@@ -185,7 +187,9 @@ const findSiteIconEffect = Effect.fn("Icons.findSiteIcon")(function* (
         })
       ).pipe(
         Effect.flatMap((response) =>
-          Effect.try(() => JSON.parse(response.body.toString("utf8")) as unknown)
+          Effect.try(
+            () => JSON.parse(response.body.toString("utf8")) as unknown
+          )
         ),
         Effect.map((json) => readManifestIcons(json, named.manifestUrl ?? "")),
         Effect.orElseSucceed(() => [])
@@ -194,7 +198,9 @@ const findSiteIconEffect = Effect.fn("Icons.findSiteIcon")(function* (
   const candidates = rankSiteIcons([
     ...named.icons,
     ...manifest,
-    ...conventionalIcons(page._tag === "Some" ? page.value.url.href : pageUrl.href),
+    ...conventionalIcons(
+      page._tag === "Some" ? page.value.url.href : pageUrl.href
+    ),
   ])
   // A few at a time, largest first; most guessed spots don't exist, so the
   // first batch with an image settles it.
@@ -239,13 +245,22 @@ const detectAppIconEffect = Effect.fn("Icons.detectApp")(function* (
     relayId: relay.id,
     id: appId,
   }
-  const state = relayAppWebRouteStateSchema.parse(
+  const state = relayInstanceWebRouteStateSchema.parse(
     yield* promiseEffect(() =>
-      relayRpc(relay, "app.network.routes.read", { appId }, relayReadTimeoutMs)
+      relayRpc(
+        relay,
+        "instance.network.routes.read",
+        { id: appId, kind: "app" },
+        relayReadTimeoutMs
+      )
     )
   )
+  const chosen = yield* loadPrimaryAddressEffect({ id: appId, type: "app" })
   // The primary route first; a redirect serves another site, not the app.
-  const primary = primaryWebRoute(state.routes)
+  const primary = primaryWebRoute(
+    state.routes,
+    chosen?.kind === "route" ? chosen.ref : null
+  )
   const serving = state.routes.filter(
     (route) => !route.redirect && route !== primary
   )
@@ -266,11 +281,44 @@ const detectAppIconEffect = Effect.fn("Icons.detectApp")(function* (
     contentType: icon?.contentType ?? null,
     image: icon?.bytes ?? null,
     origin: icon ? { type: "site", url: icon.url } : null,
-    originVersion: sites[0] ? (sites[0].host + sites[0].pathname).slice(0, 64) : null,
+    originVersion: sites[0]
+      ? (sites[0].host + sites[0].pathname).slice(0, 64)
+      : null,
   })
 })
 
 type LinkedFile = Extract<IconOrigin, { type: "file" }>
+
+/**
+ * The lane an icon change takes (docs/hearth-operations.md): its game
+ * server's, App's or database's `#icon`, which a deletion of it waits for or
+ * turns away; a person's own picture its own key, apart from their account.
+ * Both are parts, so two changes to one icon wait for each other.
+ */
+export function iconLaneKey(subject: IconSubject): string {
+  if (subject.kind === "user") {
+    return partKey(`user-icon:${subject.id}`, "picture")
+  }
+  if (subject.kind === "group")
+    return partKey(instanceGroupKey(subject.id), "icon")
+  return partKey(
+    resourceKey(scopeType(subject.kind), subject.relayId, subject.id),
+    "icon"
+  )
+}
+
+// Hearth's own icon work, in the icon's lane. Inside a person's icon change,
+// which already holds it, it runs as part of that.
+const inIconLane = <A, E, R>(
+  subject: InstanceIconSubject,
+  effect: Effect.Effect<A, E, R>
+) =>
+  inLanes(
+    "icons.update",
+    "Updating this icon",
+    [exclusive(iconLaneKey(subject))],
+    effect
+  )
 
 /**
  * Copies the file a custom icon follows, unless it's unchanged. A file
@@ -313,19 +361,39 @@ const refreshLinkedIconsEffect = Effect.fn("Icons.refreshLinkedRelay")(
     const linked = yield* listLinkedIconsEffect(relay.id, subjectId)
     return yield* Effect.forEach(
       linked,
-      (icon) =>
-        refreshLinkedIconEffect(
-          relay,
-          { kind: icon.kind, relayId: relay.id, id: icon.id },
-          icon.origin,
-          icon.originVersion
+      (icon) => {
+        const subject = { kind: icon.kind, relayId: relay.id, id: icon.id }
+        // Read again once its turn comes: an icon removed or linked to
+        // another file meanwhile isn't brought back.
+        return inIconLane(
+          subject,
+          listLinkedIconsEffect(relay.id, icon.id).pipe(
+            Effect.flatMap((current) => {
+              const now = current.find(
+                (candidate) =>
+                  candidate.kind === icon.kind &&
+                  candidate.origin.path === icon.origin.path &&
+                  candidate.origin.service === icon.origin.service
+              )
+              return now
+                ? refreshLinkedIconEffect(
+                    relay,
+                    subject,
+                    now.origin,
+                    now.originVersion
+                  )
+                : Effect.succeed(false)
+            })
+          )
         ).pipe(
           Effect.catchCause((cause) =>
-            Effect.logDebug("Linked icon refresh failed", Cause.pretty(cause)).pipe(
-              Effect.as(false)
-            )
+            Effect.logDebug(
+              "Linked icon refresh failed",
+              Cause.pretty(cause)
+            ).pipe(Effect.as(false))
           )
-        ),
+        )
+      },
       { concurrency: 4 }
     )
   }
@@ -373,7 +441,12 @@ export const removeCustomIconEffect = Effect.fn("Icons.removeCustom")(
   function* (relay: PersistedRelay | null, subject: IconSubject) {
     yield* Effect.annotateCurrentSpan("kiln.icon.kind", subject.kind)
     const removed = yield* removeIconsEffect(subject, "custom")
-    if (removed && relay && subject.kind === "server" && readsIcons(relay.id)) {
+    if (
+      removed &&
+      relay &&
+      subject.kind === "server" &&
+      relayConnected(relay.id)
+    ) {
       yield* detectServerIconEffect(relay, subject.id, null).pipe(
         Effect.catchCause((cause) =>
           Effect.logDebug(
@@ -403,16 +476,38 @@ const detectRelayIconsEffect = Effect.fn("Icons.detectRelay")(function* (
       now - (appDetections.get(app.appId)?.checkedAt ?? 0) >=
         siteCheckIntervalMs
   )
+  // Each in its icon's lane, and only if what it's for is still there once
+  // its turn comes, so a sweep that waited behind a deletion leaves nothing.
   const changes = yield* Effect.forEach(
     [
       ...servers.map((server) =>
-        detectServerIconEffect(
-          relay,
-          server.id,
-          serverDetections.get(server.id)?.originVersion ?? null
+        inIconLane(
+          { kind: "server", relayId: relay.id, id: server.id },
+          Effect.suspend(() =>
+            (relayConnectionInstances(relay.id) ?? []).some(
+              (instance) => instance.id === server.id
+            )
+              ? detectServerIconEffect(
+                  relay,
+                  server.id,
+                  serverDetections.get(server.id)?.originVersion ?? null
+                )
+              : Effect.succeed(false)
+          )
         )
       ),
-      ...apps.map((app) => detectAppIconEffect(relay, app.appId)),
+      ...apps.map((app) =>
+        inIconLane(
+          { kind: "app", relayId: relay.id, id: app.appId },
+          listAppRecordsEffect().pipe(
+            Effect.flatMap((records) =>
+              records.some((record) => record.appId === app.appId)
+                ? detectAppIconEffect(relay, app.appId)
+                : Effect.succeed(false)
+            )
+          )
+        )
+      ),
     ].map((detection) =>
       detection.pipe(
         // One that fails is looked at again next time.
@@ -439,7 +534,7 @@ const detectRelayIconsEffect = Effect.fn("Icons.detectRelay")(function* (
 export function startIconDetection(): void {
   const sweep = Effect.gen(function* () {
     for (const relay of yield* listPersistedRelaysEffect()) {
-      if (!relay.enabled || !readsIcons(relay.id)) continue
+      if (!relay.enabled || !relayConnected(relay.id)) continue
       yield* detectRelayIconsEffect(relay).pipe(
         Effect.catchCause((cause) =>
           logException(Cause.squash(cause), {

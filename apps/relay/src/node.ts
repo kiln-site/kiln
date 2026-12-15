@@ -16,7 +16,6 @@ import { relayBuildLabel } from "./build-info.js"
 import type { RelayConfig } from "./config.js"
 import { hostCpuModel } from "./cpu-model.js"
 import type { DockerDriver } from "./docker.js"
-import { relayProcessMemory } from "./relay-memory.js"
 
 const connectedAt = new Date().toISOString()
 const relayVersion = relayBuildLabel()
@@ -36,11 +35,10 @@ export async function nodeSnapshot(
   const storageTotal = filesystem.blocks * filesystem.bsize
   const storageAvailable = filesystem.bavail * filesystem.bsize
   const operatingSystem = docker.hostOperatingSystem()
-  const [dockerVersion, cpuModel, startedAt, relayMemory] = await Promise.all([
+  const [dockerVersion, cpuModel, startedAt] = await Promise.all([
     docker.dockerVersion(),
     hostCpuModel(),
     docker.relayStartedAt(),
-    relayProcessMemory(),
   ])
   const relayResources = docker.relayResources()
   const totalMemory = totalmem()
@@ -50,11 +48,7 @@ export async function nodeSnapshot(
     id: config.nodeId,
     name: config.nodeName || hostname(),
     version: relayVersion,
-    capabilities: [
-      "schedule-continue-on-failure",
-      "tailscale-stacks",
-      "tailscale-staged-removal",
-    ],
+    capabilities: ["schedule-continue-on-failure"],
     canProvisionInstances: config.canProvisionInstances,
     platform: platform(),
     arch: arch(),
@@ -69,8 +63,10 @@ export async function nodeSnapshot(
       ...(cpuModel ? { model: cpuModel } : {}),
     },
     memory: {
+      assignableBytes: docker.allocations.assignableMemoryBytes,
       totalBytes: totalMemory,
       usedBytes: totalMemory - freemem(),
+      workloadLimit: docker.allocations.workloadLimit,
     },
     storage: {
       totalBytes: storageTotal,
@@ -82,7 +78,6 @@ export async function nodeSnapshot(
     },
     ...(operatingSystem ? { operatingSystem } : {}),
     connectedAt,
-    relayMemory,
     ...(relayResources ? { relayResources } : {}),
   }
 }

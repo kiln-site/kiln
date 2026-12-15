@@ -5,9 +5,8 @@ import type { getAppDirectory } from "@/server/apps"
 import * as React from "react"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
-import { Link, useNavigate } from "@tanstack/react-router"
+import { Link } from "@tanstack/react-router"
 import {
-  Container,
   EllipsisVertical,
   LoaderCircle,
   Play,
@@ -21,29 +20,13 @@ import {
 import { Button } from "@workspace/ui/components/button"
 import { cn } from "@workspace/ui/lib/utils"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@workspace/ui/components/dialog"
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
-import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
 import {
   Tooltip,
   TooltipContent,
@@ -54,14 +37,13 @@ import {
   showAppOperationError,
   type App,
 } from "@/components/app/app-presentation"
-import { DeleteAppDialog } from "@/components/app/app-dialogs"
+import { useAppDeployState } from "@/components/app/use-app-deploy-state"
 import {
-  GitHubSourceFields,
-  emptyGitHubSourceDraft,
-  githubSourceDraftReady,
-} from "@/components/app/app-github-source-fields"
+  AddInstanceDialogHost,
+  createAddInstanceDialogStore,
+} from "@/components/add-instance-dialog"
+import { DeleteAppDialog } from "@/components/app/app-dialogs"
 import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item"
-import { GitHubMark } from "@/components/github-mark"
 import {
   DataTableActionGroup,
   DataTableInlineActions,
@@ -116,16 +98,14 @@ import {
 } from "@/lib/infra-directory"
 import type { DataTableSource } from "@/lib/data-table-source"
 import type { InstanceFavorite } from "@/lib/instance-favorites"
-import { queryKeys, relayWebRoutesQueryOptions } from "@/lib/query-options"
-import { recoverPromise } from "@/effect/promise"
-import { saveAppGitHubSource } from "@/server/app-deployments"
-import { createApp, deployApp, runAppAction } from "@/server/apps"
+import { heldPowerActions } from "@/lib/use-instance-power"
+import { TailscaleLogo } from "@/components/brand-logos"
+import { relayWebRoutesQueryOptions } from "@/lib/query-options"
+import {
+  changeInstancePower,
+  deployInstanceAgain,
+} from "@/lib/instance-actions"
 import type { getRelayWebRoutes } from "@/server/relays"
-import type { getInfraRelayOptions } from "@/server/infra-directory"
-
-type AppRelay = Awaited<
-  ReturnType<typeof getInfraRelayOptions>
->["relays"][number]
 
 type AppDirectory = Awaited<ReturnType<typeof getAppDirectory>>[number]
 type AppDirectoryRow = InfraInstanceRow<AppDirectory, AppTableInventory>
@@ -144,7 +124,6 @@ const appTableColumnHelper = createDataTableColumnHelper<AppDirectoryRow>()
 const appTableSearchFields = [
   (row: AppDirectoryRow) => row.name,
   (row: AppDirectoryRow) => row.id,
-  (row: AppDirectoryRow) => row.shortId,
   (row: AppDirectoryRow) => row.relayId,
   (row: AppDirectoryRow) => row.relayName,
   (row: AppDirectoryRow) => row.instanceStatus,
@@ -157,9 +136,9 @@ export const AppsPage = React.memo(function AppsPage({
   searchStore: DataTableSearchStore
 }) {
   const { data } = useQuery(infraRelayOptionsQueryOptions("app"))
-  const [createOpen, setCreateOpen] = React.useState(false)
+  const [addStore] = React.useState(() => createAddInstanceDialogStore("app"))
   const [deleting, setDeleting] = React.useState<AppDeleteTarget | null>(null)
-  const openCreate = React.useCallback(() => setCreateOpen(true), [])
+  const openCreate = addStore.open
   const canCreate = data?.relays.some((relay) => relay.canCreate)
 
   return (
@@ -193,9 +172,7 @@ export const AppsPage = React.memo(function AppsPage({
         </React.Suspense>
       </DataTableWorkspace>
 
-      {createOpen && data ? (
-        <CreateAppDialog relays={data.relays} onOpenChange={setCreateOpen} />
-      ) : null}
+      {canCreate ? <AddInstanceDialogHost store={addStore} /> : null}
       {deleting ? (
         <DeleteAppDialog
           key={`${deleting.relayId}:${deleting.id}`}
@@ -335,8 +312,6 @@ const AppTable = React.memo(function AppTable({
           return (
             <Link
               to="/app/$appId"
-              // The full ID always resolves; the route shortens it when no
-              // other app shares its short ID.
               params={{ appId: app.id }}
               preload="intent"
               className={cn(
@@ -350,7 +325,7 @@ const AppTable = React.memo(function AppTable({
                 instance={{ id: app.id, kind: "app", relayId: app.relayId }}
                 name={app.name}
                 nameClassName="transition-colors group-hover/app-link:text-primary-ink"
-                meta={app.shortId}
+                meta={app.id}
                 metaClassName="font-mono"
                 iconFavorite
                 iconFavoriteClassName="md:hidden"
@@ -368,7 +343,11 @@ const AppTable = React.memo(function AppTable({
         header: "Link",
         enableSorting: false,
         cell: ({ row }) => (
-          <AppLinkCell appId={row.original.id} relayId={row.original.relayId} />
+          <AppLinkCell
+            appId={row.original.id}
+            relayId={row.original.relayId}
+            tunnelName={row.original.primaryTunnelName}
+          />
         ),
         meta: dataTableColumnMeta(
           { width: { base: dataTablePhoneDetailWidth, md: "minmax(0,1fr)" } },
@@ -476,17 +455,24 @@ const AppActions = React.memo(function AppActions({
         id: app.id,
       }),
     })
+  const deployName =
+    (app.detail?.containerCount ?? 0) > 0 ? "Redeploy" : "Deploy"
   const deploy = useMutation({
     mutationFn: () =>
-      deployApp({ data: { appId: app.id, relayId: app.relayId } }),
-    onSuccess: invalidate,
-    onError: (error) => showAppOperationError("Deploy failed", error),
+      deployInstanceAgain({ id: app.id, kind: "app", relayId: app.relayId }),
+    onSuccess: async () => {
+      // It runs once any deployment running ends.
+      showToast({ message: `${deployName} queued`, type: "success" })
+      await invalidate()
+    },
+    onError: (error) => showAppOperationError(`${deployName} failed`, error),
   })
   const action = useMutation({
     mutationFn: (nextAction: "restart" | "start" | "stop") =>
-      runAppAction({
-        data: { action: nextAction, appId: app.id, relayId: app.relayId },
-      }),
+      changeInstancePower(
+        { id: app.id, kind: "app", relayId: app.relayId },
+        nextAction
+      ),
     onSuccess: invalidate,
     onError: (error) => showAppOperationError("App action failed", error),
   })
@@ -494,23 +480,33 @@ const AppActions = React.memo(function AppActions({
     state.phase === "ready" &&
     state.observation.reachability === "connected" &&
     state.observation.inventory === "available"
-  const canManage = app.permissions.includes("app.manage")
-  const deploying = app.detail?.deploying === true
+  const canDeploy = app.permissions.includes("instance.deploy")
+  const hearth = useAppDeployState(app.id)
+  const deploying = app.detail?.deploying === true || hearth?.deploying === true
+  // Waiting its turn: asking again would only join it.
+  const queued = !deploying && hearth?.queuedId != null
+  const deployLabel = deploying ? "Deploying" : queued ? "Queued" : deployName
   const running =
     state.phase === "ready" && state.observation.runtime === "running"
   const busy = deploy.isPending || action.isPending
   const menu = useRowMenuDialogs()
   const canDelete = app.permissions.includes("app.delete")
-  const deployDisabled = !available || !app.detail || busy || deploying
+  const power = heldPowerActions(
+    app.permissions,
+    available && (app.detail?.containerCount ?? 0) > 0
+  )
+  const canToggle = running ? power.stop : power.start
+  const deployDisabled =
+    !available || !app.detail || busy || deploying || queued
 
   return (
     <DataTableActionGroup>
       <DataTableInlineActions>
-        {canManage ? (
+        {canDeploy ? (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
-                aria-label={`Deploy ${app.name}`}
+                aria-label={`${deployName} ${app.name}`}
                 className="text-muted-foreground hover:text-primary-ink"
                 disabled={deployDisabled}
                 size="icon-sm"
@@ -518,16 +514,14 @@ const AppActions = React.memo(function AppActions({
                 variant="ghost"
                 onClick={() => deploy.mutate()}
               >
-                {deploying || deploy.isPending ? (
+                {deploying || queued || deploy.isPending ? (
                   <LoaderCircle className="animate-spin" />
                 ) : (
                   <Rocket />
                 )}
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {deploying ? "Deploying" : "Deploy"}
-            </TooltipContent>
+            <TooltipContent side="bottom">{deployLabel}</TooltipContent>
           </Tooltip>
         ) : null}
         {canDelete ? (
@@ -576,13 +570,13 @@ const AppActions = React.memo(function AppActions({
           className="min-w-44"
           onCloseAutoFocus={menu.onCloseAutoFocus}
         >
-          {canManage ? (
+          {canDeploy ? (
             <DataTablePhoneMenuItems>
               <DropdownMenuItem
                 disabled={deployDisabled}
                 onSelect={() => deploy.mutate()}
               >
-                <Rocket /> {deploying ? "Deploying" : "Deploy"}
+                <Rocket /> {deployLabel}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
             </DataTablePhoneMenuItems>
@@ -591,24 +585,24 @@ const AppActions = React.memo(function AppActions({
             favorite={{ id: app.id, kind: "app", relayId: app.relayId }}
           />
           <DropdownMenuSeparator />
-          {canManage && available && (app.detail?.containerCount ?? 0) > 0 ? (
-            <>
-              <DropdownMenuItem
-                disabled={deploying}
-                onSelect={() => action.mutate(running ? "stop" : "start")}
-              >
-                {running ? <Square /> : <Play />}
-                {running ? "Stop" : "Start"}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={deploying}
-                onSelect={() => action.mutate("restart")}
-              >
-                <RotateCw /> Restart
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-            </>
+          {canToggle ? (
+            <DropdownMenuItem
+              disabled={deploying}
+              onSelect={() => action.mutate(running ? "stop" : "start")}
+            >
+              {running ? <Square /> : <Play />}
+              {running ? "Stop" : "Start"}
+            </DropdownMenuItem>
           ) : null}
+          {power.restart ? (
+            <DropdownMenuItem
+              disabled={deploying}
+              onSelect={() => action.mutate("restart")}
+            >
+              <RotateCw /> Restart
+            </DropdownMenuItem>
+          ) : null}
+          {canToggle || power.restart ? <DropdownMenuSeparator /> : null}
           <CopyIdentifierMenuItem label="App ID" value={app.id} />
           <CopyIdentifierMenuItem label="Relay ID" value={app.relayId} />
           {canDelete ? (
@@ -631,31 +625,55 @@ const AppActions = React.memo(function AppActions({
 
 // An app's primary web route. The Relay's routes come in one request, shared
 // by every app on it; each cell re-renders only when its own link changes.
-const AppLinkCell = React.memo(function AppLinkCell({
-  appId,
-  relayId,
-}: {
-  appId: string
-  relayId: string
-}) {
+/**
+ * An App's primary domain and path, as `host/path`, or null without one.
+ * Skipped while `enabled` is false, as for an App a tailnet reaches.
+ */
+export function useAppPrimaryLink(
+  appId: string,
+  relayId: string,
+  enabled = true
+) {
   const selectLink = React.useCallback(
     (routes: Awaited<ReturnType<typeof getRelayWebRoutes>>) => {
+      const own = (routes ?? [])
+        .filter(({ owner }) => owner.kind === "app" && owner.id === appId)
+        .map((candidate) => ({ ...candidate, redirect: candidate.redirectTo }))
       const route = primaryWebRoute(
-        (routes ?? [])
-          .filter(({ owner }) => owner.kind === "app" && owner.id === appId)
-          .map((candidate) => ({
-            ...candidate,
-            redirect: candidate.redirectTo,
-          }))
+        own,
+        own.find((candidate) => candidate.primary)?.id
       )
       return route ? `${route.hostname}${route.path ?? ""}` : null
     },
     [appId]
   )
-  const { data: link } = useQuery({
+  return useQuery({
     ...relayWebRoutesQueryOptions(relayId),
+    enabled,
     select: selectLink,
-  })
+  }).data
+}
+
+export const AppLinkCell = React.memo(function AppLinkCell({
+  appId,
+  relayId,
+  tunnelName,
+}: {
+  appId: string
+  relayId: string
+  /** Its name in a tailnet, when that is its primary address. */
+  tunnelName: string | null
+}) {
+  const link = useAppPrimaryLink(appId, relayId, tunnelName === null)
+  if (tunnelName) {
+    // Only its tailnet reaches it.
+    return (
+      <span className="type-meta flex min-w-0 items-center gap-1.5 font-mono text-foreground">
+        <TailscaleLogo className="size-3 shrink-0 text-muted-foreground" />
+        <span className="truncate">{tunnelName}</span>
+      </span>
+    )
+  }
   if (!link) {
     return <span className="type-meta text-muted-foreground">—</span>
   }
@@ -671,192 +689,6 @@ const AppLinkCell = React.memo(function AppLinkCell({
     </a>
   )
 })
-
-// What an app can run as. GitHub builds a repository's Dockerfile or
-// Compose file; Docker takes an image, or a file pasted in later.
-const appKinds = [
-  {
-    description: "Builds a repository, and redeploys on push",
-    icon: GitHubMark,
-    id: "github",
-    label: "GitHub",
-  },
-  {
-    description: "An image, Dockerfile, or Compose file",
-    icon: Container,
-    id: "docker",
-    label: "Docker",
-  },
-] as const
-
-function CreateAppDialog({
-  onOpenChange,
-  relays,
-}: {
-  onOpenChange: (open: boolean) => void
-  relays: Array<AppRelay>
-}) {
-  const queryClient = useQueryClient()
-  const navigate = useNavigate()
-  const availableRelays = relays.filter((relay) => relay.canCreate)
-  const [kind, setKind] = React.useState<(typeof appKinds)[number]["id"]>(
-    appKinds[0].id
-  )
-  const [name, setName] = React.useState("")
-  const [relayId, setRelayId] = React.useState(
-    () => availableRelays.at(0)?.id ?? ""
-  )
-  const [github, setGitHub] = React.useState(emptyGitHubSourceDraft)
-  const relayLabelId = React.useId()
-  const create = useMutation({
-    mutationFn: async () => {
-      const created = await createApp({ data: { name: name.trim(), relayId } })
-      if (kind !== "github") return { created, sourceError: null }
-      // The app exists by now; a source it can't save is set on its page.
-      const saved = await recoverPromise(
-        () =>
-          saveAppGitHubSource({
-            data: {
-              ...github,
-              appId: created.id,
-              deploy: true,
-              path: github.path.trim(),
-              relayId,
-            },
-          }).then(() => null),
-        (cause) => (cause instanceof Error ? cause : new Error(String(cause)))
-      )
-      return { created, sourceError: saved }
-    },
-    onSuccess: async ({ created, sourceError }) => {
-      if (sourceError) {
-        showToast({
-          message: `App created, but its repository wasn't saved: ${sourceError.message}`,
-          type: "error",
-        })
-      }
-      // The app's page resolves it from the directory, so the directory has
-      // it before the page opens.
-      await queryClient.invalidateQueries({ queryKey: queryKeys.apps.all })
-      // Leaving the list closes the dialog with it.
-      await navigate({
-        params: { appId: created.id },
-        to: "/app/$appId/info",
-      })
-    },
-  })
-  const ready =
-    name.trim() !== "" &&
-    relayId !== "" &&
-    (kind !== "github" || githubSourceDraftReady(github))
-
-  return (
-    <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[min(92dvh,56rem)] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Add app</DialogTitle>
-          <DialogDescription>
-            {kind === "github"
-              ? "Hearth creates the app with its own network and data directory, then deploys the branch."
-              : "Hearth creates the app with its own network and data directory. Choose what it runs on the next page, then deploy it."}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4">
-          <fieldset>
-            <legend className="mb-2 text-xs font-medium">Type</legend>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {appKinds.map((option) => (
-                <button
-                  key={option.id}
-                  aria-pressed={kind === option.id}
-                  className={`flex items-start gap-2.5 rounded-lg border px-3 py-3 text-left transition-colors ${
-                    kind === option.id
-                      ? "border-primary/60 bg-primary/10 text-foreground"
-                      : "border-border/70 bg-background/30 text-muted-foreground hover:bg-accent/30"
-                  }`}
-                  type="button"
-                  onClick={() => setKind(option.id)}
-                >
-                  <option.icon className="mt-0.5 size-4 shrink-0 text-primary-ink" />
-                  <span>
-                    <span className="type-card-title block">
-                      {option.label}
-                    </span>
-                    <span className="type-meta mt-0.5 block">
-                      {option.description}
-                    </span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          </fieldset>
-          <label className="block">
-            <span className="mb-2 block text-xs font-medium">Name</span>
-            <Input
-              autoFocus
-              maxLength={120}
-              placeholder="Website"
-              value={name}
-              onChange={(event) => setName(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && ready) create.mutate()
-              }}
-            />
-          </label>
-          <div>
-            <span id={relayLabelId} className="mb-2 block text-xs font-medium">
-              Relay
-            </span>
-            <Select value={relayId} onValueChange={setRelayId}>
-              <SelectTrigger
-                aria-labelledby={relayLabelId}
-                className="h-9 w-full px-3"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {availableRelays.map((relay) => (
-                  <SelectItem key={relay.id} value={relay.id}>
-                    {relay.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {kind === "github" ? (
-            <GitHubSourceFields draft={github} onChange={setGitHub} />
-          ) : null}
-          {create.error ? (
-            <p className="text-xs text-destructive">{create.error.message}</p>
-          ) : null}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            type="button"
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            disabled={create.isPending || !ready}
-            type="button"
-            onClick={() => create.mutate()}
-          >
-            {create.isPending ? (
-              <LoaderCircle className="animate-spin" />
-            ) : kind === "github" ? (
-              <Rocket />
-            ) : (
-              <Plus />
-            )}
-            {kind === "github" ? "Create and deploy" : "Create app"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
 
 function EmptyAppTable({
   canCreate,
@@ -887,11 +719,11 @@ function EmptyAppTable({
               ? "Deploy a Docker image, a Dockerfile, or a Compose project."
               : awaitingFirstRelay
                 ? "Pair a Relay to start deploying apps."
-                : "No apps have been assigned to your account yet."}
+                : "No Apps have been assigned to your account yet."}
         </span>
       }
       icon={<AppKindIcon className="size-6" />}
-      title={searchActive ? "No apps match your search" : "No apps"}
+      title={searchActive ? "No Apps match your search" : "No Apps"}
     />
   )
 }

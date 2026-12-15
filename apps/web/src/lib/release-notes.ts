@@ -31,8 +31,11 @@ const groupByType: Readonly<Record<string, ReleaseChangeGroup | null>> = {
 }
 
 // GitHub's generated notes: `* type(scope): title by @user in <pull URL>`.
-const changePattern =
-  /^([a-z]+)(?:\(([^)]*)\))?!?:\s+(.+?)(?:\s+by\s+@[\w-]+(?:\[bot\])?)?(?:\s+in\s+(?:https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)|#(\d+)))?$/u
+// The attribution is stripped whether or not the title follows the
+// conventional commit format.
+const attributionPattern =
+  /(?:\s+by\s+@[\w-]+(?:\[bot\])?)?(?:\s+in\s+(?:https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)|#(\d+)))?$/u
+const conventionalPattern = /^([a-z]+)(?:\(([^)]*)\))?!?:\s+(.+)$/u
 
 /**
  * The changes a release lists, in order. Maintenance work (CI, docs, tests)
@@ -49,12 +52,14 @@ export function parseReleaseNotes(note: string | null): ParsedReleaseNotes {
     const text = line.replace(/^[-*+]\s+/u, "").trim()
     if (!text || /\bmade their first contribution\b/iu.test(text)) continue
 
-    const match = text.match(changePattern)
+    const attribution = text.match(attributionPattern)
+    const pullRequestText = attribution?.[1] ?? attribution?.[2]
+    const pullRequest = pullRequestText ? Number(pullRequestText) : null
+    const title = text.replace(attributionPattern, "").trim() || text
+    const match = title.match(conventionalPattern)
     const type = match?.[1]?.toLowerCase()
     const group =
       type !== undefined && type in groupByType ? groupByType[type] : "other"
-    const pullRequestText = match?.[4] ?? match?.[5]
-    const pullRequest = pullRequestText ? Number(pullRequestText) : null
     const key = pullRequest ? `pr:${pullRequest}` : `text:${text}`
     if (seen.has(key)) continue
     seen.add(key)
@@ -68,7 +73,7 @@ export function parseReleaseNotes(note: string | null): ParsedReleaseNotes {
       key,
       pullRequest,
       scope: group === "other" ? null : match?.[2]?.trim() || null,
-      title: group === "other" ? text : capitalize(match?.[3] ?? text),
+      title: group === "other" ? title : capitalize(match?.[3] ?? title),
     })
   }
 

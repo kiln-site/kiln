@@ -12,16 +12,24 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as CompareRouteImport } from './routes/compare'
 import { Route as DiscordRouteImport } from './routes/discord'
+import { Route as DocsRouteImport } from './routes/docs'
+import { Route as DocsDotmdRouteImport } from './routes/docs[.]md'
 import { Route as DonateRouteImport } from './routes/donate'
 import { Route as ForksLegalRouteImport } from './routes/forks-legal'
 import { Route as GithubRouteImport } from './routes/github'
 import { Route as InstallRouteImport } from './routes/install'
+import { Route as LlmsFullDottxtRouteImport } from './routes/llms-full[.]txt'
 import { Route as PricingRouteImport } from './routes/pricing'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as SponsorRouteImport } from './routes/sponsor'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as TwitterRouteImport } from './routes/twitter'
 import { Route as XRouteImport } from './routes/x'
+import { Route as DocsIndexRouteImport } from './routes/docs.index'
+import { Route as DocsSlugRouteImport } from './routes/docs.$slug'
+import { Route as DocsLlmsDottxtRouteImport } from './routes/docs.llms[.]txt'
+import { Route as DocsSitemapDotxmlRouteImport } from './routes/docs.sitemap[.]xml'
+import { Route as ApiTelemetryInstallRouteImport } from './routes/api.telemetry.install'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -36,6 +44,16 @@ const CompareRoute = CompareRouteImport.update({
 const DiscordRoute = DiscordRouteImport.update({
   id: '/discord',
   path: '/discord',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsRoute = DocsRouteImport.update({
+  id: '/docs',
+  path: '/docs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsDotmdRoute = DocsDotmdRouteImport.update({
+  id: '/docs.md',
+  path: '/docs.md',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DonateRoute = DonateRouteImport.update({
@@ -56,6 +74,11 @@ const GithubRoute = GithubRouteImport.update({
 const InstallRoute = InstallRouteImport.update({
   id: '/install',
   path: '/install',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LlmsFullDottxtRoute = LlmsFullDottxtRouteImport.update({
+  id: '/llms-full.txt',
+  path: '/llms-full.txt',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PricingRoute = PricingRouteImport.update({
@@ -88,52 +111,100 @@ const XRoute = XRouteImport.update({
   path: '/x',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocsIndexRoute = DocsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => DocsRoute,
+} as any)
+const DocsSlugRoute = DocsSlugRouteImport.update({
+  id: '/$slug',
+  path: '/$slug',
+  getParentRoute: () => DocsRoute,
+} as any)
+const DocsLlmsDottxtRoute = DocsLlmsDottxtRouteImport.update({
+  id: '/llms.txt',
+  path: '/llms.txt',
+  getParentRoute: () => DocsRoute,
+} as any)
+const DocsSitemapDotxmlRoute = DocsSitemapDotxmlRouteImport.update({
+  id: '/sitemap.xml',
+  path: '/sitemap.xml',
+  getParentRoute: () => DocsRoute,
+} as any)
+const ApiTelemetryInstallRoute = ApiTelemetryInstallRouteImport.update({
+  id: '/api/telemetry/install',
+  path: '/api/telemetry/install',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/compare': typeof CompareRoute
   '/discord': typeof DiscordRoute
+  '/docs': typeof DocsRouteWithChildren
+  '/docs.md': typeof DocsDotmdRoute
   '/donate': typeof DonateRoute
   '/forks-legal': typeof ForksLegalRoute
   '/github': typeof GithubRoute
   '/install': typeof InstallRoute
+  '/llms-full.txt': typeof LlmsFullDottxtRoute
   '/pricing': typeof PricingRoute
   '/privacy': typeof PrivacyRoute
   '/sponsor': typeof SponsorRoute
   '/terms': typeof TermsRoute
   '/twitter': typeof TwitterRoute
   '/x': typeof XRoute
+  '/docs/$slug': typeof DocsSlugRoute
+  '/docs/llms.txt': typeof DocsLlmsDottxtRoute
+  '/docs/sitemap.xml': typeof DocsSitemapDotxmlRoute
+  '/docs/': typeof DocsIndexRoute
+  '/api/telemetry/install': typeof ApiTelemetryInstallRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/compare': typeof CompareRoute
   '/discord': typeof DiscordRoute
+  '/docs.md': typeof DocsDotmdRoute
   '/donate': typeof DonateRoute
   '/forks-legal': typeof ForksLegalRoute
   '/github': typeof GithubRoute
   '/install': typeof InstallRoute
+  '/llms-full.txt': typeof LlmsFullDottxtRoute
   '/pricing': typeof PricingRoute
   '/privacy': typeof PrivacyRoute
   '/sponsor': typeof SponsorRoute
   '/terms': typeof TermsRoute
   '/twitter': typeof TwitterRoute
   '/x': typeof XRoute
+  '/docs/$slug': typeof DocsSlugRoute
+  '/docs/llms.txt': typeof DocsLlmsDottxtRoute
+  '/docs/sitemap.xml': typeof DocsSitemapDotxmlRoute
+  '/docs': typeof DocsIndexRoute
+  '/api/telemetry/install': typeof ApiTelemetryInstallRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/compare': typeof CompareRoute
   '/discord': typeof DiscordRoute
+  '/docs': typeof DocsRouteWithChildren
+  '/docs.md': typeof DocsDotmdRoute
   '/donate': typeof DonateRoute
   '/forks-legal': typeof ForksLegalRoute
   '/github': typeof GithubRoute
   '/install': typeof InstallRoute
+  '/llms-full.txt': typeof LlmsFullDottxtRoute
   '/pricing': typeof PricingRoute
   '/privacy': typeof PrivacyRoute
   '/sponsor': typeof SponsorRoute
   '/terms': typeof TermsRoute
   '/twitter': typeof TwitterRoute
   '/x': typeof XRoute
+  '/docs/$slug': typeof DocsSlugRoute
+  '/docs/llms.txt': typeof DocsLlmsDottxtRoute
+  '/docs/sitemap.xml': typeof DocsSitemapDotxmlRoute
+  '/docs/': typeof DocsIndexRoute
+  '/api/telemetry/install': typeof ApiTelemetryInstallRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -141,62 +212,89 @@ export interface FileRouteTypes {
     | '/'
     | '/compare'
     | '/discord'
+    | '/docs'
+    | '/docs.md'
     | '/donate'
     | '/forks-legal'
     | '/github'
     | '/install'
+    | '/llms-full.txt'
     | '/pricing'
     | '/privacy'
     | '/sponsor'
     | '/terms'
     | '/twitter'
     | '/x'
+    | '/docs/$slug'
+    | '/docs/llms.txt'
+    | '/docs/sitemap.xml'
+    | '/docs/'
+    | '/api/telemetry/install'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/compare'
     | '/discord'
+    | '/docs.md'
     | '/donate'
     | '/forks-legal'
     | '/github'
     | '/install'
+    | '/llms-full.txt'
     | '/pricing'
     | '/privacy'
     | '/sponsor'
     | '/terms'
     | '/twitter'
     | '/x'
+    | '/docs/$slug'
+    | '/docs/llms.txt'
+    | '/docs/sitemap.xml'
+    | '/docs'
+    | '/api/telemetry/install'
   id:
     | '__root__'
     | '/'
     | '/compare'
     | '/discord'
+    | '/docs'
+    | '/docs.md'
     | '/donate'
     | '/forks-legal'
     | '/github'
     | '/install'
+    | '/llms-full.txt'
     | '/pricing'
     | '/privacy'
     | '/sponsor'
     | '/terms'
     | '/twitter'
     | '/x'
+    | '/docs/$slug'
+    | '/docs/llms.txt'
+    | '/docs/sitemap.xml'
+    | '/docs/'
+    | '/api/telemetry/install'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   CompareRoute: typeof CompareRoute
   DiscordRoute: typeof DiscordRoute
+  DocsRoute: typeof DocsRouteWithChildren
+  DocsDotmdRoute: typeof DocsDotmdRoute
   DonateRoute: typeof DonateRoute
   ForksLegalRoute: typeof ForksLegalRoute
   GithubRoute: typeof GithubRoute
   InstallRoute: typeof InstallRoute
+  LlmsFullDottxtRoute: typeof LlmsFullDottxtRoute
   PricingRoute: typeof PricingRoute
   PrivacyRoute: typeof PrivacyRoute
   SponsorRoute: typeof SponsorRoute
   TermsRoute: typeof TermsRoute
   TwitterRoute: typeof TwitterRoute
   XRoute: typeof XRoute
+  ApiTelemetryInstallRoute: typeof ApiTelemetryInstallRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -220,6 +318,20 @@ declare module '@tanstack/react-router' {
       path: '/discord'
       fullPath: '/discord'
       preLoaderRoute: typeof DiscordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs': {
+      id: '/docs'
+      path: '/docs'
+      fullPath: '/docs'
+      preLoaderRoute: typeof DocsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs.md': {
+      id: '/docs.md'
+      path: '/docs.md'
+      fullPath: '/docs.md'
+      preLoaderRoute: typeof DocsDotmdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/donate': {
@@ -248,6 +360,13 @@ declare module '@tanstack/react-router' {
       path: '/install'
       fullPath: '/install'
       preLoaderRoute: typeof InstallRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/llms-full.txt': {
+      id: '/llms-full.txt'
+      path: '/llms-full.txt'
+      fullPath: '/llms-full.txt'
+      preLoaderRoute: typeof LlmsFullDottxtRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/pricing': {
@@ -292,23 +411,78 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof XRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/docs/': {
+      id: '/docs/'
+      path: '/'
+      fullPath: '/docs/'
+      preLoaderRoute: typeof DocsIndexRouteImport
+      parentRoute: typeof DocsRoute
+    }
+    '/docs/$slug': {
+      id: '/docs/$slug'
+      path: '/$slug'
+      fullPath: '/docs/$slug'
+      preLoaderRoute: typeof DocsSlugRouteImport
+      parentRoute: typeof DocsRoute
+    }
+    '/docs/llms.txt': {
+      id: '/docs/llms.txt'
+      path: '/llms.txt'
+      fullPath: '/docs/llms.txt'
+      preLoaderRoute: typeof DocsLlmsDottxtRouteImport
+      parentRoute: typeof DocsRoute
+    }
+    '/docs/sitemap.xml': {
+      id: '/docs/sitemap.xml'
+      path: '/sitemap.xml'
+      fullPath: '/docs/sitemap.xml'
+      preLoaderRoute: typeof DocsSitemapDotxmlRouteImport
+      parentRoute: typeof DocsRoute
+    }
+    '/api/telemetry/install': {
+      id: '/api/telemetry/install'
+      path: '/api/telemetry/install'
+      fullPath: '/api/telemetry/install'
+      preLoaderRoute: typeof ApiTelemetryInstallRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
+
+interface DocsRouteChildren {
+  DocsSlugRoute: typeof DocsSlugRoute
+  DocsLlmsDottxtRoute: typeof DocsLlmsDottxtRoute
+  DocsSitemapDotxmlRoute: typeof DocsSitemapDotxmlRoute
+  DocsIndexRoute: typeof DocsIndexRoute
+}
+
+const DocsRouteChildren: DocsRouteChildren = {
+  DocsSlugRoute: DocsSlugRoute,
+  DocsLlmsDottxtRoute: DocsLlmsDottxtRoute,
+  DocsSitemapDotxmlRoute: DocsSitemapDotxmlRoute,
+  DocsIndexRoute: DocsIndexRoute,
+}
+
+const DocsRouteWithChildren = DocsRoute._addFileChildren(DocsRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   CompareRoute: CompareRoute,
   DiscordRoute: DiscordRoute,
+  DocsRoute: DocsRouteWithChildren,
+  DocsDotmdRoute: DocsDotmdRoute,
   DonateRoute: DonateRoute,
   ForksLegalRoute: ForksLegalRoute,
   GithubRoute: GithubRoute,
   InstallRoute: InstallRoute,
+  LlmsFullDottxtRoute: LlmsFullDottxtRoute,
   PricingRoute: PricingRoute,
   PrivacyRoute: PrivacyRoute,
   SponsorRoute: SponsorRoute,
   TermsRoute: TermsRoute,
   TwitterRoute: TwitterRoute,
   XRoute: XRoute,
+  ApiTelemetryInstallRoute: ApiTelemetryInstallRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

@@ -1,12 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router"
 import { z } from "zod"
 
-import { InstanceNetworkPage } from "@/components/instance-network-page"
+import { ServerNetworkPage } from "@/components/network/server-network"
 import { pageTitle } from "@/lib/page-title"
 import {
   accessCapabilitiesQueryOptions,
-  instanceWebRoutesQueryOptions,
-  tailscaleStacksQueryOptions,
+  webRoutesQueryOptions,
+  tunnelsQueryOptions,
 } from "@/lib/query-options"
 import { requireServerDestinationAccess } from "@/lib/route-access"
 
@@ -28,13 +28,17 @@ export const Route = createFileRoute("/_app/server/$serverId/network")({
     const { instance, queryClient } = context
     if (typeof window === "undefined" || !instance) return
     void queryClient.prefetchQuery(
-      instanceWebRoutesQueryOptions(instance.relayId, instance.id)
+      webRoutesQueryOptions({
+        relayId: instance.relayId,
+        resourceId: instance.id,
+        resourceType: "instance",
+      })
     )
     const capabilities = queryClient.getQueryData(
       accessCapabilitiesQueryOptions().queryKey
     )
     if (capabilities?.isPlatformAdmin)
-      void queryClient.prefetchQuery(tailscaleStacksQueryOptions())
+      void queryClient.prefetchQuery(tunnelsQueryOptions())
   },
   component: NetworkRoute,
   head: () => ({ meta: [{ title: pageTitle("Network") }] }),
@@ -42,6 +46,5 @@ export const Route = createFileRoute("/_app/server/$serverId/network")({
 
 function NetworkRoute() {
   const { edit } = Route.useSearch()
-
-  return <InstanceNetworkPage editGamePort={edit === "game-port"} />
+  return <ServerNetworkPage editGamePort={edit === "game-port"} />
 }

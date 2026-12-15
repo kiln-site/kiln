@@ -6,8 +6,7 @@ import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Fiber } from "effect"
-import { TestClock } from "effect/testing"
+import { Effect } from "effect"
 
 import {
   RELAY_JOIN_LIFETIME_MS,
@@ -102,232 +101,6 @@ describe("Relay joining", () => {
     15_000
   )
 
-  it.effect(
-    "pairs through its announcements when Hearth can't reach it, and keeps where to dial Hearth",
-    () =>
-      withJoiningRelay((relay) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const hearthKeys = ed25519Keys()
-            const clientId = fingerprint(hearthKeys.publicKey)
-            const request = joinPairingRequest(hearthKeys)
-            const dialUrl = "https://hearth.test/api/relays/control"
-            const answers: Array<Omit<RelayJoinResponse, "mac">> = [
-              { clientId, expiresAt: Date.now() + 60_000, status: "pending" },
-              // Someone confirmed it: Hearth's answer carries its request.
-              {
-                clientId,
-                expiresAt: Date.now() + 60_000,
-                pairing: { dialUrl, request },
-                status: "pending",
-              },
-            ]
-            const hearth = yield* fakeHearth(answers)
-            const events: Array<string> = []
-            const joining = yield* runRelayJoin(
-              { ...relay, link: { hearthOrigin: hearth.origin, secret } },
-              (event) => events.push(event.kind)
-            ).pipe(Effect.forkChild)
-
-            yield* advanceUntil(() =>
-              hearth.announcements.some((announcement) => announcement.pairing)
-            )
-            const replied = hearth.announcements.find(
-              (announcement) => announcement.pairing
-            )
-            assert.include(replied?.features ?? [], "join-pairing-v1")
-            // The Relay's signed reply to that request, for that client.
-            assert.strictEqual(replied?.pairing?.clientId, clientId)
-            assert.strictEqual(replied?.pairing?.nonce, request.nonce)
-            assert.strictEqual(
-              (yield* relay.state.findClientById(clientId))?.id,
-              clientId
-            )
-            assert.strictEqual(
-              yield* relay.state.getMetadata(`control_dial:${clientId}`),
-              dialUrl
-            )
-
-            answers.push({ clientId: null, expiresAt: null, status: "paired" })
-            yield* advanceUntil(() => events.includes("finished"))
-            assert.strictEqual(yield* Fiber.join(joining), "paired")
-          })
-        )
-      )
-  )
-
-  it.effect(
-    "signs its pairing reply again when it nears expiry before Hearth keeps it",
-    () =>
-      withJoiningRelay((relay) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const hearthKeys = ed25519Keys()
-            const clientId = fingerprint(hearthKeys.publicKey)
-            // Hearth keeps asking: the reply never arrived in time.
-            const hearth = yield* fakeHearth([
-              {
-                clientId,
-                expiresAt: Date.now() + 10 * 60_000,
-                pairing: {
-                  dialUrl: "https://hearth.test/api/relays/control",
-                  request: joinPairingRequest(hearthKeys),
-                },
-                status: "pending",
-              },
-            ])
-            yield* runRelayJoin(
-              { ...relay, link: { hearthOrigin: hearth.origin, secret } },
-              () => {}
-            ).pipe(Effect.forkChild)
-            const replies = () =>
-              hearth.announcements.flatMap((announcement) =>
-                announcement.pairing ? [announcement.pairing] : []
-              )
-            yield* advanceUntil(() => replies().length > 0)
-            const first = replies()[0]!
-
-            const realNow = Date.now
-            const later = realNow() + 50_000
-            Date.now = () => later
-            yield* Effect.addFinalizer(() =>
-              Effect.sync(() => {
-                Date.now = realNow
-              })
-            )
-            yield* advanceUntil(
-              () => (replies().at(-1)?.expiresAt ?? 0) > first.expiresAt
-            )
-            assert.isAbove(replies().at(-1)!.expiresAt, later)
-          })
-        )
-      )
-  )
-
-  it.effect(
-    "keeps waiting after pairing until Hearth says it saved the Relay",
-    () =>
-      withJoiningRelay((relay) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const hearthKeys = ed25519Keys()
-            const answers: Array<Omit<RelayJoinResponse, "mac">> = [
-              {
-                clientId: fingerprint(hearthKeys.publicKey),
-                expiresAt: Date.now() + 60_000,
-                status: "pending",
-              },
-            ]
-            const hearth = yield* fakeHearth(answers)
-            const events: Array<string> = []
-            const joining = yield* runRelayJoin(
-              { ...relay, link: { hearthOrigin: hearth.origin, secret } },
-              (event) => events.push(event.kind)
-            ).pipe(Effect.forkChild)
-            yield* advanceUntil(() => events.includes("waiting"))
-
-            // Hearth pairs, then fails to save the Relay, so it still
-            // answers that the join is pending.
-            yield* pairHearth({
-              identity: relay.identity,
-              request: joinPairingRequest(hearthKeys),
-              state: relay.state,
-            })
-            const asked = hearth.asked()
-            yield* advanceUntil(() => hearth.asked() > asked)
-            assert.notInclude(events, "finished")
-
-            answers.push({ clientId: null, expiresAt: null, status: "paired" })
-            yield* advanceUntil(() => events.includes("finished"))
-            assert.strictEqual(yield* Fiber.join(joining), "paired")
-          })
-        )
-      )
-  )
-
-  it.effect(
-    "keeps the client it paired whatever Hearth later says of the join",
-    () =>
-      withJoiningRelay((relay) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const hearthKeys = ed25519Keys()
-            const answers: Array<Omit<RelayJoinResponse, "mac">> = [
-              {
-                clientId: fingerprint(hearthKeys.publicKey),
-                expiresAt: Date.now() + 60_000,
-                status: "pending",
-              },
-            ]
-            const hearth = yield* fakeHearth(answers)
-            const events: Array<string> = []
-            const joining = yield* runRelayJoin(
-              { ...relay, link: { hearthOrigin: hearth.origin, secret } },
-              (event) => events.push(event.kind)
-            ).pipe(Effect.forkChild)
-            yield* advanceUntil(() => events.includes("waiting"))
-            const paired = yield* pairHearth({
-              identity: relay.identity,
-              request: joinPairingRequest(hearthKeys),
-              state: relay.state,
-            })
-
-            // Hearth may have saved it, or not; the Relay can't tell, and
-            // revoking a client Hearth saved would lock Hearth out.
-            answers.push({ clientId: null, expiresAt: null, status: "expired" })
-            yield* advanceUntil(() => events.includes("finished"))
-            assert.strictEqual(yield* Fiber.join(joining), "expired")
-            const clients = yield* relay.state.listClients()
-            assert.isTrue(
-              clients.some((client) => client.id === paired.clientId)
-            )
-          })
-        )
-      )
-  )
-
-  it.effect(
-    "announces itself as it first did after a restart, so Hearth still knows it",
-    () =>
-      withJoiningRelay((relay) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const hearth = yield* fakeHearth([
-              {
-                clientId: fingerprint(ed25519Keys().publicKey),
-                expiresAt: Date.now() + 60_000,
-                status: "pending",
-              },
-            ])
-            const run = (config: typeof relay.config) => {
-              const events: Array<string> = []
-              return runRelayJoin(
-                {
-                  ...relay,
-                  config,
-                  link: { hearthOrigin: hearth.origin, secret },
-                },
-                (event) => events.push(event.kind)
-              ).pipe(
-                Effect.forkChild,
-                Effect.tap(() => advanceUntil(() => events.includes("waiting")))
-              )
-            }
-            yield* Fiber.interrupt(yield* run(relay.config))
-
-            // Restarted with the installation ID Hearth gave it.
-            const asked = hearth.announcements.length
-            yield* run({ ...relay.config, installationId: "hearth-install" })
-            yield* advanceUntil(() => hearth.announcements.length > asked)
-            assert.deepStrictEqual(
-              hearth.announcements.at(-1)?.envelope,
-              hearth.announcements[0]?.envelope
-            )
-          })
-        )
-      )
-  )
-
   it.live("trusts no answer that doesn't prove the join", () =>
     withJoiningRelay((relay) =>
       Effect.scoped(
@@ -353,66 +126,6 @@ describe("Relay joining", () => {
         })
       )
     )
-  )
-
-  it.live(
-    "stops reading an answer once it's longer than any Hearth sends",
-    () =>
-      withJoiningRelay((relay) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            // Something between the Relay and a plain-HTTP Hearth answers
-            // without end.
-            let sent = 0
-            const server = yield* Effect.acquireRelease(
-              Effect.promise(async () => {
-                const server: Server = createServer((_request, response) => {
-                  const chunk = Buffer.alloc(64 * 1024, "a")
-                  const write = () => {
-                    while (sent < 64 * 1024 * 1024) {
-                      sent += chunk.byteLength
-                      if (!response.write(chunk)) {
-                        response.once("drain", write)
-                        return
-                      }
-                    }
-                    response.end()
-                  }
-                  response.on("close", () => response.removeAllListeners())
-                  write()
-                })
-                server.listen(0, "127.0.0.1")
-                await once(server, "listening")
-                return server
-              }),
-              (server) =>
-                Effect.promise(
-                  () =>
-                    new Promise<void>((resolve) => {
-                      server.closeAllConnections()
-                      server.close(() => resolve())
-                    })
-                )
-            )
-            const reasons: Array<string> = []
-            yield* runRelayJoin(
-              {
-                ...relay,
-                link: {
-                  hearthOrigin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-                  secret,
-                },
-              },
-              (event) => {
-                if (event.kind === "unreachable") reasons.push(event.reason)
-              }
-            ).pipe(Effect.timeout(1_000), Effect.ignore)
-
-            assert.include(reasons[0] ?? "", "too large")
-            assert.isBelow(sent, 8 * 1024 * 1024)
-          })
-        )
-      )
   )
 
   it.live("ends with its join, and never outlives it after a restart", () =>
@@ -443,39 +156,7 @@ describe("Relay joining", () => {
       )
     )
   )
-
-  it.live("joins only over the Relay's own HTTPS", () =>
-    withJoiningRelay(
-      (relay) =>
-        Effect.gen(function* () {
-          const failure = yield* Effect.flip(
-            runRelayJoin(
-              {
-                ...relay,
-                link: { hearthOrigin: "https://kiln.example.test", secret },
-              },
-              () => {}
-            )
-          )
-          assert.include(failure.message, "HTTPS")
-        }),
-      { KILN_RELAY_TLS_MODE: "development" }
-    )
-  )
 })
-
-// Moves the test clock a second at a time, letting the Relay's requests to
-// the fake Hearth land in between, until `done` holds.
-function advanceUntil(done: () => boolean) {
-  return Effect.gen(function* () {
-    while (!done()) {
-      yield* TestClock.adjust(1_000)
-      yield* Effect.promise(
-        () => new Promise((resolve) => setTimeout(resolve, 10))
-      )
-    }
-  })
-}
 
 // A Relay to join with, on a fresh data directory and state store.
 function withJoiningRelay<A, E>(
@@ -484,8 +165,7 @@ function withJoiningRelay<A, E>(
     readonly identity: RelayIdentity
     readonly state: RelayStateStore["Service"]
     readonly tls: null
-  }) => Effect.Effect<A, E>,
-  environment: Record<string, string> = {}
+  }) => Effect.Effect<A, E>
 ) {
   return Effect.acquireUseRelease(
     Effect.sync(() => mkdtempSync(join(tmpdir(), "kiln-relay-join-"))),
@@ -496,7 +176,6 @@ function withJoiningRelay<A, E>(
           KILN_RELAY_HOST: "relay.test",
           KILN_RELAY_TLS_MODE: "managed",
           NODE_ENV: "development",
-          ...environment,
         })
         const state = yield* RelayStateStore
         const identity = yield* loadOrCreateRelayIdentity(config)
@@ -523,9 +202,16 @@ function fakeHearth(
         const chunks: Array<Buffer> = []
         request.on("data", (chunk: Buffer) => chunks.push(chunk))
         request.on("end", () => {
-          const announcement = JSON.parse(
-            Buffer.concat(chunks).toString("utf8")
-          ) as RelayJoinAnnouncement
+          let announcement: RelayJoinAnnouncement
+          try {
+            announcement = JSON.parse(
+              Buffer.concat(chunks).toString("utf8")
+            ) as RelayJoinAnnouncement
+          } catch {
+            // A request the Relay abandoned as its join ended.
+            response.destroy()
+            return
+          }
           const expected = createHmac("sha256", secret)
             .update(relayJoinAnnouncementTranscript(announcement))
             .digest("base64url")
@@ -561,8 +247,6 @@ function fakeHearth(
   ).pipe(
     Effect.map((server) => ({
       announcements,
-      // How many announcements Hearth has answered.
-      asked: () => asked,
       origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     }))
   )

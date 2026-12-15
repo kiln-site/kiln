@@ -6,14 +6,24 @@ import { Clock, Effect, Predicate } from "effect"
 import {
   appIdFromFileRoot,
   isRelayFileRoot,
+  parseCliRelaySubject,
   relayOperationRetentionMs,
+  scopeType,
 } from "@workspace/contracts"
 import type {
   RelayControlOperation,
   RelayOperationLookup,
 } from "@workspace/contracts"
 
+import {
+  changesSchema,
+  historySection,
+  type Change,
+  type Section,
+} from "@/lib/configuration-history"
+import { configurationSummary, type ConfigurationSummary } from "@/lib/activity"
 import { Database } from "@/effect/database"
+import { RelayUnavailableError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
 
 /**
@@ -44,7 +54,9 @@ export interface AuditTarget {
 export interface AuditEvent {
   readonly action: string
   readonly actor: AuditActor
-  readonly details: Readonly<Record<string, string>> | null
+  readonly details: Readonly<
+    Record<string, string | ConfigurationSummary>
+  > | null
   readonly errorCode: string | null
   readonly finishedAt: number | null
   readonly id: string
@@ -59,11 +71,11 @@ export interface AuditEvent {
  * The actor a Relay request's subject names: a user, a CLI credential acting
  * for a user (`cli/<credential>/<user>`), or Hearth itself.
  */
-export function auditActorForSubject(subject: string | undefined): AuditActor {
+function auditActorForSubject(subject: string | undefined): AuditActor {
   if (!subject) return { credentialId: null, kind: "system", userId: null }
-  const cli = /^cli\/([^/]+)\/(.+)$/u.exec(subject)
+  const cli = parseCliRelaySubject(subject)
   return cli
-    ? { credentialId: cli[1]!, kind: "cli", userId: cli[2]! }
+    ? { credentialId: cli.credentialId, kind: "cli", userId: cli.userId }
     : { credentialId: null, kind: "user", userId: subject }
 }
 
@@ -89,6 +101,20 @@ export function relayChangeTarget(
     Predicate.isString(nested.id)
   ) {
     return { id: nested.id, kind: nested.kind }
+  }
+  // Power, deploying, limits and web routes name their target's kind beside
+  // its ID, for every kind alike.
+  if (
+    operation === "instance.action" ||
+    operation === "instance.deploy" ||
+    operation === "instance.limits.write" ||
+    operation === "instance.network.routes.write"
+  ) {
+    const kind = field("kind")
+    const id = field("id")
+    if (id && (kind === "instance" || kind === "app" || kind === "database")) {
+      return { id, kind }
+    }
   }
   const [area] = operation.split(".")
   if (area === "instance") {
@@ -126,7 +152,13 @@ function safeDetails(payload: unknown): Record<string, string> | null {
   return Object.keys(details).length ? details : null
 }
 
-/** Records a Relay change as pending, before it's sent. */
+/**
+ * Records a Relay change as pending, before it's sent. A durable step sends
+ * one again under its ID when its Relay never saw it: its record is the one
+ * it has, by whoever it first named, and pending again if all that was
+ * known of it was that it hadn't run or couldn't be told. What its Relay
+ * said of it stays.
+ */
 export const recordRelayChangeStarted = Effect.fn(
   "audit.recordRelayChangeStarted"
 )(function* (input: {
@@ -151,7 +183,11 @@ export const recordRelayChangeStarted = Effect.fn(
        (id, occurred_at, actor_kind, actor_user_id, actor_credential_id,
         action, target_kind, target_id, relay_id, operation_id, outcome,
         details)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+     ON DUPLICATE KEY UPDATE
+       finished_at = IF(outcome IN ('not_run', 'unknown'), NULL, finished_at),
+       error_code = IF(outcome IN ('not_run', 'unknown'), NULL, error_code),
+       outcome = IF(outcome IN ('not_run', 'unknown'), 'pending', outcome)`,
     [
       randomUUID(),
       now,
@@ -169,7 +205,13 @@ export const recordRelayChangeStarted = Effect.fn(
 })
 
 /**
- * Gives a pending Relay change its outcome. Settled ones are kept as they are.
+ * Gives a pending Relay change its outcome, as whoever sent it or a pass
+ * settling what was left pending found it. One its Relay answered,
+ * succeeded or failed, is kept as it is, and so is one its Relay withdrew
+ * before it ran. One Hearth could only guess at, as not run or unknown,
+ * gives way to what is found later: not run to unknown, and both to an
+ * answer. A durable step, which sends one change more than once, settles
+ * its own (`settleRelayChange`).
  * A failure keeps only its code: error messages can repeat what was sent,
  * such as a password a database refused.
  */
@@ -186,14 +228,323 @@ export const recordRelayChangeFinished = Effect.fn(
     "audit.recordRelayChangeFinished",
     `UPDATE ${databaseTable("audit_event")}
         SET outcome = ?, finished_at = ?, error_code = ?
-      WHERE operation_id = ? AND outcome = 'pending'`,
+      WHERE operation_id = ?
+        AND (outcome = 'pending'
+             OR (outcome = 'not_run'
+                 AND COALESCE(error_code, '') <> 'operation_withdrawn'
+                 AND ? IN ('unknown', 'succeeded', 'failed'))
+             OR (outcome = 'unknown' AND ? IN ('succeeded', 'failed')))`,
     [
       input.outcome,
       now,
       input.errorCode?.slice(0, 64) ?? null,
       input.operationId,
+      input.outcome,
+      input.outcome,
     ]
   )
+})
+
+/**
+ * What a send's failure says became of its change: whether its Relay ran
+ * it, never had it, or can't be told.
+ */
+export function relayChangeFailure(error: unknown): {
+  readonly errorCode?: string
+  readonly outcome: "failed" | "not_run" | "succeeded" | "unknown"
+} {
+  if (!(error instanceof RelayUnavailableError)) return { outcome: "failed" }
+  if (error.outcome === "unknown") {
+    return {
+      ...(error.code ? { errorCode: error.code } : {}),
+      outcome: "unknown",
+    }
+  }
+  // It went through; only its reply was lost.
+  if (error.code === "result_unavailable") {
+    return { errorCode: error.code, outcome: "succeeded" }
+  }
+  // An error the Relay sent back carries a code. One without came from the
+  // connection, before the Relay had the change.
+  if (
+    !error.code ||
+    error.code === "forbidden" ||
+    error.code === "operation_withdrawn" ||
+    error.code === "relay_paused" ||
+    error.code === "operation_refused" ||
+    error.code === "too_many_requests"
+  ) {
+    return {
+      ...(error.code ? { errorCode: error.code } : {}),
+      outcome: "not_run",
+    }
+  }
+  return { errorCode: error.code, outcome: "failed" }
+}
+
+/**
+ * Gives a Relay change the outcome its durable step settled on, whatever
+ * was written of it before. The step sends one change again under its ID
+ * and asks its Relay's journal how an earlier send went, so it alone knows
+ * what became of the change: a send's own write says how that send went,
+ * and can land after a later one's.
+ */
+export const settleRelayChange = Effect.fn("audit.settleRelayChange")(
+  function* (input: {
+    readonly errorCode?: string | undefined
+    readonly operationId: string
+    readonly outcome: Exclude<AuditOutcome, "pending">
+  }) {
+    const database = yield* Database
+    const now = yield* Clock.currentTimeMillis
+    yield* database.execute(
+      "audit.settleRelayChange",
+      `UPDATE ${databaseTable("audit_event")}
+          SET outcome = ?, finished_at = ?, error_code = ?
+        WHERE operation_id = ?`,
+      [
+        input.outcome,
+        now,
+        input.errorCode?.slice(0, 64) ?? null,
+        input.operationId,
+      ]
+    )
+  }
+)
+
+// What a Relay's journal says became of a change, when it says: one it
+// withdrew before it ran didn't run.
+function answeredOutcome(answer: RelayOperationLookup): {
+  readonly errorCode?: string
+  readonly outcome: "failed" | "not_run" | "succeeded"
+} | null {
+  if (answer.status === "succeeded") return { outcome: "succeeded" }
+  if (answer.status !== "failed") return null
+  return {
+    errorCode: answer.code,
+    outcome: answer.code === "operation_withdrawn" ? "not_run" : "failed",
+  }
+}
+
+/**
+ * Records a Hearth operation that ended: who ran it, on what, and how it
+ * went. A failure keeps only its error's tag, as a Relay change's does.
+ * One that's Activity's record of its change (`activity`) is shown there
+ * in place of the Relay records of the requests it sent.
+ */
+export const recordOperationAudit = Effect.fn("audit.recordOperation")(
+  function* (input: {
+    readonly action: string
+    readonly activity: boolean
+    readonly summary?: ConfigurationSummary | undefined
+    readonly actor: AuditActor
+    readonly errorCode?: string | undefined
+    readonly finishedAt: number
+    readonly occurredAt: number
+    readonly operationId: string
+    readonly outcome: "failed" | "succeeded"
+    readonly relayId?: string | null | undefined
+    readonly target: AuditTarget
+  }) {
+    const database = yield* Database
+    yield* database.execute(
+      "audit.recordOperation",
+      `INSERT INTO ${databaseTable("audit_event")}
+         (id, occurred_at, finished_at, actor_kind, actor_user_id,
+          actor_credential_id, action, target_kind, target_id, relay_id,
+          operation_id, outcome, error_code, activity, details)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        randomUUID(),
+        input.occurredAt,
+        input.finishedAt,
+        input.actor.kind,
+        input.actor.userId,
+        input.actor.credentialId,
+        input.action,
+        input.target.kind,
+        input.target.id.slice(0, 128),
+        input.relayId ?? null,
+        input.operationId,
+        input.outcome,
+        input.errorCode?.slice(0, 64) ?? null,
+        input.activity,
+        input.summary
+          ? JSON.stringify({
+              configuration: configurationSummary.parse(input.summary),
+            })
+          : null,
+      ]
+    )
+  }
+)
+
+/** One of Hearth's audit records that Activity shows (`activity`). */
+export interface ActivityAuditEvent {
+  readonly summary: ConfigurationSummary | null
+  readonly revision: {
+    section: Section
+    version: number
+    from: number | null
+    changes: Change[]
+  } | null
+  readonly action: string
+  readonly actor: AuditActor
+  readonly id: string
+  /**
+   * When its operation ended, by Hearth's clock: after every request it
+   * sent ran and every change it made happened. A Relay's clock may say
+   * otherwise of its records of those requests.
+   */
+  readonly occurredAt: number
+  /** The run of its operation, which the requests it sent name. */
+  readonly operationId: string | null
+  readonly relayId: string
+  readonly target: AuditTarget
+}
+
+/**
+ * Which of those records on one Relay someone's Activity reads, as it reads
+ * that Relay's audit: everything there, every game server's, or those of
+ * the game servers named.
+ */
+export interface ActivityAuditQuery {
+  readonly from?: number | undefined
+  readonly to?: number | undefined
+  readonly limit: number
+  readonly relayId: string
+  readonly reach:
+    | { readonly kind: "relay" }
+    | { readonly kind: "servers" }
+    | { readonly kind: "server"; readonly ids: ReadonlyArray<string> }
+}
+
+interface ActivityAuditRow extends RowDataPacket {
+  summary: string | null
+  section: string | null
+  version: number | null
+  restored_from: number | null
+  changes: string | null
+  action: string
+  actor_credential_id: string | null
+  actor_kind: AuditActor["kind"]
+  actor_user_id: string | null
+  finished_at: number | string
+  id: string
+  operation_id: string | null
+  relay_id: string
+  target_id: string
+  target_kind: string
+}
+
+/**
+ * The newest records Activity shows that a query reaches on its Relay, by
+ * when each operation ended, newest first: one statement that walks
+ * `audit_event_activity_idx` back from the newest on that Relay and stops
+ * at the limit.
+ */
+export const listActivityAuditEvents = Effect.fn("audit.listActivity")(
+  function* (query: ActivityAuditQuery) {
+    const { reach } = query
+    if (reach.kind === "server" && reach.ids.length === 0) return []
+    const database = yield* Database
+    const rows = yield* database.queryRows<ActivityAuditRow>(
+      "audit.listActivity",
+      `SELECT id, finished_at, actor_kind, actor_user_id,
+              actor_credential_id, action, a.target_kind, a.target_id, a.relay_id,
+              JSON_UNQUOTE(JSON_EXTRACT(a.details,'$.configuration')) AS summary,
+              a.operation_id, r.version, r.section, r.restored_from,
+              CAST(r.changes AS CHAR) AS changes
+         FROM ${databaseTable("audit_event")} a
+         LEFT JOIN ${databaseTable("configuration_revision")} r ON r.operation_id=a.operation_id AND r.confirmed=1
+        WHERE activity = 1 AND a.relay_id = ?
+          ${query.from === undefined ? "" : "AND finished_at >= ?"}
+          ${query.to === undefined ? "" : "AND finished_at <= ?"}
+          ${reach.kind === "relay" ? "" : "AND a.target_kind = ?"}
+          ${
+            reach.kind === "server"
+              ? `AND a.target_id IN (${reach.ids.map(() => "?").join(", ")})`
+              : ""
+          }
+        ORDER BY finished_at DESC, id DESC
+        LIMIT ?`,
+      [
+        query.relayId,
+        ...(query.from === undefined ? [] : [query.from]),
+        ...(query.to === undefined ? [] : [query.to]),
+        ...(reach.kind === "relay" ? [] : [scopeType("server")]),
+        ...(reach.kind === "server" ? reach.ids : []),
+        Math.max(query.limit, 1),
+      ]
+    )
+    return rows.map((row): ActivityAuditEvent => ({
+      summary: row.summary
+        ? configurationSummary.parse(JSON.parse(row.summary))
+        : null,
+      revision:
+        row.version && row.changes
+          ? {
+              section: historySection.parse(row.section),
+              version: row.version,
+              from: row.restored_from,
+              changes: changesSchema.parse(JSON.parse(row.changes)),
+            }
+          : null,
+      action: row.action,
+      actor: {
+        credentialId: row.actor_credential_id,
+        kind: row.actor_kind,
+        userId: row.actor_user_id,
+      },
+      id: row.id,
+      occurredAt: Number(row.finished_at),
+      operationId: row.operation_id,
+      relayId: row.relay_id,
+      target: { id: row.target_id, kind: row.target_kind },
+    }))
+  }
+)
+
+interface ActivityRunRow extends RowDataPacket {
+  operation_id: string
+  relay_id: string
+  target_id: string
+  target_kind: string
+}
+
+/**
+ * Of some operation runs, those Activity shows by Hearth's record, with
+ * the Relay and the target each was on, whenever it happened: a Relay's
+ * record of a request one of them sent is left out wherever it falls, as
+ * the run is shown once by Hearth's. By `audit_event_operation_unique`.
+ */
+export const findActivityRuns = Effect.fn("audit.findActivityRuns")(function* (
+  operationIds: ReadonlyArray<string>
+) {
+  const database = yield* Database
+  const runs = new Map<
+    string,
+    { readonly relayId: string; readonly target: AuditTarget }
+  >()
+  const unique = [...new Set(operationIds)]
+  for (let start = 0; start < unique.length; start += 500) {
+    const batch = unique.slice(start, start + 500)
+    const rows = yield* database.queryRows<ActivityRunRow>(
+      "audit.findActivityRuns",
+      `SELECT operation_id, relay_id, target_kind, target_id
+           FROM ${databaseTable("audit_event")}
+          WHERE operation_id IN (${batch.map(() => "?").join(", ")})
+            AND activity = 1 AND relay_id IS NOT NULL`,
+      batch
+    )
+    for (const row of rows) {
+      runs.set(row.operation_id, {
+        relayId: row.relay_id,
+        target: { id: row.target_id, kind: row.target_kind },
+      })
+    }
+  }
+  return runs
 })
 
 interface PendingRow extends RowDataPacket {
@@ -250,19 +601,10 @@ export const reconcilePendingRelayChanges = Effect.fn(
       const remembered = Number(row.occurred_at) > now - RELAY_REMEMBERS_MS
       yield* recordRelayChangeFinished({
         operationId: row.operation_id,
-        ...(outcome.status === "succeeded"
-          ? { outcome: "succeeded" as const }
-          : outcome.status === "failed"
-            ? {
-                errorCode: outcome.code,
-                outcome:
-                  outcome.code === "operation_withdrawn"
-                    ? ("not_run" as const)
-                    : ("failed" as const),
-              }
-            : outcome.status === "unknown" && remembered
-              ? { outcome: "not_run" as const }
-              : { outcome: "unknown" as const }),
+        ...(answeredOutcome(outcome) ??
+          (outcome.status === "unknown" && remembered
+            ? { outcome: "not_run" as const }
+            : { outcome: "unknown" as const })),
       })
     }
     const last = rows.at(-1)
@@ -313,7 +655,7 @@ export const listAuditEvents = Effect.fn("audit.list")(function* (options: {
       userId: row.actor_user_id,
     },
     details: Predicate.isObject(row.details)
-      ? (row.details as Record<string, string>)
+      ? (row.details as Record<string, string | ConfigurationSummary>)
       : null,
     errorCode: row.error_code,
     finishedAt: row.finished_at === null ? null : Number(row.finished_at),

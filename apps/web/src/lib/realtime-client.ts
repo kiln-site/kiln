@@ -32,6 +32,7 @@ import {
   updateRelaySnapshots,
   updateServerWorkspaces,
 } from "@/lib/server-workspace"
+import type { UpdateEligibility, UpdateOverview } from "@/server/updates"
 
 export interface ApplyRealtimeEventInput {
   event: Exclude<RealtimeClientEvent, { type: "relay.invalidate" | "reset" }>
@@ -85,8 +86,6 @@ function applyRealtimeEvent(input: ApplyRealtimeEventInput): void {
     queryClient,
     (snapshot) => applyRealtimeSnapshotEvent(snapshot, event),
     {
-      removesServers:
-        event.type === "instances.delta" && event.deleted.length > 0,
       upserted: event.type === "instances.delta" ? event.upserted : undefined,
       relay:
         event.type === "relay.status"
@@ -110,43 +109,20 @@ function applyRealtimeEvent(input: ApplyRealtimeEventInput): void {
       void recheckInstanceObservations(queryClient, {
         queryKey: instanceInventoryScope({ kind: "server", relayId, id }),
       })
-    if (!instances.isReady()) {
-      const snapshot = queryClient.getQueryData<RelayFleetSnapshot>(
-        queryKeys.relay.snapshot
-      )
-      // With no fleet loaded there is nothing to patch; its first reader
-      // fetches it fresh.
-      queryClient.setQueryData<Array<FleetInstance>>(
-        queryKeys.relay.instances,
-        (current) => {
-          const rows = current ?? snapshot?.instances
-          return rows && applyRealtimeInstancesEvent(rows, event)
-        }
-      )
-      if (instanceIdentityChanged) {
-        void invalidateNameDependentBackupRuns(queryClient)
+    const snapshot = queryClient.getQueryData<RelayFleetSnapshot>(
+      queryKeys.relay.snapshot
+    )
+    // The fleet collection follows this Query, as for every other fleet
+    // write. A direct collection write would stop it following later Query
+    // updates, such as stream recovery. With no fleet loaded there is
+    // nothing to patch; its first reader fetches it fresh.
+    queryClient.setQueryData<Array<FleetInstance>>(
+      queryKeys.relay.instances,
+      (current) => {
+        const rows = current ?? snapshot?.instances
+        return rows && applyRealtimeInstancesEvent(rows, event)
       }
-      return
-    }
-    instances.utils.writeBatch(() => {
-      for (const item of event.upserted) {
-        const key = `${item.relayId}:${item.id}`
-        instances.utils.writeUpsert(
-          mergeRealtimeInstance(
-            instances.get(key) as FleetInstance | undefined,
-            item
-          )
-        )
-      }
-      const deletedKeys = [
-        ...new Set(
-          event.deleted.map(
-            ({ instanceId, relayId }) => `${relayId}:${instanceId}`
-          )
-        ),
-      ].filter((key) => instances.has(key))
-      if (deletedKeys.length > 0) instances.utils.writeDelete(deletedKeys)
-    })
+    )
     if (instanceIdentityChanged) {
       void invalidateNameDependentBackupRuns(queryClient)
     }
@@ -157,12 +133,22 @@ function applyRealtimeEvent(input: ApplyRealtimeEventInput): void {
       queryKeys.relay.reachability,
       (relays) =>
         relays?.map((relay) =>
-          relay.id === event.relayId && relay.status !== event.status
-            ? { ...relay, status: event.status }
+          relay.id === event.relayId &&
+          (relay.status !== event.status ||
+            relay.updating !== (event.updating ?? false))
+            ? {
+                ...relay,
+                status: event.status,
+                updating: event.updating ?? false,
+              }
             : relay
         )
     )
-    recordReachabilityPush(queryClient, event.relayId, event.status)
+    recordReachabilityPush(queryClient, event.relayId, {
+      status: event.status,
+      updating: event.updating ?? false,
+    })
+    refreshUpdatesForReachability(queryClient, event)
     // Every observation on this Relay depends on its reachability.
     void recheckInstanceObservations(queryClient, {
       predicate: ({ queryKey }) =>
@@ -178,15 +164,17 @@ function applyRealtimeEvent(input: ApplyRealtimeEventInput): void {
       )
       return
     }
-    const changed = instances.toArray.flatMap((instance) =>
-      relayStatusChanged(instance, event)
-        ? [withRelayStatus(instance, event)]
-        : []
+    queryClient.setQueryData<Array<FleetInstance>>(
+      queryKeys.relay.instances,
+      (current) =>
+        current?.some((instance) => relayStatusChanged(instance, event))
+          ? current.map((instance) =>
+              relayStatusChanged(instance, event)
+                ? withRelayStatus(instance, event)
+                : instance
+            )
+          : current
     )
-    // Query Collection manual writes commit the collection and its backing
-    // TanStack Query cache together. A second setQueryData here would notify
-    // subscribers twice for the same reachability transition.
-    if (changed.length > 0) instances.utils.writeUpsert(changed)
   }
 }
 
@@ -241,6 +229,32 @@ function applyRealtimeSnapshotEvent(
 }
 
 type RelayStatusEvent = Extract<RealtimeClientEvent, { type: "relay.status" }>
+
+// The Updates dialog shows a Relay offline from Hearth's connection state
+// when it opened, or from an inspection it couldn't answer, as while it was
+// still connecting. A Relay that comes back, or goes, is read again, with
+// whether it can update; an update that's running holds both still.
+function refreshUpdatesForReachability(
+  queryClient: QueryClient,
+  event: RelayStatusEvent
+): void {
+  const shown = queryClient
+    .getQueryData<UpdateOverview>(queryKeys.updates)
+    ?.relays.find((relay) => relay.relayId === event.relayId)
+  if (!shown) return
+  const inspected = queryClient
+    .getQueryData<UpdateEligibility>(queryKeys.updateEligibility)
+    ?.relays.find((relay) => relay.relayId === event.relayId)
+  const reachable =
+    shown.reachable &&
+    (inspected === undefined || inspected.pending || inspected.reachable)
+  if (reachable === (event.status === "connected")) return
+  void queryClient.invalidateQueries({ exact: true, queryKey: queryKeys.updates })
+  void queryClient.invalidateQueries({
+    exact: true,
+    queryKey: queryKeys.updateEligibility,
+  })
+}
 
 function relayStatusChanged(
   item: { relayId: string; relayStatus: string; relayUpdating?: boolean },
@@ -369,13 +383,8 @@ export function applyDeletedInstance(
         instance.id !== deleted.instanceId ||
         instance.relayId !== deleted.relayId
     )
-  updateRelaySnapshots(
-    queryClient,
-    (snapshot) =>
-      snapshot
-        ? { ...snapshot, instances: remove(snapshot.instances) }
-        : snapshot,
-    { removesServers: true }
+  updateRelaySnapshots(queryClient, (snapshot) =>
+    snapshot ? { ...snapshot, instances: remove(snapshot.instances) } : snapshot
   )
   queryClient.setQueryData<RelayConnection>(
     queryKeys.relay.connection,

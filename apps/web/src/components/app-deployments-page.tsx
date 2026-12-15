@@ -17,13 +17,6 @@ import {
 
 import { Button } from "@workspace/ui/components/button"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@workspace/ui/components/dialog"
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -36,12 +29,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
-import { cn } from "@workspace/ui/lib/utils"
 
 import {
   deploymentDuration,
   deploymentStatusPresentation,
   deploymentTriggerLabels,
+  databaseDeploymentTriggerLabels,
+  serverDeploymentTriggerLabels,
   shortCommit,
   shortDigest,
 } from "@/components/app/app-deployment-presentation"
@@ -82,36 +76,79 @@ import {
 } from "@/lib/data-table-search"
 import { useCursorDataTableSource } from "@/lib/data-table-source"
 import {
-  appDeploymentLogQueryOptions,
-  appDeploymentsQueryOptions,
   appDirectoryQueryOptions,
-  queryKeys,
+  deploymentsQueryOptions,
+  serverDirectoryQueryOptions,
+  type DeploymentsScope,
 } from "@/lib/query-options"
 import { redeployAppDeployment } from "@/server/app-deployments"
-import type { AppDeploymentView } from "@/server/app-deployments.server"
+import type {
+  DeploymentView,
+  ServerDeploymentView,
+} from "@/server/app-deployments.server"
 
-// Every app's deployments, newest first, across the Relays the person can
-// read. Scoped to one app, this is that app's history.
+// Every App's deployments, every game server's installs, redeploys, and
+// changes of Brick, and every database's redeploys, newest first, across
+// the Relays the person can read. Scoped to one App or game server, this
+// is its history.
 
-type Deployment = AppDeploymentView
-type ScopeKind = "app" | "relay"
+// A tunnel's deployments are on its own page.
+type Deployment = Exclude<DeploymentView, { kind: "gateway" }>
+type AppDeployment = Extract<Deployment, { kind: "app" }>
+// One the Relay runs as a single request and logs under Hearth's ID.
+type RequestDeployment = Exclude<Deployment, { kind: "app" }>
 
-export interface AppDeploymentsScope {
-  appId?: string
-  relayId?: string
+// What a game server's or a database's deployment is of.
+function requestTarget(deployment: RequestDeployment) {
+  return deployment.kind === "server"
+    ? {
+        id: deployment.instanceId,
+        idLabel: "Game server ID",
+        name: deployment.serverName,
+      }
+    : {
+        id: deployment.databaseId,
+        idLabel: "Database ID",
+        name: deployment.databaseName,
+      }
+}
+type ScopeKind = "app" | "relay" | "server"
+
+export type AppDeploymentsScope = DeploymentsScope
+
+function triggerLabel(deployment: Deployment): string {
+  return deployment.kind === "server"
+    ? serverDeploymentTriggerLabels[deployment.trigger]
+    : deployment.kind === "database"
+      ? databaseDeploymentTriggerLabels[deployment.trigger]
+      : deploymentTriggerLabels[deployment.trigger]
+}
+
+function instanceName(deployment: Deployment): string {
+  return deployment.kind === "app"
+    ? deployment.appName
+    : requestTarget(deployment).name
+}
+
+function statusOf(deployment: Deployment) {
+  return deploymentStatusPresentation(
+    deployment.kind === "app" ? deployment : { ...deployment, rolling: null }
+  )
 }
 
 const columnHelper = createDataTableColumnHelper<Deployment>()
 const searchFields = [
-  (row: Deployment) => row.appName,
+  instanceName,
   (row: Deployment) => row.relayName,
-  (row: Deployment) => row.commitMessage ?? "",
-  (row: Deployment) => row.commitSha ?? "",
-  (row: Deployment) => row.repository ?? "",
-  (row: Deployment) => row.branch ?? "",
+  (row: Deployment) =>
+    row.kind === "server" ? (row.brickName ?? row.brickId ?? "") : "",
+  (row: Deployment) => (row.kind === "app" ? (row.commitMessage ?? "") : ""),
+  (row: Deployment) => (row.kind === "app" ? (row.commitSha ?? "") : ""),
+  (row: Deployment) => (row.kind === "app" ? (row.repository ?? "") : ""),
+  (row: Deployment) => (row.kind === "app" ? (row.branch ?? "") : ""),
   (row: Deployment) => row.triggeredByName ?? "",
-  (row: Deployment) => deploymentTriggerLabels[row.trigger],
-  (row: Deployment) => deploymentStatusPresentation(row).label,
+  triggerLabel,
+  (row: Deployment) => statusOf(row).label,
 ] as const
 
 export const AppDeploymentsPage = React.memo(function AppDeploymentsPage({
@@ -123,23 +160,14 @@ export const AppDeploymentsPage = React.memo(function AppDeploymentsPage({
   searchStore: DataTableSearchStore
   onScopeChange: (scope: AppDeploymentsScope) => void
 }) {
-  const [logFor, setLogFor] = React.useState<Deployment | null>(null)
-  const closeLog = React.useCallback(() => setLogFor(null), [])
   return (
     <WorkspacePage>
       <DeploymentsScopePicker scope={scope} onScopeChange={onScopeChange} />
       <DataTableWorkspace
         toolbar={<DeploymentsToolbar searchStore={searchStore} />}
       >
-        <DeploymentsTable
-          scope={scope}
-          searchStore={searchStore}
-          onOpenLog={setLogFor}
-        />
+        <DeploymentsTable scope={scope} searchStore={searchStore} />
       </DataTableWorkspace>
-      {logFor ? (
-        <DeploymentLogDialog deployment={logFor} onClose={closeLog} />
-      ) : null}
     </WorkspacePage>
   )
 })
@@ -152,8 +180,12 @@ const DeploymentsScopePicker = React.memo(function DeploymentsScopePicker({
   onScopeChange: (scope: AppDeploymentsScope) => void
 }) {
   const { data: apps = [] } = useQuery(appDirectoryQueryOptions())
+  const { data: servers = [] } = useQuery(serverDirectoryQueryOptions())
   const options = React.useMemo((): Array<ServerPickerOption<ScopeKind>> => {
-    const relays = new Map(apps.map((app) => [app.relayId, app.relayName]))
+    const relays = new Map([
+      ...apps.map((app) => [app.relayId, app.relayName] as const),
+      ...servers.map((server) => [server.relayId, server.relayName] as const),
+    ])
     return [
       ...[...relays].map(([id, name]) => ({
         id,
@@ -161,6 +193,13 @@ const DeploymentsScopePicker = React.memo(function DeploymentsScopePicker({
         name,
         relayId: id,
         relayName: name,
+      })),
+      ...servers.map((server) => ({
+        id: server.id,
+        kind: "server" as const,
+        name: server.name,
+        relayId: server.relayId,
+        relayName: server.relayName,
       })),
       ...apps.map((app) => ({
         id: app.id,
@@ -170,36 +209,41 @@ const DeploymentsScopePicker = React.memo(function DeploymentsScopePicker({
         relayName: app.relayName,
       })),
     ]
-  }, [apps])
+  }, [apps, servers])
   const selected = React.useMemo(
     () =>
       options.find((option) =>
-        scope.appId
-          ? option.kind === "app" &&
-            option.id === scope.appId &&
-            option.relayId === scope.relayId
+        scope.instance
+          ? option.kind === scope.instance.kind &&
+            option.id === scope.instance.id
           : option.kind === "relay" && option.id === scope.relayId
       ) ?? null,
-    [options, scope.appId, scope.relayId]
+    [options, scope.instance, scope.relayId]
   )
   const select = React.useCallback(
     (option: ServerPickerOption<ScopeKind> | null) =>
       onScopeChange(
         !option
           ? {}
-          : option.kind === "app"
-            ? { appId: option.id, relayId: option.relayId }
-            : { relayId: option.relayId }
+          : option.kind === "relay"
+            ? { relayId: option.relayId }
+            : {
+                instance: {
+                  id: option.id,
+                  kind: option.kind === "app" ? "app" : "server",
+                },
+                relayId: option.relayId,
+              }
       ),
     [onScopeChange]
   )
   return (
     <ServerScopePicker<ScopeKind>
-      allLabel="All apps"
-      ariaLabel="Apps and Relays"
+      allLabel="All instances"
+      ariaLabel="Apps, game servers, and Relays"
       changeLabel="Change scope"
-      chooseLabel="Choose app"
-      emptyMessage="No apps found."
+      chooseLabel="Choose app or game server"
+      emptyMessage="No Apps or game servers found."
       selectedServer={selected}
       servers={options}
       onSelect={select}
@@ -241,29 +285,23 @@ const DeploymentsRefreshButton = React.memo(
 const DeploymentsTable = React.memo(function DeploymentsTable({
   scope,
   searchStore,
-  onOpenLog,
 }: {
   scope: AppDeploymentsScope
   searchStore: DataTableSearchStore
-  onOpenLog: (deployment: Deployment) => void
 }) {
-  const query = useInfiniteQuery(appDeploymentsQueryOptions(scope))
+  const query = useInfiniteQuery(deploymentsQueryOptions(scope))
   const source = useCursorDataTableSource({
     getRowKey: deploymentKey,
     query,
-    resetKey: `${scope.relayId ?? ""}:${scope.appId ?? ""}`,
+    resetKey: `${scope.relayId ?? ""}:${scope.instance?.kind ?? ""}:${scope.instance?.id ?? ""}`,
   })
   const definition = React.useMemo(() => {
     const columns = columnHelper.columns([
-      columnHelper.accessor((row) => deploymentStatusPresentation(row).label, {
+      columnHelper.accessor((row) => statusOf(row).label, {
         id: "status",
         header: () => <span className="sr-only sm:not-sr-only">Status</span>,
         sortFn: "text",
-        cell: ({ row }) => (
-          <StatusIndicator
-            status={deploymentStatusPresentation(row.original)}
-          />
-        ),
+        cell: ({ row }) => <StatusIndicator status={statusOf(row.original)} />,
         meta: dataTableColumnMeta(
           { width: { base: "2.5rem", sm: statusColumnWidth } },
           {
@@ -273,24 +311,40 @@ const DeploymentsTable = React.memo(function DeploymentsTable({
           }
         ),
       }),
-      columnHelper.accessor((row) => row.appName, {
+      columnHelper.accessor(instanceName, {
         id: "app",
-        header: "App",
+        header: "Instance",
         sortFn: "text",
-        cell: ({ row }) => <DeploymentApp deployment={row.original} />,
+        cell: ({ row }) => <DeploymentInstance deployment={row.original} />,
         meta: dataTableColumnMeta(
           { width: "minmax(11rem,1fr)" },
           { cellClassName: "p-0" }
         ),
       }),
-      columnHelper.accessor((row) => row.commitMessage ?? "", {
-        id: "commit",
-        header: "Commit",
-        sortFn: "text",
-        cell: ({ row }) => <DeploymentCommit deployment={row.original} />,
-        meta: dataTableColumnMeta({ width: "minmax(12rem,1.4fr)" }),
-      }),
-      columnHelper.accessor((row) => deploymentTriggerLabels[row.trigger], {
+      columnHelper.accessor(
+        (row) =>
+          row.kind === "server"
+            ? (row.brickName ?? row.brickId ?? "")
+            : row.kind === "app"
+              ? (row.commitMessage ?? "")
+              : "",
+        {
+          id: "commit",
+          header: "Source",
+          sortFn: "text",
+          cell: ({ row }) =>
+            row.original.kind === "server" ? (
+              <DeploymentBrick deployment={row.original} />
+            ) : row.original.kind === "app" ? (
+              <DeploymentCommit deployment={row.original} />
+            ) : (
+              // A database deploys the image it was made from.
+              <span className="type-meta text-muted-foreground">Image</span>
+            ),
+          meta: dataTableColumnMeta({ width: "minmax(12rem,1.4fr)" }),
+        }
+      ),
+      columnHelper.accessor(triggerLabel, {
         id: "trigger",
         header: "Trigger",
         sortFn: "text",
@@ -325,9 +379,12 @@ const DeploymentsTable = React.memo(function DeploymentsTable({
         id: "actions",
         header: () => <span className="sr-only">Actions</span>,
         enableSorting: false,
-        cell: ({ row }) => (
-          <DeploymentActions deployment={row.original} onOpenLog={onOpenLog} />
-        ),
+        cell: ({ row }) =>
+          row.original.kind === "app" ? (
+            <DeploymentActions deployment={row.original} />
+          ) : (
+            <ServerDeploymentActions deployment={row.original} />
+          ),
         meta: dataTableColumnMeta(
           { width: "4.5rem" },
           { cellClassName: "px-1 sm:px-2", headerClassName: "px-1 sm:px-2" }
@@ -340,7 +397,7 @@ const DeploymentsTable = React.memo(function DeploymentsTable({
       getRowId: deploymentKey,
       search: { fields: searchFields },
     })
-  }, [onOpenLog])
+  }, [])
   return (
     <DataTable
       definition={definition}
@@ -365,10 +422,10 @@ function EmptyDeploymentTable({ searchActive }: { searchActive: boolean }) {
       description={
         <span className="block max-w-sm">
           {searchActive
-            ? "Try an app, commit, branch, or who deployed it."
+            ? "Try an app, game server, commit, Brick, or who deployed it."
             : awaitingFirstRelay
-              ? "Pair a Relay and deploy an app to see its deployments here."
-              : "Each time an app deploys, by hand or from a push to GitHub, it shows here."}
+              ? "Pair a Relay and deploy an app or create a game server to see its deployments here."
+              : "Each time an app deploys, a game server is installed or changes its Brick, or anything is redeployed, it shows here."}
         </span>
       }
       icon={
@@ -385,11 +442,62 @@ function deploymentKey(deployment: Deployment): string {
   return deployment.id
 }
 
-const DeploymentApp = React.memo(function DeploymentApp({
+const DeploymentInstance = React.memo(function DeploymentInstance({
   deployment,
 }: {
   deployment: Deployment
 }) {
+  if (deployment.kind === "server") {
+    return (
+      <Link
+        to="/server/$serverId"
+        params={{ serverId: deployment.instanceId }}
+        preload="intent"
+        className="group/app-link flex min-h-14 w-full min-w-0 items-center px-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
+      >
+        <InstanceCard
+          className="min-w-0 flex-1"
+          instance={{
+            ...(deployment.brickId && { brickId: deployment.brickId }),
+            id: deployment.instanceId,
+            kind: "server",
+            relayId: deployment.relayId,
+          }}
+          meta={deployment.relayName}
+          metaClassName="font-mono"
+          name={deployment.serverName}
+          nameClassName="transition-colors group-hover/app-link:text-primary-ink"
+          showFavorite={false}
+          showStatus={false}
+        />
+      </Link>
+    )
+  }
+  if (deployment.kind === "database") {
+    return (
+      <Link
+        to="/db/$databaseId"
+        params={{ databaseId: deployment.databaseId }}
+        preload="intent"
+        className="group/app-link flex min-h-14 w-full min-w-0 items-center px-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
+      >
+        <InstanceCard
+          className="min-w-0 flex-1"
+          instance={{
+            id: deployment.databaseId,
+            kind: "database",
+            relayId: deployment.relayId,
+          }}
+          meta={deployment.relayName}
+          metaClassName="font-mono"
+          name={deployment.databaseName}
+          nameClassName="transition-colors group-hover/app-link:text-primary-ink"
+          showFavorite={false}
+          showStatus={false}
+        />
+      </Link>
+    )
+  }
   return (
     <Link
       to="/app/$appId/info"
@@ -415,10 +523,25 @@ const DeploymentApp = React.memo(function DeploymentApp({
   )
 })
 
+function DeploymentBrick({ deployment }: { deployment: ServerDeploymentView }) {
+  return (
+    <span className="flex min-w-0 flex-col gap-0.5">
+      <span className="truncate text-[0.8125rem]">
+        {deployment.brickName ?? deployment.brickId ?? "Brick"}
+      </span>
+      {deployment.brickId ? (
+        <span className="type-meta truncate font-mono text-muted-foreground">
+          {deployment.brickId}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
 const DeploymentCommit = React.memo(function DeploymentCommit({
   deployment,
 }: {
-  deployment: Deployment
+  deployment: AppDeployment
 }) {
   if (!deployment.commitSha) {
     return (
@@ -472,27 +595,93 @@ const DeploymentCommit = React.memo(function DeploymentCommit({
 function DeploymentTrigger({ deployment }: { deployment: Deployment }) {
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
-      <span className="text-[0.8125rem]">
-        {deploymentTriggerLabels[deployment.trigger]}
-      </span>
+      <span className="text-[0.8125rem]">{triggerLabel(deployment)}</span>
       <span className="type-meta truncate text-muted-foreground">
         {deployment.triggeredByName ??
-          (deployment.commitAuthor
-            ? `by ${deployment.commitAuthor}`
-            : deployment.trigger === "update"
-              ? "Kiln"
-              : "GitHub")}
+          (deployment.kind !== "app"
+            ? "Kiln"
+            : deployment.commitAuthor
+              ? `by ${deployment.commitAuthor}`
+              : deployment.trigger === "update"
+                ? "Kiln"
+                : "GitHub")}
       </span>
     </span>
   )
 }
 
+const ServerDeploymentActions = React.memo(function ServerDeploymentActions({
+  deployment,
+}: {
+  deployment: RequestDeployment
+}) {
+  const target = requestTarget(deployment)
+  const label = `Log of ${target.name}'s deployment`
+  return (
+    <DataTableActionGroup>
+      {deployment.canReadLogs ? (
+        // Its log opens on the instance's Logs page, as an App's does.
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              asChild
+              className="text-muted-foreground hover:text-primary-ink"
+              size="icon-sm"
+              variant="ghost"
+            >
+              {deployment.kind === "database" ? (
+                <Link
+                  aria-label={label}
+                  params={{ databaseId: deployment.databaseId }}
+                  search={{ deployment: deployment.id }}
+                  to="/db/$databaseId/logs"
+                >
+                  <ScrollText />
+                </Link>
+              ) : (
+                <Link
+                  aria-label={label}
+                  params={{ serverId: deployment.instanceId }}
+                  search={{ deployment: deployment.id }}
+                  to="/server/$serverId/logs"
+                >
+                  <ScrollText />
+                </Link>
+              )}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">Log</TooltipContent>
+        </Tooltip>
+      ) : null}
+      <DropdownMenu>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DropdownMenuTrigger asChild>
+              <Button
+                aria-label={`More actions for ${target.name}'s deployment`}
+                size="icon-sm"
+                type="button"
+                variant="ghost"
+              >
+                <EllipsisVertical />
+              </Button>
+            </DropdownMenuTrigger>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">More actions</TooltipContent>
+        </Tooltip>
+        <DropdownMenuContent align="end" className="min-w-48">
+          <CopyIdentifierMenuItem label="Deployment ID" value={deployment.id} />
+          <CopyIdentifierMenuItem label={target.idLabel} value={target.id} />
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </DataTableActionGroup>
+  )
+})
+
 const DeploymentActions = React.memo(function DeploymentActions({
   deployment,
-  onOpenLog,
 }: {
-  deployment: Deployment
-  onOpenLog: (deployment: Deployment) => void
+  deployment: AppDeployment
 }) {
   const queryClient = useQueryClient()
   const redeploy = useMutation({
@@ -502,10 +691,10 @@ const DeploymentActions = React.memo(function DeploymentActions({
       await queryClient.invalidateQueries({ queryKey: ["app-deployments"] })
       showToast({
         message: deployment.commitSha
-          ? `Deploying ${shortCommit(deployment.commitSha)} again`
+          ? `Deploy of ${shortCommit(deployment.commitSha)} queued`
           : deployment.imageDigest
-            ? `Deploying ${shortDigest(deployment.imageDigest)} again`
-            : "Deploying again",
+            ? `Deploy of ${shortDigest(deployment.imageDigest)} queued`
+            : "Deploy queued",
         type: "success",
       })
     },
@@ -517,14 +706,19 @@ const DeploymentActions = React.memo(function DeploymentActions({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              aria-label={`Log of ${deployment.appName}'s deployment`}
+              asChild
               className="text-muted-foreground hover:text-primary-ink"
               size="icon-sm"
-              type="button"
               variant="ghost"
-              onClick={() => onOpenLog(deployment)}
             >
-              <ScrollText />
+              <Link
+                aria-label={`Log of ${deployment.appName}'s deployment`}
+                params={{ appId: deployment.appId }}
+                search={{ deployment: deployment.id }}
+                to="/app/$appId/logs"
+              >
+                <ScrollText />
+              </Link>
             </Button>
           </TooltipTrigger>
           <TooltipContent side="bottom">Log</TooltipContent>
@@ -551,7 +745,7 @@ const DeploymentActions = React.memo(function DeploymentActions({
           <TooltipContent side="bottom">More actions</TooltipContent>
         </Tooltip>
         <DropdownMenuContent align="end" className="min-w-48">
-          {deployment.canManage ? (
+          {deployment.canDeploy ? (
             <DropdownMenuItem
               disabled={redeploy.isPending}
               onSelect={() => redeploy.mutate()}
@@ -568,7 +762,7 @@ const DeploymentActions = React.memo(function DeploymentActions({
               </a>
             </DropdownMenuItem>
           ) : null}
-          {deployment.canManage || deployment.commitUrl ? (
+          {deployment.canDeploy || deployment.commitUrl ? (
             <DropdownMenuSeparator />
           ) : null}
           <CopyIdentifierMenuItem label="Deployment ID" value={deployment.id} />
@@ -584,98 +778,3 @@ const DeploymentActions = React.memo(function DeploymentActions({
     </DataTableActionGroup>
   )
 })
-
-// A deployment's log as its Relay kept it. A running one links to the live
-// log on the app's page.
-function DeploymentLogDialog({
-  deployment,
-  onClose,
-}: {
-  deployment: Deployment
-  onClose: () => void
-}) {
-  const log = useQuery(appDeploymentLogQueryOptions(deployment.id))
-  const queryClient = useQueryClient()
-  // A running deployment's log grows; reopening reads it again.
-  React.useEffect(
-    () => () => {
-      if (deployment.status === "running") {
-        queryClient.removeQueries({
-          queryKey: queryKeys.appDeployments.log(deployment.id),
-        })
-      }
-    },
-    [deployment.id, deployment.status, queryClient]
-  )
-  const lines = log.data?.log?.lines ?? []
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="grid max-h-[min(92dvh,52rem)] grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-hidden sm:max-w-4xl">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            {deployment.appName}
-            <StatusIndicator
-              status={deploymentStatusPresentation(deployment)}
-            />
-          </DialogTitle>
-          <DialogDescription className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>
-              <RelativeTime timestamp={Date.parse(deployment.startedAt)} />
-            </span>
-            {deployment.commitSha ? (
-              <span className="font-mono">
-                {shortCommit(deployment.commitSha)}{" "}
-                {deployment.commitMessage ?? ""}
-              </span>
-            ) : null}
-            {deployment.status === "running" ? (
-              <Link
-                to="/app/$appId/logs"
-                params={{ appId: deployment.appId }}
-                search={{ stream: "deployment" }}
-                className="text-primary-ink hover:underline"
-              >
-                Follow it live
-              </Link>
-            ) : null}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="min-h-0 overflow-auto border bg-muted/20 p-3 font-mono text-[11px] leading-relaxed">
-          {log.isPending ? (
-            <div className="grid h-24 place-items-center">
-              <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
-            </div>
-          ) : log.isError ? (
-            <p className="text-destructive">{log.error.message}</p>
-          ) : !log.data.log ? (
-            <p className="text-muted-foreground">
-              {log.data.reason ?? "This log is no longer kept"}
-            </p>
-          ) : (
-            <>
-              {log.data.log.dropped > 0 ? (
-                <p className="mb-1 text-muted-foreground">
-                  {log.data.log.dropped.toLocaleString()} earlier lines were
-                  dropped
-                </p>
-              ) : null}
-              {lines.map((line) => (
-                <div
-                  key={line.id}
-                  className={cn(
-                    "break-words whitespace-pre-wrap",
-                    line.level === "error" && "text-destructive",
-                    line.level === "warn" &&
-                      "text-amber-500 light:text-amber-700"
-                  )}
-                >
-                  {line.text}
-                </div>
-              ))}
-            </>
-          )}
-        </div>
-      </DialogContent>
-    </Dialog>
-  )
-}

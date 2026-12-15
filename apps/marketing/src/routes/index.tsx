@@ -19,6 +19,7 @@ import { Button } from "@workspace/ui/components/button"
 
 import { socialLinks } from "@/lib/social-links"
 
+import { KilnFileExample } from "~/components/kiln-file-example"
 import { CyclingWord } from "~/components/cycling-word"
 import { InstallCommand, useInstallCommand } from "~/components/install-command"
 import { ClientDemo } from "~/components/demos/client-demo"
@@ -41,7 +42,11 @@ const OverviewDemo = React.lazy(
 
 export const Route = createFileRoute("/")({
   head: ({ matches }) => ({
-    ...pageHead({ matches, path: "/", title: siteName }),
+    ...pageHead({
+      matches,
+      path: "/",
+      title: `${siteName} — Self-Hosted App Deployment & Game Server Management`,
+    }),
     scripts: [
       {
         type: "application/ld+json",
@@ -62,6 +67,7 @@ function HomePage() {
       <Kinds />
       <Editor />
       <Relays />
+      <KilnFile />
       <Features />
       <SelfHost />
     </>
@@ -78,7 +84,7 @@ const heroWords = [
 ]
 
 function Hero() {
-  const { docsUrl, hearthUrl } = useSiteConfig()
+  const { hearthUrl } = useSiteConfig()
   return (
     <section className="relative overflow-hidden">
       <div
@@ -109,12 +115,13 @@ function Hero() {
                 <Button asChild className="h-11 px-5 text-[0.9375rem]">
                   <a href={signUpUrl(hearthUrl)}>Get started</a>
                 </Button>
+
                 <Button
                   asChild
                   variant="outline"
                   className="h-11 px-5 text-[0.9375rem]"
                 >
-                  <a href={`${docsUrl}/`}>Read the docs</a>
+                  <Link to="/docs">Read the docs</Link>
                 </Button>
               </div>
             )}
@@ -198,8 +205,8 @@ const editorFeatures: Array<{
 
 function Editor() {
   return (
-    <section className="border-t border-border">
-      <div className="site-container py-20 sm:py-28">
+    <section className="border-t border-border py-20 sm:py-28">
+      <div id="editor" className="site-container">
         <SectionHeading title="A file editor in your browser">
           Browse, edit, and share every file on your servers.
         </SectionHeading>
@@ -281,6 +288,40 @@ function Relays() {
             how it connects, or drag to look around.
           </figcaption>
         </figure>
+      </div>
+    </section>
+  )
+}
+
+function KilnFile() {
+  return (
+    <section className="border-t border-border py-16 sm:py-20">
+      <div
+        id="kiln-file"
+        className="site-container grid gap-10 lg:grid-cols-12 lg:items-center lg:gap-16"
+      >
+        <div className="lg:col-span-5">
+          <SectionHeading title="Host your site with just one file">
+            Add <code className="font-mono">kiln.yaml</code> beside your
+            Dockerfile. Kiln builds your site, serves it on your domain, and
+            connects MySQL and Redis.
+          </SectionHeading>
+          <p className="site-copy mt-5 text-muted-foreground">
+            Push to GitHub and choose{" "}
+            <strong className="font-medium text-foreground">Follow</strong> when
+            you add the App. Kiln reads the file on every deploy.
+          </p>
+          <Link
+            to="/docs/$slug"
+            params={{ slug: "kiln-file" }}
+            className="mt-6 inline-block font-medium underline underline-offset-4 hover:text-primary-ink"
+          >
+            Kiln file reference
+          </Link>
+        </div>
+        <div className="min-w-0 lg:col-span-7">
+          <KilnFileExample />
+        </div>
       </div>
     </section>
   )
@@ -369,9 +410,9 @@ function Features() {
 }
 
 function SelfHost() {
-  const { docsUrl } = useSiteConfig()
   const installCommand = useInstallCommand()
-  const cliCommand = useInstallCommand({ cli: true })
+  const cliCommand = useInstallCommand("--cli")
+  const skillCommand = useInstallCommand("--skill")
   return (
     <section className="border-t border-border">
       <div className="site-container grid gap-12 py-20 sm:py-28 lg:grid-cols-12 lg:items-center lg:gap-16">
@@ -382,8 +423,9 @@ function SelfHost() {
           </SectionHeading>
           <div className="mt-8 flex flex-wrap gap-3">
             <Button asChild className="h-11 px-5 text-[0.9375rem]">
-              <a href={`${docsUrl}/get-started/install`}>Install Kiln</a>
+              <Link to="/docs">Install Kiln</Link>
             </Button>
+
             <Button
               asChild
               variant="outline"
@@ -406,8 +448,18 @@ function SelfHost() {
             title="On your computer, for the kiln command"
             command={cliCommand}
           >
-            Then sign in with <code className="font-mono">kiln login</code> and
-            your Kiln’s address. Linux and macOS.
+            On Linux or macOS, sign in with{" "}
+            <code className="font-mono">kiln login</code> and your Kiln’s
+            address. Run <code className="font-mono">kiln about</code> for the
+            guides bundled with your version.
+          </InstallStep>
+          <InstallStep
+            title="In your project, for coding agents"
+            command={skillCommand}
+          >
+            Install the Kiln skill on Linux or macOS. Add{" "}
+            <code className="font-mono">--global</code> for all your projects or{" "}
+            <code className="font-mono">--cli</code> to keep the CLI too.
           </InstallStep>
         </div>
       </div>

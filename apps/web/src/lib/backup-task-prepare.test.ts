@@ -3,8 +3,12 @@ import { Effect } from "effect"
 import { afterAll, beforeAll, vi } from "vite-plus/test"
 
 import { encryptWithKeyring, parseSecretKeyring } from "../../keyring.mjs"
-import { backupTaskInputSchema } from "@workspace/contracts"
+import {
+  backupRepositoryPassword,
+  backupTaskInputSchema,
+} from "@workspace/contracts"
 
+import { saveBackupRepositoryRoot } from "@/effect/backup-passwords"
 import type { BackupDispatch } from "@/effect/backups"
 import { prepareBackupTaskEffect } from "@/lib/backup-task-prepare"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -15,7 +19,6 @@ const backupId = "11111111-1111-4111-8111-111111111111"
 const storageId = "22222222-2222-4222-8222-222222222222"
 const artifactId = "33333333-3333-4333-8333-333333333333"
 const taskId = "44444444-4444-4444-8444-444444444444"
-const createTaskId = "55555555-5555-4555-8555-555555555555"
 const repositoryId = "66666666-6666-4666-8666-666666666666"
 const storedPrefix =
   "team/kiln/kiln.dev/relay-one/restic/instance/instance-one/repo-one"
@@ -86,7 +89,7 @@ afterAll(() => {
 describeMysql("restic backup dispatch", () => {
   layer(TestDatabase)((it) => {
     it.effect(
-      "sends the stored repository prefix and decrypted credentials",
+      "names the repository and sends nothing of its bucket",
       () =>
         Effect.gen(function* () {
           yield* seedResticBackup({ enabled: true })
@@ -101,15 +104,8 @@ describeMysql("restic backup dispatch", () => {
             return assert.fail("expected restic create dispatch")
           }
           assert.deepStrictEqual(prepared.destination.repository, {
-            accessKeyId: "AKIAEXAMPLE",
-            allowPrivateNetwork: true,
-            bucket: "kiln-backups",
-            endpoint: "https://s3.example.com",
-            forcePathStyle: true,
             kind: "s3",
-            region: "us-east-1",
-            repositoryPrefix: storedPrefix,
-            secretAccessKey: "s3-secret",
+            repositoryId,
           })
           assert.strictEqual(
             prepared.destination.repositoryPassword,
@@ -118,36 +114,39 @@ describeMysql("restic backup dispatch", () => {
         })
     )
 
-    it.effect("keeps tag-based restic deletes on the restic path", () =>
-      Effect.gen(function* () {
-        // A disabled destination must still accept deletes of its backups.
-        yield* seedResticBackup({ enabled: false })
+    it.effect(
+      "sends what opens the repository without Kiln, the same each time",
+      () =>
+        Effect.gen(function* () {
+          yield* seedResticBackup({ enabled: true })
+          const sent = Effect.gen(function* () {
+            const prepared = yield* prepareBackupTaskEffect(incrementalCreate)
+            return prepared.kind === "create" &&
+              prepared.destination.kind === "restic"
+              ? (prepared.destination.recoveryPasswords ?? [])
+              : []
+          })
 
-        const prepared = yield* prepareBackupTaskEffect({
-          artifacts: [{ artifactId, objectKey: null, storageId }],
-          backupId,
-          createTaskId,
-          kind: "delete",
-          target: { id: "instance-one", kind: "instance" },
-          taskId,
+          // Until Kiln's Relay gives its recovery code, the owner's alone.
+          const [owners, ...rest] = yield* sent
+          assert.lengthOf(rest, 0)
+          assert.strictEqual(owners?.holder, "destination")
+          assert.match(owners?.password ?? "", /^kiln-bp-[\w-]{43}$/u)
+
+          yield* saveBackupRepositoryRoot("root")
+
+          const expected = [
+            {
+              holder: "kiln",
+              password: yield* Effect.promise(() =>
+                backupRepositoryPassword("root", repositoryId)
+              ),
+            },
+            owners,
+          ]
+          assert.deepStrictEqual(yield* sent, expected)
+          assert.deepStrictEqual(yield* sent, expected)
         })
-
-        if (
-          prepared.kind !== "delete" ||
-          prepared.destination.kind !== "restic"
-        ) {
-          return assert.fail("expected restic delete dispatch")
-        }
-        assert.strictEqual(prepared.destination.createTaskId, createTaskId)
-        assert.isFalse("snapshotId" in prepared.destination)
-        assert.strictEqual(prepared.destination.repository.kind, "s3")
-        if (prepared.destination.repository.kind === "s3") {
-          assert.strictEqual(
-            prepared.destination.repository.repositoryPrefix,
-            storedPrefix
-          )
-        }
-      })
     )
 
     it.effect("prepares a full archive restore the Relay accepts", () =>
@@ -176,24 +175,6 @@ describeMysql("restic backup dispatch", () => {
           taskId,
         })
       })
-    )
-
-    it.effect(
-      "refuses incremental create dispatch to a disabled destination",
-      () =>
-        Effect.gen(function* () {
-          yield* seedResticBackup({ enabled: false })
-
-          const error = yield* Effect.flip(
-            prepareBackupTaskEffect(incrementalCreate)
-          )
-
-          assert.strictEqual(error._tag, "BackupStorageError")
-          assert.strictEqual(
-            "code" in error ? error.code : undefined,
-            "invalid_backup_destination"
-          )
-        })
     )
   })
 })

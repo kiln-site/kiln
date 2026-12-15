@@ -8,10 +8,15 @@ import {
   scheduledBackupRelayIdsEffect,
 } from "@/effect/backup-retention"
 import { reserveBackupDeleteEffect } from "@/effect/backups"
+import { warnOfOverdueKilnBackups } from "@/effect/kiln-backups"
 import { promiseEffect } from "@/effect/promise"
 import { forkAppWorker } from "@/effect/runtime"
+import { backupKey } from "@/lib/backup-lanes"
 import { publishBackupChange } from "@/lib/backup-realtime.server"
 import { listPersistedRelaysEffect } from "@/lib/relay-registry"
+import { outsideOperation } from "@/operations/current"
+import { exclusive } from "@/operations/lanes"
+import { inLanes } from "@/operations/operation"
 
 // Looks after backups between runs: creates a fresh installation's daily
 // Kiln backup once it can, catalogs what Relays backed up on their own, and
@@ -31,16 +36,25 @@ declare global {
 
 const seedDefaultSchedule = Effect.fn("backupMaintenance.seedDefault")(
   function* () {
-    const { redeployUnacknowledgedSchedules, seedDefaultKilnBackupSchedule } =
-      yield* promiseEffect(() => import("@/server/schedule-deployment.server"))
+    const {
+      oweLostSchedules,
+      redeployUnacknowledgedSchedules,
+      seedDefaultKilnBackupSchedule,
+    } = yield* promiseEffect(
+      () => import("@/server/schedule-deployment.server")
+    )
     yield* promiseEffect(seedDefaultKilnBackupSchedule)
+    yield* promiseEffect(oweLostSchedules)
     // Including the one just seeded, if its Relay didn't take it.
     yield* promiseEffect(redeployUnacknowledgedSchedules)
   }
 )
 
 // A Relay makes scheduled backups on its own; Hearth catalogs them when it
-// next lists the Relay's backups, which retention needs first.
+// next lists the Relay's backups, which retention needs first. The sweep
+// reads each such Relay's whole journal, a page at a time, so a report
+// Hearth refused before gets another look and a change passes missed is
+// found.
 const catalogScheduledBackups = Effect.fn("backupMaintenance.catalog")(
   function* () {
     const relayIds = new Set(yield* scheduledBackupRelayIdsEffect())
@@ -51,7 +65,9 @@ const catalogScheduledBackups = Effect.fn("backupMaintenance.catalog")(
       () => import("@/lib/backup-reconciliation")
     )
     for (const relay of relays) {
-      yield* promiseEffect(() => reconcileRelayBackups(relay)).pipe(
+      yield* promiseEffect(() =>
+        reconcileRelayBackups(relay, undefined, { rescan: true })
+      ).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning(`Couldn't list ${relay.name}'s backups`, cause)
         )
@@ -77,21 +93,31 @@ const applyRetention = Effect.fn("backupMaintenance.applyRetention")(
       if (started >= MAX_DELETES_PER_SWEEP) break
       const relay = relays.get(backup.relayId)
       if (!relay?.enabled) continue
-      yield* Effect.gen(function* () {
-        // Fails when it's no longer deletable, such as mid-restore; a later
-        // sweep looks again.
-        const input = yield* reserveBackupDeleteEffect({
-          backupId: backup.backupId,
-          requestedBy: null,
-          taskId: randomUUID(),
+      // Holding the backup, as a person deleting or restoring it does, so
+      // retention waits for them rather than racing them.
+      yield* inLanes(
+        "backup.retention.delete",
+        "Deleting this backup",
+        [exclusive(backupKey(backup.backupId))],
+        Effect.gen(function* () {
+          // Fails when it's no longer deletable, such as mid-restore; a later
+          // sweep looks again.
+          const reservation = yield* reserveBackupDeleteEffect({
+            backupId: backup.backupId,
+            requestedBy: null,
+            taskId: randomUUID(),
+          })
+          started += 1
+          publishBackupChange(relay.id, backup.backupId)
+          // Undelivered, the delete waits queued; the Relay's next
+          // reconciliation sends it. Retention only expires finished
+          // backups, so none waits on a create.
+          if (reservation.kind === "dispatch")
+            yield* promiseEffect(() =>
+              dispatchBackupTask(relay, reservation.dispatch)
+            )
         })
-        started += 1
-        publishBackupChange(relay.id, backup.backupId)
-        // Undelivered, the delete waits queued; the Relay's next
-        // reconciliation sends it. Null when only the record went, its
-        // archive still shared with a linked backup.
-        if (input) yield* promiseEffect(() => dispatchBackupTask(relay, input))
-      }).pipe(
+      ).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning(
             `Retention couldn't delete backup ${backup.backupId} yet`,
@@ -119,6 +145,27 @@ export function startBackupMaintenance(): void {
     Effect.andThen(
       catalogScheduledBackups().pipe(logFailure("backupMaintenance.catalog"))
     ),
+    Effect.andThen(
+      promiseEffect(async () => {
+        const { ensureBackupRepositoryRoot } =
+          await import("@/server/recovery-code.server")
+        await ensureBackupRepositoryRoot()
+      }).pipe(logFailure("backupMaintenance.passwords"))
+    ),
+    Effect.andThen(
+      warnOfOverdueKilnBackups().pipe(
+        logFailure("backupMaintenance.warnOverdue")
+      )
+    ),
+    // Bucket copies still waiting to be seen, as after a restart or a
+    // bucket that couldn't be asked: the sweep wakes the look, and doesn't
+    // wait on the buckets.
+    Effect.andThen(
+      Effect.promise(() => import("@/lib/bucket-copy-checks.server")).pipe(
+        Effect.map(({ requestBucketCopyChecks }) => requestBucketCopyChecks()),
+        logFailure("backupMaintenance.bucketCopies")
+      )
+    ),
     Effect.andThen(applyRetentionLogged)
   )
   // The first sweep waits a little, so Relays have connected.
@@ -138,10 +185,14 @@ export function startBackupMaintenance(): void {
  */
 export function requestBackupRetention(): void {
   if (globalThis.kilnBackupRetentionRequest) return
-  const timer = setTimeout(() => {
-    globalThis.kilnBackupRetentionRequest = undefined
-    forkAppWorker(applyRetentionLogged)
-  }, REQUESTED_SWEEP_DELAY_MS)
+  // Asked for by an operation, such as changing a retention, which doesn't
+  // wait for the sweep: it takes its own lanes.
+  const timer = outsideOperation(() =>
+    setTimeout(() => {
+      globalThis.kilnBackupRetentionRequest = undefined
+      forkAppWorker(applyRetentionLogged)
+    }, REQUESTED_SWEEP_DELAY_MS)
+  )
   timer.unref()
   globalThis.kilnBackupRetentionRequest = timer
 }

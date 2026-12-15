@@ -1,48 +1,44 @@
 import { createHash } from "node:crypto"
 import { spawn, type ChildProcess } from "node:child_process"
 import { createWriteStream } from "node:fs"
-import { lstat, mkdir, opendir, rm } from "node:fs/promises"
-import { dirname, relative, resolve, sep } from "node:path"
-import { Transform } from "node:stream"
+import { lstat, mkdir, mkdtemp, opendir, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { dirname, join, relative, resolve, sep } from "node:path"
+import { Transform, type Readable, type Writable } from "node:stream"
 import { finished, pipeline } from "node:stream/promises"
+import { createGzip, createZstdCompress } from "node:zlib"
 
+import type { BackupRecoveryPasswords } from "@workspace/contracts"
 import { Effect, Result, Schedule } from "effect"
 
 import { RelayBackupError } from "./effect/errors.js"
 import {
-  applyResticDestinationEnvironment,
-  resticDestinationEndpointPort,
   resticDriverLocation,
   resticGlobalArgs,
+  resticRepositoryKey,
   resticRepositoryPath,
-  resticRepositoryString,
   type ResticDriverLocation,
 } from "./backups/destinations/index.js"
 import {
-  resticS3ProxyAllowedHosts,
-  resticS3ProxyToken,
-  withResticS3Proxy,
-} from "./backups/destinations/s3/proxy.js"
+  withResticBridge,
+  type ResticRepositoryAccess,
+} from "./backups/destinations/s3/restic-bridge.js"
 import { backupFailureCode } from "./backups/failure.js"
 import { traceResticCommand } from "./backups/telemetry.js"
 
-const RESTIC_BINARY = "restic"
 const MAX_JSON_LINE_BYTES = 64 * 1024
 const MAX_STDERR_BYTES = 64 * 1024
 const MAX_STAGING_ENTRIES = 100_000
 const MAX_SKIPPED_ENTRY_WARNINGS = 25
 const MAX_UNLIMITED_RESTORE_BYTES = 1024 ** 4
 const RESTIC_TERMINATE_TIMEOUT_MS = 5_000
-const RESTIC_ENV_ALLOWLIST = [
-  "HOME",
-  "PATH",
-  "RESTIC_CACERT",
-  "TMPDIR",
-] as const
+const RESTIC_ENV_ALLOWLIST = ["HOME", "PATH", "TMPDIR"] as const
 // restic saved the snapshot but couldn't read some of its source files.
 const RESTIC_EXIT_INCOMPLETE = 3
 const MAX_UNREADABLE_FILE_WARNINGS = 25
 export const RESTIC_EXIT_REPOSITORY_MISSING = 10
+// Another restic holds the repository's lock, or a stale one remains.
+const RESTIC_EXIT_LOCKED = 11
 const RESTIC_EXIT_WRONG_PASSWORD = 12
 
 export type ResticProgress = {
@@ -51,10 +47,38 @@ export type ResticProgress = {
 }
 
 export type ResticSnapshotSummary = {
+  /** New data the snapshot stored, after deduplication and compression. */
+  dataAdded: number | null
+  filesChanged: number | null
+  filesNew: number | null
+  filesUnmodified: number | null
   snapshotId: string
   totalBytesProcessed: number
+  totalFilesProcessed: number | null
   /** Files restic couldn't read, so the snapshot left out. */
   warnings: Array<string>
+}
+
+/** What restic reads for a snapshot: files, or a stream kept as one file. */
+export type ResticBackupSource =
+  | {
+      cwd: string
+      excludes: ReadonlyArray<string>
+      /** Below `cwd`. */
+      paths: ReadonlyArray<string>
+      /** Where restic runs, other than beside the Relay. */
+      spawn?: ResticSpawn
+    }
+  | {
+      filename: string
+      /** Opened afresh for each attempt. */
+      open: () => Readable
+    }
+
+/** How a dump is written: a zip compresses itself. */
+export type ResticDumpFormat = {
+  archive?: "tar" | "zip"
+  compression?: "gzip" | "zstd"
 }
 
 export type TranslatedExcludes = {
@@ -68,7 +92,7 @@ export type ResticSpawn = (
   options: {
     cwd?: string
     env: NodeJS.ProcessEnv
-    stdio: ["ignore", "pipe", "pipe"]
+    stdio: ["ignore" | "pipe", "pipe", "pipe"]
   }
 ) => ChildProcess
 
@@ -76,14 +100,23 @@ export { resticDriverLocation, resticRepositoryPath }
 export type { ResticDriverLocation }
 
 export type ResticDriver = {
+  /**
+   * Makes each of these open the repository too, besides `password`. Each is
+   * added once: restic's own list of a repository's passwords says which are
+   * there, by name.
+   */
+  addPasswords: (input: {
+    location: ResticDriverLocation
+    password: string
+    passwords: BackupRecoveryPasswords
+    signal: AbortSignal
+  }) => Promise<void>
   backup: (input: {
-    cwd: string
-    excludes: ReadonlyArray<string>
     location: ResticDriverLocation
     onProgress?: (progress: ResticProgress) => void
     password: string
-    path: string
     signal: AbortSignal
+    source: ResticBackupSource
     tags: ReadonlyArray<string>
   }) => Promise<ResticSnapshotSummary>
   cacheCleanup: (input: {
@@ -91,16 +124,17 @@ export type ResticDriver = {
     password: string
     signal: AbortSignal
   }) => Promise<void>
-  catConfig: (input: {
-    location: ResticDriverLocation
-    password: string
-    signal: AbortSignal
-  }) => Promise<"exists" | "missing">
-  dumpZip: (input: {
+  /** Writes a folder of a snapshot, or one file of it, to a file. */
+  dump: (input: {
     destination: string
+    /** The file itself, or the folder as an archive, compressed or not. */
+    format: ResticDumpFormat
     location: ResticDriverLocation
     onProgress?: (bytes: number) => void
+    /** The file of the snapshot, when it's one. */
+    file?: string
     password: string
+    /** The snapshot, and the folder of it, when it's one. */
     selector: string
     signal: AbortSignal
   }) => Promise<{ bytes: number; checksumSha256: string }>
@@ -110,11 +144,6 @@ export type ResticDriver = {
     signal: AbortSignal
     snapshotId: string
   }) => Promise<void>
-  init: (input: {
-    location: ResticDriverLocation
-    password: string
-    signal: AbortSignal
-  }) => Promise<void>
   prune: (input: {
     location: ResticDriverLocation
     onProgress?: (progress: ResticProgress) => void
@@ -122,13 +151,35 @@ export type ResticDriver = {
     signal: AbortSignal
   }) => Promise<void>
   restore: (input: {
+    /** What of the snapshot isn't restored. */
+    excludes?: ReadonlyArray<string>
     location: ResticDriverLocation
     onProgress?: (progress: ResticProgress) => void
     password: string
     selector: string
     signal: AbortSignal
+    /** Where restic runs, other than beside the Relay. */
+    spawn?: ResticSpawn
     target: string
   }) => Promise<void>
+  /**
+   * Opens a repository to back up into: the snapshots an earlier attempt of
+   * the same task saved under `tag`, making the repository on its first
+   * backup. One command where a check, an init, and the lookup were three.
+   */
+  openForBackup: (input: {
+    location: ResticDriverLocation
+    password: string
+    signal: AbortSignal
+    tag: string
+  }) => Promise<Array<{ id: string }>>
+  /** The paths a snapshot was taken of, as restic recorded them. */
+  snapshotPaths: (input: {
+    location: ResticDriverLocation
+    password: string
+    signal: AbortSignal
+    snapshotId: string
+  }) => Promise<Array<string>>
   snapshotsByTag: (input: {
     location: ResticDriverLocation
     password: string
@@ -208,7 +259,8 @@ function parseResticJsonLine(line: string): unknown {
 
 function progressFromResticStatus(value: unknown): ResticProgress | null {
   if (!isRecord(value) || value.message_type !== "status") return null
-  const bytesDone = integerField(value, "bytes_done")
+  const bytesDone =
+    integerField(value, "bytes_done") ?? integerField(value, "bytes_restored")
   const totalBytes = integerField(value, "total_bytes")
   if (bytesDone === null && totalBytes === null) return null
   return {
@@ -224,7 +276,17 @@ function summaryFromResticJson(
   const snapshotId = stringField(value, "snapshot_id")
   const totalBytesProcessed = integerField(value, "total_bytes_processed")
   if (!snapshotId || totalBytesProcessed === null) return null
-  return { snapshotId, totalBytesProcessed }
+  return {
+    dataAdded:
+      integerField(value, "data_added_packed") ??
+      integerField(value, "data_added"),
+    filesChanged: integerField(value, "files_changed"),
+    filesNew: integerField(value, "files_new"),
+    filesUnmodified: integerField(value, "files_unmodified"),
+    snapshotId,
+    totalBytesProcessed,
+    totalFilesProcessed: integerField(value, "total_files_processed"),
+  }
 }
 
 /**
@@ -259,17 +321,21 @@ function unreadableFileWarnings(stderr: string): Array<string> {
 }
 
 export function createResticDriver(options?: {
+  binary?: string
   cacheDirectory?: string
+  /** How a repository in a bucket is reached; without it, none is. */
+  repositoryAccess?: ResticRepositoryAccess
   spawn?: ResticSpawn
 }): ResticDriver {
-  const spawnRestic = options?.spawn ?? defaultSpawn
+  const binary = options?.binary ?? "restic"
+  const spawnHere = options?.spawn ?? defaultSpawn
   const cacheDirectory = options?.cacheDirectory
+  const repositoryAccess = options?.repositoryAccess
   const run = (
     args: ReadonlyArray<string>,
     input: {
       cwd?: string
       location: ResticDriverLocation
-      mutating?: boolean
       onJson?: (value: unknown) => void
       password: string
       /**
@@ -279,59 +345,173 @@ export function createResticDriver(options?: {
       readOnly?: boolean
       retryable?: boolean
       signal: AbortSignal
+      spawn?: ResticSpawn
       stdoutPipe?: (stdout: NodeJS.ReadableStream) => Promise<void>
+      /** What restic reads, opened afresh for each attempt. */
+      stdin?: () => Readable
       /** Exit code 3 still saved a snapshot; see `RESTIC_EXIT_INCOMPLETE`. */
       tolerateIncomplete?: boolean
     }
   ) => {
     const spawnCommand = (commandArgs: ReadonlyArray<string>) =>
-      spawnResticCommand(spawnRestic, commandArgs, {
+      spawnResticCommand(input.spawn ?? spawnHere, commandArgs, {
+        binary,
         cacheDirectory,
         cwd: input.cwd,
         location: input.location,
         onJson: input.onJson,
         tolerateIncomplete: input.tolerateIncomplete,
         password: input.password,
+        repositoryAccess,
         signal: input.signal,
+        stdin: input.stdin,
         stdoutPipe: input.stdoutPipe,
       })
+    const attempt = () =>
+      input.readOnly ? readsWithoutLock(args, spawnCommand) : spawnCommand(args)
+    // A lock left by a restic that stopped mid-command, as when the Relay
+    // restarted, refuses every command until it's removed. `unlock` removes
+    // only stale locks, never a live one, so it runs once a command finds
+    // the repository locked, rather than before every command.
     const execute = async () => {
-      if (input.mutating && input.location.kind === "s3") {
-        await retryResticOperation(() =>
-          spawnResticCommand(spawnRestic, ["unlock"], {
-            cacheDirectory,
-            location: input.location,
-            password: input.password,
-            signal: input.signal,
-          })
-        )
+      const first = await resultOf(attempt)
+      if (Result.isSuccess(first)) return first.success
+      if (
+        !(first.failure instanceof RelayBackupError) ||
+        first.failure.exitCode !== RESTIC_EXIT_LOCKED ||
+        // What it was piped into has ended.
+        input.stdoutPipe
+      ) {
+        throw first.failure
       }
-      return input.readOnly
-        ? readsWithoutLock(args, spawnCommand)
-        : spawnCommand(args)
+      await spawnResticCommand(spawnHere, ["unlock"], {
+        binary,
+        cacheDirectory,
+        location: input.location,
+        password: input.password,
+        repositoryAccess,
+        signal: input.signal,
+      })
+      return attempt()
     }
     return input.retryable ? retryResticOperation(execute) : execute()
   }
 
+  const snapshotsByTag = async (input: {
+    location: ResticDriverLocation
+    password: string
+    signal: AbortSignal
+    tag: string
+  }) => {
+    const result = await run(["snapshots", "--json", "--tag", input.tag], {
+      location: input.location,
+      password: input.password,
+      readOnly: true,
+      retryable: true,
+      signal: input.signal,
+    })
+    const parsed = parseResticJsonLine(result.stdoutText)
+    if (!Array.isArray(parsed)) return []
+    return parsed.flatMap((entry) => {
+      const id = isRecord(entry) ? stringField(entry, "id") : null
+      return id ? [{ id }] : []
+    })
+  }
+
+  // The repositories this process has seen hold their passwords.
+  const passwordsHeld = new Map<string, string>()
+
   return {
+    addPasswords: async (input) => {
+      const named = input.passwords.map(({ holder, password }) => ({
+        name: `kiln-${holder}-${createHash("sha256").update(password).digest("hex").slice(0, 8)}`,
+        password,
+      }))
+      const repository = resticRepositoryKey(input.location)
+      const names = named.map(({ name }) => name).join(" ")
+      if (named.length === 0 || passwordsHeld.get(repository) === names) return
+      const listed = parseResticJsonLine(
+        (
+          await run(["key", "list", "--json"], {
+            location: input.location,
+            password: input.password,
+            readOnly: true,
+            retryable: true,
+            signal: input.signal,
+          })
+        ).stdoutText
+      )
+      if (!Array.isArray(listed)) {
+        throw resticError(
+          "restic_keys_missing",
+          "key list",
+          "restic did not list the repository's passwords"
+        )
+      }
+      const held = new Set(
+        listed.flatMap((key) => (isRecord(key) ? [key.userName] : []))
+      )
+      for (const { name, password } of named) {
+        if (held.has(name)) continue
+        // restic reads a new password from a file, or from a terminal.
+        const directory = await mkdtemp(join(tmpdir(), "kiln-restic-"))
+        const added = await resultOf(async () => {
+          const file = join(directory, "password")
+          await writeFile(file, password, { flag: "wx", mode: 0o600 })
+          await run(
+            [
+              "key",
+              "add",
+              "--host",
+              "kiln",
+              "--user",
+              name,
+              "--new-password-file",
+              file,
+            ],
+            {
+              location: input.location,
+              password: input.password,
+              signal: input.signal,
+            }
+          )
+        })
+        await rm(directory, { force: true, recursive: true })
+        if (Result.isFailure(added)) throw added.failure
+      }
+      passwordsHeld.set(repository, names)
+    },
     backup: async (input) => {
       // Set from a callback, which narrowing can't see.
       let summary = null as Omit<ResticSnapshotSummary, "warnings"> | null
+      const { source } = input
       const result = await run(
         [
           "backup",
           "--json",
+          // A repository is one target's, so whatever it holds is a copy to
+          // compare with, whichever container's name or paths it has.
+          "--group-by",
+          "",
           ...input.tags.flatMap((tag) => ["--tag", tag]),
-          ...input.excludes.flatMap((pattern) => ["--exclude", pattern]),
-          input.path,
+          ...("open" in source
+            ? ["--stdin", "--stdin-filename", source.filename]
+            : [
+                ...source.excludes.flatMap((pattern) => ["--exclude", pattern]),
+                ...source.paths,
+              ]),
         ],
         {
-          cwd: input.cwd,
+          ...("open" in source
+            ? { stdin: source.open }
+            : {
+                cwd: source.cwd,
+                spawn: source.spawn,
+                tolerateIncomplete: true,
+              }),
           location: input.location,
-          mutating: true,
           password: input.password,
           signal: input.signal,
-          tolerateIncomplete: true,
           onJson: (value) => {
             const progress = progressFromResticStatus(value)
             if (progress) input.onProgress?.(progress)
@@ -364,38 +544,7 @@ export function createResticDriver(options?: {
         signal: input.signal,
       })
     },
-    catConfig: async (input) => {
-      const result = await resultOf(() =>
-        run(["cat", "config"], {
-          location: input.location,
-          password: input.password,
-          readOnly: true,
-          retryable: true,
-          signal: input.signal,
-        })
-      )
-      if (Result.isSuccess(result)) return "exists"
-      const failure = result.failure
-      if (
-        failure instanceof RelayBackupError &&
-        failure.exitCode === RESTIC_EXIT_REPOSITORY_MISSING
-      ) {
-        return "missing"
-      }
-      if (
-        failure instanceof RelayBackupError &&
-        failure.exitCode === RESTIC_EXIT_WRONG_PASSWORD
-      ) {
-        throw resticError(
-          "restic_wrong_password",
-          "cat.config",
-          failure.reason,
-          failure.exitCode
-        )
-      }
-      throw failure
-    },
-    dumpZip: async (input) => {
+    dump: async (input) => {
       await mkdir(dirname(input.destination), { recursive: true, mode: 0o700 })
       // Each attempt writes a fresh file: the pipeline ends its output.
       const attempt = async (args: ReadonlyArray<string>) => {
@@ -420,7 +569,17 @@ export function createResticDriver(options?: {
             location: input.location,
             password: input.password,
             signal: input.signal,
-            stdoutPipe: (stdout) => pipeline(stdout, hasher, output),
+            stdoutPipe: (stdout) =>
+              input.format.compression
+                ? pipeline(
+                    stdout,
+                    input.format.compression === "zstd"
+                      ? createZstdCompress()
+                      : createGzip({ level: 6 }),
+                    hasher,
+                    output
+                  )
+                : pipeline(stdout, hasher, output),
           })
           return { bytes, checksumSha256: digest.digest("hex") }
         })
@@ -435,7 +594,9 @@ export function createResticDriver(options?: {
         return dumped.success
       }
       return readsWithoutLock(
-        ["dump", "-a", "zip", input.selector, "/"],
+        input.file
+          ? ["dump", input.selector, input.file]
+          : ["dump", "-a", input.format.archive ?? "tar", input.selector, "/"],
         attempt
       )
     },
@@ -443,7 +604,6 @@ export function createResticDriver(options?: {
       const result = await resultOf(() =>
         run(["forget", input.snapshotId], {
           location: input.location,
-          mutating: true,
           password: input.password,
           retryable: true,
           signal: input.signal,
@@ -453,20 +613,9 @@ export function createResticDriver(options?: {
       if (isMissingSnapshotError(result.failure)) return
       throw result.failure
     },
-    init: async (input) => {
-      if (input.location.kind === "local") {
-        await mkdir(input.location.path, { recursive: true, mode: 0o700 })
-      }
-      await run(["init"], {
-        location: input.location,
-        password: input.password,
-        signal: input.signal,
-      })
-    },
     prune: async (input) => {
       await run(["prune", "--json"], {
         location: input.location,
-        mutating: true,
         password: input.password,
         signal: input.signal,
         onJson: (value) => {
@@ -476,15 +625,27 @@ export function createResticDriver(options?: {
       })
     },
     restore: async (input) => {
-      await mkdir(input.target, { recursive: true, mode: 0o700 })
+      if (!input.spawn) {
+        await mkdir(input.target, { recursive: true, mode: 0o700 })
+      }
       await run(
-        ["restore", "--json", input.selector, "--target", input.target],
+        [
+          "restore",
+          "--json",
+          input.selector,
+          "--target",
+          input.target,
+          ...(input.excludes ?? []).flatMap((pattern) => [
+            "--exclude",
+            pattern,
+          ]),
+        ],
         {
           location: input.location,
-          mutating: true,
           password: input.password,
           readOnly: true,
           signal: input.signal,
+          spawn: input.spawn,
           onJson: (value) => {
             const progress = progressFromResticStatus(value)
             if (progress) input.onProgress?.(progress)
@@ -492,8 +653,40 @@ export function createResticDriver(options?: {
         }
       )
     },
-    snapshotsByTag: async (input) => {
-      const result = await run(["snapshots", "--json", "--tag", input.tag], {
+    openForBackup: async (input) => {
+      const listed = await resultOf(() => snapshotsByTag(input))
+      if (Result.isSuccess(listed)) return listed.success
+      const failure = listed.failure
+      if (
+        failure instanceof RelayBackupError &&
+        failure.exitCode === RESTIC_EXIT_REPOSITORY_MISSING
+      ) {
+        if (input.location.kind === "local") {
+          await mkdir(input.location.path, { recursive: true, mode: 0o700 })
+        }
+        await run(["init"], {
+          location: input.location,
+          password: input.password,
+          signal: input.signal,
+        })
+        passwordsHeld.delete(resticRepositoryKey(input.location))
+        return []
+      }
+      if (
+        failure instanceof RelayBackupError &&
+        failure.exitCode === RESTIC_EXIT_WRONG_PASSWORD
+      ) {
+        throw resticError(
+          "restic_wrong_password",
+          "snapshots",
+          failure.reason,
+          failure.exitCode
+        )
+      }
+      throw failure
+    },
+    snapshotPaths: async (input) => {
+      const result = await run(["snapshots", "--json", input.snapshotId], {
         location: input.location,
         password: input.password,
         readOnly: true,
@@ -501,12 +694,20 @@ export function createResticDriver(options?: {
         signal: input.signal,
       })
       const parsed = parseResticJsonLine(result.stdoutText)
-      if (!Array.isArray(parsed)) return []
-      return parsed.flatMap((entry) => {
-        const id = isRecord(entry) ? stringField(entry, "id") : null
-        return id ? [{ id }] : []
-      })
+      const snapshot = Array.isArray(parsed) ? parsed[0] : null
+      const paths = isRecord(snapshot) ? snapshot.paths : null
+      if (!Array.isArray(paths)) {
+        throw resticError(
+          "restic_snapshot_missing",
+          "snapshots",
+          "restic has no snapshot with this ID"
+        )
+      }
+      return paths.filter(
+        (path): path is string => typeof path === "string" && path.length > 0
+      )
     },
+    snapshotsByTag,
     stats: async (input) => {
       const result = await run(
         ["stats", "--mode", "restore-size", "--json", input.snapshotId],
@@ -610,32 +811,29 @@ async function spawnResticCommand(
   spawnRestic: ResticSpawn,
   args: ReadonlyArray<string>,
   input: {
+    binary: string
     cacheDirectory?: string
     cwd?: string
     location: ResticDriverLocation
     onJson?: (value: unknown) => void
     password: string
+    repositoryAccess?: ResticRepositoryAccess
     signal: AbortSignal
+    stdin?: () => Readable
     stdoutPipe?: (stdout: NodeJS.ReadableStream) => Promise<void>
     tolerateIncomplete?: boolean
   }
 ): Promise<SpawnedRestic> {
   const location = input.location
-  const spawnCommand = () => {
-    if (location.kind !== "s3") {
-      return spawnResticOnce(spawnRestic, args, input)
-    }
-    const token = resticS3ProxyToken()
-    return withResticS3Proxy(
-      {
-        allowPrivateNetwork: location.allowPrivateNetwork,
-        allowedHosts: resticS3ProxyAllowedHosts(location),
-        endpointPort: resticDestinationEndpointPort(location) ?? 443,
-        token,
-      },
-      (proxyUrl) => spawnResticOnce(spawnRestic, args, { ...input, proxyUrl })
-    )
-  }
+  const spawnCommand = () =>
+    location.kind === "local"
+      ? spawnResticOnce(spawnRestic, args, input, resticRepositoryKey(location))
+      : withResticBridge(
+          input.repositoryAccess ?? (() => Promise.resolve(null)),
+          location.repositoryId,
+          (repositoryUrl) =>
+            spawnResticOnce(spawnRestic, args, input, repositoryUrl)
+        )
   return traceResticCommand(
     args[0] ?? "restic",
     location.kind,
@@ -648,32 +846,34 @@ async function spawnResticOnce(
   spawnRestic: ResticSpawn,
   args: ReadonlyArray<string>,
   input: {
+    binary: string
     cacheDirectory?: string
     cwd?: string
     location: ResticDriverLocation
     onJson?: (value: unknown) => void
     password: string
-    proxyUrl?: string
     signal: AbortSignal
+    stdin?: () => Readable
     stdoutPipe?: (stdout: NodeJS.ReadableStream) => Promise<void>
     tolerateIncomplete?: boolean
-  }
+  },
+  repository: string
 ): Promise<SpawnedRestic> {
   input.signal.throwIfAborted()
   if (input.location.kind === "s3" && input.cacheDirectory) {
     await mkdir(input.cacheDirectory, { recursive: true, mode: 0o700 })
   }
-  const env = resticSpawnEnv(input)
+  const env = resticSpawnEnv(input, repository)
   const child = spawnRestic(
-    RESTIC_BINARY,
+    input.binary,
     [...resticGlobalArgs(input.location), ...args],
     {
       cwd: input.cwd,
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input.stdin ? "pipe" : "ignore", "pipe", "pipe"],
     }
   )
-  if (!child.stdout || !child.stderr) {
+  if (!child.stdout || !child.stderr || (input.stdin && !child.stdin)) {
     throw resticError(
       "restic_stdio_missing",
       args[0] ?? "restic",
@@ -682,6 +882,7 @@ async function spawnResticOnce(
   }
   const stdout = child.stdout
   const stderrStream = child.stderr
+  const source = input.stdin?.()
   let stdoutText = ""
   let stderr = ""
   let stdoutBuffer = ""
@@ -734,6 +935,7 @@ async function spawnResticOnce(
   }
   const completed = await resultOf(async () => {
     const outcome = await Promise.race([
+      ...(source && child.stdin ? [feedRestic(source, child.stdin)] : []),
       Promise.all([
         waitForExit,
         input.stdoutPipe
@@ -777,14 +979,15 @@ async function spawnResticOnce(
         args[0] ?? "restic",
         redactResticStderr(
           stderr.trim() || `restic exited with code ${exitCode}`,
-          input
+          input.password,
+          repository
         ),
         exitCode
       )
     }
     return {
       exitCode,
-      stderr: redactResticStderr(stderr, input),
+      stderr: redactResticStderr(stderr, input.password, repository),
       stdout,
       stdoutText,
     }
@@ -792,9 +995,26 @@ async function spawnResticOnce(
   input.signal.removeEventListener("abort", onAbort)
   if (Result.isFailure(completed)) {
     await terminate()
+    source?.destroy()
     throw completed.failure
   }
+  source?.destroy()
   return completed.success
+}
+
+// restic keeps what it read by the time its input ends as a whole snapshot,
+// so input that fails never ends: this answers why, and restic is stopped.
+function feedRestic(
+  source: Readable,
+  stdin: Writable
+): Promise<{ readonly cause: unknown }> {
+  return new Promise((resolveFailed) => {
+    source.once("error", (cause) => resolveFailed({ cause }))
+    // restic's exit code says why it stopped reading.
+    stdin.on("error", () => source.unpipe(stdin))
+    source.once("end", () => stdin.end())
+    source.pipe(stdin, { end: false })
+  })
 }
 
 async function terminateResticChild(
@@ -839,7 +1059,7 @@ function defaultSpawn(
   options: {
     cwd?: string
     env: NodeJS.ProcessEnv
-    stdio: ["ignore", "pipe", "pipe"]
+    stdio: ["ignore" | "pipe", "pipe", "pipe"]
   }
 ): ChildProcess {
   return spawn(command, [...args], {
@@ -918,39 +1138,41 @@ function resticError(
   })
 }
 
-function resticSpawnEnv(input: {
-  cacheDirectory?: string
-  location: ResticDriverLocation
-  password: string
-  proxyUrl?: string
-}): NodeJS.ProcessEnv {
+function resticSpawnEnv(
+  input: {
+    cacheDirectory?: string
+    location: ResticDriverLocation
+    password: string
+  },
+  repository: string
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   for (const key of RESTIC_ENV_ALLOWLIST) {
     const value = process.env[key]
     if (value) env[key] = value
   }
   env.RESTIC_PASSWORD = input.password
-  env.RESTIC_REPOSITORY = resticRepositoryString(input.location)
-  applyResticDestinationEnvironment(env, input.location, {
-    ...(input.cacheDirectory ? { cacheDirectory: input.cacheDirectory } : {}),
-    ...(input.proxyUrl ? { proxyUrl: input.proxyUrl } : {}),
-  })
+  env.RESTIC_REPOSITORY = repository
+  if (input.location.kind === "s3" && input.cacheDirectory) {
+    env.RESTIC_CACHE_DIR = input.cacheDirectory
+  }
   return env
 }
 
+// The bridge's address is of no use to anyone reading the error.
 function redactResticStderr(
   stderr: string,
-  input: { location: ResticDriverLocation; password: string }
+  password: string,
+  repository: string
 ): string {
-  let redacted = stderr.split(input.password).join("[redacted]")
-  if (input.location.kind === "s3") {
-    redacted = redacted
-      .split(input.location.secretAccessKey)
-      .join("[redacted]")
-      .split(input.location.accessKeyId)
-      .join("[redacted]")
-  }
-  return redacted
+  const redacted = stderr.split(password).join("[redacted]")
+  return repository.startsWith("rest:")
+    ? redacted
+        .split(repository)
+        .join("the bucket")
+        .split(repository.slice("rest:".length))
+        .join("the bucket")
+    : redacted
 }
 
 function retryResticOperation<T>(run: () => Promise<T>): Promise<T> {

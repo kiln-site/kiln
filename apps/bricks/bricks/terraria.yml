@@ -1,0 +1,100 @@
+format: kiln.brick/v2
+kind: game-server
+alias: terraria
+metadata:
+  id: terraria
+  name: Terraria
+  summary: Vanilla Terraria with automatic world creation and persistent saves.
+  author: Kiln
+  icon: ../icons/terraria.svg
+  color: "#8fbf4a"
+  tags: [sandbox, survival, direct]
+  platforms: [amd64]
+  links:
+    docs: https://terraria.wiki.gg/wiki/Server
+    source: https://github.com/pterodactyl/yolks/tree/master/oses/debian_bookworm
+inputs:
+  - key: version
+    label: Terraria version
+    type: text
+    default: "1.4.6.2"
+    pattern: '^[0-9]+(?:\.[0-9]+){2,3}$'
+    max: 16
+  - key: world
+    label: World name
+    help: Loads the matching file in worlds or creates a new world.
+    type: text
+    default: Terraria
+    pattern: '^[A-Za-z0-9][A-Za-z0-9 _-]*$'
+    max: 48
+  - key: size
+    label: New world size
+    type: select
+    options: [Small, Medium, Large]
+    default: Small
+  - key: difficulty
+    label: New world difficulty
+    type: select
+    options: [Classic, Expert, Master, Journey]
+    default: Classic
+  - key: max_players
+    label: Maximum players
+    type: number
+    default: 8
+    min: 1
+    max: 255
+  - key: password
+    label: Join password
+    type: secret
+    optional: true
+    default: ""
+    pattern: '^[^\r\n]*$'
+    max: 64
+deploy:
+  type: image
+  image: ghcr.io/pterodactyl/yolks:debian_bookworm
+  runtime: Terraria
+  user: "1000:1000"
+  env:
+    VERSION: "{{ version }}"
+    WORLD: "{{ world }}"
+    WORLD_SIZE: "{{ size }}"
+    DIFFICULTY: "{{ difficulty }}"
+    MAX_PLAYERS: "{{ max_players }}"
+    PASSWORD: "{{ password }}"
+    MONO_IOMAP: all
+  command:
+    - bash
+    - -euc
+    - |
+      build="${VERSION//./}"
+      if [ ! -x "$build/Linux/TerrariaServer.bin.x86_64" ]; then
+        curl -fsSL --retry 3 "https://terraria.org/api/download/pc-dedicated-server/terraria-server-$build.zip" -o server.zip
+        unzip -oq server.zip "$build/Linux/*"
+        chmod +x "$build/Linux/TerrariaServer.bin.x86_64"
+        rm server.zip
+      fi
+      case "$WORLD_SIZE" in Small) size=1;; Medium) size=2;; Large) size=3;; esac
+      case "$DIFFICULTY" in Classic) mode=0;; Expert) mode=1;; Master) mode=2;; Journey) mode=3;; esac
+      mkdir -p worlds
+      cat > /tmp/serverconfig.txt <<EOF
+      world=$PWD/worlds/$WORLD.wld
+      worldname=$WORLD
+      autocreate=$size
+      difficulty=$mode
+      maxplayers=$MAX_PLAYERS
+      password=$PASSWORD
+      port=7777
+      EOF
+      cd "$build/Linux" || exit 1
+      export LD_LIBRARY_PATH="$PWD/lib64"
+      exec ./TerrariaServer.bin.x86_64 -config /tmp/serverconfig.txt
+  memory: 2G
+  volumes: [/home/container]
+  ports:
+    - { name: game, port: 7777, protocol: both }
+  ready:
+    log: ["Type 'help' for a list of commands"]
+game-server:
+  game: Terraria
+  stop: [exit]

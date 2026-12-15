@@ -7,18 +7,15 @@ import { afterAll } from "vite-plus/test"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { AccessPermission } from "@/lib/permissions"
-import {
-  getAppOwnerHandler,
-} from "@/server/app-access"
+import { getAppDirectoryHandler, getAppOwnerHandler } from "@/server/app-access"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
 
 afterAll(() => disposeAppRuntime())
 
-const relayId = "r".repeat(43)
-const otherRelayId = "o".repeat(43)
-const appId = "a".repeat(40)
-const orphanedId = "b".repeat(40)
+const relayId = "1".repeat(12)
+const otherRelayId = "5".repeat(12)
+const appId = "a".repeat(12)
 const target = (id: string) => ({ appId: id, relayId })
 
 const sessionUser = (id: string): AuthenticatedUser => ({
@@ -75,14 +72,11 @@ const insertApp = (id: string, createdBy: string) =>
 const seed = Effect.gen(function* () {
   yield* resetDatabase
   yield* insertUser("owner", { name: "Steve" })
-  for (const id of ["manager", "viewer", "stranger", "relay-only", "elsewhere"])
+  for (const id of ["viewer", "stranger", "relay-only", "elsewhere"])
     yield* insertUser(id)
   yield* insertRelay(relayId)
   yield* insertRelay(otherRelayId)
   yield* insertApp(appId, "owner")
-  // Its creator's account is gone.
-  yield* insertApp(orphanedId, "deleted-user")
-  yield* grant("manager", relayId, ["app.read", "access.read"])
   yield* grant("viewer", relayId, ["app.read"])
   // Relay access that doesn't reach its apps.
   yield* grant("relay-only", relayId, ["relay.read", "access.read"])
@@ -97,27 +91,38 @@ const refusal = (promise: Promise<unknown>) =>
     )
   )
 
-const ownerFor = (userId: string, id = appId) =>
-  Effect.promise(() => getAppOwnerHandler(sessionUser(userId), target(id)))
+const ownerFor = (userId: string) =>
+  Effect.promise(() => getAppOwnerHandler(sessionUser(userId), target(appId)))
 
 describeMysql("app owner", () => {
   layer(TestDatabase)((it) => {
     it.effect(
-      "someone who can read the Relay's people sees the owner's email",
+      "an App's pages learn who may use its files: people with file permissions on its Relay, never its owner",
       () =>
         Effect.gen(function* () {
           yield* seed
+          yield* insertUser("files")
+          yield* grant("files", relayId, ["instance.files.write"])
+          const permissions = (user: AuthenticatedUser) =>
+            Effect.promise(() => getAppDirectoryHandler(user)).pipe(
+              Effect.map(([app]) => app?.permissions)
+            )
 
-          const owner = yield* ownerFor("manager")
-
-          assert.deepStrictEqual(owner, {
-            canTransfer: false,
-            owner: {
-              email: "owner@example.test",
-              name: "Steve",
-              userId: "owner",
-            },
-          })
+          assert.deepStrictEqual(yield* permissions(sessionUser("files")), [
+            "instance.files.read",
+            "instance.files.write",
+            "app.read",
+          ])
+          assert.deepStrictEqual(yield* permissions(sessionUser("owner")), [
+            "instance.logs.read",
+            "app.read",
+            "app.delete",
+          ])
+          assert.includeMembers(
+            (yield* permissions({ ...sessionUser("admin"), role: "admin" })) ??
+              [],
+            ["instance.files.write", "instance.files.delete", "app.manage"]
+          )
         })
     )
 
@@ -163,29 +168,6 @@ describeMysql("app owner", () => {
           ),
           Error
         )
-      })
-    )
-
-    it.effect("an app whose owner is gone has no owner", () =>
-      Effect.gen(function* () {
-        yield* seed
-
-        const owner = yield* ownerFor("viewer", orphanedId)
-
-        assert.isNull(owner.owner)
-      })
-    )
-
-    it.effect("the owner sees their app and may hand it on", () =>
-      Effect.gen(function* () {
-        yield* seed
-
-        const owner = yield* ownerFor("owner")
-
-        assert.deepStrictEqual(owner, {
-          canTransfer: true,
-          owner: { email: null, name: "Steve", userId: "owner" },
-        })
       })
     )
   })

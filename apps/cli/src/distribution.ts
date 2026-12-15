@@ -1,8 +1,8 @@
 import { resolveKilnGitRepository } from "@workspace/contracts"
 import release from "../../../release.json" with { type: "json" }
 
-export const cliVersion =
-  process.env.KILN_VERSION?.trim() || release.releaseLine
+export const cliRelease = process.env.KILN_VERSION?.trim()
+export const cliVersion = cliRelease || release.releaseLine
 export const cliGitRepository = resolveKilnGitRepository(
   process.env.KILN_GIT_REPO
 )

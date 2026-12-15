@@ -1,0 +1,53 @@
+# Addresses and ports
+
+For Cloudflare token setup and Tailscale membership see the
+[Hearth guide](hearth.md) or run `kiln skill show hearth`.
+
+`kiln domains list <id>` shows names, purpose, routes, primary address,
+DNS, proxy state, certificate and errors. An `unrouted` generated name
+is not a working web address. Verify the target service and listening port.
+`kiln ports list <id>` shows published ports for game servers and Apps.
+
+## HTTP and DNS
+
+```sh
+kiln domains add <app-id> shop.example.com --port 3000 --primary
+kiln domains add <app-id> shop.example.com --port 8080 --service api --path /api
+kiln domains check <app-id> shop.example.com
+kiln domains update <app-id> shop.example.com --path /api --no-strip-prefix
+kiln domains primary <app-id> shop.example.com
+```
+
+- Web routes use container ports. Publishing a host port is usually
+  unnecessary. For several paths, specify `--path` when updating, setting
+  primary or removing with `kiln domains remove <id> <hostname>`.
+- Check `kiln domains add --help` for redirects, www, HTTPS, labels,
+  path stripping and Cloudflare proxy options. Only toggle `--proxy` or
+  `--no-proxy` for records Kiln manages. Review the entire hostname first.
+  Change file-owned routes in the repository.
+- After an address change, `kiln domains sync <id>` writes managed DNS for
+  **one instance**. Check the Relay's advertised address first. Update
+  external records separately. A successful sync doesn't prove HTTPS works.
+- With bundled Traefik, `--defer-certificate` stages a name. `domains check`
+  refreshes readiness without ordering. Use `kiln domains retry <id> <hostname>`
+  when ready. `--force` can bypass DNS readiness and consume certificate
+  attempts. Check aliases, DNS, proxy and HTTPS independently.
+
+## Other endpoints
+
+- Game servers use `kiln domains add <server-id>` for a generated join
+  address or supply a permitted vanity name. Adding `--port` routes HTTP,
+  for example a game map. Use `kiln ports add <server-id> --name Voice
+  --internal 24454 --protocol udp` for a game port. The Relay can pick
+  the public port. A running server can restart. Remove only custom ports.
+- Apps publish raw TCP or UDP with `kiln ports add <app-id> --internal 80
+  --public 8080`. Publish protocols separately. Apply at deployment.
+  Use the Compose or Kiln file for ports it owns.
+- Target `kiln ports update` or `kiln ports remove` by instance ID then
+  port ID from the list, e.g. `8080-tcp` for an App.
+- A database's first public name exposes it to the internet. Use only
+  with explicit intent. Its names share a public port. Prefer a
+  [private database connection](databases.md) where possible.
+- For private tunnels, use `kiln tunnels list` and `kiln info <tunnel-id>`.
+  A tunnel can have gateways on multiple Relays. Inspect each gateway
+  separately for health and logs. Manage membership in Hearth.

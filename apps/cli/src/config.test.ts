@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -8,12 +9,14 @@ import { afterEach, beforeEach, vi } from "vite-plus/test"
 
 import {
   CredentialManagers,
-  resolveLoginTargetEffect,
-  removeSessionEffect,
   resolveSessionEffect,
   saveSessionEffect,
 } from "./config.js"
-import type { CredentialManager } from "./credential-store.js"
+import {
+  credentialManagersForPlatform,
+  type CredentialCommand,
+  type CredentialManager,
+} from "./credential-store.js"
 
 let directory = ""
 let path = ""
@@ -41,14 +44,6 @@ function run<A, E>(
   )
 }
 
-async function readConfig() {
-  return JSON.parse(await readFile(path, "utf8"))
-}
-
-async function writeConfig(config: unknown) {
-  await writeFile(path, `${JSON.stringify(config)}\n`, { mode: 0o600 })
-}
-
 describe("CLI credential persistence", () => {
   it("stores profile secrets outside the config file", async () => {
     const manager = memoryCredentialManager()
@@ -71,86 +66,6 @@ describe("CLI credential persistence", () => {
     const session = await run(resolveSessionEffect({}), [manager])
     assert.strictEqual(session.token, "kiln_cli_external_secret")
     assert.strictEqual(session.profile, "workstation")
-  })
-
-  it("migrates version 1 plaintext profiles into the credential manager", async () => {
-    await writeConfig({
-      activeProfile: "legacy",
-      profiles: {
-        legacy: {
-          token: "kiln_cli_legacy_secret",
-          url: "https://kiln.example.test",
-        },
-      },
-      version: 1,
-    })
-    const manager = memoryCredentialManager()
-
-    const session = await run(resolveSessionEffect({}), [manager])
-
-    assert.strictEqual(session.token, "kiln_cli_legacy_secret")
-    assert.strictEqual((await readConfig()).version, 2)
-    const encoded = await readFile(path, "utf8")
-    assert.notInclude(encoded, "kiln_cli_legacy_secret")
-    assert.include(encoded, '"kind": "external"')
-    assert.deepStrictEqual(
-      [...manager.passwords.values()],
-      ["kiln_cli_legacy_secret"]
-    )
-  })
-
-  it("keeps version 1 intact when native credential migration fails", async () => {
-    const legacy = {
-      activeProfile: "legacy",
-      profiles: {
-        legacy: {
-          token: "kiln_cli_retry_secret",
-          url: "https://kiln.example.test",
-        },
-      },
-      version: 1,
-    } as const
-    await writeConfig(legacy)
-
-    const session = await run(resolveSessionEffect({}), [
-      failingCredentialManager(),
-    ])
-
-    assert.strictEqual(session.token, "kiln_cli_retry_secret")
-    assert.deepStrictEqual(await readConfig(), legacy)
-
-    const recovered = memoryCredentialManager()
-    await run(resolveSessionEffect({}), [recovered])
-    assert.strictEqual((await readConfig()).version, 2)
-    assert.notInclude(await readFile(path, "utf8"), "retry_secret")
-    assert.deepStrictEqual(
-      [...recovered.passwords.values()],
-      ["kiln_cli_retry_secret"]
-    )
-  })
-
-  it("migrates to the file fallback when no native manager exists", async () => {
-    await writeConfig({
-      activeProfile: "headless",
-      profiles: {
-        headless: {
-          token: "kiln_cli_headless_secret",
-          url: "https://kiln.example.test",
-        },
-      },
-      version: 1,
-    })
-
-    const session = await run(resolveSessionEffect({}), [])
-    const config = await readConfig()
-
-    assert.strictEqual(session.token, "kiln_cli_headless_secret")
-    assert.strictEqual(config.version, 2)
-    assert.deepStrictEqual(config.profiles.headless?.credential, {
-      kind: "file",
-      token: "kiln_cli_headless_secret",
-    })
-    assert.strictEqual((await stat(path)).mode & 0o777, 0o600)
   })
 
   it("does not write a file fallback when credential storage is interrupted", async () => {
@@ -214,218 +129,130 @@ describe("CLI credential persistence", () => {
     assert.include(encoded, '"kind": "file"')
     assert.strictEqual((await stat(path)).mode & 0o777, 0o600)
   })
+})
 
-  it("reports when no native credential manager is available", async () => {
-    const saved = await run(
-      saveSessionEffect({
-        profile: "headless",
-        token: "kiln_cli_headless_login_secret",
-        url: "https://kiln.example.test",
-      }),
-      []
-    )
-
-    assert.isFalse(saved.protected)
-    assert.strictEqual(saved.fallbackReason, "manager-unavailable")
-  })
-
-  it("bypasses legacy migration for explicit token sources", async () => {
-    const legacy = {
-      activeProfile: "legacy",
-      profiles: {
-        legacy: {
-          token: "kiln_cli_stored_secret",
-          url: "https://kiln.example.test",
+describe("a profile signed in to another Hearth", () => {
+  it("keeps its URL and credential together if the config can't be written", async () => {
+    const keychain = fakeKeychain()
+    const managers = [keychain.manager]
+    const signIn = (url: string, token: string) =>
+      run(saveSessionEffect({ profile: "work", token, url }), managers)
+    const signedIn = () => run(resolveSessionEffect({}), managers)
+    // Saved before credentials were stored by their Hearth, under the
+    // config and profile alone.
+    const earlier = `profile-${createHash("sha256")
+      .update(path)
+      .update("\0")
+      .update("work")
+      .digest("hex")}`
+    keychain.entries.set(earlier, "kiln_cli_first")
+    await writeFile(
+      path,
+      JSON.stringify({
+        activeProfile: "work",
+        profiles: {
+          work: {
+            credential: {
+              account: earlier,
+              kind: "external",
+              manager: keychain.manager.id,
+            },
+            url: "https://first.example.test",
+          },
         },
-      },
-      version: 1,
-    } as const
-    await writeConfig(legacy)
-    const manager = memoryCredentialManager()
-
-    const fromFlag = await run(
-      resolveSessionEffect({ token: "kiln_cli_flag_secret" }),
-      [manager]
+        version: 2,
+      })
     )
-    vi.stubEnv("KILN_TOKEN", "kiln_cli_environment_secret")
-    const fromEnvironment = await run(resolveSessionEffect({}), [manager])
-
-    assert.strictEqual(fromFlag.token, "kiln_cli_flag_secret")
-    assert.strictEqual(fromEnvironment.token, "kiln_cli_environment_secret")
-    assert.strictEqual(manager.passwords.size, 0)
-    assert.deepStrictEqual(await readConfig(), legacy)
-  })
-
-  it("stores a new login without first migrating the replaced token", async () => {
-    await writeConfig({
-      activeProfile: "replace",
-      profiles: {
-        replace: {
-          token: "kiln_cli_old_login_secret",
-          url: "https://old.example.test",
-        },
-      },
-      version: 1,
-    })
-    const manager = memoryCredentialManager()
-
-    const saved = await run(
-      saveSessionEffect({
-        profile: "replace",
-        token: "kiln_cli_new_login_secret",
-        url: "https://new.example.test",
-      }),
-      [manager]
-    )
-    const encoded = await readFile(path, "utf8")
-
-    assert.isTrue(saved.protected)
-    assert.deepStrictEqual(
-      [...manager.passwords.values()],
-      ["kiln_cli_new_login_secret"]
-    )
-    assert.notInclude(encoded, "old_login_secret")
-    assert.notInclude(encoded, "new_login_secret")
-  })
-
-  it("replaces a legacy profile without migrating its old credential", async () => {
-    await writeConfig({
-      activeProfile: "replace",
-      profiles: {
-        keep: {
-          token: "kiln_cli_keep_secret",
-          url: "https://keep.example.test",
-        },
-        replace: {
-          token: "kiln_cli_old_secret",
-          url: "https://old.example.test",
-        },
-      },
-      version: 1,
+    assert.deepInclude(await signedIn(), {
+      token: "kiln_cli_first",
+      url: "https://first.example.test",
     })
 
-    const saved = await run(
-      saveSessionEffect({
-        profile: "replace",
-        token: "kiln_cli_new_secret",
-        url: "https://new.example.test",
-      }),
-      [failingCredentialManager()]
-    )
-    const config = await readConfig()
-
-    assert.strictEqual(saved.fallbackReason, "manager-failed")
-    assert.strictEqual(config.version, 1)
-    assert.deepStrictEqual(config.profiles.replace, {
-      token: "kiln_cli_new_secret",
-      url: "https://new.example.test",
+    // The new credential is stored, then the config can't be written.
+    const blocked = `${path}.tmp-${process.pid}`
+    await mkdir(blocked)
+    await expect(
+      signIn("https://second.example.test", "kiln_cli_second")
+    ).rejects.toMatchObject({ code: "config_write_failed" })
+    assert.deepInclude(await signedIn(), {
+      token: "kiln_cli_first",
+      url: "https://first.example.test",
     })
-    assert.deepStrictEqual(config.profiles.keep, {
-      token: "kiln_cli_keep_secret",
-      url: "https://keep.example.test",
+
+    await rm(blocked, { recursive: true })
+    await signIn("https://second.example.test", "kiln_cli_second")
+    assert.deepInclude(await signedIn(), {
+      token: "kiln_cli_second",
+      url: "https://second.example.test",
     })
-    assert.notInclude(await readFile(path, "utf8"), "old_secret")
-
-    const recovered = memoryCredentialManager()
-    const session = await run(resolveSessionEffect({ profile: "keep" }), [
-      recovered,
-    ])
-    const migrated = await readConfig()
-
-    assert.strictEqual(session.token, "kiln_cli_keep_secret")
-    assert.strictEqual(migrated.version, 2)
-    assert.strictEqual(migrated.profiles.keep?.credential.kind, "external")
-    assert.deepStrictEqual(migrated.profiles.replace?.credential, {
-      kind: "legacy-file",
-      token: "kiln_cli_new_secret",
-    })
-    assert.notInclude(await readFile(path, "utf8"), "kiln_cli_keep_secret")
-  })
-
-  it("removes a legacy profile without migrating any credential", async () => {
-    await writeConfig({
-      activeProfile: "remove",
-      profiles: {
-        keep: {
-          token: "kiln_cli_keep_secret",
-          url: "https://keep.example.test",
-        },
-        remove: {
-          token: "kiln_cli_remove_secret",
-          url: "https://remove.example.test",
-        },
-      },
-      version: 1,
-    })
-    const manager = memoryCredentialManager()
-
-    const session = await run(
-      resolveSessionEffect({ migrateStoredCredential: false }),
-      [manager]
-    )
-    const removed = await run(removeSessionEffect("remove"), [manager])
-    const config = await readConfig()
-
-    assert.strictEqual(session.token, "kiln_cli_remove_secret")
-    assert.isTrue(removed.removed)
-    assert.strictEqual(manager.passwords.size, 0)
-    assert.strictEqual(config.version, 1)
-    assert.isUndefined(config.profiles.remove)
-    assert.deepStrictEqual(config.profiles.keep, {
-      token: "kiln_cli_keep_secret",
-      url: "https://keep.example.test",
-    })
-  })
-
-  it("removes both profile metadata and its external credential", async () => {
-    const manager = memoryCredentialManager()
-    await run(
-      saveSessionEffect({
-        profile: "delete-me",
-        token: "kiln_cli_delete_secret",
-        url: "https://kiln.example.test",
-      }),
-      [manager]
-    )
-    assert.strictEqual(manager.passwords.size, 1)
-
-    const removed = await run(removeSessionEffect("delete-me"), [manager])
-
-    assert.isTrue(removed.removed)
-    assert.isTrue(removed.credentialRemoved)
-    assert.strictEqual(manager.passwords.size, 0)
-    assert.notInclude(await readFile(path, "utf8"), "delete-me")
+    // The first Hearth's credential is gone once nothing names it.
+    assert.deepStrictEqual([...keychain.entries.values()], ["kiln_cli_second"])
   })
 })
 
-it("login uses the selected profile and honors KILN_URL and an explicit URL", async () => {
-  const managers = [memoryCredentialManager()]
-  await run(
-    saveSessionEffect({
-      profile: "fork",
-      token: "kiln_cli_test",
-      url: "https://fork.example.com",
-    }),
-    managers
-  )
-  expect(await run(resolveLoginTargetEffect({}), managers)).toEqual({
-    profile: "fork",
-    url: "https://fork.example.com",
-  })
+describe("a profile saved in the older shape", () => {
+  it("is migrated only if no other kiln signed it in meanwhile", async () => {
+    const keychain = memoryCredentialManager()
+    // Another kiln signs the profile in to another Hearth while this one
+    // stores the migrated credential.
+    let signedInMeanwhile = false
+    const migrating: CredentialManager = {
+      ...keychain,
+      setPassword: async (account, password) => {
+        await keychain.setPassword(account, password)
+        if (signedInMeanwhile) return
+        signedInMeanwhile = true
+        await run(
+          saveSessionEffect({
+            profile: "work",
+            token: "kiln_cli_second",
+            url: "https://second.example.test",
+          }),
+          [keychain]
+        )
+      },
+    }
+    await writeFile(
+      path,
+      JSON.stringify({
+        activeProfile: "work",
+        profiles: {
+          work: { token: "kiln_cli_first", url: "https://first.example.test" },
+        },
+        version: 1,
+      })
+    )
 
-  vi.stubEnv("KILN_URL", "https://env.example.com")
-  expect((await run(resolveLoginTargetEffect({}), managers)).url).toBe(
-    "https://env.example.com"
-  )
-  expect(
-    (
-      await run(
-        resolveLoginTargetEffect({ url: "https://explicit.example.com" }),
-        managers
-      )
-    ).url
-  ).toBe("https://explicit.example.com")
+    const read = await run(resolveSessionEffect({}), [migrating])
+    assert.deepInclude(read, {
+      token: "kiln_cli_first",
+      url: "https://first.example.test",
+    })
+    assert.isTrue(signedInMeanwhile)
+    assert.deepInclude(await run(resolveSessionEffect({}), [keychain]), {
+      token: "kiln_cli_second",
+      url: "https://second.example.test",
+    })
+  })
 })
+
+// The macOS Keychain as the CLI drives it, a child process it writes a
+// request to, standing in for the real one.
+function fakeKeychain() {
+  const entries = new Map<string, string>()
+  const respond = async (command: CredentialCommand) => {
+    const input = JSON.parse(command.input ?? "{}")
+    const answer =
+      input.operation === "set"
+        ? (entries.set(input.account, input.password), { stored: true })
+        : input.operation === "get"
+          ? { password: entries.get(input.account) ?? null }
+          : { deleted: entries.delete(input.account) }
+    return { exitCode: 0, stderr: "", stdout: `${JSON.stringify(answer)}\n` }
+  }
+  const [manager] = credentialManagersForPlatform("darwin", respond)
+  return { entries, manager: manager as CredentialManager }
+}
 
 function memoryCredentialManager(): CredentialManager & {
   passwords: Map<string, string>

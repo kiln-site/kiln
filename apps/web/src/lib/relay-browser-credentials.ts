@@ -5,8 +5,8 @@ import { forkPromise } from "@/effect/promise"
 import { issueBrowserCapabilities } from "@/server/relay-capability"
 
 type BrowserCapabilityRequest =
-  | { kind: "console"; optInV2: boolean; write: boolean }
-  | { kind: "resources"; optInV2: boolean }
+  | { kind: "console"; write: boolean }
+  | { kind: "resources" }
 
 type IssuedBrowserCapability = Awaited<
   ReturnType<typeof issueBrowserCapabilities>
@@ -248,10 +248,12 @@ function flushCapabilities(entry: CredentialEntry): Promise<void> {
   scheduleFlush(entry)
   return Effect.runPromise(
     Effect.tryPromise({
+      // Reading the reply belongs inside: if it throws, every waiter in the
+      // batch must still settle, or its stream never retries or falls back.
       try: async () => {
         const credentials = await entry.credentials
         controller.signal.throwIfAborted()
-        return issueBrowserCapabilities({
+        const response = await issueBrowserCapabilities({
           data: {
             instanceId: entry.instanceId,
             publicKeyJwk: credentials.publicKeyJwk,
@@ -261,6 +263,12 @@ function flushCapabilities(entry: CredentialEntry): Promise<void> {
           },
           signal: controller.signal,
         })
+        return new Map(
+          response.capabilities.map((capability) => [
+            capability.kind,
+            capability,
+          ])
+        )
       },
       catch: (cause) => cause,
     }).pipe(
@@ -272,13 +280,7 @@ function flushCapabilities(entry: CredentialEntry): Promise<void> {
             }
           }
         },
-        onSuccess: (response) => {
-          const capabilities = new Map(
-            response.capabilities.map((capability) => [
-              capability.kind,
-              capability,
-            ])
-          )
+        onSuccess: (capabilities) => {
           for (const item of pending) {
             const capability = capabilities.get(item.request.kind)
             if (capability) {
@@ -326,9 +328,7 @@ function credentialsKey(
 }
 
 function capabilityRequestKey(request: BrowserCapabilityRequest): string {
-  return request.kind === "console"
-    ? `console:${request.optInV2}:${request.write}`
-    : `resources:${request.optInV2}`
+  return request.kind === "console" ? `console:${request.write}` : "resources"
 }
 
 function removeSettledWaiters(entry: CredentialEntry): void {

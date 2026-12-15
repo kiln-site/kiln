@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { PassThrough, type Readable } from "node:stream"
 
-import { Cause, Effect, Stream } from "effect"
+import { Cause, Effect, Redacted, Stream } from "effect"
 import {
   createConnection,
   escape,
@@ -14,6 +14,8 @@ import {
 import { KilnDatabaseError } from "@/effect/errors"
 import { forkPromise } from "@/effect/promise"
 import { databaseConnectionConfig, databaseTable } from "@/lib/database-config"
+import { operationsTablePrefix } from "@/operations/engine"
+import { operationTables } from "@/operations/records"
 
 // Hearth's own database as a SQL file, read and written through Hearth's own
 // login. The file recreates every table from one consistent snapshot, so the
@@ -27,14 +29,11 @@ export const KILN_DATABASE_IMPORT_LIMIT_BYTES = 32 * 1024 * 1024
 const INSERT_BATCH_CHARACTERS = 512 * 1024
 
 // Values come back as MySQL wrote them, so they go back unchanged: dates and
-// big numbers as text, JSON as its text rather than parsed, and binary values
-// as bytes, which `escape` writes as hex.
+// big numbers as text, JSON as its text rather than parsed (`jsonStrings`,
+// since MariaDB's JSON columns report no JSON type here), and binary values as
+// bytes, which `escape` writes as hex.
 const dumpTypeCast: TypeCast = (field, next) =>
-  field.type === "JSON"
-    ? field.string("utf8")
-    : field.type === "GEOMETRY"
-      ? field.buffer()
-      : next()
+  field.type === "GEOMETRY" ? field.buffer() : next()
 
 interface DumpTable {
   columns: ReadonlyArray<string>
@@ -434,7 +433,16 @@ const listTables = Effect.fnUntraced(function* (connection: Connection) {
     if (row.column !== null) columns.push(row.column)
     tables.set(row.name, columns)
   }
-  return [...tables].map(([name, columns]): DumpTable => ({ columns, name }))
+  // Operations and the engine's tables hold work in flight against Relays
+  // and Cloudflare, and the locks it holds; rewinding them to an old export
+  // would replay or lose it.
+  const operations = `${operationsTablePrefix()}_`
+  return [...tables]
+    .filter(
+      ([name]) =>
+        !name.startsWith(operations) && !operationTables.includes(name)
+    )
+    .map(([name, columns]): DumpTable => ({ columns, name }))
 })
 
 function openConnection(
@@ -451,8 +459,9 @@ function openConnection(
         database: config.database,
         dateStrings: true,
         host: config.host,
+        jsonStrings: true,
         multipleStatements: options.multipleStatements,
-        password: config.password,
+        password: Redacted.value(config.password),
         port: config.port,
         supportBigNumbers: true,
         timezone: "Z",

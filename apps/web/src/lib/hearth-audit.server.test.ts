@@ -1,21 +1,18 @@
 import { randomUUID } from "node:crypto"
 
 import { assert, layer } from "@effect/vitest"
-import { Clock, Effect } from "effect"
-import { TestClock } from "effect/testing"
-
-import type { RelayOperationLookup } from "@workspace/contracts"
+import { Effect } from "effect"
 
 import {
   listAuditEvents,
-  reconcilePendingRelayChanges,
   recordRelayChangeFinished,
   recordRelayChangeStarted,
+  settleRelayChange,
 } from "@/lib/hearth-audit.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 
-const relayId = "r".repeat(43)
-const instanceId = "a".repeat(40)
+const relayId = "1".repeat(12)
+const instanceId = "a".repeat(12)
 
 describeMysql("Hearth audit", () => {
   layer(TestDatabase)((it) => {
@@ -23,20 +20,30 @@ describeMysql("Hearth audit", () => {
       Effect.gen(function* () {
         yield* resetDatabase
         const operationId = randomUUID()
-        yield* recordRelayChangeStarted({
+        // A CLI credential's ID, as Hearth issues them.
+        const credentialId = randomUUID()
+        const started = recordRelayChangeStarted({
           operation: "instance.action",
           operationId,
           payload: {
             action: "restart",
-            instanceId,
+            id: instanceId,
+            kind: "instance",
             // Secrets in a payload never reach the audit.
             password: "hunter2",
           },
           relayId,
-          subject: "cli/credential-1/user-1",
+          subject: `cli/${credentialId}/user-1`,
         })
-        const [pending] = yield* listAuditEvents({ limit: 10 })
+        yield* started
+        // The connection dropped before its Relay had it. A durable step
+        // sends it again under its ID: it is the one change still, by who
+        // it named, and pending again, so how it goes this time is kept.
+        yield* recordRelayChangeFinished({ operationId, outcome: "not_run" })
+        yield* started
+        const [pending, ...others] = yield* listAuditEvents({ limit: 10 })
         assert.strictEqual(pending?.outcome, "pending")
+        assert.lengthOf(others, 0)
 
         yield* recordRelayChangeFinished({
           errorCode: "operation_failed",
@@ -54,11 +61,11 @@ describeMysql("Hearth audit", () => {
         assert.deepInclude(events[0], {
           action: "instance.action",
           actor: {
-            credentialId: "credential-1",
+            credentialId,
             kind: "cli",
             userId: "user-1",
           },
-          details: { action: "restart" },
+          details: { action: "restart", kind: "instance" },
           errorCode: "operation_failed",
           operationId,
           outcome: "failed",
@@ -68,152 +75,77 @@ describeMysql("Hearth audit", () => {
       })
     )
 
+    // A durable step sends one change more than once, and learns of an
+    // earlier send from its Relay's journal. What each send wrote of
+    // itself can say less than is known, or land late: the step settles
+    // the change's record itself, and nothing a send writes undoes that.
     it.effect(
-      "settles changes a restart left pending by asking the Relay",
+      "keeps what a durable step settled over what a send could only guess",
       () =>
         Effect.gen(function* () {
           yield* resetDatabase
-          const answers = new Map<string, RelayOperationLookup>()
-          const start = (answer: RelayOperationLookup) =>
-            Effect.gen(function* () {
-              const operationId = randomUUID()
-              answers.set(operationId, answer)
-              yield* recordRelayChangeStarted({
-                operation: "instance.action",
-                operationId,
-                payload: { action: "stop", instanceId },
-                relayId,
-                subject: "user-1",
-              })
-              return operationId
-            })
-          const succeeded = yield* start({ result: {}, status: "succeeded" })
-          const neverArrived = yield* start({ status: "unknown" })
-          const interrupted = yield* start({ status: "interrupted" })
-          const running = yield* start({ status: "running" })
-          const withdrawn = yield* start({
-            code: "operation_withdrawn",
-            message: "The change was withdrawn before it ran",
-            retryable: true,
-            status: "failed",
-          })
-
-          yield* reconcilePendingRelayChanges(
-            relayId,
-            (yield* Clock.currentTimeMillis) + 1,
-            (operationId) => Effect.succeed(answers.get(operationId)!)
-          )
-
-          const outcomes = new Map(
-            (yield* listAuditEvents({ limit: 10 })).map((event) => [
-              event.operationId,
-              event.outcome,
-            ])
-          )
-          assert.strictEqual(outcomes.get(succeeded), "succeeded")
-          assert.strictEqual(outcomes.get(neverArrived), "not_run")
-          assert.strictEqual(outcomes.get(interrupted), "unknown")
-          assert.strictEqual(outcomes.get(running), "pending")
-          assert.strictEqual(outcomes.get(withdrawn), "not_run")
-        })
-    )
-
-    it.effect("files an App's file changes under the App", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        const appId = "b".repeat(40)
-        yield* recordRelayChangeStarted({
-          operation: "instance.files.write",
-          operationId: randomUUID(),
-          payload: { instanceId: `app:${appId}`, path: "/config.yml" },
-          relayId,
-          subject: "user-1",
-        })
-        const events = yield* listAuditEvents({
-          limit: 10,
-          target: { id: appId, kind: "app" },
-        })
-        assert.strictEqual(events.length, 1)
-      })
-    )
-
-    it.effect("keeps a change the Relay may have forgotten as unknown", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        const operationId = randomUUID()
-        yield* recordRelayChangeStarted({
-          operation: "instance.action",
-          operationId,
-          payload: { action: "stop", instanceId },
-          relayId,
-          subject: "user-1",
-        })
-        // Hearth comes back long after the Relay forgot the change.
-        yield* TestClock.adjust("8 days")
-        yield* reconcilePendingRelayChanges(
-          relayId,
-          yield* Clock.currentTimeMillis,
-          () => Effect.succeed({ status: "unknown" as const })
-        )
-        const [event] = yield* listAuditEvents({ limit: 10 })
-        assert.strictEqual(event?.outcome, "unknown")
-      })
-    )
-
-    it.effect("settles a backlog past one page of changes still running", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        const running = new Set<string>()
-        for (let index = 0; index < 250; index += 1) {
-          const operationId = randomUUID()
-          if (index < 200) running.add(operationId)
-          yield* recordRelayChangeStarted({
-            operation: "instance.action",
-            operationId,
-            payload: { action: "stop", instanceId },
-            relayId,
-            subject: "user-1",
-          })
-        }
-        const unsettled = yield* reconcilePendingRelayChanges(
-          relayId,
-          (yield* Clock.currentTimeMillis) + 1,
-          (operationId) =>
-            Effect.succeed<RelayOperationLookup>(
-              running.has(operationId)
-                ? { status: "running" }
-                : { result: {}, status: "succeeded" }
+          const outcomeOf = (operationId: string) =>
+            listAuditEvents({ limit: 10 }).pipe(
+              Effect.map(
+                (events) =>
+                  events.find((event) => event.operationId === operationId)
+                    ?.outcome
+              )
             )
-        )
-        assert.strictEqual(unsettled, 200)
-        const events = yield* listAuditEvents({ limit: 500 })
-        for (const event of events) {
-          assert.strictEqual(
-            event.outcome,
-            running.has(event.operationId!) ? "pending" : "succeeded"
-          )
-        }
-      })
-    )
+          const start = (operationId: string) =>
+            recordRelayChangeStarted({
+              operation: "instance.delete",
+              operationId,
+              payload: { instanceId },
+              relayId,
+              subject: "user-1",
+            })
+          const finish = (
+            operationId: string,
+            outcome: "failed" | "not_run" | "succeeded" | "unknown"
+          ) => recordRelayChangeFinished({ operationId, outcome })
 
-    it.effect("leaves changes this process may still be awaiting", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        const operationId = randomUUID()
-        yield* recordRelayChangeStarted({
-          operation: "instance.action",
-          operationId,
-          payload: { action: "stop", instanceId },
-          relayId,
-          subject: "user-1",
+          // Sent again before the first try's write landed, and Hearth
+          // stopped before the second try's did: the step's own stands.
+          const resent = randomUUID()
+          yield* start(resent)
+          yield* start(resent)
+          yield* finish(resent, "not_run")
+          yield* settleRelayChange({
+            operationId: resent,
+            outcome: "succeeded",
+          })
+          yield* finish(resent, "unknown")
+          assert.strictEqual(yield* outcomeOf(resent), "succeeded")
+
+          // A first try written as failed that its Relay never had, sent
+          // again after a restart, went through.
+          const refused = randomUUID()
+          yield* start(refused)
+          yield* finish(refused, "failed")
+          yield* start(refused)
+          yield* finish(refused, "succeeded")
+          assert.strictEqual(yield* outcomeOf(refused), "failed")
+          yield* settleRelayChange({
+            operationId: refused,
+            outcome: "succeeded",
+          })
+          assert.strictEqual(yield* outcomeOf(refused), "succeeded")
+
+          // Its reply was lost, and its Relay's journal says it was
+          // withdrawn before it ran: it didn't run, whatever a late write
+          // of the send says.
+          const withdrawn = randomUUID()
+          yield* start(withdrawn)
+          yield* finish(withdrawn, "unknown")
+          yield* settleRelayChange({
+            errorCode: "operation_withdrawn",
+            operationId: withdrawn,
+            outcome: "not_run",
+          })
+          yield* finish(withdrawn, "unknown")
+          assert.strictEqual(yield* outcomeOf(withdrawn), "not_run")
         })
-        const now = yield* Clock.currentTimeMillis
-        yield* reconcilePendingRelayChanges(relayId, now - 60_000, () =>
-          Effect.succeed({ status: "unknown" as const })
-        )
-        const [event] = yield* listAuditEvents({ limit: 10 })
-        assert.strictEqual(event?.outcome, "pending")
-      })
     )
   })
 })

@@ -46,7 +46,6 @@ import {
   backupShowsArchivedLocalArtifact,
   backupTaskUploadProgressPercent,
 } from "@/lib/backup-progress-presentation"
-import { relayInstanceRouteId } from "@/lib/relay-fleet"
 import { resetActiveBackupRunsToFirstPage } from "@/lib/backup-runs-cache"
 import {
   cancelBackup,
@@ -77,13 +76,14 @@ type BackupAvailabilityTagView = {
 type BackupAvailabilityState =
   | "available"
   | "cancelled"
+  | "checking"
   | "deleting"
   | "failed"
   | "missing"
   | "working"
 type BackupTargetPresentation = {
   id: string
-  kindLabel: "Database" | "Game Server" | "Kiln"
+  kindLabel: string
   name: string
 }
 const activeStatuses = new Set(["queued", "running", "deleting"])
@@ -409,15 +409,18 @@ export const BackupRowActions = React.memo(function BackupRowActions({
     canCancel &&
     backup.taskKind === "create" &&
     (backup.taskStatus === "queued" || backup.taskStatus === "running")
+  // One whose resource is gone restores into another of its kind; Kiln's
+  // own runs on its Relay's host, which must still be there.
   const canRestore =
     backup.status === "available" &&
     !backupSourceIsActive(backup) &&
-    targetAvailable &&
+    (targetAvailable || backup.targetKind !== "platform") &&
     // Kiln's restore runs on its Relay's host; the dialog says how.
     (backup.targetKind === "instance" ||
       backup.targetKind === "database" ||
       (backup.targetKind === "platform" &&
-        backup.artifactKind === "platform_bundle"))
+        backup.artifactKind === "platform_bundle") ||
+      backup.targetKind === "volume")
   const restore = (
     <Button
       aria-label={`Restore ${backup.name}`}
@@ -444,7 +447,9 @@ export const BackupRowActions = React.memo(function BackupRowActions({
             <span className="inline-flex">{restore}</span>
           </TooltipTrigger>
           <TooltipContent side="bottom">
-            {missingTargetMessage(backup.targetKind)}
+            {backup.targetKind === "platform"
+              ? missingTargetMessage(backup.targetKind)
+              : `${missingTargetMessage(backup.targetKind)}. Restore it into another.`}
           </TooltipContent>
         </Tooltip>
       )}
@@ -933,13 +938,15 @@ export const BackupTargetLink = React.memo(function BackupTargetLink({
     <InstanceCard
       className="w-full"
       instance={instance ?? fallback}
+      // A volume has no live state of its own to show.
+      showStatus={targetKind !== "volume"}
       name={target.name}
       nameClassName={
         available
           ? "transition-colors group-hover/target-link:text-primary-ink"
           : "text-muted-foreground"
       }
-      meta={`${target.kindLabel} · ${target.id.slice(0, 8)}`}
+      meta={`${target.kindLabel} · ${targetKind === "volume" ? target.id.slice(0, 8) : target.id}`}
       metaClassName="font-mono"
     />
   )
@@ -990,9 +997,7 @@ const BackupTargetAnchor = React.memo(function BackupTargetAnchor({
     return (
       <Link
         className={className}
-        params={{
-          serverId: relayInstanceRouteId(relayId, targetId.slice(0, 8)),
-        }}
+        params={{ serverId: targetId }}
         preload="intent"
         to="/server/$serverId/console"
       >
@@ -1008,6 +1013,20 @@ const BackupTargetAnchor = React.memo(function BackupTargetAnchor({
         preload="intent"
         search={{ search: searchId }}
         to="/infra/databases"
+      >
+        {children}
+      </Link>
+    )
+  }
+
+  // A volume opens its Relay's Volumes.
+  if (targetKind === "volume") {
+    return (
+      <Link
+        className={className}
+        params={{ relayId }}
+        preload="intent"
+        to="/relay/$relayId/volumes"
       >
         {children}
       </Link>
@@ -1085,8 +1104,17 @@ function backupIsActive(backup: Backup): boolean {
   )
 }
 
+/**
+ * Any backup can be deleted, whatever state it's in: one being made is
+ * cancelled first, and one already being deleted is sent again. Only a
+ * restore from it holds it, until that restore ends.
+ */
 export function backupCanBeRemoved(backup: Backup): boolean {
-  return !backup.relayPresent || !backupIsActive(backup)
+  if (!backup.relayPresent) return true
+  return !(
+    backup.taskKind === "restore" &&
+    (backup.taskStatus === "queued" || backup.taskStatus === "running")
+  )
 }
 
 function backupSourceIsActive(backup: Backup): boolean {
@@ -1112,23 +1140,33 @@ export function backupMatchesStatusFilter(
 }
 
 const BackupModeBadge = React.memo(function BackupModeBadge({
+  consistency,
   mode,
 }: {
+  consistency: Backup["consistency"]
   mode: Backup["backupMode"]
 }) {
   return (
     <Badge variant="outline" className="type-meta shrink-0 px-1.5 py-0">
       {mode === "incremental" ? "Incremental" : "Full"}
+      {consistency === "stopped"
+        ? " · Stopped"
+        : consistency === "live"
+          ? " · Live"
+          : ""}
     </Badge>
   )
 })
 
 export const BackupSizeDetails = React.memo(function BackupSizeDetails({
   bytes,
+  consistency = null,
   mode,
   warnings,
 }: {
   bytes: number | null
+  /** A volume: taken live, or with what uses it stopped. */
+  consistency?: Backup["consistency"]
   mode: Backup["backupMode"]
   warnings: ReadonlyArray<string>
 }) {
@@ -1137,7 +1175,7 @@ export const BackupSizeDetails = React.memo(function BackupSizeDetails({
       <span className="whitespace-nowrap">
         {bytes === null ? "—" : formatBytes(bytes)}
       </span>
-      <BackupModeBadge mode={mode} />
+      <BackupModeBadge consistency={consistency} mode={mode} />
       {warnings.length > 0 ? <BackupWarnings warnings={warnings} /> : null}
     </div>
   )
@@ -1198,16 +1236,45 @@ function backupTargetPresentation(
       name: "Kiln",
     }
   }
-  const shortId = backup.targetId.slice(0, 8)
+  const shownId = backup.targetId
   return {
     id: backup.targetId,
-    kindLabel: backup.targetKind === "database" ? "Database" : "Game Server",
-    name: targetName === backup.targetId ? shortId : targetName,
+    kindLabel: targetKindLabels[backup.targetKind],
+    name: targetName === backup.targetId ? shownId : targetName,
   }
+}
+
+/**
+ * Compose volume identities include their owning App. Once it is gone,
+ * its volumes cannot be restored in place. Kiln volumes follow the Relay.
+ */
+export function backupTargetAvailable(
+  backup: Pick<Backup, "relayId" | "targetId" | "targetKind">,
+  availableRelayIds: ReadonlySet<string>,
+  availableTargetKeys: ReadonlySet<string>
+): boolean {
+  if (backup.targetKind === "volume" && backup.targetId.includes("/")) {
+    return availableTargetKeys.has(
+      targetKey("app", backup.relayId, backup.targetId.split("/")[0]!)
+    )
+  }
+  return backup.targetKind === "platform" || backup.targetKind === "volume"
+    ? availableRelayIds.has(backup.relayId)
+    : availableTargetKeys.has(
+        targetKey(backup.targetKind, backup.relayId, backup.targetId)
+      )
+}
+
+const targetKindLabels: Record<Backup["targetKind"], string> = {
+  database: "Database",
+  instance: "Game Server",
+  platform: "Kiln",
+  volume: "Volume",
 }
 
 function missingTargetMessage(kind: Backup["targetKind"]): string {
   if (kind === "database") return "This database no longer exists"
+  if (kind === "volume") return "This volume no longer exists"
   if (kind === "platform") return "The Relay Kiln was backed up on is gone"
   return "This game server no longer exists"
 }
@@ -1385,6 +1452,8 @@ function artifactAvailabilityState(
   if (status === "available") return "available"
   if (artifact?.error) return "failed"
   if (status === "failed") return "failed"
+  // Made and uploaded, and waiting for Hearth to see it in the bucket.
+  if (artifact?.checking) return "checking"
   if (status === "queued" || status === "running") {
     return "working"
   }
@@ -1395,7 +1464,7 @@ function availabilityTagClassName(state: BackupAvailabilityState): string {
   if (state === "available") {
     return "border-emerald-500/30 bg-emerald-500/10 light:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
   }
-  if (state === "working") {
+  if (state === "working" || state === "checking") {
     return "border-sky-500/30 bg-sky-500/10 light:bg-sky-500/20 text-sky-700 dark:text-sky-300"
   }
   if (state === "deleting") {
@@ -1410,14 +1479,16 @@ function availabilityTagClassName(state: BackupAvailabilityState): string {
 function availabilityStateLabel(state: BackupAvailabilityState): string {
   if (state === "available") return "Available"
   if (state === "working") return "Backing up"
+  if (state === "checking") return "Checking bucket"
   if (state === "deleting") return "Deleting"
   if (state === "cancelled") return "Cancelled"
   if (state === "failed") return "Failed"
   return "Not available"
 }
 
+// `app` keys an App the page is scoped to, which is no backup target.
 export function targetKey(
-  kind: "database" | "instance" | "platform",
+  kind: Backup["targetKind"] | "app",
   relayId: string,
   targetId: string
 ): string {

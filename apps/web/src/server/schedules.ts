@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto"
 
-import { createServerFn } from "@tanstack/react-start"
+import { createServerFn, createServerOnlyFn } from "@tanstack/react-start"
 import { Clock, Data, Effect, Result } from "effect"
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise"
 import { z } from "zod"
 
-import { relaySnapshotSchema } from "@workspace/contracts"
 import {
   normalizeScheduleCron,
+  scheduleActionSchema,
   relayScheduleOverviewSchema,
   scheduleDefinitionSchema,
+  scheduleActionsForSave,
   scheduleInputSchema,
   scheduleRunSchema,
   scheduleTargetSchema,
@@ -20,6 +21,8 @@ import {
 } from "@workspace/contracts/schedules"
 
 import { Database } from "@/effect/database"
+import { isDeadlock } from "@/effect/database-deadlocks"
+import { refuseResourcesBeingDeleted } from "@/effect/resource-deletions"
 import { forkAppEffect, runAppEffect } from "@/effect/runtime"
 import { databasePool } from "@/lib/database"
 import { databaseTable } from "@/lib/database-config"
@@ -37,21 +40,38 @@ import {
 import { relayRpc } from "@/lib/relay-connection"
 import { listPersistedRelays } from "@/lib/relay-registry"
 import { requireScheduleBackupDestinations } from "@/lib/schedule-backup-destinations.server"
-import { scheduleTargetsWithAvailability } from "@/lib/schedule-target-options"
+import { requireScheduleAppBackups } from "@/lib/schedule-app-backups.server"
+import { requireScheduleAppServices } from "@/lib/schedule-app-services.server"
+import {
+  scheduleTargetsWithAvailability,
+  type ScheduleTargetAvailability,
+} from "@/lib/schedule-target-options"
+import { readRelayVolumes } from "@/server/app-backups.server"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { requireEligibleResourceUser } from "@/server/auth"
+import { scheduleKey, scheduleSettingsKey } from "@/lib/schedule-lanes"
+import { exclusive, shared } from "@/operations/lanes"
+import {
+  operation,
+  runOperationPromise,
+  signedIn,
+} from "@/operations/operation"
 import {
   deploySchedule,
-  deploymentError,
   deployScheduleToRelay,
   errorMessage,
   groupRows,
   insertSchedule,
   insertScheduleParts,
+  jsonValue,
   loadSchedules,
+  oweSchedule,
   publishScheduleCollectionChange,
   scheduleReconciliationConcurrency,
-  upsertDeployment,
+  removeRelayProjections,
+  type ScheduleActionRow,
+  type ScheduleRow,
+  type ScheduleTargetRow,
 } from "@/server/schedule-deployment.server"
 
 const scheduleWriteSchema = scheduleInputSchema
@@ -96,71 +116,182 @@ export const getScheduleOptions = createServerFn({ method: "GET" }).handler(
         loadReferencedScheduleTargets(),
         listPersistedRelays(),
       ])
-    const relayNames = new Map(relays.map((relay) => [relay.id, relay.name]))
     const targets = scheduleTargetsWithAvailability(
-      availableTargets,
+      // Only its Relay can say a volume is gone, which the editor asks
+      // (`getScheduleVolumeOptions`); one a schedule names is kept until
+      // it does.
+      [
+        ...availableTargets,
+        ...referencedTargets.filter((target) => target.kind === "volume"),
+      ],
       referencedTargets
     )
-    return targets.flatMap((target) => {
-      // Kiln's backups are platform administrators' alone.
-      if (target.kind === "relay" && !isPlatformAdmin(user)) return []
-      if (
-        !hasScheduleTargetPermission({
-          grants,
-          permission: "schedule.read",
-          target,
-          user,
-        })
-      ) {
-        return []
-      }
-      const permittedActions = (
-        ["console_command", "backup", "power", "wait"] as const
-      ).filter((type) => {
-        const permissions = scheduleActionOptionPermissions(type, target)
-        return (
-          permissions.length === 0 ||
-          permissions.some((permission) =>
-            hasScheduleTargetPermission({ grants, permission, target, user })
-          )
-        )
-      })
-      return [
-        {
-          ...target,
-          relayName: relayNames.get(target.relayId) ?? target.relayId,
-          canCreate:
-            target.available &&
-            hasScheduleTargetPermission({
-              grants,
-              permission: "schedule.create",
-              target,
-              user,
-            }),
-          canDelete: hasScheduleTargetPermission({
-            grants,
-            permission: "schedule.delete",
-            target,
-            user,
-          }),
-          canExecute: hasScheduleTargetPermission({
-            grants,
-            permission: "schedule.execute",
-            target,
-            user,
-          }),
-          canUpdate: hasScheduleTargetPermission({
-            grants,
-            permission: "schedule.update",
-            target,
-            user,
-          }),
-          permittedActions,
-        },
-      ]
-    })
+    return scheduleOptions(targets, { grants, relays, user })
   }
 )
+
+/**
+ * The Kiln volumes a schedule can back up, as each Relay lists them now,
+ * offered to whoever may schedule on that Relay, as a manual backup of a
+ * volume takes `backup.*` on its Relay. Asked by the editor alone, since
+ * every Relay is asked: the Relays that answered are `listed`, so a volume
+ * a schedule names that isn't among theirs is gone.
+ */
+export const getScheduleVolumeOptions = createServerFn({
+  method: "GET",
+}).handler(async () => {
+  const user = await requireEligibleResourceUser()
+  const [grants, relays, apps] = await Promise.all([
+    isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
+    listPersistedRelays(),
+    loadAppNames(),
+  ])
+  const asked = relays.filter(
+    (relay) =>
+      relay.enabled &&
+      hasScheduleTargetPermission({
+        grants,
+        permission: "schedule.read",
+        target: { id: "", kind: "volume", name: "", relayId: relay.id },
+        user,
+      })
+  )
+  const listings = await Promise.all(
+    asked.map(async (relay) => ({
+      listing: await recoverPromise(
+        () => readRelayVolumes(relay, user.id, scheduleVolumeListTimeoutMs),
+        () => null
+      ),
+      relay,
+    }))
+  )
+  const targets: Array<ScheduleTargetAvailability> = []
+  const usedBy = new Map<string, ReadonlyArray<ScheduleVolumeUser> | null>()
+  for (const { listing, relay } of listings) {
+    if (!listing) continue
+    // Which Apps use a volume is said only to whoever may see its Apps.
+    const seesApps = hasScheduleTargetPermission({
+      grants,
+      permission: "app.read",
+      target: { id: "", kind: "volume", name: "", relayId: relay.id },
+      user,
+    })
+    for (const volume of listing.volumes) {
+      if (volume.id === null || volume.kind !== "kiln") continue
+      const target = {
+        available: true,
+        id: volume.id,
+        kind: "volume" as const,
+        name: volume.name,
+        relayId: relay.id,
+      }
+      targets.push(target)
+      // Said only once it's settled: "not used" must never be a guess.
+      usedBy.set(
+        targetKey(target),
+        seesApps && listing.protection.ready
+          ? [...new Set(volume.users.map((use) => use.appId))].map((id) => ({
+              id,
+              name: apps.get(`${relay.id}/${id}`) ?? id,
+            }))
+          : null
+      )
+    }
+  }
+  return {
+    listed: listings.flatMap(({ listing, relay }) =>
+      listing ? [relay.id] : []
+    ),
+    options: scheduleOptions(targets, { grants, relays, user }).map(
+      (option) => ({
+        ...option,
+        usedBy: usedBy.get(targetKey(option)) ?? null,
+      })
+    ),
+  }
+})
+
+// A Relay that doesn't answer soon leaves its volumes out of the editor
+// rather than hold up every other Relay's.
+const scheduleVolumeListTimeoutMs = 10_000
+
+interface ScheduleVolumeUser {
+  id: string
+  name: string
+}
+
+/** What a person may do with each target on the Schedules pages. */
+function scheduleOptions(
+  targets: ReadonlyArray<ScheduleTargetAvailability>,
+  context: {
+    grants: ReadonlyArray<AccessGrant>
+    relays: ReadonlyArray<{ id: string; name: string }>
+    user: AuthenticatedUser
+  }
+) {
+  const { grants, user } = context
+  const relayNames = new Map(
+    context.relays.map((relay) => [relay.id, relay.name])
+  )
+  return targets.flatMap((target) => {
+    // Kiln's backups are platform administrators' alone.
+    if (target.kind === "relay" && !isPlatformAdmin(user)) return []
+    if (
+      !hasScheduleTargetPermission({
+        grants,
+        permission: "schedule.read",
+        target,
+        user,
+      })
+    ) {
+      return []
+    }
+    const permittedActions = (
+      ["console_command", "backup", "power", "wait"] as const
+    ).filter((type) => {
+      const permissions = scheduleActionOptionPermissions(type, target)
+      return (
+        permissions.length === 0 ||
+        permissions.some((permission) =>
+          hasScheduleTargetPermission({ grants, permission, target, user })
+        )
+      )
+    })
+    return [
+      {
+        ...target,
+        relayName: relayNames.get(target.relayId) ?? target.relayId,
+        canCreate:
+          target.available &&
+          hasScheduleTargetPermission({
+            grants,
+            permission: "schedule.create",
+            target,
+            user,
+          }),
+        canDelete: hasScheduleTargetPermission({
+          grants,
+          permission: "schedule.delete",
+          target,
+          user,
+        }),
+        canExecute: hasScheduleTargetPermission({
+          grants,
+          permission: "schedule.execute",
+          target,
+          user,
+        }),
+        canUpdate: hasScheduleTargetPermission({
+          grants,
+          permission: "schedule.update",
+          target,
+          user,
+        }),
+        permittedActions,
+      },
+    ]
+  })
+}
 
 export const getSchedules = createServerFn({ method: "GET" }).handler(
   async () => {
@@ -182,234 +313,575 @@ export const getSchedules = createServerFn({ method: "GET" }).handler(
   }
 )
 
+type ScheduleWrite = z.infer<typeof scheduleWriteSchema>
+type ScheduleUpdate = z.infer<typeof scheduleUpdateSchema>
+type ScheduleId = z.infer<typeof scheduleIdSchema>
+
+const scheduleAudit = ({ input }: { input: { id: string } }) => ({
+  id: input.id,
+  kind: "schedule",
+})
+
+// The person, their grants, and the saved schedule, once admitted.
+const scheduleFor = (user: AuthenticatedUser | null, id: string) =>
+  signedIn(user).pipe(
+    Effect.flatMap((person) =>
+      promiseEffect(async () => {
+        const [grants, schedules] = await Promise.all([
+          isPlatformAdmin(person) ? [] : listUserGrants(person.id),
+          loadSchedules(),
+        ])
+        const schedule = schedules.find((candidate) => candidate.id === id)
+        if (!schedule) throw new Error("Schedule not found")
+        return { grants, person, schedule }
+      })
+    )
+  )
+
+const createNewSchedule = operation<ScheduleWrite & { readonly id: string }>()({
+  name: "schedule.create",
+  doing: "Creating this schedule",
+  authorize: ({ input, user }) =>
+    signedIn(user).pipe(
+      Effect.flatMap((person) =>
+        promiseEffect(async () => {
+          const grants = isPlatformAdmin(person)
+            ? []
+            : await listUserGrants(person.id)
+          const definition = scheduleDefinitionSchema.parse({
+            ...input,
+            // Checked below, for every target they reach.
+            actions: scheduleActionsForSave(input.actions),
+            cron: normalizeScheduleCron(input.cron),
+            revision: 1,
+            targets: await canonicalTargets(input.targets),
+          })
+          requireScheduleAuthorization({
+            actions: definition.actions,
+            grants,
+            schedulePermission: "schedule.create",
+            targets: definition.targets,
+            user: person,
+          })
+          await requireScheduleBackupDestinations({
+            actions: definition.actions,
+            owner: person.id,
+            targets: definition.targets,
+            grants,
+            user: person,
+          })
+          await requireScheduleAppServices(definition)
+          await requireScheduleAppBackups({ ...definition, user: person })
+          return { definition, person }
+        })
+      )
+    ),
+  locks: ({ input }) => [exclusive(scheduleKey(input.id))],
+  run: ({ context: { definition, person }, subject }) =>
+    promiseEffect(async () => {
+      await saveNewSchedule(definition, person.id)
+      await deploySchedule(definition, subject)
+      const created = (await loadSchedules()).find(
+        (schedule) => schedule.id === definition.id
+      )
+      publishScheduleCollectionChange(
+        definition.targets.map((target) => target.relayId)
+      )
+      return created
+    }),
+  audit: scheduleAudit,
+})
+
 export const createSchedule = createServerFn({ method: "POST" })
   .validator(scheduleWriteSchema)
-  .handler(async ({ data }) => {
-    const user = await requireEligibleResourceUser()
-    const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
-    const definition = scheduleDefinitionSchema.parse({
-      ...data,
-      cron: normalizeScheduleCron(data.cron),
-      id: randomUUID(),
-      revision: 1,
-      targets: await canonicalTargets(data.targets),
-    })
-    requireScheduleAuthorization({
-      actions: definition.actions,
-      grants,
-      schedulePermission: "schedule.create",
-      targets: definition.targets,
-      user,
-    })
-    await requireScheduleBackupDestinations({
-      actions: definition.actions,
-      targets: definition.targets,
-      grants,
-      user,
-    })
-    await requireContinueOnFailureSupport(definition)
-    await saveNewSchedule(definition, user.id)
-    await deploySchedule(definition, user.id)
-    const created = (await loadSchedules()).find(
-      (schedule) => schedule.id === definition.id
+  .handler(async ({ data }) =>
+    runOperationPromise(
+      createNewSchedule,
+      { ...data, id: randomUUID() },
+      { user: await requireEligibleResourceUser() }
     )
-    publishScheduleCollectionChange(
-      definition.targets.map((target) => target.relayId)
-    )
-    return created
-  })
+  )
+
+const saveSchedule = operation<ScheduleUpdate>()({
+  name: "schedule.update",
+  doing: "Saving this schedule",
+  authorize: ({ input, user }) =>
+    scheduleFor(user, input.id).pipe(
+      Effect.flatMap(({ grants, person, schedule: existing }) =>
+        promiseEffect(async () => {
+          if (existing.revision !== input.revision) {
+            throw new ScheduleRevisionConflictError({
+              message:
+                "This schedule changed after you opened it. Refresh and try again.",
+            })
+          }
+          // Editing is all-or-nothing. The user must still be authorized for
+          // every stored action, even when the proposed change removes it.
+          requireScheduleAuthorization({
+            actions: existing.actions,
+            grants,
+            schedulePermission: "schedule.update",
+            targets: existing.targets,
+            user: person,
+          })
+          await requireScheduleBackupDestinations({
+            actions: existing.actions,
+            targets: existing.targets,
+            grants,
+            user: person,
+          })
+          const definition = scheduleDefinitionSchema.parse({
+            ...input,
+            // Checked below, for every target they reach.
+            actions: scheduleActionsForSave(input.actions),
+            cron: normalizeScheduleCron(input.cron),
+            revision: input.revision + 1,
+            targets: await canonicalTargets(input.targets, existing.targets),
+          })
+          requireScheduleAuthorization({
+            actions: definition.actions,
+            grants,
+            schedulePermission: "schedule.update",
+            targets: definition.targets,
+            user: person,
+          })
+          await requireScheduleBackupDestinations({
+            actions: definition.actions,
+            owner: existing.createdBy,
+            targets: definition.targets,
+            grants,
+            user: person,
+          })
+          await requireScheduleAppServices({ ...definition, existing })
+          await requireScheduleAppBackups({
+            ...definition,
+            existing,
+            user: person,
+          })
+          return { definition, existing, person }
+        })
+      )
+    ),
+  locks: ({ input }) => [exclusive(scheduleSettingsKey(input.id))],
+  run: ({ context: { definition, existing }, input, subject }) =>
+    promiseEffect(async () => {
+      const previousRelayIds = new Set(
+        existing.targets.map((target) => target.relayId)
+      )
+      await replaceSchedule(definition, input.revision)
+      await deploySchedule(definition, subject)
+      const nextRelayIds = new Set(
+        definition.targets.map((target) => target.relayId)
+      )
+      await removeRelayProjections(
+        definition.id,
+        definition.revision,
+        [...previousRelayIds].filter((relayId) => !nextRelayIds.has(relayId)),
+        subject
+      )
+      const updated = (await loadSchedules()).find(
+        (schedule) => schedule.id === definition.id
+      )
+      publishScheduleCollectionChange([...previousRelayIds, ...nextRelayIds])
+      return updated
+    }),
+  audit: scheduleAudit,
+})
 
 export const updateSchedule = createServerFn({ method: "POST" })
   .validator(scheduleUpdateSchema)
-  .handler(async ({ data }) => {
-    const user = await requireEligibleResourceUser()
-    const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
-    const existing = (await loadSchedules()).find(
-      (schedule) => schedule.id === data.id
-    )
-    if (!existing) throw new Error("Schedule not found")
-    if (existing.revision !== data.revision) {
-      throw new ScheduleRevisionConflictError({
-        message:
-          "This schedule changed after you opened it. Refresh and try again.",
-      })
-    }
+  .handler(async ({ data }) =>
+    runOperationPromise(saveSchedule, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
 
-    // Editing is all-or-nothing. The user must still be authorized for every
-    // stored action, even when the proposed change removes that action.
-    requireScheduleAuthorization({
-      actions: existing.actions,
-      grants,
-      schedulePermission: "schedule.update",
-      targets: existing.targets,
-      user,
+const removeSchedule = operation<ScheduleId>()({
+  name: "schedule.delete",
+  doing: "Deleting this schedule",
+  authorize: ({ input, user }) =>
+    scheduleFor(user, input.id).pipe(
+      Effect.tap(({ grants, person, schedule }) =>
+        Effect.sync(() =>
+          requireScheduleAuthorization({
+            actions: [],
+            grants,
+            schedulePermission: "schedule.delete",
+            targets: schedule.targets,
+            user: person,
+          })
+        )
+      )
+    ),
+  locks: ({ input }) => [exclusive(scheduleKey(input.id))],
+  run: ({ context: { schedule }, subject }) =>
+    promiseEffect(async () => {
+      const deleted = await markScheduleDeleted(schedule.id)
+      // Deleting a resource deleted the schedule it was all that was left of.
+      if (deleted === null) return { deleted: true, id: schedule.id }
+      publishScheduleCollectionChange(deleted.relayIds)
+      await removeRelayProjections(
+        schedule.id,
+        deleted.revision,
+        deleted.relayIds,
+        subject
+      )
+      return { deleted: true, id: schedule.id }
+    }),
+  audit: scheduleAudit,
+})
+
+// Deleting or moving a resource rewrites the schedules that target it outside
+// this lane, so the deletion's revision, and the Relays it's removed from,
+// come from what's there as it's deleted, and its removal outranks what that
+// sent them.
+function markScheduleDeleted(
+  id: string
+): Promise<{ relayIds: Array<string>; revision: number } | null> {
+  return runAppEffect(
+    "schedules.delete",
+    Effect.gen(function* () {
+      const database = yield* Database
+      const now = yield* Clock.currentTimeMillis
+      return yield* database.transaction("schedules.delete", (transaction) =>
+        Effect.gen(function* () {
+          const [row] = yield* transaction.queryRows<
+            RowDataPacket & { revision: number }
+          >(
+            `SELECT revision FROM ${databaseTable("schedule")}
+              WHERE id = ? AND deleted_at IS NULL
+              FOR UPDATE`,
+            [id]
+          )
+          if (!row) return null
+          const revision = row.revision + 1
+          yield* transaction.execute(
+            `UPDATE ${databaseTable("schedule")}
+                SET enabled = FALSE, revision = ?, deleted_at = ?,
+                    updated_at = ?
+              WHERE id = ?`,
+            [revision, now, now, id]
+          )
+          const relayIds = new Set<string>()
+          for (const table of [
+            "schedule_target",
+            "schedule_deployment",
+          ] as const) {
+            const on = yield* transaction.queryRows<
+              RowDataPacket & { relay_id: string }
+            >(
+              `SELECT relay_id FROM ${databaseTable(table)}
+                WHERE schedule_id = ? FOR UPDATE`,
+              [id]
+            )
+            for (const { relay_id: relayId } of on) relayIds.add(relayId)
+          }
+          yield* oweSchedule(transaction, {
+            now,
+            relayIds,
+            revision,
+            scheduleId: id,
+          })
+          return { relayIds: [...relayIds], revision }
+        })
+      )
     })
-    await requireScheduleBackupDestinations({
-      actions: existing.actions,
-      targets: existing.targets,
-      grants,
-      user,
-    })
-    const definition = scheduleDefinitionSchema.parse({
-      ...data,
-      cron: normalizeScheduleCron(data.cron),
-      revision: data.revision + 1,
-      targets: await canonicalTargets(data.targets),
-    })
-    requireScheduleAuthorization({
-      actions: definition.actions,
-      grants,
-      schedulePermission: "schedule.update",
-      targets: definition.targets,
-      user,
-    })
-    await requireScheduleBackupDestinations({
-      actions: definition.actions,
-      targets: definition.targets,
-      grants,
-      user,
-    })
-    await requireContinueOnFailureSupport(definition, existing)
-    const previousRelayIds = new Set(
-      existing.targets.map((target) => target.relayId)
-    )
-    await replaceSchedule(definition, data.revision)
-    await deploySchedule(definition, user.id)
-    const nextRelayIds = new Set(
-      definition.targets.map((target) => target.relayId)
-    )
-    await removeRelayProjections(
-      definition.id,
-      definition.revision,
-      [...previousRelayIds].filter((relayId) => !nextRelayIds.has(relayId)),
-      user.id
-    )
-    const updated = (await loadSchedules()).find(
-      (schedule) => schedule.id === definition.id
-    )
-    publishScheduleCollectionChange([...previousRelayIds, ...nextRelayIds])
-    return updated
-  })
+  )
+}
 
 export const deleteSchedule = createServerFn({ method: "POST" })
   .validator(scheduleIdSchema)
-  .handler(async ({ data }) => {
-    const user = await requireEligibleResourceUser()
-    const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
-    const schedule = (await loadSchedules()).find(
-      (candidate) => candidate.id === data.id
-    )
-    if (!schedule) throw new Error("Schedule not found")
-    requireScheduleAuthorization({
-      actions: [],
-      grants,
-      schedulePermission: "schedule.delete",
-      targets: schedule.targets,
-      user,
+  .handler(async ({ data }) =>
+    runOperationPromise(removeSchedule, data, {
+      user: await requireEligibleResourceUser(),
     })
-    const revision = schedule.revision + 1
-    const now = Date.now()
-    await databasePool.execute(
-      `UPDATE ${databaseTable("schedule")}
-          SET enabled = FALSE, revision = ?, deleted_at = ?, updated_at = ?
-        WHERE id = ? AND deleted_at IS NULL`,
-      [revision, now, now, schedule.id]
+  )
+
+/**
+ * Takes a deleted resource out of every schedule that targets it, as system
+ * work whoever asked for the deletion. Each schedule is read and rewritten
+ * holding its row, so an edit saved at the same time waits or is waited on;
+ * actions that named it stop naming it. A schedule left with no targets is
+ * deleted, since it can't run anything. Once committed, the changes are sent
+ * to the Relays; one that doesn't take it is sent again by
+ * `redeployUnacknowledgedSchedules`.
+ */
+export const removeDeletedResourceFromSchedules = createServerOnlyFn(
+  async (
+    resource: Pick<ScheduleTarget, "id" | "kind" | "relayId">,
+    subject: string
+  ) => {
+    const deletedKey = targetKey({ ...resource, name: "" })
+    const changed = await runAppEffect(
+      "schedules.removeDeletedTarget",
+      Effect.gen(function* () {
+        const database = yield* Database
+        const now = yield* Clock.currentTimeMillis
+        return yield* database.transaction(
+          "schedules.removeDeletedTarget",
+          (transaction) =>
+            Effect.gen(function* () {
+              const affected = yield* transaction.queryRows<
+                { schedule_id: string } & RowDataPacket
+              >(
+                `SELECT DISTINCT target.schedule_id
+                 FROM ${databaseTable("schedule_target")} target
+                WHERE target.relay_id = ? AND target.target_kind = ?
+                  AND target.target_id = ?
+                ORDER BY target.schedule_id`,
+                [resource.relayId, resource.kind, resource.id]
+              )
+              const changes: Array<{
+                relayIds: ReadonlyArray<string>
+                schedule: ScheduleDefinition | null
+                scheduleId: string
+                revision: number
+              }> = []
+              for (const { schedule_id: scheduleId } of affected) {
+                const [row] = yield* transaction.queryRows<ScheduleRow>(
+                  `SELECT id, name, cron_expression, enabled,
+                        continue_on_failure, revision, created_by, created_at,
+                        updated_at
+                   FROM ${databaseTable("schedule")}
+                  WHERE id = ? AND deleted_at IS NULL
+                  FOR UPDATE`,
+                  [scheduleId]
+                )
+                if (!row) continue
+                // Locking reads, like the row above: they see what's committed
+                // now, not the snapshot the first read of this transaction took.
+                const actions = yield* transaction.queryRows<ScheduleActionRow>(
+                  `SELECT id, schedule_id, position, action_type, action_config
+                   FROM ${databaseTable("schedule_action")}
+                  WHERE schedule_id = ?
+                  ORDER BY position
+                  FOR UPDATE`,
+                  [scheduleId]
+                )
+                const targets =
+                  (yield* transaction.queryRows<ScheduleTargetRow>(
+                    `SELECT schedule_id, relay_id, target_kind, target_id,
+                          target_name
+                     FROM ${databaseTable("schedule_target")}
+                    WHERE schedule_id = ?
+                    ORDER BY relay_id, target_kind, target_name
+                    FOR UPDATE`,
+                    [scheduleId]
+                  )).map((target): ScheduleTarget => ({
+                    id: target.target_id,
+                    kind: target.target_kind,
+                    name: target.target_name,
+                    relayId: target.relay_id,
+                  }))
+                const relayIds = [
+                  ...new Set(targets.map((target) => target.relayId)),
+                ]
+                const remaining = targets.filter(
+                  (target) => targetKey(target) !== deletedKey
+                )
+                const revision = row.revision + 1
+                if (remaining.length === 0) {
+                  yield* transaction.execute(
+                    `UPDATE ${databaseTable("schedule")}
+                      SET enabled = FALSE, revision = ?, deleted_at = ?,
+                          updated_at = ?
+                    WHERE id = ?`,
+                    [revision, now, now, scheduleId]
+                  )
+                  changes.push({
+                    relayIds,
+                    revision,
+                    schedule: null,
+                    scheduleId,
+                  })
+                  continue
+                }
+                const schedule = scheduleDefinitionSchema.parse({
+                  // An action that named it names the rest; one that named
+                  // only it keeps an empty list rather than running on all. A
+                  // command forgets the service it ran in on a deleted App.
+                  actions: actions.map((action) => {
+                    const parsed = scheduleActionSchema.parse(
+                      jsonValue(action.action_config)
+                    )
+                    const scoped =
+                      parsed.type === "wait" || parsed.targetKeys === undefined
+                        ? parsed
+                        : {
+                            ...parsed,
+                            targetKeys: parsed.targetKeys.filter(
+                              (key) => key !== deletedKey
+                            ),
+                          }
+                    if (scoped.type !== "console_command" || !scoped.services)
+                      return scoped
+                    const { [deletedKey]: _deleted, ...services } =
+                      scoped.services
+                    const { services: _all, ...rest } = scoped
+                    return Object.keys(services).length > 0
+                      ? { ...rest, services }
+                      : rest
+                  }),
+                  continueOnFailure: Boolean(row.continue_on_failure),
+                  cron: row.cron_expression,
+                  enabled: Boolean(row.enabled),
+                  id: row.id,
+                  name: row.name,
+                  revision,
+                  targets: remaining,
+                })
+                yield* transaction.execute(
+                  `UPDATE ${databaseTable("schedule")}
+                    SET revision = ?, updated_at = ?
+                  WHERE id = ?`,
+                  [revision, now, scheduleId]
+                )
+                yield* transaction.execute(
+                  `DELETE FROM ${databaseTable("schedule_action")} WHERE schedule_id = ?`,
+                  [scheduleId]
+                )
+                yield* transaction.execute(
+                  `DELETE FROM ${databaseTable("schedule_target")} WHERE schedule_id = ?`,
+                  [scheduleId]
+                )
+                yield* insertScheduleParts(transaction, schedule, now, {
+                  keepTargetsBeingDeleted: true,
+                })
+                changes.push({ relayIds, revision, schedule, scheduleId })
+              }
+              // Owed to every Relay it was on, so a Hearth that stops before
+              // sending leaves the sweep something to resend.
+              for (const change of changes) {
+                yield* oweSchedule(transaction, { ...change, now })
+              }
+              return changes
+            })
+        )
+      })
     )
-    publishScheduleCollectionChange(
-      schedule.targets.map((target) => target.relayId)
-    )
-    await removeRelayProjections(
-      schedule.id,
-      revision,
-      [...new Set(schedule.targets.map((target) => target.relayId))],
-      user.id
-    )
-    return { deleted: true, id: schedule.id }
-  })
+    // Delivery only: what each Relay should run is already saved.
+    for (const change of changed) {
+      const remaining = new Set(
+        change.schedule?.targets.map((target) => target.relayId) ?? []
+      )
+      await recoverPromise(
+        async () => {
+          if (change.schedule) await deploySchedule(change.schedule, subject)
+          await removeRelayProjections(
+            change.scheduleId,
+            change.revision,
+            change.relayIds.filter((relayId) => !remaining.has(relayId)),
+            subject
+          )
+        },
+        (cause) => {
+          console.warn(
+            `[Kiln Schedules] Couldn't send schedule ${change.scheduleId} after a deletion:`,
+            cause
+          )
+        }
+      )
+      publishScheduleCollectionChange(change.relayIds)
+    }
+  }
+)
+
+const runSchedule = operation<ScheduleId>()({
+  name: "schedule.run",
+  doing: "Running this schedule",
+  authorize: ({ input, user }) =>
+    scheduleFor(user, input.id).pipe(
+      Effect.tap(({ grants, person, schedule }) =>
+        promiseEffect(async () => {
+          requireScheduleAuthorization({
+            actions: schedule.actions,
+            grants,
+            schedulePermission: "schedule.execute",
+            targets: schedule.targets,
+            user: person,
+          })
+          await requireScheduleBackupDestinations({
+            actions: schedule.actions,
+            checkStorageOwnership: false,
+            grants,
+            targets: schedule.targets,
+            user: person,
+          })
+        })
+      )
+    ),
+  locks: ({ input }) => [shared(scheduleSettingsKey(input.id))],
+  run: ({ context: { schedule }, subject }) =>
+    promiseEffect(async () => {
+      const relays = new Map(
+        (await listPersistedRelays()).map((relay) => [relay.id, relay])
+      )
+      const relayIds = [
+        ...new Set(schedule.targets.map((target) => target.relayId)),
+      ]
+      const results = await Promise.all(
+        relayIds.map(async (relayId) => {
+          const relay = relays.get(relayId)
+          if (!relay?.enabled) {
+            return { error: "Relay is unavailable", relayId, started: false }
+          }
+          const started = await Effect.runPromise(
+            Effect.result(
+              promiseEffect(() =>
+                Promise.resolve(
+                  relayRpc(
+                    relay,
+                    "schedule.run",
+                    { revision: schedule.revision, scheduleId: schedule.id },
+                    15_000,
+                    subject
+                  )
+                ).then((value) => scheduleRunSchema.parse(value))
+              )
+            )
+          )
+          if (Result.isFailure(started)) {
+            return {
+              error: errorMessage(started.failure),
+              relayId,
+              started: false,
+            }
+          }
+          const imported = await Effect.runPromise(
+            Effect.result(
+              promiseEffect(() =>
+                importScheduleRun(relayId, started.success, Date.now())
+              )
+            )
+          )
+          if (Result.isFailure(imported)) {
+            console.warn(
+              "[Kiln schedules] A started run could not be imported immediately",
+              imported.failure
+            )
+          }
+          return { error: null, relayId, started: true }
+        })
+      )
+      publishScheduleCollectionChange(
+        results.flatMap((result) => (result.started ? [result.relayId] : []))
+      )
+      return {
+        relays: results,
+        started: results.filter((result) => result.started).length,
+        total: results.length,
+      }
+    }),
+  audit: scheduleAudit,
+})
 
 export const runScheduleNow = createServerFn({ method: "POST" })
   .validator(scheduleIdSchema)
-  .handler(async ({ data }) => {
-    const user = await requireEligibleResourceUser()
-    const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
-    const schedule = (await loadSchedules()).find(
-      (candidate) => candidate.id === data.id
-    )
-    if (!schedule) throw new Error("Schedule not found")
-    requireScheduleAuthorization({
-      actions: schedule.actions,
-      grants,
-      schedulePermission: "schedule.execute",
-      targets: schedule.targets,
-      user,
+  .handler(async ({ data }) =>
+    runOperationPromise(runSchedule, data, {
+      user: await requireEligibleResourceUser(),
     })
-    await requireScheduleBackupDestinations({
-      actions: schedule.actions,
-      checkStorageOwnership: false,
-      grants,
-      targets: schedule.targets,
-      user,
-    })
-
-    const relays = new Map(
-      (await listPersistedRelays()).map((relay) => [relay.id, relay])
-    )
-    const relayIds = [
-      ...new Set(schedule.targets.map((target) => target.relayId)),
-    ]
-    const results = await Promise.all(
-      relayIds.map(async (relayId) => {
-        const relay = relays.get(relayId)
-        if (!relay?.enabled) {
-          return { error: "Relay is unavailable", relayId, started: false }
-        }
-        const started = await Effect.runPromise(
-          Effect.result(
-            promiseEffect(() =>
-              Promise.resolve(
-                relayRpc(
-                  relay,
-                  "schedule.run",
-                  { revision: schedule.revision, scheduleId: schedule.id },
-                  15_000,
-                  user.id
-                )
-              ).then((value) => scheduleRunSchema.parse(value))
-            )
-          )
-        )
-        if (Result.isFailure(started)) {
-          return {
-            error: errorMessage(started.failure),
-            relayId,
-            started: false,
-          }
-        }
-        const imported = await Effect.runPromise(
-          Effect.result(
-            promiseEffect(() =>
-              importScheduleRun(relayId, started.success, Date.now())
-            )
-          )
-        )
-        if (Result.isFailure(imported)) {
-          console.warn(
-            "[Kiln schedules] A started run could not be imported immediately",
-            imported.failure
-          )
-        }
-        return { error: null, relayId, started: true }
-      })
-    )
-    publishScheduleCollectionChange(
-      results.flatMap((result) => (result.started ? [result.relayId] : []))
-    )
-    return {
-      relays: results,
-      started: results.filter((result) => result.started).length,
-      total: results.length,
-    }
-  })
+  )
 
 function requireScheduleAuthorization(input: {
   actions: ReadonlyArray<ScheduleAction>
@@ -446,6 +918,11 @@ async function loadTargetDirectory(): Promise<Array<ScheduleTarget>> {
        FROM ${databaseTable("database")} managed
        JOIN ${databaseTable("relay")} relay ON relay.id = managed.relay_id
       WHERE relay.enabled = TRUE
+      UNION ALL
+     SELECT app.app_id AS id, 'app' AS kind, app.name, app.relay_id
+       FROM ${databaseTable("app")} app
+       JOIN ${databaseTable("relay")} relay ON relay.id = app.relay_id
+      WHERE relay.enabled = TRUE
       ORDER BY relay_id, kind, name`
   )
   return rows.map((row) =>
@@ -478,66 +955,91 @@ async function loadReferencedScheduleTargets(): Promise<Array<ScheduleTarget>> {
   )
 }
 
+/**
+ * The targets asked for, as Hearth knows them now. A volume is its Relay's
+ * to name, so adding one takes its Relay online; one the schedule already
+ * names keeps its saved name while its Relay can't be asked.
+ */
 async function canonicalTargets(
-  requested: ReadonlyArray<ScheduleTarget>
+  requested: ReadonlyArray<ScheduleTarget>,
+  saved: ReadonlyArray<ScheduleTarget> = []
 ): Promise<Array<ScheduleTarget>> {
-  const directory = await loadTargetDirectory()
-  const targets = new Map(
-    directory.map((target) => [targetKey(target), target])
+  const volumeRelays = new Set(
+    requested.flatMap((target) =>
+      target.kind === "volume" ? [target.relayId] : []
+    )
   )
+  const [directory, volumes] = await Promise.all([
+    loadTargetDirectory(),
+    volumeRelays.size === 0
+      ? Promise.resolve(new Map<string, ReadonlyArray<ScheduleTarget> | null>())
+      : listVolumeTargets(volumeRelays),
+  ])
+  const targets = new Map(
+    [
+      ...directory,
+      ...[...volumes.values()].flatMap((listed) => listed ?? []),
+    ].map((target) => [targetKey(target), target])
+  )
+  const kept = new Map(saved.map((target) => [targetKey(target), target]))
   return requested.map((target) => {
-    const canonical = targets.get(targetKey(target))
-    if (!canonical) throw new Error(`${target.name} is no longer available`)
-    return canonical
+    const key = targetKey(target)
+    const canonical = targets.get(key)
+    if (canonical) return canonical
+    if (target.kind === "volume" && volumes.get(target.relayId) === null) {
+      const stored = kept.get(key)
+      if (stored) return stored
+      throw new Error(
+        `${target.name}'s Relay must be online to add it to a schedule`
+      )
+    }
+    throw new Error(`${target.name} is no longer available`)
   })
 }
 
-// An older Relay rejects the whole projection and keeps running the revision
-// it has, so a Relay must advertise support before a schedule turns this on
-// for it. Relays that already run it with the option keep it, which lets a
-// schedule be disabled or edited while its Relay is offline.
-async function requireContinueOnFailureSupport(
-  definition: ScheduleDefinition,
-  existing?: Pick<ScheduleDefinition, "continueOnFailure" | "targets">
-) {
-  if (!definition.continueOnFailure) return
-  const supported = new Set(
-    existing?.continueOnFailure
-      ? existing.targets.map((target) => target.relayId)
-      : []
+// Each Relay's Kiln volumes as schedule targets, or null for one that
+// can't be asked.
+async function listVolumeTargets(
+  relayIds: ReadonlySet<string>
+): Promise<Map<string, ReadonlyArray<ScheduleTarget> | null>> {
+  const relays = (await listPersistedRelays()).filter(
+    (relay) => relay.enabled && relayIds.has(relay.id)
   )
-  const relayIds = new Set(
-    definition.targets
-      .map((target) => target.relayId)
-      .filter((relayId) => !supported.has(relayId))
+  const listed = new Map<string, ReadonlyArray<ScheduleTarget> | null>(
+    [...relayIds].map((relayId) => [relayId, null])
   )
-  if (relayIds.size === 0) return
-  const relays = new Map(
-    (await listPersistedRelays()).map((relay) => [relay.id, relay])
-  )
-  const unsupported = await Promise.all(
-    [...relayIds].map(async (relayId) => {
-      const relay = relays.get(relayId)
-      if (!relay?.enabled) return relay?.name ?? relayId
-      const snapshot = await recoverPromise(
-        async () =>
-          relaySnapshotSchema.parse(
-            await relayRpc(relay, "relay.snapshot", {}, 5_000)
-          ),
+  await Promise.all(
+    relays.map(async (relay) => {
+      const listing = await recoverPromise(
+        () => readRelayVolumes(relay),
         () => null
       )
-      return snapshot?.node.capabilities.includes(
-        "schedule-continue-on-failure"
+      listed.set(
+        relay.id,
+        listing?.volumes.flatMap((volume) =>
+          volume.id !== null && volume.kind === "kiln"
+            ? [
+                {
+                  id: volume.id,
+                  kind: "volume" as const,
+                  name: volume.name,
+                  relayId: relay.id,
+                },
+              ]
+            : []
+        ) ?? null
       )
-        ? null
-        : relay.name
     })
   )
-  const names = unsupported.filter((name) => name !== null)
-  if (names.length === 0) return
-  throw new Error(
-    `Continue on failure needs these Relays online and updated: ${names.join(", ")}`
-  )
+  return listed
+}
+
+// Every App's name, by its Relay and ID, to say which use a volume.
+async function loadAppNames(): Promise<Map<string, string>> {
+  const [rows] = await databasePool.query<
+    Array<{ app_id: string; name: string; relay_id: string } & RowDataPacket>
+  >(`SELECT app_id, name, relay_id FROM ${databaseTable("app")}`)
+  return new Map(rows.map((row) => [`${row.relay_id}/${row.app_id}`, row.name]))
 }
 
 function targetKey(target: ScheduleTarget) {
@@ -553,9 +1055,10 @@ async function saveNewSchedule(
     Effect.gen(function* () {
       const database = yield* Database
       const now = yield* Clock.currentTimeMillis
-      yield* database.transaction("schedules.create", (transaction) =>
+      const create = database.transaction("schedules.create", (transaction) =>
         insertSchedule(transaction, schedule, createdBy, now)
       )
+      yield* create.pipe(Effect.catchIf(isDeadlock, () => create))
     })
   )
 }
@@ -569,17 +1072,19 @@ async function replaceSchedule(
     Effect.gen(function* () {
       const database = yield* Database
       const now = yield* Clock.currentTimeMillis
-      yield* database.transaction("schedules.update", (transaction) =>
+      const replace = database.transaction("schedules.update", (transaction) =>
         Effect.gen(function* () {
+          // Deletion locks its fence before invalidating schedule targets.
+          // Take that same order before replacing any rows of the schedule.
+          yield* refuseResourcesBeingDeleted(transaction, schedule.targets)
           const result = yield* transaction.execute(
             `UPDATE ${databaseTable("schedule")}
-                SET name = ?, cron_expression = ?, timezone = ?, enabled = ?,
+                SET name = ?, cron_expression = ?, enabled = ?,
                     continue_on_failure = ?, revision = ?, updated_at = ?
               WHERE id = ? AND revision = ? AND deleted_at IS NULL`,
             [
               schedule.name,
               schedule.cron,
-              schedule.timezone,
               schedule.enabled,
               schedule.continueOnFailure === true,
               schedule.revision,
@@ -605,58 +1110,7 @@ async function replaceSchedule(
           yield* insertScheduleParts(transaction, schedule, now)
         })
       )
-    })
-  )
-}
-
-async function removeRelayProjections(
-  scheduleId: string,
-  revision: number,
-  relayIds: ReadonlyArray<string>,
-  subject?: string
-) {
-  const relays = new Map(
-    (await listPersistedRelays()).map((relay) => [relay.id, relay])
-  )
-  await Promise.all(
-    relayIds.map(async (relayId) => {
-      await upsertDeployment(scheduleId, relayId, revision, "pending")
-      const relay = relays.get(relayId)
-      if (!relay?.enabled) {
-        await deploymentError(
-          scheduleId,
-          relayId,
-          revision,
-          "Relay is unavailable"
-        )
-        return
-      }
-      const removed = await Effect.runPromise(
-        Effect.result(
-          promiseEffect(async () => {
-            await relayRpc(
-              relay,
-              "schedule.remove",
-              { revision, scheduleId },
-              15_000,
-              subject
-            )
-            await databasePool.execute(
-              `DELETE FROM ${databaseTable("schedule_deployment")}
-            WHERE schedule_id = ? AND relay_id = ?`,
-              [scheduleId, relayId]
-            )
-          })
-        )
-      )
-      if (Result.isFailure(removed)) {
-        await deploymentError(
-          scheduleId,
-          relayId,
-          revision,
-          errorMessage(removed.failure)
-        )
-      }
+      yield* replace.pipe(Effect.catchIf(isDeadlock, () => replace))
     })
   )
 }
@@ -745,11 +1199,15 @@ async function reconcileScheduleState(
                     deployment.acknowledgedRevision,
                   ])
                 )
+                // Those the Relay has the revision of, but an older
+                // generation, are owed their admission too.
+                const behind = await schedulesBehindOnRelay(relayId)
                 await Effect.runPromise(
                   Effect.forEach(
                     projections,
                     ({ schedule, targets }) =>
-                      revisions.get(schedule.id) === schedule.revision
+                      revisions.get(schedule.id) === schedule.revision &&
+                      !behind.has(schedule.id)
                         ? Effect.void
                         : promiseEffect(() =>
                             deployScheduleToRelay(
@@ -839,25 +1297,38 @@ async function importRelayScheduleOverview(
   for (const deployment of overview.deployments) {
     // updated_at is assigned first so it compares against the stored row and
     // only moves when something changes, keeping affectedRows meaningful.
+    // Counted applied by the same rule as a reply to sending it: only
+    // once the Relay has the newest revision and generation Hearth issued.
+    // A Relay that names no generation has none.
     const [result] = await databasePool.execute<ResultSetHeader>(
       `INSERT INTO ${databaseTable("schedule_deployment")}
          (schedule_id, relay_id, desired_revision, acknowledged_revision,
-          status, next_run_at, last_error, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'applied', ?, NULL, ?, ?)
+          acknowledged_generation, status, next_run_at, last_error,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'applied', ?, NULL, ?, ?)
        ON DUPLICATE KEY UPDATE
          updated_at = IF(
            VALUES(acknowledged_revision) > COALESCE(acknowledged_revision, 0)
+             OR VALUES(acknowledged_generation)
+               > COALESCE(acknowledged_generation, 0)
              OR (VALUES(acknowledged_revision) >= desired_revision
+               AND VALUES(acknowledged_generation) >= desired_generation
                AND NOT (status <=> 'applied'
                  AND next_run_at <=> VALUES(next_run_at)
                  AND last_error IS NULL)),
            VALUES(updated_at), updated_at),
-         status = IF(VALUES(acknowledged_revision) >= desired_revision,
+         status = IF(VALUES(acknowledged_revision) >= desired_revision
+             AND VALUES(acknowledged_generation) >= desired_generation,
            'applied', status),
-         next_run_at = IF(VALUES(acknowledged_revision) >= desired_revision,
+         next_run_at = IF(VALUES(acknowledged_revision) >= desired_revision
+             AND VALUES(acknowledged_generation) >= desired_generation,
            VALUES(next_run_at), next_run_at),
-         last_error = IF(VALUES(acknowledged_revision) >= desired_revision,
+         last_error = IF(VALUES(acknowledged_revision) >= desired_revision
+             AND VALUES(acknowledged_generation) >= desired_generation,
            NULL, last_error),
+         acknowledged_generation = GREATEST(
+           COALESCE(acknowledged_generation, 0),
+           VALUES(acknowledged_generation)),
          acknowledged_revision = GREATEST(
            COALESCE(acknowledged_revision, 0),
            VALUES(acknowledged_revision))`,
@@ -866,6 +1337,7 @@ async function importRelayScheduleOverview(
         relayId,
         deployment.acknowledgedRevision,
         deployment.acknowledgedRevision,
+        deployment.acknowledgedGeneration ?? 0,
         deployment.nextRunAt,
         now,
         now,
@@ -928,4 +1400,18 @@ async function importScheduleRun(
     ]
   )
   return result
+}
+
+// The schedules a Relay hasn't acknowledged the newest generation of.
+async function schedulesBehindOnRelay(relayId: string): Promise<Set<string>> {
+  const [rows] = await databasePool.query<
+    Array<{ schedule_id: string } & RowDataPacket>
+  >(
+    `SELECT schedule_id
+       FROM ${databaseTable("schedule_deployment")}
+      WHERE relay_id = ?
+        AND COALESCE(acknowledged_generation, 0) < desired_generation`,
+    [relayId]
+  )
+  return new Set(rows.map((row) => row.schedule_id))
 }

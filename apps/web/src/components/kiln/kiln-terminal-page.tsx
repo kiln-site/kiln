@@ -18,14 +18,7 @@ import {
   kilnShellAvailable,
   useKilnHost,
 } from "@/components/kiln/kiln-presentation"
-import type { TerminalBackend } from "@/components/terminal-session"
-import { platformTerminalStreamUrl } from "@/lib/database-terminal-stream"
 import type { KilnPlatformHost } from "@/server/platform"
-import {
-  claimKilnTerminal,
-  restartKilnTerminal,
-  writeKilnTerminal,
-} from "@/server/platform"
 
 const TerminalSession = React.lazy(async () => {
   const module = await import("@/components/terminal-session")
@@ -96,27 +89,22 @@ function KilnTerminalUnavailable({ host }: { host: KilnPlatformHost | null }) {
   const deployer = kilnDeployer(status)
   const message = !host
     ? { title: "No Relay reports Kiln", detail: "" }
-    : !host.v2
+    : status?.management === "external"
       ? {
-          title: "Update this Relay",
-          detail: `Update ${host.relayName} to open shells in Kiln's containers.`,
+          title: "Kiln only shows these containers",
+          detail: `${deployer} manages them, so open a shell ${deployer === "Coolify" ? "in Coolify" : "where they were deployed"}.`,
         }
-      : status?.management === "external"
+      : !status?.canManage
         ? {
-            title: "Kiln only shows these containers",
-            detail: `${deployer} manages them, so open a shell ${deployer === "Coolify" ? "in Coolify" : "where they were deployed"}.`,
+            title: "Only the Hearth this Relay installed",
+            detail:
+              "Shells open only from the Hearth that the Relay installed.",
           }
-        : !status?.canManage
-          ? {
-              title: "Only the Hearth this Relay installed",
-              detail:
-                "Shells open only from the Hearth that the Relay installed.",
-            }
-          : {
-              title: "No container to open a shell in",
-              detail:
-                "Hearth's image has no shell, and the others aren't running.",
-            }
+        : {
+            title: "No container to open a shell in",
+            detail:
+              "Hearth's image has no shell, and the others aren't running.",
+          }
   return (
     <div className="grid min-h-0 flex-1 place-items-center bg-card px-6 text-center">
       <div className="max-w-sm">
@@ -143,20 +131,12 @@ function KilnTerminalSession({
   target: RelayPlatformTarget
   toolbarActions: React.ReactNode
 }) {
-  const backend = React.useMemo<TerminalBackend>(() => {
-    const input = { relayId, role: target }
-    return {
-      claim: (claim) => claimKilnTerminal({ data: { ...input, ...claim } }),
-      noun: kilnCopy[target].noun,
-      startFailure: {
-        title: "Couldn't start a shell",
-        detail: "This container's image may have no shell (sh).",
-      },
-      restart: () => restartKilnTerminal({ data: input }),
-      streamUrl: (size) => platformTerminalStreamUrl({ ...input, ...size }),
-      write: (sessionId, data) =>
-        writeKilnTerminal({ data: { ...input, data, sessionId } }),
-    }
-  }, [relayId, target])
-  return <TerminalSession backend={backend} toolbarActions={toolbarActions} />
+  return (
+    <TerminalSession
+      noun={kilnCopy[target].noun}
+      relayId={relayId}
+      target={{ kind: "platform", role: target }}
+      toolbarActions={toolbarActions}
+    />
+  )
 }

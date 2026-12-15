@@ -31,6 +31,10 @@ const prefix = (queryKey: QueryKey): HearthRealtimeQueryScope => ({
   queryKey,
 })
 
+const manualWebHostnamesKey = [...queryKeys.domains.settings, "manual"]
+// Every App's backup settings, under `queryKeys.backups.app`.
+const appBackupsKey = ["backups", "app"]
+
 const hearthRealtimeQueryScopes = {
   access: [
     exact(queryKeys.relay.reachability),
@@ -52,7 +56,11 @@ const hearthRealtimeQueryScopes = {
   ],
   activity: [prefix(["activity"])],
   "app-deployments": [prefix(["app-deployments"])],
-  "app-directory": [exact(queryKeys.apps.directory)],
+  "app-directory": [
+    exact(queryKeys.apps.directory),
+    // A deleted App leaves its group.
+    prefix(queryKeys.instanceGroups.all),
+  ],
   apps: [
     prefix(["apps"]),
     prefix(["instance-inventory", "app"]),
@@ -65,11 +73,17 @@ const hearthRealtimeQueryScopes = {
     prefix(["backups", "usage"]),
   ],
   "backup-storage": [exact(queryKeys.backups.storage)],
-  backups: [prefix(["backups", "usage"])],
+  backups: [
+    prefix(["backups", "usage"]),
+    prefix(["backups", "app"]),
+    exact(queryKeys.backups.unfinished),
+  ],
   "database-credentials": [prefix(["databases"])],
   "database-directory": [
     exact(queryKeys.databases.directory),
     exact(queryKeys.schedules.options),
+    // A deleted database leaves its group.
+    prefix(queryKeys.instanceGroups.all),
   ],
   databases: [prefix(["instance-inventory", "database"])],
   domains: [
@@ -79,15 +93,20 @@ const hearthRealtimeQueryScopes = {
   ],
   favorites: [exact(queryKeys.instanceFavorites)],
   icons: [exact(queryKeys.icons.index), prefix(queryKeys.icons.details)],
-  "server-migrations": [prefix(["server-migrations"])],
+  "resource-migrations": [prefix(["resource-migrations"])],
   "file-activity": [prefix(["file-activity"])],
   "github-sync": [prefix(["github-sync"])],
   "instance-directory": [
     exact(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
     exact(queryKeys.schedules.options),
+    // A deleted game server leaves its group.
+    prefix(queryKeys.instanceGroups.all),
   ],
-  "instance-web-routes": [prefix(["web-routes"])],
+  // Which group an instance is in, on the pages of its members.
+  "instance-groups": [prefix(queryKeys.instanceGroups.all)],
+  "instance-web-routes": [prefix(["web-routes"]), exact(manualWebHostnamesKey)],
+  "kiln-settings": [prefix(queryKeys.kilnSettings.all)],
   notifications: [exact(queryKeys.notifications)],
   preferences: [exact(queryKeys.uiPreferences)],
   "relay-health": [
@@ -99,7 +118,11 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.relayProxyModes),
     prefix(["web-routes"]),
   ],
-  "relay-volumes": [prefix(["relays", "volumes"])],
+  "relay-volumes": [
+    prefix(["relays", "volumes"]),
+    prefix(appBackupsKey),
+    exact(queryKeys.schedules.volumeOptions),
+  ],
   relays: [
     prefix(["infra-directory"]),
     prefix(["instance-inventory"]),
@@ -113,17 +136,22 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.domains.settings),
     exact(queryKeys.schedules.all),
     exact(queryKeys.schedules.options),
-    exact(queryKeys.tailscaleStacks),
+    exact(queryKeys.tunnels),
     prefix(["activity"]),
     prefix(["relays", "proxy"]),
     exact(queryKeys.relayProxyModes),
+    // Pausing, resuming or removing a Relay changes what can be updated.
+    exact(queryKeys.updateIndicator),
   ],
+  "resource-deletions": [prefix(["resource-deletion"])],
   schedules: [exact(queryKeys.schedules.all)],
   security: [prefix(["security"])],
-  tailscale: [
-    exact(queryKeys.tailscaleStacks),
-    prefix(["tailscale", "relays"]),
-  ],
+  tailscale: [exact(queryKeys.tunnels)],
+  // Only the sidebar's button: the updater holds its own reads still while
+  // an update runs.
+  updates: [exact(queryKeys.updateIndicator)],
+  // What web route hostnames' certificates wait for, read with their DNS.
+  "web-certificates": [prefix(["domains"])],
 } satisfies Record<HearthRealtimeTopic, ReadonlyArray<HearthRealtimeQueryScope>>
 
 function queryScopes(
@@ -189,10 +217,20 @@ function queryScopes(
     return [
       exact(queryKeys.relay.webRoutes(scope.relayId, scope.instanceId)),
       exact(queryKeys.relayWebRoutes(scope.relayId)),
+      // The Domains page lists the routes' hostnames Kiln keeps no record
+      // for, read from the routes themselves.
+      exact(manualWebHostnamesKey),
     ]
   }
   if (topic === "relay-volumes" && scope) {
-    return [exact(queryKeys.relayVolumes(scope.relayId))]
+    return [
+      prefix(queryKeys.relayVolumes(scope.relayId)),
+      // Which of an App's volumes are backed up follows the volumes it
+      // mounts, and what they are called.
+      prefix([...appBackupsKey, scope.relayId]),
+      // The volumes the schedule editor offers.
+      exact(queryKeys.schedules.volumeOptions),
+    ]
   }
   if (topic === "relay-proxy" && scope) {
     return [
@@ -213,12 +251,6 @@ function queryScopes(
       exact(queryKeys.relayProxyModes),
       exact(queryKeys.relayWebRoutes(scope.relayId)),
       prefix(["databases", scope.relayId]),
-    ]
-  }
-  if (topic === "tailscale" && scope) {
-    return [
-      exact(queryKeys.tailscaleStacks),
-      exact(queryKeys.tailscale(scope.relayId)),
     ]
   }
   return hearthRealtimeQueryScopes[topic]

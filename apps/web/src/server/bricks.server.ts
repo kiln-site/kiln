@@ -4,20 +4,12 @@ import {
   relayInstanceSchema,
   relaySnapshotSchema,
 } from "@workspace/contracts"
+import { ResourceNotFoundError, StateConflictError } from "@/effect/errors"
 import type { z } from "zod"
 
 import { runAppEffect } from "@/effect/runtime"
-import {
-  canReadRelayNode,
-  isPlatformAdmin,
-  listUserGrants,
-  requireRelayPermission,
-} from "@/lib/access-control"
+import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import {
-  instanceCapacity,
-  relayAllocations,
-} from "@/lib/resource-limits.server"
 import { hydrateBrickIcon } from "@/lib/brick-catalog-source.server"
 import { hydrateBrickVariables } from "@/lib/brick-variables"
 import { relayJsonEffect } from "@/lib/relay-client"
@@ -44,20 +36,14 @@ export async function getInstanceStartupHandler(
   const instance = snapshot.instances.find(
     (candidate) => candidate.id === data.instanceId
   )
-  if (!instance) throw new Error("Instance not found")
+  if (!instance)
+    throw ResourceNotFoundError.make({
+      message: "Instance not found",
+      resource: "instance",
+    })
   const { brick, brickSource } = await loadInstanceRecipe(relay, instance)
   const variables = hydrateBrickVariables(brick, instance.variables)
-  const grants = isPlatformAdmin(user)
-    ? []
-    : await listUserGrants(user.id, relay.id)
   return {
-    allocation: canReadRelayNode(user, relay.id, grants)
-      ? instanceCapacity(
-          snapshot.node,
-          await relayAllocations(relay, snapshot),
-          { id: instance.id, kind: "server" }
-        )
-      : null,
     brick,
     brickSource,
     instance: relayInstanceSchema.parse(instance),
@@ -71,7 +57,7 @@ export async function loadInstanceRecipe(
 ) {
   let brickSource = instance.brickSource
   if (!brickSource) {
-    throw new Error("This server has no Brick recipe")
+    throw new StateConflictError({ message: "This server has no Brick recipe" })
   }
   const brick = await hydrateBrickIcon(
     brickSchema.parse(
@@ -103,4 +89,23 @@ export async function requestRelay(
     "relay.json",
     relayJsonEffect(relay, path, (input) => input, init, timeout, subject)
   )
+}
+
+/** A game server as its Relay has it now. */
+export async function requiredRelayInstance(
+  relay: PersistedRelay,
+  instanceId: string
+) {
+  const snapshot = relaySnapshotSchema.parse(
+    await requestRelay(relay, "/v1/snapshot")
+  )
+  const instance = snapshot.instances.find(
+    (candidate) => candidate.id === instanceId
+  )
+  if (!instance)
+    throw ResourceNotFoundError.make({
+      message: "Instance not found",
+      resource: "instance",
+    })
+  return instance
 }

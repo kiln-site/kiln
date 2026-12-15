@@ -1,194 +1,99 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
 import { describe, expect, it } from "vite-plus/test"
 import { brickRecipeSchema } from "@workspace/contracts"
 
-import { BrickRecipeError } from "./effect/errors.js"
 import {
   BrickCatalog,
-  resolveRecipeIconSource,
   resolveBrick,
+  resolveDatabaseBrick,
+  tunnelBrick,
 } from "./bricks.js"
 import type { BrickRecipe } from "@workspace/contracts"
 
+import { provisioningErrorMessage } from "./provisioning-errors.js"
+
 const recipe: BrickRecipe = brickRecipeSchema.parse({
-  format: "kiln.brick/v1",
+  format: "kiln.brick/v2",
+  kind: "game-server",
   metadata: {
     id: "example",
     name: "Example",
-    description: "A test Brick recipe.",
-    game: "Example Game",
+    summary: "A test Brick recipe.",
     author: "Kiln",
   },
-  variables: {
-    version: {
-      type: "string",
+  inputs: [
+    {
+      key: "version",
       label: "Version",
-      description: "Release to install.",
-      required: true,
+      type: "text",
       default: "1.2.3",
-      rules: { pattern: "^[0-9.]+$" },
+      pattern: "^[0-9.]+$",
     },
-    memory: {
-      type: "string",
-      label: "Memory",
-      description: "Memory allocation.",
-      required: true,
-      default: "2G",
-      options: ["2G", "4G"],
-    },
-    debug: {
-      type: "boolean",
-      label: "Debug",
-      description: "Enable debug output.",
-      required: false,
-      default: false,
-    },
-    java_version: {
-      type: "string",
+    {
+      key: "java_version",
       label: "Java version",
-      description: "JDK release used to run the server.",
-      required: true,
+      type: "select",
+      options: ["17", "21"],
       default: "21",
-      options: ["11", "17", "21", "25"],
+      suggest: [
+        { when: "version", from: "2", value: "25" },
+        { when: "version", below: "1", value: "17" },
+      ],
     },
-  },
-  runtime: {
-    image: "registry.example.com/custom/server:{{ variables.java_version }}",
-    name: "Java {{ variables.java_version }}",
-    environment: {
-      VERSION: "{{ variables.version }}",
-      DEBUG: "{{ variables.debug }}",
+    { key: "token", label: "Token", type: "secret", generate: true },
+  ],
+  deploy: {
+    type: "image",
+    image: "registry.example.com/custom/server:{{ java_version }}",
+    runtime: "Java {{ java_version }}",
+    env: {
+      VERSION: "{{ version }}",
+      TOKEN: "{{ token }}",
       BRICK: "{{ brick.id }}",
     },
-    resources: {
-      memory: "{{ variables.memory }}",
-      memoryReservation: "{{ variables.memory }}",
-      pids: 128,
-    },
-    storage: { mount: "/server" },
-  },
-  network: {
-    mode: "direct",
-    primaryPort: "game",
-    hostname: "{{ brick.id }}",
-    ports: [{ name: "game", container: 7777, protocol: "udp" }],
-  },
-  readiness: {
-    logs: [" Server ready "],
-  },
-  console: {
-    stopCommands: [" stop ", "/stop"],
+    memory: "2G",
+    volumes: ["/server"],
+    ports: [{ name: "game", port: 7777, protocol: "udp" }],
   },
 })
 
+const bricksDirectory = resolve(import.meta.dirname, "../../bricks")
+
+// What Kiln gives a database, which its Brick's templates take.
+const login = {
+  host: "database-dddddddddddd",
+  name: "kiln_app",
+  password: "correct-horse-battery-staple-1",
+  username: "kiln_user",
+}
+const catalogAt = (file: string) =>
+  new BrickCatalog(
+    pathToFileURL(join(bricksDirectory, file)).href,
+    join(tmpdir(), "kiln-unused-brick-data")
+  )
+
 describe("Brick recipes", () => {
-  it.each([
-    "http://example.com/icon.svg",
-    "data:image/svg+xml,<svg></svg>",
-    "file:///tmp/icon.svg",
-    "https://[",
-  ])("ignores an unusable optional icon URL: %s", (icon) => {
-    const resolved = resolveRecipeIconSource(
-      { ...recipe, metadata: { ...recipe.metadata, icon } },
-      new URL("https://example.com/recipe.yml"),
-      false
+  it("refuses an answer its input doesn't allow, or names no input", () => {
+    expect(() => resolveBrick(recipe, { version: "1; rm -rf /" })).toThrow(
+      expect.objectContaining({ code: "invalid_variable" })
     )
-
-    expect(resolved.metadata.icon).toBeUndefined()
-    expect(resolved.metadata.id).toBe(recipe.metadata.id)
-  })
-
-  it("resolves a valid recipe-relative icon URL", () => {
-    expect(
-      resolveRecipeIconSource(
-        {
-          ...recipe,
-          metadata: { ...recipe.metadata, icon: "../icons/example.svg" },
-        },
-        new URL("https://example.com/recipes/example.yml"),
-        false
-      ).metadata.icon
-    ).toBe("https://example.com/icons/example.svg")
-  })
-
-  it("resolves defaults, overrides, resources, and literal templates", () => {
-    const resolved = resolveBrick(recipe, { memory: "4G" })
-    expect(resolved.values).toEqual({
-      version: "1.2.3",
-      memory: "4G",
-      debug: false,
-      java_version: "21",
-    })
-    expect(resolved.environment).toEqual({
-      VERSION: "1.2.3",
-      DEBUG: "false",
-      BRICK: "example",
-    })
-    expect(resolved.memory).toBe("4G")
-    expect(resolved.image).toBe("registry.example.com/custom/server:21")
-    expect(resolved.runtimeName).toBe("Java 21")
-    const java25 = resolveBrick(recipe, {
-      java_version: "25",
-      memory: "4G",
-    })
-    expect(java25.image).toBe("registry.example.com/custom/server:25")
-    expect(java25.runtimeName).toBe("Java 25")
-  })
-
-  it("derives the Java Ember from Minecraft unless explicitly overridden", () => {
-    const paper = brickRecipeSchema.parse({
-      ...recipe,
-      metadata: { ...recipe.metadata, game: "Minecraft", id: "paper" },
-      variables: {
-        ...recipe.variables,
-        version: { ...recipe.variables.version, default: "1.21.11" },
-        java_version: {
-          ...recipe.variables.java_version,
-          options: undefined,
-          rules: { pattern: "^(?:11|17|21|25)$" },
-        },
-      },
-    })
-
-    expect(resolveBrick(paper, { version: "26.2" }).values.java_version).toBe(
-      "25"
+    expect(() => resolveBrick(recipe, { java_version: "8" })).toThrow(
+      expect.objectContaining({ code: "invalid_variable" })
     )
-    expect(
-      resolveBrick(paper, { java_version: "21", version: "26.2" }).values
-        .java_version
-    ).toBe("21")
-    expect(() => resolveBrick(paper, { version: "1.16.5" })).toThrow(
-      /requires Java 16/u
+    expect(() => resolveBrick(recipe, { command: "sh" })).toThrow(
+      expect.objectContaining({ code: "unknown_variable" })
     )
   })
 
-  it("rejects undeclared and invalid variable values", () => {
-    expect(() => resolveBrick(recipe, { unknown: "value" })).toThrow(
-      BrickRecipeError
-    )
-    expect(() => resolveBrick(recipe, { memory: "8G" })).toThrow(
-      /declared options/u
-    )
-    expect(() => resolveBrick(recipe, { version: "latest" })).toThrow(
-      /recipe rule/u
-    )
-  })
-
-  it("rejects expressions because templates are not executable", () => {
-    const executable = brickRecipeSchema.parse({
-      ...recipe,
-      runtime: {
-        ...recipe.runtime,
-        environment: { VERSION: "{{ variables.version.toString() }}" },
-      },
-    })
-
-    expect(() => resolveBrick(executable, {})).toThrow(
-      expect.objectContaining({ code: "invalid_template" })
+  it("makes a secret nobody gave, and keeps one that was", () => {
+    const made = resolveBrick(recipe, {}).values.token
+    expect(String(made).length).toBeGreaterThanOrEqual(32)
+    expect(resolveBrick(recipe, {}).values.token).not.toBe(made)
+    expect(resolveBrick(recipe, { token: "given" }).environment.TOKEN).toBe(
+      "given"
     )
   })
 
@@ -207,63 +112,226 @@ describe("Brick recipes", () => {
       code: "blocked_recipe_address",
     })
   })
+})
 
-  it("keeps legacy file-backed catalog recipes readable", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "kiln-brick-catalog-"))
-    try {
-      const catalogPath = join(directory, "catalog.yml")
-      const recipePath = join(directory, "recipe.yml")
-      await Promise.all([
-        writeFile(
-          catalogPath,
-          "format: kiln.catalog/v1\nrecipes: [recipe.yml]\n"
-        ),
-        writeFile(recipePath, JSON.stringify(recipe)),
-      ])
-      const catalog = new BrickCatalog(
-        pathToFileURL(catalogPath).href,
-        join(directory, "data")
+describe("the official Bricks", () => {
+  it("names a source it couldn't load without the credentials in it", async () => {
+    const catalog = new BrickCatalog(
+      "https://catalog.example/catalog.yml",
+      join(tmpdir(), "kiln-unused-brick-data")
+    )
+    // A private address, so it is refused before anything is fetched.
+    const failure = await catalog
+      .recipe("https://token:hunter2@127.0.0.1/private.yml?key=signed#part")
+      .then(
+        () => null,
+        (cause: unknown) => cause
       )
 
-      await expect(
-        catalog.recipe(pathToFileURL(recipePath).href)
-      ).resolves.toEqual(recipe)
-    } finally {
-      await rm(directory, { force: true, recursive: true })
+    // What whoever asked is told, and what the deployment's log keeps.
+    for (const told of [
+      (failure as Error).message,
+      provisioningErrorMessage(failure),
+    ]) {
+      expect(told).toContain("127.0.0.1/private.yml")
+      expect(told).not.toContain("hunter2")
+      expect(told).not.toContain("signed")
     }
   })
 
-  it("preserves a Brick id beyond the recommended length", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "kiln-brick-import-"))
-    try {
-      const catalogPath = join(directory, "catalog.yml")
-      const recipePath = join(directory, "recipe.yml")
-      await Promise.all([
-        writeFile(
-          catalogPath,
-          "format: kiln.catalog/v1\nrecipes: [recipe.yml]\n"
-        ),
-        writeFile(
-          recipePath,
-          JSON.stringify({
-            ...recipe,
-            metadata: {
-              ...recipe.metadata,
-              id: "abcdefghijklmnopqrst-extra",
-            },
-          })
-        ),
-      ])
-      const catalog = new BrickCatalog(
-        pathToFileURL(catalogPath).href,
-        join(directory, "data")
+  it("load and resolve with only required answers", async () => {
+    const { bricks } = await catalogAt("bricks.yml").catalog()
+    const ids = (kind: string) =>
+      bricks
+        .filter((brick) => brick.kind === kind)
+        .map((brick) => brick.metadata.id)
+        .sort()
+    expect(ids("game-server")).toEqual([
+      "ark",
+      "core-keeper",
+      "fabric",
+      "factorio",
+      "folia",
+      "forge",
+      "hytale",
+      "palworld",
+      "paper",
+      "rust",
+      "satisfactory",
+      "terraria",
+      "valheim",
+      "velocity",
+    ])
+    expect(ids("database")).toEqual([
+      "mariadb",
+      "mysql",
+      "postgres",
+      "redis",
+      "valkey",
+    ])
+    expect(ids("tunnel")).toEqual(["tailscale"])
+    for (const brick of bricks) {
+      const { source, ...definition } = brick
+      if (definition.kind === "database") {
+        expect(() => resolveDatabaseBrick(definition, {}, login)).not.toThrow()
+      } else if (definition.kind === "tunnel") {
+        expect(() => tunnelBrick(definition, source)).not.toThrow()
+      } else {
+        // Valheim requires a join password the owner can give to players.
+        const answers: Record<string, string> =
+          definition.metadata.id === "valheim"
+            ? { password: "test-world-key" }
+            : {}
+        expect(() => resolveBrick(definition, answers)).not.toThrow()
+      }
+    }
+  })
+
+  // Kiln logs in to, rotates, dumps and browses a type through its own
+  // image's tools, on the port they reach, so a Brick from any catalog
+  // can't run something else under that type.
+  it("refuse a database that doesn't run as its type does", async () => {
+    const { bricks } = await catalogAt("bricks.yml").catalog()
+    const { source: _source, ...postgres } = bricks.find(
+      (brick) => brick.metadata.id === "postgres"
+    )!
+    const deploy = postgres.deploy
+    if (deploy?.type !== "image") throw new Error("Not an image")
+    const withImage = (image: string, inputs = postgres.inputs) => ({
+      ...postgres,
+      deploy: { ...deploy, image },
+      inputs,
+    })
+
+    expect(() =>
+      resolveDatabaseBrick(
+        withImage("example.com/other/postgres:17"),
+        {},
+        login
       )
+    ).toThrow(/runs from the postgres image/u)
+    // An answer that would turn the tag into another registry's image.
+    const freeVersion = withImage("postgres:{{ version }}", [
+      { key: "version", label: "Version", type: "text", default: "17" },
+    ])
+    expect(resolveDatabaseBrick(freeVersion, {}, login).image).toBe(
+      "postgres:17"
+    )
+    for (const version of ["5000/evil", "17@sha256:abc", "17/evil:1"]) {
+      expect(() =>
+        resolveDatabaseBrick(freeVersion, { version }, login)
+      ).toThrow(/runs from the postgres image/u)
+    }
 
-      const imported = await catalog.recipe(pathToFileURL(recipePath).href)
+    // Rotation and wipes reach Redis where its tools look for it, and log
+    // in with the users file Kiln writes.
+    const { source: _redisSource, ...redis } = bricks.find(
+      (brick) => brick.metadata.id === "redis"
+    )!
+    const redisDeploy = redis.deploy
+    if (redisDeploy?.type !== "image") throw new Error("Not an image")
+    expect(() =>
+      resolveDatabaseBrick(
+        {
+          ...redis,
+          deploy: { ...redisDeploy, ports: [{ name: "redis", port: 6380 }] },
+        },
+        {},
+        login
+      )
+    ).toThrow(/listens on port 6379/u)
+    expect(() =>
+      resolveDatabaseBrick(
+        {
+          ...redis,
+          deploy: { ...redisDeploy, command: ["redis-server"] },
+        },
+        {},
+        login
+      )
+    ).toThrow(/--aclfile/u)
 
-      expect(imported.metadata.id).toBe("abcdefghijklmnopqrst-extra")
-    } finally {
-      await rm(directory, { force: true, recursive: true })
+    // MariaDB's image takes MYSQL_* names too, and would start. Kiln's
+    // dumps and wipes read the MARIADB_* ones back inside the container.
+    const { source: _mariadbSource, ...mariadb } = bricks.find(
+      (brick) => brick.metadata.id === "mariadb"
+    )!
+    const mariadbDeploy = mariadb.deploy
+    if (mariadbDeploy?.type !== "image") throw new Error("Not an image")
+    expect(() =>
+      resolveDatabaseBrick(
+        {
+          ...mariadb,
+          deploy: {
+            ...mariadbDeploy,
+            env: Object.fromEntries(
+              Object.entries(mariadbDeploy.env ?? {}).map(([name, value]) => [
+                name.replace("MARIADB_", "MYSQL_"),
+                value,
+              ])
+            ),
+          },
+        },
+        {},
+        login
+      )
+    ).toThrow(/sets MARIADB_DATABASE/u)
+    // A root password written into the recipe is one anyone can read.
+    expect(() =>
+      resolveDatabaseBrick(
+        {
+          ...mariadb,
+          deploy: {
+            ...mariadbDeploy,
+            env: { ...mariadbDeploy.env, MARIADB_ROOT_PASSWORD: "hunter2" },
+          },
+        },
+        {},
+        login
+      )
+    ).toThrow(/MARIADB_ROOT_PASSWORD to a secret Kiln generates/u)
+    // Nor is a generated secret that comes with a value of its own, which
+    // would be used in place of one Kiln makes.
+    expect(() =>
+      resolveDatabaseBrick(
+        {
+          ...mariadb,
+          inputs: mariadb.inputs?.map((input) =>
+            input.key === "root_password"
+              ? { ...input, default: "hunter2" }
+              : input
+          ),
+        },
+        {},
+        login
+      )
+    ).toThrow(/MARIADB_ROOT_PASSWORD to a secret Kiln generates/u)
+  })
+
+  // Servers made from the v1 recipes keep those recipes. Read now, each has
+  // to run what its v2 Brick runs.
+  it("run the same thing read from their kiln.brick/v1 recipes", async () => {
+    const [v1, v2] = await Promise.all([
+      catalogAt("catalog.yml").catalog(),
+      catalogAt("bricks.yml").catalog(),
+    ])
+    // The v1 catalog is frozen: a Brick added since has no recipe there.
+    for (const stored of v1.bricks) {
+      const brick = v2.bricks.find(
+        (candidate) => candidate.metadata.id === stored.metadata.id
+      )
+      expect(brick, stored.metadata.id).toBeDefined()
+      if (!brick) continue
+      const { source: _v2Source, ...current } = brick
+      const { source: _v1Source, ...converted } = stored
+      const now = resolveBrick(current, {})
+      const before = resolveBrick(converted, {})
+      // v1 asked for memory as a variable; v2 writes the limit itself.
+      const { memory: _memory, ...values } = before.values
+      expect({ ...before, recipe: null, values }, stored.metadata.id).toEqual({
+        ...now,
+        recipe: null,
+      })
     }
   })
 })

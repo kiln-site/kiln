@@ -1,58 +1,46 @@
+import type { BackupTargetKind } from "@workspace/contracts"
+
 import { loadBackupStorageEffect } from "@/backups/destinations/s3"
-import { requireRelayPermission } from "@/lib/access-control"
+import {
+  backupDestinationRefusal,
+  backupDestinationUse,
+} from "@/backups/destinations/use"
+import { requireBackupTargetPermission } from "@/server/backup-target-access.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { getBackupPolicyEffect } from "@/effect/backups"
 import { runAppEffect } from "@/effect/runtime"
 
-// Resolve the policy once so authorization and reservation use the same destination.
-export async function resolveBackupStorageSelection(input: {
+// Whether this person may send a target's backup to these destinations. The
+// Relay's own storage (null) needs nothing more than taking the backup.
+export async function requireBackupStorageSelection(input: {
   relayId: string
+  storageIds: ReadonlyArray<string | null>
   targetId: string
-  targetKind: "instance" | "database"
-  storageId?: string | null
-  storageIds?: ReadonlyArray<string | null>
-}): Promise<Array<string | null>> {
-  if (input.storageIds !== undefined) return [...input.storageIds]
-  if (input.storageId !== undefined) return [input.storageId]
-  const policy = await runAppEffect(
-    "backups.resolveStoragePolicy",
-    getBackupPolicyEffect(input.relayId, input.targetKind, input.targetId)
-  )
-  return [policy.storageId]
-}
-
-export async function resolveAuthorizedBackupStorageSelection(
-  input: Parameters<typeof resolveBackupStorageSelection>[0] & {
-    user: AuthenticatedUser
-  }
-): Promise<Array<string | null>> {
-  const storageIds = await resolveBackupStorageSelection(input)
+  targetKind: Exclude<BackupTargetKind, "platform">
+  user: AuthenticatedUser
+}): Promise<void> {
   await Promise.all(
-    [...new Set(storageIds)].map(async (storageId) => {
+    [...new Set(input.storageIds)].map(async (storageId) => {
       if (storageId === null) return
       const storage = await runAppEffect(
         "backups.loadSelectedStorage",
         loadBackupStorageEffect(storageId)
       )
-      if (
-        !storage ||
-        !storage.enabled ||
-        storage.deleting ||
-        (storage.ownerUserId !== null && storage.ownerUserId !== input.user.id)
-      ) {
-        throw new Error("Backup destination is unavailable")
+      const use = backupDestinationUse(storage, {
+        platformTarget: false,
+        userId: input.user.id,
+      })
+      if (use === "unavailable" || use === "platform_only") {
+        throw new Error(backupDestinationRefusal(use))
       }
-      if (storage.ownerUserId !== null) {
-        await requireRelayPermission({
-          ...(input.targetKind === "database"
-            ? { databaseId: input.targetId }
-            : { instanceId: input.targetId }),
-          permission: "backup.download",
-          relayId: input.relayId,
-          user: input.user,
-        })
+      // A personal destination is the user's to download from.
+      if (use === "personal") {
+        await requireBackupTargetPermission(
+          input.user,
+          input.relayId,
+          { id: input.targetId, kind: input.targetKind },
+          "backup.download"
+        )
       }
     })
   )
-  return storageIds
 }

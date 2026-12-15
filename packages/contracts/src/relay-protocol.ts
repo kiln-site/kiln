@@ -6,105 +6,24 @@ export const relayControlProtocol = "kiln-relay.v1" as const
 export const relayControlProtocolVersion = 8 as const
 export const relayBrowserProtocol = "kiln-relay-browser.v1" as const
 export const relayBrowserConsoleProtocol = "kiln-relay-browser.v2" as const
-export const relayBrowserConsoleProtocols = [
-  relayBrowserConsoleProtocol,
-  relayBrowserProtocol,
-] as const
 export const relayBrowserMaxFrameBytes = 256 * 1024
 // Shared safety cap for relay<->hearth control frames. File listings and
 // search results are paged well below this boundary.
 export const relayControlMaxFrameBytes = 1024 * 1024
 export const relayPairingProtocol = "kiln-relay-pair.v1" as const
 export const relayAuthenticationWindowMs = 10_000
-export const relayBrowserCapabilityV2Feature = "browser-capability-v2"
-export const relayBrowserLeaseRenewalV1Feature = "browser-lease-renewal-v1"
-export const relayFileRequestReplayV1Feature = "file-request-replay-v1"
-// The Relay streams console output for more kinds of resource than servers;
-// see `relayBrowserResourceKinds`.
-export const relayConsoleResourcesV1Feature = "console-resources-v1"
-// The Relay deploys apps: Docker images, Dockerfiles, and Compose projects.
-export const relayAppsV1Feature = "apps-v1"
-// The Relay serves its host's files under its own ID as a file root.
-export const relayHostFilesV1Feature = "relay-host-files-v1"
-// The Relay streams its own container's output as the `relay` console kind.
-export const relayLogsV1Feature = "relay-logs-v1"
-// The Relay answers `relay.proxy.config.read` with its proxy configuration.
-export const relayProxyConfigurationV1Feature = "relay-proxy-configuration-v1"
-// The Relay restarts its own container (`relay.restart`) and its host
-// (`relay.host.restart`).
-export const relayRestartV1Feature = "relay-restart-v1"
-// The Relay reports its own usage in `node.relayResources`, and its recent
-// samples through `relay.resources.read`.
-export const relayResourcesV1Feature = "relay-resources-v1"
 // Hearth reads `errorCode` on backup tasks and their artifact outcomes, so
 // the Relay may send it.
 export const relayBackupFailureCodesV1Feature = "backup-failure-codes-v1"
-// The Relay answers `instance.files.put`, creating or replacing one file.
-export const relayFilePutV1Feature = "files-put-v1"
-// The Relay applies memory, CPU, and disk limits from a request's `limits`,
-// where `null` means no limit.
-export const relayResourceLimitsV1Feature = "resource-limits-v1"
-// The Relay answers `database.limits.write` and reports databases' limits.
-export const relayDatabaseLimitsV1Feature = "database-limits-v1"
-// The Relay applies app configs' `serviceLimits`, and
-// answers `app.limits.write`.
-export const relayAppLimitsV1Feature = "app-limits-v1"
-// The Relay provisions databases in the background through
-// `database.provision.*`, showing a placeholder until each one exists.
-export const relayDatabaseProvisioningV1Feature = "database-provisioning-v1"
-// The Relay provisions apps through `app.provision.*` the same way.
-export const relayAppProvisioningV1Feature = "app-provisioning-v1"
-// The Relay deploys GitHub sources from `app.deploy`'s `github` checkout,
-// rolls deployments over once their containers are healthy, and answers
-// `app.deployment.read`.
-export const relayAppGitHubV1Feature = "app-github-v1"
-// The Relay lists, creates, renames, and deletes its Docker named volumes
-// through `relay.volumes.*`.
-export const relayVolumesV1Feature = "relay-volumes-v1"
-// The Relay answers `app.image.check`, and deploys an image app at the
-// digest `app.deploy`'s `imageDigest` names.
-export const relayAppImageUpdatesV1Feature = "app-image-updates-v1"
-// The Relay reports the Kiln services on its Docker host (Hearth, its
-// database, and its cache) through `relay.platform.*`, and, when it installed
-// them itself, restarts and repairs them.
-export const relayPlatformV1Feature = "relay-platform-v1"
-// The Relay also reports the Traefik in front of Hearth, follows each of
-// Kiln's containers' output as browser resource `platform`, opens shells in
-// them through `relay.platform.terminal.*`, and restarts its own Traefik.
-export const relayPlatformV2Feature = "relay-platform-v2"
-// The Relay browses and edits Hearth's own database through
-// `relay.platform.database.*`, with the credentials Hearth sends.
-export const relayPlatformDatabaseV1Feature = "relay-platform-database-v1"
 // Database dumps travel as files under the database's file root
 // (`database:<id>`): `database.dump.export` writes `export` there for the
 // browser to download, and `database.dump.import` runs the file the browser
 // uploaded, which each import names for itself (`import-<random>`).
-export const relayDatabaseDumpFilesV1Feature = "database-dump-files-v1"
 export const relayDatabaseDumpExportFile = "export"
-// Reads and replaces the Relay's Kiln installation ID
-// (`relay.installation.read`, `relay.installation.replace`). Relays with it
-// adopt an ID from Hearth's authentication only when they have none.
-export const relayInstallationV1Feature = "relay-installation-v1"
-// The Relay lists what runs on its host (`relay.security.targets`) and
-// inventories its host and images with Syft (`relay.security.inventory`),
-// so Hearth can check them for known vulnerabilities.
-export const relaySecurityInventoryV1Feature = "security-inventory-v1"
-// Web routes take a www counterpart, plain HTTP, a primary flag, an optional
-// label, and redirects to another URL. Older Relays need a name and a port
-// on every route.
-export const relayWebRouteOptionsV1Feature = "web-route-options-v1"
-// The Relay answers `instance.icon.read` with a small image's bytes, from a
-// file root or from inside one of an app's containers.
-export const relayIconReadV1Feature = "icon-read-v1"
-// The Relay opens its control connection to Hearth when Hearth asks it to
-// (`auth.response`'s `dial`), as well as answering Hearth's.
-export const relayControlDialV1Feature = "control-dial-v1"
 // Where on Hearth a Relay opens its control connection.
 export const relayControlDialPath = "/api/relays/control"
-// The Relay opens a tunnel to its own listener on request
-// (`relay.tunnel.open`), so Hearth can reach a Relay that dials it.
-export const relayTunnelV1Feature = "tunnel-v1"
-// Where on Hearth a Relay opens those tunnels, and their subprotocol. The
+// Where on Hearth a Relay opens a tunnel to its own listener, when Hearth
+// asks it to (`relay.tunnel.open`), and their subprotocol. The
 // upgrade names the tunnel with the token Hearth asked for it with
 // (`relayTunnelTokenHeader`), so Hearth turns away any other before taking
 // it; every frame is bytes to or from the Relay's listener.
@@ -127,40 +46,46 @@ export const relayControlOperations = [
   "relay.update.status",
   "relay.restart",
   "relay.resources.read",
+  "relay.capacity.read",
   "relay.rename",
+  "relay.settings.write",
   "relay.audit.list",
-  "relay.networking.read",
-  "relay.networking.write",
-  "relay.tailscale.install",
-  "relay.tailscale.read",
-  "relay.tailscale.write",
-  "relay.tailscale.stack.apply",
-  "relay.tailscale.stack.dns",
-  "relay.tailscale.stack.list",
-  "relay.tailscale.stack.remove",
+  "tunnel.apply",
+  "tunnel.dns",
+  "tunnel.list",
+  "tunnel.state",
+  "tunnel.remove",
   "relay.host.read",
   "relay.host.files.mount",
   "relay.host.restart",
-  "relay.database.read",
-  "relay.terminal.attach",
-  "relay.terminal.heartbeat",
-  "relay.terminal.detach",
-  "relay.terminal.write",
-  "relay.terminal.claim",
-  "relay.terminal.restart",
-  "relay.platform.terminal.attach",
-  "relay.platform.terminal.heartbeat",
-  "relay.platform.terminal.detach",
-  "relay.platform.terminal.write",
-  "relay.platform.terminal.claim",
-  "relay.platform.terminal.restart",
+  "terminal.attach",
+  "terminal.heartbeat",
+  "terminal.detach",
+  "terminal.write",
+  "terminal.claim",
+  "terminal.restart",
+  "relay.desktop.read",
+  "relay.desktop.attach",
+  "relay.desktop.heartbeat",
+  "relay.desktop.detach",
   "relay.proxy.read",
+  "relay.web.reach",
   "relay.proxy.config.read",
   "relay.proxy.write",
+  "relay.proxy.trial",
+  "relay.certificates.check",
+  "relay.certificates.release",
   "relay.volumes.read",
+  "relay.docker.policy.read",
+  "relay.docker.storage",
+  "relay.docker.policy.write",
+  "relay.docker.cleanup",
+  "relay.storage.sync",
   "relay.volumes.create",
   "relay.volumes.rename",
   "relay.volumes.delete",
+  "relay.volumes.references.import",
+  "relay.volumes.references.hold",
   "relay.pairing.create",
   "relay.pairing.list",
   "relay.pairing.revoke",
@@ -168,62 +93,50 @@ export const relayControlOperations = [
   "relay.clients.update",
   "relay.clients.revoke",
   "relay.platform.read",
-  "relay.platform.logs",
   "relay.platform.action",
   "relay.platform.database.read",
   "relay.platform.database.write",
+  "relay.platform.recovery.read",
   "relay.installation.read",
   "relay.installation.replace",
   "relay.security.targets",
   "relay.security.inventory",
+  "relay.security.cancel",
+  "relay.host.packages.read",
+  "relay.host.packages.update",
   "browser.authorization.revise",
   "brick.catalog",
   "brick.recipe",
   "database.list",
   "database.inspect",
-  "database.create",
+  "database.resources.read",
   "database.provision.prepare",
   "database.provision.claim",
   "database.provision.cancel",
   "database.wipe",
   "database.delete",
-  "database.action",
-  "database.limits.write",
   "database.credentials.rotate",
   "database.network.write",
+  "database.public.write",
+  "database.network.import",
   "database.dump.export",
   "database.dump.import",
   "database.data.read",
   "database.data.write",
-  "database.terminal.attach",
-  "database.terminal.heartbeat",
-  "database.terminal.detach",
-  "database.terminal.write",
-  "database.terminal.claim",
-  "database.terminal.restart",
   "app.list",
-  "app.create",
+  "app.resources.read",
   "app.provision.prepare",
   "app.provision.claim",
   "app.provision.cancel",
   "app.delete",
-  "app.deploy",
-  "app.action",
-  "app.limits.write",
-  "app.network.write",
-  "app.network.routes.read",
-  "app.deployment.read",
-  "app.image.check",
-  "app.network.routes.write",
-  "app.terminal.attach",
-  "app.terminal.heartbeat",
-  "app.terminal.detach",
-  "app.terminal.write",
-  "app.terminal.claim",
-  "app.terminal.restart",
+  "app.volumes.write",
+  "app.volumes.keep",
+  "app.deployment.abort",
+  "instance.image.check",
   "backup.task.enqueue",
   "backup.task.cancel",
-  "backup.task.get",
+  "backup.restore.resolve",
+  "backup.restore.unfinished",
   "backup.task.list",
   "transfer.source.prepare",
   "transfer.source.get",
@@ -242,8 +155,10 @@ export const relayControlOperations = [
   "instance.provision.cancel",
   "instance.startup.write",
   "instance.rename",
+  "instance.limits.write",
   "instance.delete",
   "instance.action",
+  "instance.deploy",
   "instance.resources.read",
   "instance.files.list",
   "instance.files.directory.list",
@@ -255,7 +170,6 @@ export const relayControlOperations = [
   "instance.files.write",
   "instance.files.put",
   "instance.files.upload-url",
-  "instance.files.mutate",
   "instance.files.mutate.result",
   "instance.files.database.read",
   "instance.files.database.write",
@@ -263,46 +177,55 @@ export const relayControlOperations = [
   "instance.console.write",
   "instance.console.complete",
   "instance.logs.share",
-  "instance.logs.latest",
+  "instance.deployment.read",
   "instance.network.ports.reserve",
   "instance.network.ports.release",
   "instance.network.ports.write",
   "instance.network.routes.read",
+  "instance.network.routes.check",
   "instance.network.routes.write",
+  "instance.network.primaries.carried",
+  "instance.network.primaries.forget",
   "instance.network.databases.remove",
-  "hearth.tailscale.instance.detach",
-  "hearth.database.terminal.output",
+  "hearth.terminal.output",
   "sftp.authorization.resolve",
+  "schedule.backup.take",
+  "backup.repository.access",
   "operation.get",
   "relay.pause.write",
+  "resource.freeze",
+  "resource.unfreeze",
 ] as const
 
 export type RelayControlOperation = (typeof relayControlOperations)[number]
 
 const auditedRelayControlOperations = new Set<RelayControlOperation>([
+  "relay.desktop.attach",
   "relay.rename",
   "relay.update.apply",
   "relay.restart",
   "relay.host.restart",
+  "relay.host.packages.update",
   "relay.pairing.create",
   "relay.pairing.revoke",
   "relay.clients.update",
   "relay.clients.revoke",
-  "relay.networking.write",
+  "relay.docker.policy.write",
+  "relay.docker.cleanup",
+  "relay.storage.sync",
   "relay.volumes.create",
   "relay.volumes.rename",
   "relay.volumes.delete",
-  "relay.tailscale.install",
-  "relay.tailscale.stack.apply",
-  "relay.tailscale.stack.dns",
-  "relay.tailscale.stack.remove",
-  "relay.tailscale.write",
+  "relay.volumes.references.import",
+  "relay.volumes.references.hold",
+  "tunnel.apply",
+  "tunnel.dns",
+  "tunnel.remove",
   "relay.proxy.write",
+  "relay.proxy.trial",
   "relay.platform.action",
-  "relay.terminal.attach",
-  "relay.terminal.restart",
-  "relay.platform.terminal.attach",
-  "relay.platform.terminal.restart",
+  "terminal.attach",
+  "terminal.restart",
   "relay.platform.database.write",
   "relay.installation.replace",
   "instance.create",
@@ -311,46 +234,39 @@ const auditedRelayControlOperations = new Set<RelayControlOperation>([
   "instance.provision.cancel",
   "instance.startup.write",
   "instance.rename",
+  "instance.limits.write",
   "instance.delete",
   "instance.action",
+  "instance.deploy",
   "instance.files.write",
   "instance.files.put",
   "instance.files.upload-url",
-  "instance.files.mutate",
   "instance.files.database.write",
   "instance.console.write",
   "instance.network.ports.write",
   "instance.network.routes.write",
   "instance.network.databases.remove",
-  "database.create",
   "database.provision.prepare",
   "database.provision.claim",
   "database.provision.cancel",
   "database.delete",
   "database.wipe",
-  "database.action",
-  "database.limits.write",
   "database.credentials.rotate",
   "database.network.write",
+  "database.public.write",
+  "database.network.import",
   "database.dump.export",
   "database.dump.import",
   "database.data.write",
-  "database.terminal.attach",
-  "database.terminal.restart",
-  "app.create",
   "app.provision.prepare",
   "app.provision.claim",
   "app.provision.cancel",
   "app.delete",
-  "app.deploy",
-  "app.action",
-  "app.limits.write",
-  "app.network.write",
-  "app.network.routes.write",
-  "app.terminal.attach",
-  "app.terminal.restart",
+  "app.volumes.write",
+  "app.volumes.keep",
   "backup.task.enqueue",
   "backup.task.cancel",
+  "backup.restore.resolve",
   "transfer.source.prepare",
   "transfer.source.discard",
   "transfer.pull.start",
@@ -358,6 +274,8 @@ const auditedRelayControlOperations = new Set<RelayControlOperation>([
   "schedule.apply",
   "schedule.run",
   "schedule.remove",
+  "resource.freeze",
+  "resource.unfreeze",
 ])
 
 export function isAuditedRelayControlOperation(
@@ -380,35 +298,40 @@ export function relayControlOperationChanges(
     case "relay.system.inspect":
     case "relay.update.status":
     case "relay.resources.read":
+    case "relay.capacity.read":
     case "relay.audit.list":
-    case "relay.networking.read":
-    case "relay.tailscale.read":
-    case "relay.tailscale.stack.list":
+    case "tunnel.list":
+    case "tunnel.state":
     case "relay.host.read":
-    case "relay.database.read":
     case "relay.proxy.read":
+    case "relay.web.reach":
     case "relay.proxy.config.read":
     case "relay.volumes.read":
+    case "relay.docker.policy.read":
+    case "relay.docker.storage":
     case "relay.pairing.list":
     case "relay.clients.list":
     case "relay.platform.read":
     case "relay.installation.read":
-    case "relay.platform.logs":
     case "relay.platform.database.read":
+    case "relay.platform.recovery.read":
     case "relay.security.targets":
     case "relay.security.inventory":
+    // Removes only the inventory's own helpers, and is safe to send again.
+    case "relay.security.cancel":
+    case "relay.host.packages.read":
     case "brick.catalog":
     case "brick.recipe":
     case "database.list":
     case "database.inspect":
+    case "database.resources.read":
     case "database.data.read":
     case "database.dump.export":
     case "app.list":
-    case "app.network.routes.read":
-    case "app.deployment.read":
-    case "app.image.check":
-    case "backup.task.get":
+    case "app.resources.read":
+    case "instance.image.check":
     case "backup.task.list":
+    case "backup.restore.unfinished":
     case "transfer.source.get":
     case "transfer.pull.get":
     case "transfer.space":
@@ -423,53 +346,49 @@ export function relayControlOperationChanges(
     case "instance.icon.read":
     case "instance.files.database.read":
     case "instance.console.history":
-    case "instance.logs.latest":
+    case "instance.deployment.read":
     case "instance.network.routes.read":
-    case "relay.terminal.attach":
-    case "relay.terminal.heartbeat":
-    case "relay.terminal.detach":
-    case "relay.terminal.write":
-    case "relay.terminal.claim":
-    case "relay.terminal.restart":
-    case "relay.platform.terminal.attach":
-    case "relay.platform.terminal.heartbeat":
-    case "relay.platform.terminal.detach":
-    case "relay.platform.terminal.write":
-    case "relay.platform.terminal.claim":
-    case "relay.platform.terminal.restart":
-    case "database.terminal.attach":
-    case "database.terminal.heartbeat":
-    case "database.terminal.detach":
-    case "database.terminal.write":
-    case "database.terminal.claim":
-    case "database.terminal.restart":
-    case "app.terminal.attach":
-    case "app.terminal.heartbeat":
-    case "app.terminal.detach":
-    case "app.terminal.write":
-    case "app.terminal.claim":
-    case "app.terminal.restart":
-    case "hearth.tailscale.instance.detach":
-    case "hearth.database.terminal.output":
+    case "instance.network.routes.check":
+    case "instance.network.primaries.carried":
+    case "terminal.attach":
+    case "terminal.heartbeat":
+    case "terminal.detach":
+    case "terminal.write":
+    case "terminal.claim":
+    case "terminal.restart":
+    case "relay.desktop.read":
+    case "relay.desktop.attach":
+    case "relay.desktop.heartbeat":
+    case "relay.desktop.detach":
+    case "hearth.terminal.output":
     case "sftp.authorization.resolve":
+    case "schedule.backup.take":
+    case "backup.repository.access":
     case "operation.get":
       return false
     case "relay.pause.write":
     case "relay.update.apply":
     case "relay.restart":
     case "relay.rename":
-    case "relay.networking.write":
-    case "relay.tailscale.install":
-    case "relay.tailscale.write":
-    case "relay.tailscale.stack.apply":
-    case "relay.tailscale.stack.dns":
-    case "relay.tailscale.stack.remove":
+    case "relay.settings.write":
+    case "tunnel.apply":
+    case "tunnel.dns":
+    case "tunnel.remove":
     case "relay.host.files.mount":
     case "relay.host.restart":
+    case "relay.host.packages.update":
     case "relay.proxy.write":
+    case "relay.proxy.trial":
+    case "relay.certificates.check":
+    case "relay.certificates.release":
+    case "relay.storage.sync":
     case "relay.volumes.create":
     case "relay.volumes.rename":
     case "relay.volumes.delete":
+    case "relay.docker.policy.write":
+    case "relay.docker.cleanup":
+    case "relay.volumes.references.import":
+    case "relay.volumes.references.hold":
     case "relay.pairing.create":
     case "relay.pairing.revoke":
     case "relay.clients.update":
@@ -478,30 +397,27 @@ export function relayControlOperationChanges(
     case "relay.platform.database.write":
     case "relay.installation.replace":
     case "browser.authorization.revise":
-    case "database.create":
     case "database.provision.prepare":
     case "database.provision.claim":
     case "database.provision.cancel":
     case "database.wipe":
     case "database.delete":
-    case "database.action":
-    case "database.limits.write":
     case "database.credentials.rotate":
     case "database.network.write":
+    case "database.public.write":
+    case "database.network.import":
     case "database.dump.import":
     case "database.data.write":
-    case "app.create":
     case "app.provision.prepare":
     case "app.provision.claim":
     case "app.provision.cancel":
     case "app.delete":
-    case "app.deploy":
-    case "app.action":
-    case "app.limits.write":
-    case "app.network.write":
-    case "app.network.routes.write":
+    case "app.deployment.abort":
+    case "app.volumes.write":
+    case "app.volumes.keep":
     case "backup.task.enqueue":
     case "backup.task.cancel":
+    case "backup.restore.resolve":
     case "transfer.source.prepare":
     case "transfer.source.discard":
     case "transfer.pull.start":
@@ -515,12 +431,13 @@ export function relayControlOperationChanges(
     case "instance.provision.cancel":
     case "instance.startup.write":
     case "instance.rename":
+    case "instance.limits.write":
     case "instance.delete":
     case "instance.action":
+    case "instance.deploy":
     case "instance.files.write":
     case "instance.files.put":
     case "instance.files.upload-url":
-    case "instance.files.mutate":
     case "instance.files.mutate.result":
     case "instance.files.database.write":
     case "instance.console.write":
@@ -530,7 +447,10 @@ export function relayControlOperationChanges(
     case "instance.network.ports.release":
     case "instance.network.ports.write":
     case "instance.network.routes.write":
+    case "instance.network.primaries.forget":
     case "instance.network.databases.remove":
+    case "resource.freeze":
+    case "resource.unfreeze":
       return true
   }
 }
@@ -541,18 +461,12 @@ export const relayOperationRetentionMs = 7 * 24 * 60 * 60_000
 // Terminal traffic isn't journaled, but opening a shell or sending it input
 // can change anything. Heartbeats and detaching only keep or end a session.
 const terminalInputOperations = new Set<RelayControlOperation>([
-  "app.terminal.attach",
-  "app.terminal.claim",
-  "app.terminal.restart",
-  "app.terminal.write",
-  "database.terminal.attach",
-  "database.terminal.claim",
-  "database.terminal.restart",
-  "database.terminal.write",
-  "relay.terminal.attach",
-  "relay.terminal.claim",
-  "relay.terminal.restart",
-  "relay.terminal.write",
+  "terminal.attach",
+  "terminal.claim",
+  "terminal.restart",
+  "terminal.write",
+  // A desktop stream takes the keyboard and mouse.
+  "relay.desktop.attach",
 ])
 
 /**
@@ -568,6 +482,8 @@ export function relayControlOperationRefusedWhilePaused(
   if (
     operation === "relay.pause.write" ||
     operation === "browser.authorization.revise" ||
+    // Only adds protection, which restoring Hearth's database needs.
+    operation === "relay.volumes.references.hold" ||
     operation === "relay.clients.revoke" ||
     operation === "relay.pairing.revoke"
   ) {
@@ -582,40 +498,53 @@ export function relayControlOperationRefusedWhilePaused(
 export function relayControlDeadlineMs(
   operation: RelayControlOperation
 ): number {
-  if (operation === "relay.terminal.attach") return 360_000
+  // The host's shell helper may have to be pulled first. Hearth asks for
+  // less where nothing is pulled.
+  if (operation === "terminal.attach") return 360_000
+  // The streamer's image may have to be pulled first.
+  if (operation === "relay.desktop.attach") return 240_000
   if (operation === "relay.update.apply") return 15 * 60_000
   // The host's shell helper may have to be pulled first.
   if (operation === "relay.host.restart") return 120_000
-  if (operation === "relay.tailscale.install") return 240_000
-  if (operation === "relay.tailscale.stack.apply") return 240_000
-  if (operation === "relay.tailscale.stack.remove") return 120_000
-  if (operation === "relay.tailscale.stack.dns") return 60_000
-  // Proxy and networking writes can pull and start edge containers.
+  if (operation === "tunnel.apply") return 240_000
+  if (operation === "tunnel.remove") return 120_000
+  if (operation === "tunnel.dns") return 60_000
+  // Proxy writes can pull and start edge containers.
   if (operation === "relay.proxy.write") return 240_000
-  if (operation === "relay.networking.write") return 240_000
-  if (operation === "relay.tailscale.write") return 90_000
+  if (operation === "relay.proxy.trial") return 240_000
+  // Restarts Traefik for an account Let's Encrypt refused.
+  if (operation === "relay.certificates.check") return 90_000
   if (operation === "relay.host.files.mount") return 60_000
+  // Docker counts every image's layers to answer.
+  if (operation === "relay.docker.storage") return 90_000
   // A repair can wait for MySQL to become healthy.
   if (operation === "relay.platform.action") return 240_000
   // An inventory may first wait for the host to be less busy, then reads a
   // whole image through Docker at the lowest priority.
   if (operation === "relay.security.inventory") return 15 * 60_000
-  if (operation === "hearth.tailscale.instance.detach") return 60_000
+  // Refreshing asks the host's package mirrors what's new.
+  if (operation === "relay.host.packages.read") return 120_000
+  // The shell helper may have to be pulled first; the update itself goes on
+  // without the Relay.
+  if (operation === "relay.host.packages.update") return 120_000
   if (operation === "instance.delete") return 360_000
-  if (operation === "database.create") return 360_000
+  // Freezing stops the resource first, as a stop does.
+  if (operation === "resource.freeze") return 240_000
+  // A game server's waits its turn behind a restart in progress; removing a
+  // database's limit recreates its container and waits for it to be ready.
+  if (operation === "instance.limits.write") return 240_000
   if (operation === "database.delete") return 180_000
   if (operation === "app.delete") return 180_000
-  if (operation === "app.action") return 180_000
-  if (operation === "app.create") return 60_000
   // Up to four registry lookups at a time, each up to 20 seconds; Hearth
-  // sends at most 16 apps per request.
-  if (operation === "app.image.check") return 120_000
-  if (operation === "database.action") return 180_000
-  // Removing a limit recreates the container and waits for it to be ready.
-  if (operation === "database.limits.write") return 240_000
+  // sends at most 16 instances per request.
+  if (operation === "instance.image.check") return 120_000
   if (operation === "database.credentials.rotate") return 180_000
+  // Waits its turn behind changes to every App and database it names.
+  if (operation === "database.network.import") return 120_000
   // Dumps take as long as the database's data does.
   if (operation === "database.dump.export") return 60 * 60_000
+  // Finishing a restore stops what runs on its target and moves its files.
+  if (operation === "backup.restore.resolve") return 30 * 60_000
   // Docker walks every volume to measure them.
   if (operation === "database.inspect") return 75_000
   // Measuring a root walks every file in it.
@@ -633,16 +562,18 @@ export function relayControlDeadlineMs(
   if (operation === "instance.logs.share") return 60_000
   // The CLI saves files of up to the control frame limit.
   if (operation === "instance.files.write") return 180_000
+  // A game server's deploy pulls its image and replaces its container; an
+  // App's only starts, and is followed from there.
   if (
     operation === "instance.create" ||
     operation === "instance.startup.write" ||
+    operation === "instance.deploy" ||
     operation === "instance.files.upload-url"
   ) {
     return 360_000
   }
   return operation === "instance.network.ports.write" ||
-    operation === "instance.network.routes.write" ||
-    operation === "app.network.routes.write"
+    operation === "instance.network.routes.write"
     ? 240_000
     : 30_000
 }
@@ -706,6 +637,9 @@ export const RelayAuthResponseSchema = Schema.Struct({
   // Hearth's installation ID, which the Relay saves as its own. Relays
   // validate it themselves so an ID they can't use never fails authentication.
   installationId: Schema.optionalKey(Schema.String),
+  // What Hearth calls this Relay, which it saves as its own name. Hearth
+  // names a Relay when someone confirms it, after the Relay chose a default.
+  relayName: Schema.optionalKey(Schema.String),
   // The container Hearth runs in, and an HMAC of
   // `relayHearthContainerTranscript` keyed by its BETTER_AUTH_SECRETS, which
   // a Relay on the same host checks against that container's environment.
@@ -714,7 +648,7 @@ export const RelayAuthResponseSchema = Schema.Struct({
     Schema.Struct({ id: Schema.String, proof: Schema.String })
   ),
   // Where the Relay should open its own control connection to this Hearth,
-  // or null to stop. Relays with `relayControlDialV1Feature` keep it.
+  // or null to stop. The Relay keeps it.
   dial: Schema.optionalKey(
     Schema.NullOr(Schema.Struct({ url: Schema.String }))
   ),
@@ -725,11 +659,15 @@ export const RelayAuthResponseSchema = Schema.Struct({
 
 export const RelayAuthReadySchema = Schema.Struct({
   actions: Schema.Array(Schema.String),
+  // Every current Relay sends it. Hearth still lets in one too old to, so it
+  // can update it, but issues it no browser capabilities.
   browserIssuerGeneration: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
   ),
   clientId: Schema.String,
-  features: Schema.optionalKey(Schema.Array(Schema.String)),
+  // The Relay's journal of changes, which `operation.get` answers from. A
+  // rebuilt Relay state starts a new one, which forgets every change.
+  journalId: Schema.optionalKey(Schema.String),
   protocol: Schema.Literal(relayControlProtocol),
   relayBuild: Schema.String,
   role: Schema.Literals(["full_access", "read_only", "custom"]),
@@ -740,8 +678,18 @@ export const RelayAuthReadySchema = Schema.Struct({
 export const RelayBrowserOperationKindSchema = Schema.Literals([
   "console",
   "file",
+  // Reading one file through a link a browser's media player can follow,
+  // as for a video it seeks through: no request proof, so only reads.
+  "preview",
   "resources",
 ])
+
+/**
+ * How long a preview link lasts. A player keeps seeking through a file for
+ * as long as it's open, so this is longer than other leases; the Relay keeps
+ * revocations at least this long.
+ */
+export const relayBrowserPreviewLeaseMs = 10 * 60_000
 
 // The kinds of resource a browser capability can be for. Its `instanceId` is
 // the resource's ID (a Relay's own ID for `relay` and `platform`, Kiln's
@@ -750,6 +698,7 @@ export const relayBrowserResourceKinds = [
   "instance",
   "database",
   "app",
+  "tunnel",
   "relay",
   "platform",
 ] as const
@@ -773,30 +722,16 @@ export interface RelayConsoleResource {
 // The action that reads each kind of resource's console output. Only servers
 // take console input.
 export const relayConsoleReadActions = {
-  app: "app.logs.read",
-  database: "database.logs.read",
+  app: "instance.logs.read",
+  database: "instance.logs.read",
   instance: "instance.console.read",
+  tunnel: "instance.logs.read",
   // Hearth issues these only to platform administrators.
   platform: "relay.logs.read",
   relay: "relay.logs.read",
 } as const satisfies Record<RelayBrowserResourceKind, string>
 
-export const RelayBrowserCapabilityV1Schema = Schema.Struct({
-  actions: Schema.Array(Schema.String),
-  audience: Schema.String,
-  capabilityId: Schema.String,
-  expiresAt: Schema.Number,
-  instanceId: Schema.String,
-  issuedAt: Schema.Number,
-  issuer: Schema.String,
-  keyThumbprint: Schema.String,
-  origin: Schema.String,
-  path: Schema.NullOr(Schema.String),
-  subject: Schema.String,
-  version: Schema.Literal(1),
-})
-
-export const RelayBrowserCapabilityV2Schema = Schema.Struct({
+export const RelayBrowserCapabilitySchema = Schema.Struct({
   actions: Schema.Array(Schema.String),
   audience: Schema.String,
   authorizationRevision: Schema.Number,
@@ -811,17 +746,11 @@ export const RelayBrowserCapabilityV2Schema = Schema.Struct({
   operation: RelayBrowserOperationKindSchema,
   origin: Schema.String,
   path: Schema.NullOr(Schema.String),
-  // Absent for servers, so Relays without other kinds read these unchanged.
-  // Relays that predate a kind ignore it and refuse the kind's actions.
+  // Absent for game servers.
   resourceKind: Schema.optionalKey(RelayBrowserResourceKindSchema),
   subject: Schema.String,
   version: Schema.Literal(2),
 })
-
-export const RelayBrowserCapabilitySchema = Schema.Union([
-  RelayBrowserCapabilityV1Schema,
-  RelayBrowserCapabilityV2Schema,
-])
 
 export const RelayBrowserRenewSchema = Schema.Struct({
   capability: Schema.String,
@@ -858,7 +787,25 @@ export const RelayControlRequestSchema = Schema.Struct({
   // peers use timeoutMs so request enforcement does not depend on host clocks.
   deadline: Schema.Number,
   id: Schema.String,
+  // The journal the sender expects (`auth.ready`). The Relay refuses a
+  // request for another with `journal_changed`, so a change it forgot when
+  // its state was rebuilt isn't taken as one it never saw.
+  journalId: Schema.optionalKey(Schema.String),
   operation: RelayControlOperationSchema,
+  // The Hearth operation a request is sent for (`instance.port.add`), its
+  // run, and which step of it: a durable one's step, or the operation
+  // itself for one that isn't. For the Relay's traces and audit, by which
+  // Activity shows Hearth's record of a change in place of the requests
+  // that carried it. It names the work; it grants nothing. `step` stays
+  // required: a Relay too old for `name` must still decode it to be
+  // updated.
+  parent: Schema.optionalKey(
+    Schema.Struct({
+      name: Schema.String.check(Schema.isMaxLength(128)),
+      operationId: Schema.String.check(Schema.isMaxLength(128)),
+      step: Schema.String.check(Schema.isMaxLength(256)),
+    })
+  ),
   payload: Schema.Unknown,
   // Names a change across reconnects; `id` names only this one frame. The
   // Relay records each change it runs under its operation ID and answers
@@ -955,10 +902,6 @@ export type RelayAuthChallenge = typeof RelayAuthChallengeSchema.Type
 export type RelayAuthResponse = typeof RelayAuthResponseSchema.Type
 export type RelayAuthReady = typeof RelayAuthReadySchema.Type
 export type RelayBrowserCapability = typeof RelayBrowserCapabilitySchema.Type
-export type RelayBrowserCapabilityV1 =
-  typeof RelayBrowserCapabilityV1Schema.Type
-export type RelayBrowserCapabilityV2 =
-  typeof RelayBrowserCapabilityV2Schema.Type
 export type RelayBrowserOperationKind =
   typeof RelayBrowserOperationKindSchema.Type
 export type RelayBrowserRenew = typeof RelayBrowserRenewSchema.Type
@@ -972,6 +915,46 @@ export type RelayControlRequest = typeof RelayControlRequestSchema.Type
 export type RelayControlCancel = typeof RelayControlCancelSchema.Type
 export type RelayControlResponse = typeof RelayControlResponseSchema.Type
 export type RelayControlError = typeof RelayControlErrorSchema.Type
+
+/**
+ * The Relay's refusals that carry a message it wrote for whoever asked, by
+ * what each means. Any other error code's message may be a failure's own
+ * text (`operation_failed`), naming the Relay's paths or infrastructure,
+ * which only its telemetry should see.
+ */
+export const relayRefusals = {
+  /** Hearth's client may not ask for this. */
+  forbidden: "forbidden",
+  /** What was asked can't be done as it is asked: fix the request. */
+  invalid_input: "invalid",
+  /**
+   * A file larger than the request takes, as one read whole: fetch it
+   * another way. Its own code, so a caller with another way can offer it.
+   */
+  file_too_large: "invalid",
+  /** Something the request names isn't on the Relay. */
+  not_found: "not_found",
+  /** Something the Relay keeps says it mustn't run now. */
+  operation_refused: "conflict",
+  /** What it would change has changed, or is in the way. */
+  state_conflict: "conflict",
+  /** Busy: worth asking again shortly. */
+  too_many_requests: "busy",
+  operation_withdrawn: "busy",
+  /** Paused by an administrator. */
+  relay_paused: "unavailable",
+} as const satisfies Record<
+  string,
+  "busy" | "conflict" | "forbidden" | "invalid" | "not_found" | "unavailable"
+>
+
+/** What a Relay's refusal means, or null for a code that carries no words for people. */
+export const relayRefusalOf = (
+  code: string
+): (typeof relayRefusals)[keyof typeof relayRefusals] | null =>
+  Object.hasOwn(relayRefusals, code)
+    ? relayRefusals[code as keyof typeof relayRefusals]
+    : null
 export type RelayControlEvent = typeof RelayControlEventSchema.Type
 export type RelayControlClientMessage =
   typeof RelayControlClientMessageSchema.Type
@@ -1057,6 +1040,8 @@ export interface RelayPairingResponseContract {
   readonly expiresAt: number
   readonly nonce: string
   readonly relayFingerprint: string
+  /** The Relay's instance ID; its fingerprint only authenticates it. */
+  readonly relayId: string
   readonly relayName: string
   readonly relayPublicKeyPem: string
   readonly role: "custom" | "full_access" | "read_only"
@@ -1135,6 +1120,7 @@ export function relayPairingResponseTranscript(
     "response",
     response.clientId,
     response.relayFingerprint,
+    response.relayId,
     response.relayName,
     response.relayPublicKeyPem,
     response.role,

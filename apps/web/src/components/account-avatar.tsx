@@ -9,6 +9,12 @@ interface UserAvatarProps {
   className?: string
   fallbackClassName?: string
   name: string
+  /**
+   * The picture's digest, or null for none, when the caller knows it, for
+   * someone the icon index doesn't list; their picture loads by user ID
+   * without it, which browsers keep a few minutes.
+   */
+  pictureDigest?: string | null
   size?: "default" | "sm" | "lg"
   /** Whose picture to show; initials without one. */
   userId?: string | null
@@ -26,10 +32,11 @@ export const UserAvatar = React.memo(function UserAvatar({
   className,
   fallbackClassName,
   name,
+  pictureDigest,
   size = "sm",
   userId,
 }: UserAvatarProps) {
-  const pictureUrl = useUserPictureUrl(userId)
+  const pictureUrl = useUserPictureUrl(userId, pictureDigest)
   return (
     <Avatar
       aria-hidden="true"

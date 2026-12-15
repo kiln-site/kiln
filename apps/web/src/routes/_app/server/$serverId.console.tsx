@@ -43,9 +43,7 @@ export const Route = createFileRoute("/_app/server/$serverId/console")({
         !capabilities ||
         workspace.relay.status !== "connected" ||
         workspace.relay.consoleTransport === "hearth" ||
-        !workspace.relay.browserOrigin ||
-        // An aggregate console streams each deployment on its own.
-        server.implementation.toLowerCase() === "tailscale"
+        !workspace.relay.browserOrigin
       ) {
         return
       }

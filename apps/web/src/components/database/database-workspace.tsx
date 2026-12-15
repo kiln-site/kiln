@@ -1,20 +1,23 @@
+import { resourceDeletionQueryOptions } from "@/lib/resource-deletion-queries"
 import { NO_RESOURCE_LIMITS } from "@workspace/contracts"
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
-import { instanceInventoryScope } from "@/lib/instance-inventory"
 import { instanceInventoryQueryOptions } from "@/lib/instance-inventory"
 import { inventoryInstanceState } from "@/lib/instance-state"
 import { instanceStatePresentation } from "@/lib/instance-state-presentation"
 import * as React from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { Trash2 } from "lucide-react"
+import { RefreshCw, Trash2 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
+import { showToast } from "@workspace/ui/components/sonner"
 
 import { DeleteDatabaseDialog } from "@/components/database/database-dialogs"
 import {
+  databaseAddress,
   databaseRelayAvailable,
   engineLabel,
+  engineProductLabel,
   showDatabaseOperationError,
   type ManagedDatabase,
 } from "@/components/database/database-presentation"
@@ -24,6 +27,7 @@ import {
   type DatabaseWorkspaceDatabase,
 } from "@/components/database/database-workspace-context"
 import { ProvisioningGate } from "@/components/provisioning-progress"
+import { RedeployDialog } from "@/components/redeploy-dialog"
 import {
   ResourceWorkspaceBoundary,
   WorkspaceRouteTitle,
@@ -32,7 +36,7 @@ import {
   type ResourceWorkspaceQuery,
 } from "@/components/resource-workspace"
 import { WorkspaceFrame } from "@/components/workspace-frame"
-import { recoverPromise } from "@/effect/promise"
+import { WorkloadResourceMeters } from "@/components/workload-resource-meters"
 import {
   WorkspaceCopyValueButton,
   WorkspaceHeader,
@@ -41,19 +45,18 @@ import {
   WorkspaceMetaSeparator,
 } from "@/components/workspace-header"
 import { WorkspacePowerControls } from "@/components/workspace-power-controls"
-import {
-  databaseRouteIdentifier,
-  resolveDatabaseRoute,
-} from "@/lib/database-route"
-import type { ServerAction } from "@/lib/instance-power-state"
+import { heldPowerActions, useInstancePower } from "@/lib/use-instance-power"
 import { databaseDestinations } from "@/lib/navigation-destinations"
 import { managedDatabaseDirectoryQueryOptions } from "@/lib/query-options"
-import { runManagedDatabaseAction } from "@/server/databases"
+import {
+  changeInstancePower,
+  deployInstanceAgain,
+} from "@/lib/instance-actions"
 
 export const DatabaseWorkspaceShell = React.memo(
   function DatabaseWorkspaceShell({ children }: { children: React.ReactNode }) {
-    const routeId = useWorkspaceRouteParam("databaseId")
-    const workspace = useDatabaseWorkspaceQuery(routeId)
+    const databaseId = useWorkspaceRouteParam("databaseId")
+    const workspace = useDatabaseWorkspaceQuery(databaseId)
 
     return (
       <WorkspaceFrame
@@ -67,7 +70,9 @@ export const DatabaseWorkspaceShell = React.memo(
             noun={{ one: "database", other: "databases" }}
             workspace={workspace}
           >
-            <DatabaseProvisioningBoundary>{children}</DatabaseProvisioningBoundary>
+            <DatabaseProvisioningBoundary>
+              {children}
+            </DatabaseProvisioningBoundary>
           </ResourceWorkspaceBoundary>
         </div>
       </WorkspaceFrame>
@@ -130,7 +135,7 @@ function DeleteFailedDatabase({ database }: { database: ManagedDatabase }) {
 }
 
 function useDatabaseWorkspaceQuery(
-  routeId: string | undefined
+  databaseId: string | undefined
 ): ResourceWorkspaceQuery<DatabaseWorkspaceDatabase> {
   const select = React.useMemo(
     () =>
@@ -141,15 +146,10 @@ function useDatabaseWorkspaceQuery(
           >
         >
       ) => {
-        const resolution = resolveDatabaseRoute(rows, routeId)
-        return resolution.status === "found"
-          ? {
-              directory: resolution.resource,
-              routeId: databaseRouteIdentifier(rows, resolution.resource),
-            }
-          : null
+        const directory = rows.find((row) => row.id === databaseId)
+        return directory ? { directory } : null
       },
-    [routeId]
+    [databaseId]
   )
   const directory = useQuery({
     ...managedDatabaseDirectoryQueryOptions(),
@@ -180,11 +180,14 @@ function useDatabaseWorkspaceQuery(
         // Without a Relay record the workspace still opens, so the database
         // can be inspected and deleted.
         ...(detail ?? {
-          connectedInstanceIds: [],
           containerId: null,
           diskUsedBytes: null,
           limits: NO_RESOURCE_LIMITS,
+          members: [],
+          public: null,
+          variables: {},
           observedState: "failed" as const,
+          startedAt: null,
           status: "Unavailable",
         }),
         ...directory,
@@ -198,7 +201,6 @@ function useDatabaseWorkspaceQuery(
         relayUpdating: observation?.updating ?? false,
         status: instanceStatePresentation(state).label,
       },
-      routeId: selected.routeId,
     }
   }, [selected, inventory.isPending, inventory.data, state])
   return useResourceWorkspaceQuery({
@@ -207,6 +209,9 @@ function useDatabaseWorkspaceQuery(
     isError: directory.isError,
   })
 }
+
+// A database runs one container, with no services to choose between.
+const noServices: ReadonlyArray<string> = []
 
 const DatabaseWorkspaceHeader = React.memo(function DatabaseWorkspaceHeader({
   workspace,
@@ -243,18 +248,25 @@ const DatabaseWorkspaceHeader = React.memo(function DatabaseWorkspaceHeader({
             <WorkspaceMetaSeparator />
           </span>
           <span className="hidden shrink-0 items-center gap-1.5 @[40rem]:inline-flex">
-            <WorkspaceIdCopyButton
-              id={database.id}
-              label="database ID"
-              shortId={database.shortId}
-            />
+            <WorkspaceIdCopyButton id={database.id} label="database ID" />
             <WorkspaceMetaSeparator />
           </span>
           <WorkspaceCopyValueButton
             label="internal address"
-            value={`${database.hostname}:${database.internalPort}`}
+            value={databaseAddress(database.hostname, database)}
           />
         </WorkspaceIdentity>
+      }
+      center={
+        <WorkloadResourceMeters
+          id={database.id}
+          kind="database"
+          relayConnected={databaseRelayAvailable(database)}
+          relayId={database.relayId}
+          running={database.observedState === "running"}
+          services={noServices}
+          startedAt={database.startedAt}
+        />
       }
       actions={
         <DatabasePowerControls
@@ -267,8 +279,6 @@ const DatabaseWorkspaceHeader = React.memo(function DatabaseWorkspaceHeader({
   )
 })
 
-const databasePowerActions = ["start", "stop", "restart"] as const
-
 function DatabasePowerControls({
   onError,
   workspace,
@@ -277,61 +287,104 @@ function DatabasePowerControls({
   workspace: DatabaseWorkspaceDatabase
 }) {
   const { database } = workspace
-  const queryClient = useQueryClient()
-  const canPower = database.permissions.includes("database.power")
+  const { data: deletion } = useQuery(
+    resourceDeletionQueryOptions({
+      kind: "database",
+      relayId: database.relayId,
+      resourceId: database.id,
+    })
+  )
   const powerPermissions = React.useMemo(
-    () => ({ kill: false, restart: canPower, start: canPower, stop: canPower }),
-    [canPower]
+    () => heldPowerActions(database.permissions, !deletion),
+    [database.permissions, deletion]
   )
-  const action = useMutation({
-    mutationFn: (nextAction: (typeof databasePowerActions)[number]) =>
-      runManagedDatabaseAction({
-        data: {
-          action: nextAction,
-          databaseId: database.id,
-          relayId: database.relayId,
-        },
-      }),
-    onMutate: () => onError(null),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: instanceInventoryScope({
-          kind: "database",
-          relayId: database.relayId,
-          id: database.id,
-        }),
-      })
+  const power = useInstancePower({
+    reference: {
+      id: database.id,
+      kind: "database",
+      relayId: database.relayId,
     },
-    onError: (cause) => {
-      onError(cause.message)
-      showDatabaseOperationError("Database action failed", cause)
-    },
+    run: (action) =>
+      changeInstancePower(
+        { id: database.id, kind: "database", relayId: database.relayId },
+        action
+      ),
+    onError,
+    onFailure: (cause) =>
+      showDatabaseOperationError("Database action failed", cause),
   })
-  const runAction = action.mutateAsync
-  const handleAction = React.useCallback(
-    async (nextAction: ServerAction) => {
-      if (nextAction === "kill") return
-      // Failures surface through the mutation's onError.
-      await recoverPromise(
-        () => runAction(nextAction),
-        () => undefined
-      )
+  // Deploying is a permission of its own, apart from power.
+  const canDeploy =
+    !deletion && database.permissions.includes("instance.deploy")
+  const [redeployOpen, setRedeployOpen] = React.useState(false)
+  const navigate = useNavigate()
+  const redeploy = useMutation({
+    mutationFn: () =>
+      deployInstanceAgain({
+        id: database.id,
+        kind: "database",
+        relayId: database.relayId,
+      }),
+    onMutate: () => {
+      setRedeployOpen(false)
+      // Follow the deployment as it happens, as an App's is.
+      if (database.permissions.includes("instance.logs.read")) {
+        void navigate({
+          params: { databaseId: database.id },
+          search: { stream: "deployment" },
+          to: "/db/$databaseId/logs",
+        })
+      }
     },
-    [runAction]
-  )
+    onSuccess: () =>
+      showToast({ message: `${database.name} redeployed`, type: "success" }),
+    onError: (cause) => showDatabaseOperationError("Redeploy failed", cause),
+  })
+  const relayConnected = databaseRelayAvailable(database)
 
   return (
-    <WorkspacePowerControls
-      action={action.isPending ? action.variables : null}
-      noun="database"
-      powerPermissions={powerPermissions}
-      target={{
-        name: database.name,
-        observedState: database.observedState,
-        provisioning: database.provisioning ?? null,
-      }}
-      relayConnected={databaseRelayAvailable(database)}
-      onAction={handleAction}
-    />
+    <>
+      <WorkspacePowerControls
+        action={power.action}
+        killWarning="This immediately terminates the database's container. Changes it hasn't written to disk may be lost."
+        menuAction={
+          canDeploy
+            ? {
+                description: "Pull its image again and replace its container",
+                disabled: !relayConnected || redeploy.isPending,
+                icon: <RefreshCw className="size-3.5" />,
+                label: "Redeploy",
+                onClick: () => setRedeployOpen(true),
+              }
+            : undefined
+        }
+        noun="database"
+        powerPermissions={powerPermissions}
+        target={{
+          name: database.name,
+          observedState: database.observedState,
+          provisioning: database.provisioning ?? null,
+        }}
+        relayConnected={relayConnected}
+        onAction={power.onAction}
+      />
+      {canDeploy ? (
+        <RedeployDialog
+          error={null}
+          name={database.name}
+          open={redeployOpen}
+          pending={false}
+          onConfirm={() => redeploy.mutate()}
+          onOpenChange={setRedeployOpen}
+        >
+          Pulls {engineProductLabel(database)} again and replaces the container
+          over the same data. The database is unavailable until the new
+          container is ready, and whatever is connected to it has to reconnect.
+          If the new container doesn't get ready, the old one is started again,
+          but anything a newer release already changed in the data stays
+          changed. Back up first what you can't lose.
+        </RedeployDialog>
+      ) : null}
+    </>
   )
 }

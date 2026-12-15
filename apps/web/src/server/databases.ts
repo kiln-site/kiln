@@ -1,10 +1,11 @@
-import { randomBytes, randomUUID } from "node:crypto"
+import { instanceAliasSchema } from "@workspace/contracts"
+import { randomBytes } from "node:crypto"
 
 import { createServerFn } from "@tanstack/react-start"
 import {
-  databaseEngineSupportsBrowsing,
-  databaseEngineSupportsLogicalBackups,
-  databaseEngineSchema,
+  databaseConnectionMemberSchema,
+  brickSourceSchema,
+  brickVariableValuesSchema,
   databaseMutateInputSchema,
   databaseMutateResultSchema,
   databaseOverviewSchema,
@@ -13,64 +14,60 @@ import {
   databaseRowsInputSchema,
   databaseRowsSchema,
   databaseIdSchema,
+  newDatabaseNamesShape,
   relayDatabaseNameSchema,
   relayIdSchema,
-  relayDatabaseTerminalClaimSchema,
-  relayDatabaseTerminalRestartSchema,
-  relayDatabaseTerminalWriteSchema,
+  relayInstanceWebRouteInputSchema,
   relayDatabaseContainerSchema,
-  relayDatabaseDumpFilesV1Feature,
-  relayDatabaseImportFileSchema,
-  relayDatabaseLimitsV1Feature,
-  relayDatabaseProvisioningV1Feature,
   relayManagedDatabaseSchema,
-  resourceLimitsInputSchema,
 } from "@workspace/contracts"
 import type { RelayManagedDatabase } from "@workspace/contracts"
 import { Effect, Result } from "effect"
 import { z } from "zod"
 
 import {
-  createManagedDatabaseRecordEffect,
-  deleteManagedDatabaseRecordEffect,
-  listManagedDatabaseDirectoryEffect,
-  listManagedDatabaseRecordsEffect,
   loadManagedDatabaseCredentialEffect,
-  managedDatabaseNameExistsEffect,
-  renameManagedDatabaseRecordEffect,
   rotateManagedDatabaseCredentialEffect,
 } from "@/effect/managed-databases"
-import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
-import {
-  isPlatformAdmin,
-  listUserGrants,
-  requireRelayPermission,
-} from "@/lib/access-control"
-import type { AccessGrant } from "@/lib/access-control"
-import type { AuthenticatedUser } from "@/lib/auth-session"
-import {
-  deleteDatabaseWithoutFinalBackup,
-  deleteDatabaseWithFinalBackup,
-} from "@/lib/final-database-deletion"
-import { accessPermissions, grantHasPermission } from "@/lib/permissions"
+import { requireRelayPermission } from "@/lib/access-control"
 import type { AccessPermission } from "@/lib/permissions"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
-import {
-  abandonPreparedProvisioning,
-  claimPreparedProvisioning,
-} from "@/lib/provisioning.server"
-import { listPersistedRelays } from "@/lib/relay-registry"
+import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
+import { connectDatabase } from "@/server/database-connections.server"
+import {
+  addDatabaseName,
+  updateDatabaseName,
+} from "@/server/database-public.server"
+import { createDatabaseFor } from "@/server/database-create.server"
+import {
+  changeDatabaseData,
+  readDatabaseData,
+} from "@/server/database-data.server"
+import {
+  exportDatabase,
+  importDatabase,
+  importDatabaseInputSchema,
+} from "@/server/database-dumps.server"
+import { resourceOperation } from "@/server/resource-operation.server"
 import {
   authorizedDatabase,
+  databaseForViewer,
+  readManagedDatabaseDirectory,
   databaseRpc,
+  publishDatabaseChange,
   requiredCredential,
   requiredRelay,
 } from "@/server/managed-database-access"
 
-const createDatabaseInputSchema = z.strictObject({
-  engine: databaseEngineSchema,
+export const createDatabaseInputSchema = z.strictObject({
+  alias: instanceAliasSchema.optional(),
+  ...newDatabaseNamesShape,
+  brick: brickSourceSchema,
+  variables: brickVariableValuesSchema.optional(),
+  // The same for every try of one create, so a retry gets the same ID.
+  idempotencyKey: z.uuid(),
   name: relayDatabaseNameSchema,
   relayId: relayIdSchema,
 })
@@ -78,19 +75,27 @@ const databaseInputSchema = z.strictObject({
   databaseId: databaseIdSchema,
   relayId: relayIdSchema,
 })
-const cancelledSchema = z.object({ cancelled: z.boolean() })
-const databaseActionInputSchema = databaseInputSchema.extend({
-  action: z.enum(["start", "stop", "restart"]),
-})
-const databaseLimitsInputSchema = databaseInputSchema.extend({
-  limits: resourceLimitsInputSchema,
-})
-const databaseRenameInputSchema = databaseInputSchema.extend({
-  name: relayDatabaseNameSchema,
-})
 const databaseNetworkInputSchema = databaseInputSchema.extend({
   connected: z.boolean(),
-  instanceId: z.string().regex(/^[a-f0-9]{40}$/u),
+  member: databaseConnectionMemberSchema,
+})
+// One of a database's public names, written as a web route's hostname is.
+const databaseHostnameSchema = relayInstanceWebRouteInputSchema.shape.hostname
+const databasePortSchema = z.number().int().min(1).max(65_535)
+const createDatabaseNameInputSchema = databaseInputSchema.extend({
+  /** Left out, one is generated. */
+  hostname: databaseHostnameSchema.optional(),
+  /** Where it opens if it's closed; one that's open keeps its port. */
+  opensAt: databasePortSchema.optional(),
+  /** The port the person chose, which every name moves to. */
+  port: databasePortSchema.optional(),
+})
+const saveDatabaseNameInputSchema = databaseInputSchema.extend({
+  change: z.strictObject({
+    hostname: databaseHostnameSchema.optional(),
+    port: databasePortSchema.optional(),
+  }),
+  hostname: databaseHostnameSchema,
 })
 const databaseRowsRequestSchema = databaseInputSchema.extend({
   request: databaseRowsInputSchema,
@@ -103,41 +108,6 @@ const databaseMutateRequestSchema = databaseInputSchema.extend({
   request: databaseMutateInputSchema,
 })
 
-const databasePermissions = accessPermissions.filter((permission) =>
-  permission.startsWith("database.")
-)
-
-const databaseEngineDetails = {
-  mariadb: {
-    image: "mariadb:11.8",
-    internalPort: 3306,
-    supportsImportExport: databaseEngineSupportsLogicalBackups("mariadb"),
-  },
-  mysql: {
-    image: "mysql:8.4",
-    internalPort: 3306,
-    supportsImportExport: databaseEngineSupportsLogicalBackups("mysql"),
-  },
-  postgres: {
-    image: "postgres:17",
-    internalPort: 5432,
-    supportsImportExport: databaseEngineSupportsLogicalBackups("postgres"),
-  },
-  redis: {
-    image: "redis:8",
-    internalPort: 6379,
-    supportsImportExport: databaseEngineSupportsLogicalBackups("redis"),
-  },
-  valkey: {
-    image: "valkey/valkey:8",
-    internalPort: 6379,
-    supportsImportExport: databaseEngineSupportsLogicalBackups("valkey"),
-  },
-} satisfies Record<
-  ReturnType<typeof databaseEngineSchema.parse>,
-  { image: string; internalPort: number; supportsImportExport: boolean }
->
-
 type DatabaseInventoryStatus = "available" | "missing" | "unavailable"
 export type ManagedDatabaseListItem = RelayManagedDatabase & {
   hasCredentials: boolean
@@ -149,60 +119,9 @@ export type ManagedDatabaseListItem = RelayManagedDatabase & {
 
 export const getManagedDatabaseDirectory = createServerFn({
   method: "GET",
-}).handler(async () => {
-  const user = await requireEligibleResourceUser()
-  const [persistedRelays, grants, records] = await Promise.all([
-    listPersistedRelays(),
-    isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
-    runAppEffect(
-      "managedDatabases.directory",
-      listManagedDatabaseDirectoryEffect()
-    ),
-  ])
-  const relays = persistedRelays.filter((relay) => relay.enabled)
-  const relayNames = new Map(relays.map((relay) => [relay.id, relay.name]))
-  return records.flatMap((record) => {
-    const relayName = relayNames.get(record.relayId)
-    if (
-      !relayName ||
-      !hasDatabasePermission(
-        user,
-        grants,
-        record.relayId,
-        record.databaseId,
-        "database.read"
-      )
-    ) {
-      return []
-    }
-    return [
-      {
-        createdAt: record.createdAt,
-        engine: record.engine,
-        databaseName: record.databaseName,
-        hostname: `database-${record.databaseId}`,
-        image: databaseEngineDetails[record.engine].image,
-        internalPort: databaseEngineDetails[record.engine].internalPort,
-        hasCredentials: true,
-        permissions: databasePermissions.filter((permission) =>
-          hasDatabasePermission(
-            user,
-            grants,
-            record.relayId,
-            record.databaseId,
-            permission
-          )
-        ),
-        id: record.databaseId,
-        name: record.name,
-        relayId: record.relayId,
-        relayName,
-        shortId: record.databaseId.slice(0, 8),
-        supportsImportExport: record.supportsImportExport,
-      },
-    ]
-  })
-})
+}).handler(async () =>
+  readManagedDatabaseDirectory(await requireEligibleResourceUser())
+)
 
 export const getManagedDatabaseCredential = createServerFn({ method: "GET" })
   .validator(databaseInputSchema)
@@ -222,7 +141,7 @@ export const getManagedDatabaseCredential = createServerFn({ method: "GET" })
     return {
       databaseName: credential.databaseName,
       hostname: `database-${credential.databaseId}`,
-      internalPort: databaseEngineDetails[credential.engine].internalPort,
+      internalPort: credential.internalPort,
       password: credential.password,
       username: credential.username,
     }
@@ -247,10 +166,15 @@ export const getManagedDatabaseContainer = createServerFn({ method: "GET" })
 
 // Deletes all of the database's data and keeps the database, so it takes
 // the permission that deletes it.
-export const wipeManagedDatabase = createServerFn({ method: "POST" })
-  .validator(databaseInputSchema)
-  .handler(async ({ data }) => {
-    const { relay, user } = await authorizedDatabase(data, "database.delete")
+const wipeDatabase = resourceOperation({
+  kind: "database",
+  id: (input: z.infer<typeof databaseInputSchema>) => input.databaseId,
+  name: "database.wipe",
+  lock: "whole",
+  doing: "Wiping this database",
+  permission: () => "database.delete",
+  run: async (user, data, subject) => {
+    const relay = await requiredRelay(data.relayId)
     const credential = await requiredCredential(data.relayId, data.databaseId)
     const database = relayManagedDatabaseSchema.parse(
       await databaseRpc(
@@ -262,193 +186,50 @@ export const wipeManagedDatabase = createServerFn({ method: "POST" })
           username: credential.username,
         },
         120_000,
-        user.id
+        subject
       )
     )
     publishDatabaseChange(relay.id, false)
-    return database
-  })
+    return databaseForViewer(user, relay.id, database)
+  },
+})
 
-// Renaming is managing the database as a whole, so it takes the permission
-// that deletes it.
-export const renameManagedDatabase = createServerFn({ method: "POST" })
-  .validator(databaseRenameInputSchema)
-  .handler(async ({ data }) => {
-    const { relay } = await authorizedDatabase(data, "database.delete")
-    await runAppEffect(
-      "managedDatabases.rename",
-      renameManagedDatabaseRecordEffect(relay.id, data.databaseId, data.name)
-    )
-    publishDatabaseChange(relay.id, true)
-    return { name: data.name }
-  })
+export const wipeManagedDatabase = createServerFn({ method: "POST" })
+  .validator(databaseInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(wipeDatabase, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+// The Bricks a database can be created from, for whoever is asked which.
+export const getDatabaseBricks = createServerFn({ method: "GET" }).handler(
+  async () => {
+    await requireEligibleResourceUser()
+    const { databaseBricks } = await import("@/server/database-bricks.server")
+    return databaseBricks()
+  }
+)
 
 export const createManagedDatabase = createServerFn({ method: "POST" })
   .validator(createDatabaseInputSchema)
-  .handler(async ({ data }) => {
-    const user = await requireEligibleResourceUser()
+  .handler(async ({ data }) =>
+    createDatabaseFor({ user: await requireEligibleResourceUser() }, data)
+  )
+
+// Reads the credentials it rotates once admitted, so a rotation never
+// starts from one another just replaced. It holds the database's
+// credentials, so another rotation, or anything that sends the password,
+// waits for it; a wipe holds the whole database.
+const rotateDatabasePassword = resourceOperation({
+  kind: "database",
+  id: (input: z.infer<typeof databaseInputSchema>) => input.databaseId,
+  name: "database.credentials.rotate",
+  lock: { part: "credentials" },
+  doing: "Changing this database's password",
+  permission: () => "database.credentials.rotate",
+  run: async (_user, data, subject) => {
     const relay = await requiredRelay(data.relayId)
-    await requireRelayPermission({
-      permission: "database.create",
-      relayId: relay.id,
-      user,
-    })
-    const nameExists = await runAppEffect(
-      "managedDatabases.name.preflight",
-      managedDatabaseNameExistsEffect(relay.id, data.name)
-    )
-    if (nameExists) {
-      throw new Error(
-        `A database named "${data.name}" already exists on ${relay.name}`
-      )
-    }
-    const id = randomBytes(20).toString("hex")
-    const username = `kiln_${randomBytes(6).toString("hex")}`
-    const password = randomBytes(36).toString("base64url")
-    const databaseName = `kiln_${id.slice(0, 12)}`
-    const request = {
-      databaseName,
-      engine: data.engine,
-      id,
-      name: data.name,
-      password,
-      username,
-    }
-    const register = () =>
-      runAppEffect(
-        "managedDatabases.record.create",
-        createManagedDatabaseRecordEffect({
-          createdBy: user.id,
-          databaseId: id,
-          databaseName,
-          engine: data.engine,
-          name: data.name,
-          password,
-          relayId: relay.id,
-          username,
-        })
-      )
-    const { relayConnectionFeatures } = await import("@/lib/relay-connection")
-    if (
-      relayConnectionFeatures(relay.id).has(relayDatabaseProvisioningV1Feature)
-    ) {
-      // The Relay creates it in the background; it opens on its
-      // provisioning page at once.
-      const cancel = () =>
-        databaseRpc(
-          relay,
-          "database.provision.cancel",
-          { databaseId: id },
-          30_000,
-          user.id
-        ).then((result) => cancelledSchema.parse(result).cancelled)
-      const unregister = () =>
-        runAppEffect(
-          "managedDatabases.record.delete",
-          deleteManagedDatabaseRecordEffect(relay.id, id)
-        )
-      // Recorded first, so a job the Relay holds always has a database in
-      // Hearth to show it and delete it from.
-      await register()
-      const placeholder = await Effect.runPromise(
-        promiseEffect(() =>
-          databaseRpc(
-            relay,
-            "database.provision.prepare",
-            { ...request, idempotencyKey: randomUUID() },
-            30_000,
-            user.id
-          )
-        ).pipe(
-          Effect.map((value) => relayManagedDatabaseSchema.parse(value)),
-          Effect.tapError(() => abandonPreparedProvisioning(cancel, unregister))
-        )
-      )
-      await claimPreparedProvisioning({
-        cancel,
-        claim: () =>
-          databaseRpc(
-            relay,
-            "database.provision.claim",
-            { databaseId: id },
-            30_000,
-            user.id
-          ),
-        unconfirmed:
-          "If it stays waiting, delete it and create it again.",
-        unregister,
-      })
-      publishDatabaseChange(relay.id, true)
-      return { ...placeholder, relayId: relay.id, relayName: relay.name }
-    }
-    const created = relayManagedDatabaseSchema.parse(
-      await databaseRpc(relay, "database.create", request, 360_000, user.id)
-    )
-    const persisted = await promiseResult(register)
-    if (Result.isFailure(persisted)) {
-      await ignorePromise(() =>
-        databaseRpc(
-          relay,
-          "database.delete",
-          { databaseId: id, deleteData: true },
-          180_000,
-          user.id
-        )
-      )
-      throw persisted.failure
-    }
-    publishDatabaseChange(relay.id, true)
-    return { ...created, relayId: relay.id, relayName: relay.name }
-  })
-
-export const runManagedDatabaseAction = createServerFn({ method: "POST" })
-  .validator(databaseActionInputSchema)
-  .handler(async ({ data }) => {
-    const { relay, user } = await authorizedDatabase(data, "database.power")
-    const database = relayManagedDatabaseSchema.parse(
-      await databaseRpc(
-        relay,
-        "database.action",
-        { action: data.action, databaseId: data.databaseId },
-        180_000,
-        user.id
-      )
-    )
-    publishDatabaseChange(relay.id, false)
-    return database
-  })
-
-export const updateManagedDatabaseLimits = createServerFn({ method: "POST" })
-  .validator(databaseLimitsInputSchema)
-  .handler(async ({ data }) => {
-    const { relay, user } = await authorizedDatabase(
-      data,
-      "database.limits.write"
-    )
-    const { relayConnectionFeatures } = await import("@/lib/relay-connection")
-    if (!relayConnectionFeatures(relay.id).has(relayDatabaseLimitsV1Feature)) {
-      throw new Error("Update this Relay to set database limits")
-    }
-    const database = relayManagedDatabaseSchema.parse(
-      await databaseRpc(
-        relay,
-        "database.limits.write",
-        { databaseId: data.databaseId, limits: data.limits },
-        240_000,
-        user.id
-      )
-    )
-    publishDatabaseChange(relay.id, false)
-    return database
-  })
-
-export const rotateManagedDatabasePassword = createServerFn({ method: "POST" })
-  .validator(databaseInputSchema)
-  .handler(async ({ data }) => {
-    const { relay, user } = await authorizedDatabase(
-      data,
-      "database.credentials.rotate"
-    )
     const credential = await requiredCredential(data.relayId, data.databaseId)
     const nextPassword = randomBytes(36).toString("base64url")
     await databaseRpc(
@@ -461,7 +242,7 @@ export const rotateManagedDatabasePassword = createServerFn({ method: "POST" })
         username: credential.username,
       },
       180_000,
-      user.id
+      subject
     )
     const persisted = await promiseResult(() =>
       runAppEffect(
@@ -485,127 +266,77 @@ export const rotateManagedDatabasePassword = createServerFn({ method: "POST" })
             username: credential.username,
           },
           180_000,
-          user.id
+          subject
         )
       )
       throw persisted.failure
     }
     publishDatabaseCredentialChange(relay.id, data.databaseId)
     return { rotated: true }
-  })
+  },
+})
+
+export const rotateManagedDatabasePassword = createServerFn({ method: "POST" })
+  .validator(databaseInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(rotateDatabasePassword, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
 
 export const updateManagedDatabaseNetwork = createServerFn({ method: "POST" })
   .validator(databaseNetworkInputSchema)
-  .handler(async ({ data }) => {
-    const { relay, user } = await authorizedDatabase(
-      data,
-      "database.network.write"
-    )
-    await requireRelayPermission({
-      instanceId: data.instanceId,
-      permission: "instance.network.write",
-      relayId: data.relayId,
-      user,
+  .handler(async ({ data }) =>
+    runOperationPromise(connectDatabase, data, {
+      user: await requireEligibleResourceUser(),
     })
-    const database = relayManagedDatabaseSchema.parse(
-      await databaseRpc(
-        relay,
-        "database.network.write",
-        {
-          connected: data.connected,
-          databaseId: data.databaseId,
-          instanceId: data.instanceId,
-        },
-        30_000,
-        user.id
-      )
-    )
-    publishDatabaseChange(relay.id, false)
-    return database
-  })
+  )
 
-// Dumps travel as files in the database's dump folder on its Relay, which
-// the browser downloads and uploads as it does other files: an export
-// writes one there, and an import runs the one the browser uploaded.
-const DUMP_TIMEOUT_MS = 60 * 60_000
+/**
+ * Gives a database one more public name, generated when none is given,
+ * beside the names it has once its lanes are held. Its first opens it.
+ */
+export const createDatabaseName = createServerFn({ method: "POST" })
+  .validator(createDatabaseNameInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(addDatabaseName, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+/**
+ * Renames one of a database's public names, or moves the port they're all
+ * reached at. Deleting one is `releaseWebHostname`.
+ */
+export const saveDatabaseName = createServerFn({ method: "POST" })
+  .validator(saveDatabaseNameInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(updateDatabaseName, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
 
 export const exportManagedDatabase = createServerFn({ method: "POST" })
   .validator(databaseInputSchema)
-  .handler(async ({ data }) => {
-    const { relay, user, credential } = await dumpableDatabase(
-      data,
-      "database.dump.export"
-    )
-    return z
-      .object({
-        fileName: z.string().min(1).max(180),
-        path: z.string().min(1).max(255),
-        size: z.number().int().nonnegative(),
-      })
-      .parse(
-        await databaseRpc(
-          relay,
-          "database.dump.export",
-          {
-            databaseId: data.databaseId,
-            password: credential.password,
-            username: credential.username,
-          },
-          DUMP_TIMEOUT_MS,
-          user.id
-        )
-      )
-  })
+  .handler(async ({ data }) =>
+    runOperationPromise(exportDatabase, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
 
 export const importManagedDatabase = createServerFn({ method: "POST" })
-  .validator(
-    databaseInputSchema.extend({ fileName: relayDatabaseImportFileSchema })
+  .validator(importDatabaseInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(importDatabase, data, {
+      user: await requireEligibleResourceUser(),
+    })
   )
-  .handler(async ({ data }) => {
-    const { relay, user, credential } = await dumpableDatabase(
-      data,
-      "database.dump.import"
-    )
-    await databaseRpc(
-      relay,
-      "database.dump.import",
-      {
-        databaseId: data.databaseId,
-        fileName: data.fileName,
-        password: credential.password,
-        username: credential.username,
-      },
-      DUMP_TIMEOUT_MS,
-      user.id
-    )
-    return { imported: true }
-  })
-
-async function dumpableDatabase(
-  data: z.infer<typeof databaseInputSchema>,
-  permission: "database.dump.export" | "database.dump.import"
-) {
-  const { relay, user } = await authorizedDatabase(data, permission)
-  const { relayConnectionFeatures } = await import("@/lib/relay-connection")
-  if (!relayConnectionFeatures(relay.id).has(relayDatabaseDumpFilesV1Feature)) {
-    throw new Error("Update this Relay to import or export data")
-  }
-  const credential = await requiredCredential(data.relayId, data.databaseId)
-  if (!databaseEngineSupportsLogicalBackups(credential.engine)) {
-    throw new Error(
-      "This database engine does not support data import or export"
-    )
-  }
-  return { credential, relay, user }
-}
 
 export const getManagedDatabaseOverview = createServerFn({ method: "GET" })
   .validator(databaseInputSchema)
   .handler(async ({ data }) =>
     databaseOverviewSchema.parse(
-      await managedDatabaseDataRequest(data, "database.data.read", {
-        request: { action: "overview" },
-      })
+      await readDatabaseData(data, { request: { action: "overview" } })
     )
   )
 
@@ -613,9 +344,7 @@ export const getManagedDatabaseRows = createServerFn({ method: "POST" })
   .validator(databaseRowsRequestSchema)
   .handler(async ({ data }) =>
     databaseRowsSchema.parse(
-      await managedDatabaseDataRequest(data, "database.data.read", {
-        request: data.request,
-      })
+      await readDatabaseData(data, { request: data.request })
     )
   )
 
@@ -625,9 +354,8 @@ export const runManagedDatabaseQuery = createServerFn({ method: "POST" })
   .validator(databaseQueryRequestSchema)
   .handler(async ({ data }) =>
     databaseQueryResultSchema.parse(
-      await managedDatabaseDataRequest(data, "database.data.write", {
-        readOnly: data.readOnly,
-        request: data.request,
+      await runOperationPromise(changeDatabaseData, data, {
+        user: await requireEligibleResourceUser(),
       })
     )
   )
@@ -636,188 +364,11 @@ export const mutateManagedDatabase = createServerFn({ method: "POST" })
   .validator(databaseMutateRequestSchema)
   .handler(async ({ data }) =>
     databaseMutateResultSchema.parse(
-      await managedDatabaseDataRequest(data, "database.data.write", {
-        request: data.request,
+      await runOperationPromise(changeDatabaseData, data, {
+        user: await requireEligibleResourceUser(),
       })
     )
   )
-
-async function managedDatabaseDataRequest(
-  data: { databaseId: string; relayId: string },
-  permission: "database.data.read" | "database.data.write",
-  payload: { readOnly?: boolean; request: unknown }
-): Promise<unknown> {
-  const { relay, user } = await authorizedDatabase(data, permission)
-  const credential = await requiredCredential(data.relayId, data.databaseId)
-  if (!databaseEngineSupportsBrowsing(credential.engine)) {
-    throw new Error("This database engine can't be browsed as tables")
-  }
-  return databaseRpc(
-    relay,
-    permission,
-    {
-      ...payload,
-      databaseId: data.databaseId,
-      password: credential.password,
-      username: credential.username,
-    },
-    // The Relay stops database work after 25s; leave room for its reply.
-    30_000,
-    user.id
-  )
-}
-
-// Typing and window size go to the person's own session; the Relay rejects
-// a session id that isn't theirs or has ended. Output arrives through
-// the terminal stream (routes/api.database-terminal.$databaseId.ts).
-export const writeDatabaseTerminal = createServerFn({ method: "POST" })
-  .validator(
-    relayDatabaseTerminalWriteSchema.extend({ relayId: relayIdSchema })
-  )
-  .handler(async ({ data }) => {
-    const { relay, user } = await authorizedDatabase(data, "database.terminal")
-    await databaseRpc(
-      relay,
-      "database.terminal.write",
-      {
-        data: data.data,
-        databaseId: data.databaseId,
-        sessionId: data.sessionId,
-      },
-      15_000,
-      user.id
-    )
-    return { accepted: true }
-  })
-
-// Puts this page in control of the person's terminal session, sized to its
-// window.
-export const claimDatabaseTerminal = createServerFn({ method: "POST" })
-  .validator(
-    relayDatabaseTerminalClaimSchema.extend({ relayId: relayIdSchema })
-  )
-  .handler(async ({ data }) => {
-    const { relay, user } = await authorizedDatabase(data, "database.terminal")
-    const claimed = await databaseRpc(
-      relay,
-      "database.terminal.claim",
-      {
-        attachmentId: data.attachmentId,
-        cols: data.cols,
-        databaseId: data.databaseId,
-        rows: data.rows,
-        sessionId: data.sessionId,
-      },
-      15_000,
-      user.id
-    )
-    // The state change that put this page in control.
-    return z.object({ seq: z.number().int().nonnegative() }).parse(claimed)
-  })
-
-// Ends the person's terminal session on a database. A POST server function,
-// so it carries the request forgery protection a navigation would not.
-export const restartDatabaseTerminal = createServerFn({ method: "POST" })
-  .validator(
-    relayDatabaseTerminalRestartSchema.extend({ relayId: relayIdSchema })
-  )
-  .handler(async ({ data }) => {
-    const { relay, user } = await authorizedDatabase(data, "database.terminal")
-    await databaseRpc(
-      relay,
-      "database.terminal.restart",
-      { databaseId: data.databaseId },
-      30_000,
-      user.id
-    )
-    return { restarted: true }
-  })
-
-export const deleteManagedDatabase = createServerFn({ method: "POST" })
-  .validator(databaseInputSchema)
-  .handler(async ({ data }) => {
-    const { relay, user } = await authorizedDatabase(data, "database.delete")
-    const database = (
-      await runAppEffect(
-        "managedDatabases.deleteTarget",
-        listManagedDatabaseRecordsEffect()
-      )
-    ).find(
-      (record) =>
-        record.relayId === relay.id && record.databaseId === data.databaseId
-    )
-    if (!database) throw new Error("Database not found on this Relay")
-    const deletion = {
-      databaseId: data.databaseId,
-      relay,
-      requestedBy: user.id,
-    }
-    const onRelay = await databaseOnRelay(relay, data.databaseId, user.id)
-    if (onRelay === "missing") {
-      // The Relay lists no container or job for it, as when an earlier
-      // delete stopped partway, so there's nothing to back up. The Relay
-      // removes what's left, keeping any data volume, which a database
-      // without a container can't be backed up from.
-      await deleteDatabaseWithoutFinalBackup({ ...deletion, deleteData: false })
-    } else if (
-      // One that never finished provisioning has no data to back up.
-      onRelay === "running" &&
-      databaseEngineSupportsLogicalBackups(database.engine)
-    ) {
-      await deleteDatabaseWithFinalBackup({ ...deletion, user })
-    } else {
-      await deleteDatabaseWithoutFinalBackup(deletion)
-    }
-    publishDatabaseChange(relay.id, true, data.databaseId)
-    return { deleted: true }
-  })
-
-// What the Relay has of the database: nothing, a provisioning job, or the
-// database itself.
-async function databaseOnRelay(
-  relay: Awaited<ReturnType<typeof requiredRelay>>,
-  databaseId: string,
-  userId: string
-): Promise<"missing" | "provisioning" | "running"> {
-  // Only this database. Its detail tells a failed provisioning job from a
-  // database that exists but failed, which share an observed state.
-  const [item] = z
-    .array(
-      z
-        .object({ database: relayManagedDatabaseSchema.optional() })
-        .loose()
-    )
-    .parse(
-      await databaseRpc(
-        relay,
-        "database.list",
-        { requests: [{ id: databaseId, view: "detail" }] },
-        30_000,
-        userId
-      )
-    )
-  if (!item) return "missing"
-  return item.database?.provisioning ? "provisioning" : "running"
-}
-
-function publishDatabaseChange(
-  relayId: string,
-  directoryChanged: boolean,
-  deletedDatabaseId?: string
-): void {
-  publishRealtimeChange({
-    audience: { kind: "relays", relayIds: [relayId] },
-    scope: deletedDatabaseId
-      ? { databaseId: deletedDatabaseId, relayId }
-      : { relayId },
-    topics: deletedDatabaseId
-      ? ["databases", "database-directory", "database-credentials"]
-      : directoryChanged
-        ? ["databases", "database-directory"]
-        : ["databases"],
-    type: "hearth.invalidate",
-  })
-}
 
 function publishDatabaseCredentialChange(
   relayId: string,
@@ -829,25 +380,6 @@ function publishDatabaseCredentialChange(
     topics: ["database-credentials"],
     type: "hearth.invalidate",
   })
-}
-
-function hasDatabasePermission(
-  user: AuthenticatedUser,
-  grants: ReadonlyArray<AccessGrant>,
-  relayId: string,
-  databaseId: string | undefined,
-  permission: AccessPermission
-): boolean {
-  if (isPlatformAdmin(user)) return true
-  return grants.some(
-    (grant) =>
-      grant.relayId === relayId &&
-      grantHasPermission(grant, permission) &&
-      (grant.resourceType === "relay" ||
-        (grant.resourceType === "database" &&
-          databaseId !== undefined &&
-          grant.resourceId === databaseId))
-  )
 }
 
 function promiseResult<TResult>(run: () => Promise<TResult>) {

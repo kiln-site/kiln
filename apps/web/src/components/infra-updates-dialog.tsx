@@ -62,7 +62,7 @@ import {
 import { RelayKindIcon } from "@/components/instance-kind-icon"
 import {
   HearthReloadCountdown,
-  HearthUpdateReload,
+  useHearthUpdateReload,
 } from "@/components/hearth-update-reload"
 import type { PublicKilnRelease } from "@/effect/github-releases"
 import type { InfraUpdateDialogView } from "@/components/infra-update-dialog-provider"
@@ -74,12 +74,21 @@ import {
 } from "@/lib/changelog-timeline"
 import { flattenCursorPages } from "@/lib/cursor-page"
 import {
+  eligibilityPending,
+  latestReleasesQueryOptions,
   queryKeys,
   releaseHistoryInfiniteQueryOptions,
+  updateEligibilityQueryOptions,
   updateOverviewQueryOptions,
 } from "@/lib/query-options"
+import { useUpdaterMilestone } from "@/lib/updater-timing"
 import { RelativeTime } from "@/components/relative-time"
 import { replaceRelayUpdateVersion } from "@/lib/system-update-cache"
+import {
+  clearRelaysAfterHearth,
+  readRelaysAfterHearth,
+  saveRelaysAfterHearth,
+} from "@/lib/system-update-after-hearth"
 import {
   compareLatestReleaseVersion,
   findKilnRelease,
@@ -92,6 +101,7 @@ import {
   isHearthUpdateLocked,
   recordHearthUpdateCompletion,
   recordSystemUpdateFailure,
+  recordSystemUpdateUnconfirmed,
   systemUpdateCompletionDisposition,
   type SystemUpdateBatchState,
 } from "@/lib/system-update-batch"
@@ -107,7 +117,6 @@ import type { ReleaseChangeGroup } from "@/lib/release-notes"
 import {
   applicationConnectionToastId,
   applicationReconnectedToastId,
-  activeSystemUpdateStorageKey,
   canRefetchSystemUpdateOverview,
   clearSystemUpdateActive,
   markSystemUpdateActive,
@@ -121,7 +130,12 @@ import {
   type ReportedUpdateObservation,
   type SystemUpdateReport,
 } from "@/lib/system-update-reports"
-import type { UpdateOverview } from "@/server/updates"
+import type {
+  LatestKilnReleases,
+  UpdateEligibility,
+  UpdateIndicator,
+  UpdateOverview,
+} from "@/server/updates"
 import {
   checkForKilnReleases,
   getSystemUpdates,
@@ -130,6 +144,8 @@ import {
 } from "@/server/updates"
 
 type UpdateTarget = {
+  // Its Relay hasn't said yet whether it can update.
+  checking: boolean
   component: "hearth" | "relay"
   currentVersion: string | null
   eligible: boolean
@@ -141,6 +157,8 @@ type UpdateTarget = {
   reachable: boolean
   reason: string | null
   relayId: string | null
+  // A Relay can't update until Hearth runs the release it would update to.
+  waitsForHearth: boolean
 }
 
 type ActiveUpdate = {
@@ -191,6 +209,10 @@ const inactiveUpdateBatch = inactiveSystemUpdateBatch<
 type UpdateDialogViewStore = ReturnType<typeof createUpdateDialogViewStore>
 
 const updateFailureStorageKey = "kiln.system-update-failures"
+// How long the reloaded updater waits for held-back Relays to reconnect to
+// the new Hearth, and how often it looks.
+const relaysAfterHearthWaitMs = 3 * 60_000
+const relaysAfterHearthPollMs = 5_000
 const systemUpdateToastId = "system-update"
 const checkNoticeDuration = 5_000
 const minimumUpdateCheckDuration = 750
@@ -278,6 +300,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
   const gitRepository = useKilnGitRepository()
   const githubIssuesUrl = `${gitRepository}/issues/new/choose`
   const queryClient = useQueryClient()
+  useUpdaterMilestone("dialog", open)
   const [pending, setPending] = React.useState<PendingUpdate | null>(null)
   const [active, setActive] = React.useState<Array<ActiveUpdate>>([])
   const [activityStore] = React.useState(createSystemUpdateActivityStore)
@@ -314,7 +337,6 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
     (next: ReadonlyArray<ActiveUpdate>) => {
       const stored = [...next]
       activeRef.current = stored
-      storeActiveUpdates(stored)
       publishDisplayedActive()
       setActive(stored)
     },
@@ -360,8 +382,9 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
     else viewStore.showOverview()
   }, [requestId, view, viewStore])
 
-  // Follows updates this browser didn't start just now: ones it followed
-  // before a reload, and ones the Relays report running.
+  // Follows updates this browser didn't start just now, which the Relays
+  // report running. Only Hearth's reports say an update runs: nothing the
+  // browser kept from before is shown.
   const followUpdates = React.useCallback(
     (updates: ReadonlyArray<ActiveUpdate>) => {
       const unfollowed = updates.filter(
@@ -397,18 +420,6 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
     },
     [activityStore, queryClient, replaceActive]
   )
-
-  React.useEffect(() => {
-    const restored = Result.try(() => {
-      const stored = window.localStorage.getItem(activeSystemUpdateStorageKey)
-      return stored ? parseActiveUpdates(JSON.parse(stored) as unknown) : []
-    })
-    if (Result.isSuccess(restored) && restored.success.length > 0) {
-      followUpdates(restored.success)
-    } else {
-      window.localStorage.removeItem(activeSystemUpdateStorageKey)
-    }
-  }, [followUpdates])
 
   // Opening the updater finds the updates running that this browser doesn't
   // follow, so they're shown updating instead of offered again.
@@ -465,35 +476,44 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
     [activityStore, publishDisplayedActive, replaceActive]
   )
   const updateMutation = useMutation({
-    mutationFn: (update: PendingUpdate) =>
-      startUpdates(
-        update.targets,
+    mutationFn: (update: PendingUpdate) => {
+      const { afterHearth, now } = updatePhases(update.targets)
+      if (afterHearth.length > 0) {
+        saveRelaysAfterHearth(
+          update.latestVersion,
+          afterHearth.flatMap(({ relayId }) => relayId ?? [])
+        )
+      }
+      return startUpdates(
+        now,
         update.latestVersion,
         update.latestVersionName,
         registerStartedUpdate
-      ),
+      )
+    },
     onMutate: async (update) => {
       setSystemUpdateOverviewRefetchBlocked(true)
       const cancelOverviewQuery = queryClient.cancelQueries({
         exact: true,
         queryKey: queryKeys.updates,
       })
-      const preparingUpdates = update.targets.flatMap((target) =>
-        isTargetUpdating(activeRef.current, target)
-          ? []
-          : [
-              {
-                component: target.component,
-                name: target.name,
-                operationId: `preparing:${target.key}`,
-                phase: "Preparing",
-                previousVersion: target.currentVersion,
-                relayId: target.relayId ?? "preparing",
-                targetVersion: update.latestVersion,
-                targetKey: target.key,
-                versionName: update.latestVersionName,
-              } satisfies ActiveUpdate,
-            ]
+      const preparingUpdates = updatePhases(update.targets).now.flatMap(
+        (target) =>
+          isTargetUpdating(activeRef.current, target)
+            ? []
+            : [
+                {
+                  component: target.component,
+                  name: target.name,
+                  operationId: `preparing:${target.key}`,
+                  phase: "Preparing",
+                  previousVersion: target.currentVersion,
+                  relayId: target.relayId ?? "preparing",
+                  targetVersion: update.latestVersion,
+                  targetKey: target.key,
+                  versionName: update.latestVersionName,
+                } satisfies ActiveUpdate,
+              ]
       )
       for (const target of update.targets) {
         activityStore.setTargetFailure(target.key, null)
@@ -516,6 +536,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
     },
     onSuccess: ({ failures }) => {
       for (const failure of failures) {
+        if (failure.target.component === "hearth") clearRelaysAfterHearth()
         activityStore.setTargetFailure(failure.target.key, failure.message)
         batch.current = recordSystemUpdateFailure(batch.current, failure)
       }
@@ -552,23 +573,20 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
       const remainingActive = activeRef.current.filter(
         (item) => item.operationId !== completed.operationId
       )
+      // Its Relay has no record of it, so how it ended isn't known: it's
+      // neither failed nor succeeded, and the overview shows its version.
       if (operation === null || operation === undefined) {
         replaceActive(remainingActive)
-        const disposition = systemUpdateCompletionDisposition(
-          completed.component,
-          "failed"
-        )
-        if (disposition.clearPresence) clearSystemUpdateActive(completed)
-        const message = `${completed.name}'s saved update operation could not be found. Check the target container before trying again.`
-        activityStore.setTargetFailure(completed.targetKey, message)
-        batch.current = recordSystemUpdateFailure(batch.current, {
-          message,
+        clearSystemUpdateActive(completed)
+        batch.current = recordSystemUpdateUnconfirmed(batch.current, {
+          message: "Its Relay has no record of how the update ended.",
           target: completed,
         })
         return
       }
 
       if (operation.status === "failed") {
+        if (completed.component === "hearth") clearRelaysAfterHearth()
         replaceActive(remainingActive)
         const disposition = systemUpdateCompletionDisposition(
           completed.component,
@@ -647,6 +665,10 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
           activityStore.setHearthReloadRequired(true)
           setPending(null)
           publishDisplayedActive()
+          // Reload as soon as Hearth is ready: the Relays' updates carry on
+          // without this page, and the reloaded one follows them.
+          dismissToast(systemUpdateToastId)
+          setHearthCompletion(completion)
         }
       } else {
         holdCompletedUpdate({
@@ -693,6 +715,11 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
 
     if (failures.length > 0) {
       showSystemUpdateFailureToast(failures, onRetryTarget, githubIssuesUrl)
+    } else if (completedBatch.unconfirmed.length > 0) {
+      showSystemUpdateUnconfirmedToast(
+        completedBatch.unconfirmed,
+        onRetryTarget
+      )
     } else if (hearth === null) {
       showSystemUpdateSuccessToast(
         completedBatch.versionName ?? "the latest version"
@@ -700,7 +727,9 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
     }
 
     if (hearth) {
-      if (failures.length === 0) dismissToast(systemUpdateToastId)
+      if (failures.length === 0 && completedBatch.unconfirmed.length === 0) {
+        dismissToast(systemUpdateToastId)
+      }
       setHearthCompletion(hearth)
     }
   }, [
@@ -796,6 +825,12 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
       }
       mockActiveRef.current = updates
       publishDisplayedActive()
+      // Hearth knows nothing of a mock update, so the sidebar's button in
+      // this tab is told directly.
+      queryClient.setQueryData<UpdateIndicator>(
+        queryKeys.updateIndicator,
+        "updating"
+      )
       showSystemUpdateProgressToast(latestVersionName, false)
       const viewedHearth = updates.find(isViewedHearthUpdate)
       const toastTimelineUpdate = viewedHearth ?? updates[0]
@@ -887,6 +922,17 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
       )
       const completionTimer = window.setTimeout(
         () => {
+          if (failRelays) {
+            void queryClient.invalidateQueries({
+              exact: true,
+              queryKey: queryKeys.updateIndicator,
+            })
+          } else {
+            queryClient.setQueryData<UpdateIndicator>(
+              queryKeys.updateIndicator,
+              null
+            )
+          }
           if (viewedHearth) {
             dismissToast(systemUpdateToastId)
             activityStore.setHearthReloadRequired(true)
@@ -919,7 +965,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
       )
       mockTimers.current.push(cleanupTimer)
     },
-    [activityStore, clearMockTimers, publishDisplayedActive]
+    [activityStore, clearMockTimers, publishDisplayedActive, queryClient]
   )
 
   const confirmationError =
@@ -933,7 +979,101 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
     [confirmationError, pending, updateMutation.isPending]
   )
   const mutateUpdate = updateMutation.mutate
+  const mutateUpdateAsync = updateMutation.mutateAsync
   const resetUpdate = updateMutation.reset
+
+  // After Hearth's update reloads the page, the Relays it held back update,
+  // now that Hearth runs their release. They reconnect to the new Hearth for
+  // a while after it starts, so each is waited for until it can update.
+  React.useEffect(() => {
+    const saved = readRelaysAfterHearth()
+    if (!saved) return
+    let current = true
+    const pending = new Set(saved.relayIds)
+    const deadline = Date.now() + relaysAfterHearthWaitMs
+    void Effect.runPromise(
+      Effect.gen(function* () {
+        while (current && pending.size > 0 && Date.now() < deadline) {
+          // One request at a time: the updater follows a single request,
+          // and finishes its batch once that one settles. Waiting here
+          // keeps to the deadline, and the next look is fresh.
+          if (updateMutationPendingRef.current) {
+            yield* Effect.sleep(1_000)
+            continue
+          }
+          const result = yield* Effect.tryPromise(() =>
+            queryClient.fetchQuery({
+              ...updateOverviewQueryOptions(),
+              staleTime: 0,
+            })
+          ).pipe(Effect.option)
+          if (!current) return
+          // Hearth may not run their release yet, as when this page was
+          // reloaded before its update finished: they're kept for later.
+          if (Option.isNone(result) || result.value.relaysWaitForHearth) {
+            yield* Effect.sleep(relaysAfterHearthPollMs)
+            continue
+          }
+          const overview = result.value
+          const latest = overview.releases[0]
+          if (!latest || latest.version !== saved.version) {
+            clearRelaysAfterHearth()
+            return
+          }
+          const eligibility = yield* Effect.tryPromise(() =>
+            queryClient.fetchQuery({
+              ...updateEligibilityQueryOptions(),
+              staleTime: 0,
+            })
+          ).pipe(Effect.option)
+          if (!current) return
+          if (Option.isNone(eligibility)) {
+            yield* Effect.sleep(relaysAfterHearthPollMs)
+            continue
+          }
+          const listed = new Set(overview.relays.map(({ relayId }) => relayId))
+          const targets: Array<UpdateTarget> = []
+          for (const target of updateTargets(overview, eligibility.value)) {
+            if (target.relayId === null || !pending.has(target.relayId)) {
+              continue
+            }
+            if (targetHasUpdate(target, overview.releases)) {
+              targets.push(target)
+            } else if (
+              compareLatestReleaseVersion(
+                target.currentVersion,
+                overview.releases
+              ) === 0
+            ) {
+              pending.delete(target.relayId)
+            }
+          }
+          // Removed meanwhile.
+          for (const relayId of pending) {
+            if (!listed.has(relayId)) pending.delete(relayId)
+          }
+          if (targets.length > 0) {
+            yield* Effect.tryPromise(() =>
+              mutateUpdateAsync({
+                latestVersion: latest.version,
+                latestVersionName: latest.name,
+                targets,
+              })
+            ).pipe(Effect.ignore)
+            for (const { relayId } of targets) {
+              if (relayId) pending.delete(relayId)
+            }
+          }
+          if (pending.size === 0) clearRelaysAfterHearth()
+          else saveRelaysAfterHearth(saved.version, [...pending], saved.savedAt)
+          if (pending.size > 0) yield* Effect.sleep(relaysAfterHearthPollMs)
+        }
+      })
+    )
+    return () => {
+      current = false
+    }
+  }, [mutateUpdateAsync, queryClient])
   const pendingRef = React.useRef(pending)
   React.useEffect(() => {
     pendingRef.current = pending
@@ -965,8 +1105,11 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
     [handleOperationComplete, handleOperationReconnectingChange]
   )
 
+  const hearthReloadRequired = useHearthReloadRequired(activityStore)
+  useHearthUpdateReload(hearthCompletion !== null, open && hearthReloadRequired)
+
   return (
-    <HearthUpdateReload open={open} ready={hearthCompletion !== null}>
+    <>
       <ActiveUpdatePollers
         active={active}
         activityStore={activityStore}
@@ -984,7 +1127,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
         onOpenChange={onOpenChange}
         onUpdate={handleUpdate}
       />
-    </HearthUpdateReload>
+    </>
   )
 })
 
@@ -1257,26 +1400,122 @@ const UpdateDialogData = React.memo(function UpdateDialogData({
     activityStore.getBusySnapshot,
     activityStore.getBusySnapshot
   )
+  const queryClient = useQueryClient()
   const overviewQuery = useQuery({
     ...updateOverviewQueryOptions(),
     enabled: () => open && !busy && canRefetchSystemUpdateOverview(),
     notifyOnChangeProps: ["data", "error", "isError", "isPending"],
   })
-  const overview = React.useMemo(
-    () =>
-      import.meta.env.DEV
-        ? withDevMockRelays(overviewQuery.data)
-        : overviewQuery.data,
-    [overviewQuery.data]
-  )
+  // The overview's rows show at once; whether each can update, and newer
+  // releases from GitHub, fill in as they arrive.
+  const eligibilityQuery = useQuery({
+    ...updateEligibilityQueryOptions(),
+    enabled: () => open && !busy && canRefetchSystemUpdateOverview(),
+    notifyOnChangeProps: ["data", "isError"],
+  })
+  const releasesQuery = useQuery({
+    ...latestReleasesQueryOptions(),
+    enabled: () => open && !busy && canRefetchSystemUpdateOverview(),
+    notifyOnChangeProps: ["data", "isError", "isPending"],
+  })
+  const [overview, eligibility] = React.useMemo(() => {
+    const merged = withLatestReleases(overviewQuery.data, releasesQuery.data)
+    return import.meta.env.DEV
+      ? withDevMockRelays(merged, eligibilityQuery.data)
+      : ([merged, eligibilityQuery.data] as const)
+  }, [eligibilityQuery.data, overviewQuery.data, releasesQuery.data])
+  // A failed eligibility read leaves the targets it didn't answer for
+  // unavailable rather than checking forever.
+  const eligibilityFailed = eligibilityQuery.isError
   const targets = React.useMemo(
-    () => (overview ? updateTargets(overview) : []),
-    [overview]
+    () =>
+      overview ? updateTargets(overview, eligibility, eligibilityFailed) : [],
+    [eligibility, eligibilityFailed, overview]
   )
+  // A Relay the overview lists that the eligibility read didn't cover, as
+  // one paired since, is asked about once.
+  const uncovered = React.useMemo(() => {
+    if (!overview || !eligibility) return ""
+    const covered = new Set(eligibility.relays.map(({ relayId }) => relayId))
+    return overview.relays
+      .filter((relay) => relay.reachable && !covered.has(relay.relayId))
+      .map(({ relayId }) => relayId)
+      .join(",")
+  }, [eligibility, overview])
+  const askedUncovered = React.useRef("")
+  const refetchEligibilityFor = eligibilityQuery.refetch
+  React.useEffect(() => {
+    if (!uncovered || askedUncovered.current === uncovered) return
+    askedUncovered.current = uncovered
+    void refetchEligibilityFor()
+  }, [refetchEligibilityFor, uncovered])
   const releases = overview?.releases ?? noReleases
+  const latestTag = releasesQuery.data?.releases[0]?.tag
+  // The changelog reads Hearth's copy without asking GitHub, so a newer
+  // release the check found reloads it.
+  React.useEffect(() => {
+    if (latestTag === undefined) return
+    const history = queryClient.getQueryData(
+      releaseHistoryInfiniteQueryOptions().queryKey
+    )
+    const newest = history?.pages[0]?.releases
+    // A page still loading may have been read before the check saved the
+    // release, so it's cancelled and read again: invalidating alone would
+    // reuse a first read still in flight.
+    if (!newest?.some((release) => release.tag === latestTag)) {
+      const filters = { exact: true, queryKey: queryKeys.releaseHistory }
+      void queryClient
+        .cancelQueries(filters)
+        .then(() => queryClient.invalidateQueries(filters))
+    }
+  }, [latestTag, queryClient])
+  // The sidebar's update button reads what Hearth has, so whatever the check
+  // found shows there too.
+  React.useEffect(() => {
+    if (latestTag === undefined) return
+    void queryClient.invalidateQueries({
+      exact: true,
+      queryKey: queryKeys.updateIndicator,
+    })
+  }, [latestTag, queryClient])
+  useUpdaterMilestone("targets", overview !== undefined)
+  useUpdaterMilestone(
+    "actions",
+    overview !== undefined &&
+      ((eligibility !== undefined && !eligibilityPending(eligibility)) ||
+        eligibilityFailed)
+  )
+  const refetchOverview = overviewQuery.refetch
+  const refetchEligibility = eligibilityQuery.refetch
+  const refetchReleases = releasesQuery.refetch
+  // Asks GitHub again now, as the check button does: the automatic check
+  // shares Hearth's answer for a few minutes.
+  const retryCheck = React.useCallback(() => {
+    void Effect.runPromise(
+      Effect.tryPromise(() => checkForKilnReleases()).pipe(
+        Effect.ignore,
+        Effect.andThen(
+          Effect.promise(() =>
+            Promise.all([
+              refetchOverview(),
+              refetchEligibility(),
+              refetchReleases(),
+            ])
+          )
+        )
+      )
+    )
+  }, [refetchEligibility, refetchOverview, refetchReleases])
+  // Whether the dialog shows the releases GitHub had when Hearth last asked.
+  const releasesStale =
+    releasesQuery.isError || releasesQuery.data?.failed === true
 
   return (
     <>
+      <UpdaterLatestTiming
+        enabled={open && !busy}
+        shown={overview !== undefined}
+      />
       <UpdaterHeader closeButtonRef={closeButtonRef} store={store} />
       <UpdateDialogBody
         activityStore={activityStore}
@@ -1289,6 +1528,7 @@ const UpdateDialogData = React.memo(function UpdateDialogData({
         focusedRelayId={focusedRelayId}
         overview={overview}
         pending={overviewQuery.isPending && !busy}
+        releasesPending={releasesQuery.isPending}
         store={store}
         targets={targets}
         onRetry={overviewQuery.refetch}
@@ -1296,7 +1536,10 @@ const UpdateDialogData = React.memo(function UpdateDialogData({
       />
       <UpdaterFooter
         activityStore={activityStore}
-        checkFailed={overviewQuery.isError && overview !== undefined}
+        checkFailed={
+          (overviewQuery.isError || eligibilityFailed || releasesStale) &&
+          overview !== undefined
+        }
         confirmation={confirmation}
         open={open}
         releases={releases}
@@ -1304,7 +1547,7 @@ const UpdateDialogData = React.memo(function UpdateDialogData({
         onCancelUpdate={onCancelUpdate}
         onConfirmUpdate={onConfirmUpdate}
         onMockUpdate={onMockUpdate}
-        onRetryCheck={overviewQuery.refetch}
+        onRetryCheck={retryCheck}
         onUpdate={onUpdate}
       />
     </>
@@ -1312,6 +1555,43 @@ const UpdateDialogData = React.memo(function UpdateDialogData({
 })
 
 const noReleases: ReadonlyArray<PublicKilnRelease> = []
+
+// Times when the open's check for the newest release painted its answer.
+// Its own observer, so the dialog doesn't render as the check starts and
+// ends.
+const UpdaterLatestTiming = React.memo(function UpdaterLatestTiming({
+  enabled,
+  shown,
+}: {
+  enabled: boolean
+  shown: boolean
+}) {
+  const { isFetching } = useQuery({
+    ...latestReleasesQueryOptions(),
+    enabled: () => enabled && canRefetchSystemUpdateOverview(),
+    notifyOnChangeProps: ["isFetching"],
+  })
+  useUpdaterMilestone("latest", shown && !isFetching)
+  return null
+})
+
+// The releases the overview was read with, or the check's when it ran
+// later: an overview read after a check already has its releases.
+function withLatestReleases(
+  overview: UpdateOverview | undefined,
+  latest: LatestKilnReleases | undefined
+): UpdateOverview | undefined {
+  if (!overview || !latest) return overview
+  if ((latest.checkedAt ?? 0) <= (overview.releasesCheckedAt ?? 0)) {
+    return overview
+  }
+  return {
+    ...overview,
+    relaysWaitForHearth: latest.relaysWaitForHearth,
+    releases: latest.releases,
+    releasesCheckedAt: latest.checkedAt,
+  }
+}
 
 const UpdaterHeader = React.memo(function UpdaterHeader({
   closeButtonRef,
@@ -1442,25 +1722,37 @@ const UpdaterCheckButton = React.memo(function UpdaterCheckButton({
     activityStore.getBusySnapshot,
     activityStore.getBusySnapshot
   )
-  const overviewQuery = useQuery({
-    ...updateOverviewQueryOptions(),
+  const releasesQuery = useQuery({
+    ...latestReleasesQueryOptions(),
     enabled: () => open && !updating && canRefetchSystemUpdateOverview(),
     notifyOnChangeProps: ["isFetching"],
   })
-  const refetchOverview = overviewQuery.refetch
+  const queryClient = useQueryClient()
   // Hearth asks GitHub itself only every few minutes, so checking asks it
-  // now before reading the updates again.
+  // now, then reads everything the updater shows again, as reopening the
+  // page would: the releases, the targets, whether each can update, and the
+  // changelog.
   const checkMutation = useMutation({
     mutationFn: async () => {
       const { failed } = await checkForKilnReleases()
       // An update that started meanwhile holds the overview still.
-      if (canRefetchSystemUpdateOverview()) await refetchOverview()
+      if (canRefetchSystemUpdateOverview()) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: queryKeys.updates }),
+          queryClient.invalidateQueries({
+            exact: true,
+            queryKey: queryKeys.releaseHistory,
+          }),
+        ])
+      }
       if (failed) onNotice("Couldn’t reach GitHub")
     },
     onError: () => onNotice("Couldn’t check for updates"),
   })
+  // Spins while Hearth asks GitHub, on opening or for this button; reading
+  // the overview again doesn't.
   const checking = useMinimumDuration(
-    overviewQuery.isFetching || checkMutation.isPending,
+    releasesQuery.isFetching || checkMutation.isPending,
     minimumUpdateCheckDuration
   )
   const check = checkMutation.mutate
@@ -1523,6 +1815,7 @@ const UpdateDialogBody = React.memo(function UpdateDialogBody({
   focusedRelayId,
   overview,
   pending,
+  releasesPending,
   store,
   targets,
   onRetry,
@@ -1534,6 +1827,8 @@ const UpdateDialogBody = React.memo(function UpdateDialogBody({
   focusedRelayId: string | null
   overview: UpdateOverview | undefined
   pending: boolean
+  // Hearth has no releases yet and is asking GitHub for them.
+  releasesPending: boolean
   store: UpdateDialogViewStore
   targets: Array<UpdateTarget>
   onRetry: () => void
@@ -1581,6 +1876,7 @@ const UpdateDialogBody = React.memo(function UpdateDialogBody({
           activityStore={activityStore}
           focusedRelayId={focusedRelayId}
           releases={overview.releases}
+          releasesPending={releasesPending}
           targets={targets}
           onChangelog={store.openChangelog}
           onUpdate={onUpdate}
@@ -1601,6 +1897,7 @@ const UpdateTargetList = React.memo(function UpdateTargetList({
   activityStore,
   focusedRelayId,
   releases,
+  releasesPending,
   targets,
   onChangelog,
   onUpdate,
@@ -1608,6 +1905,7 @@ const UpdateTargetList = React.memo(function UpdateTargetList({
   activityStore: SystemUpdateActivityStore
   focusedRelayId: string | null
   releases: ReadonlyArray<PublicKilnRelease>
+  releasesPending: boolean
   targets: Array<UpdateTarget>
   onChangelog: (targetKey: string) => void
   onUpdate: UpdateHandler
@@ -1638,24 +1936,30 @@ const UpdateTargetList = React.memo(function UpdateTargetList({
       return next
     })
   }, [])
-  const latestRelease = releases[0] ?? null
-  if (!latestRelease) {
-    return (
-      <p className="type-support px-5 py-6 text-muted-foreground">
-        No public Kiln releases are available yet.
-      </p>
-    )
-  }
+  // Without a release, the targets still show, with nothing to update to.
+  const latestVersion = releases[0]?.version ?? ""
   const hearthTarget = targets.find((target) => target.component === "hearth")
 
   return (
     <div className="pb-2">
+      {latestVersion ? null : (
+        <p className="type-support flex h-11 items-center gap-2 px-5 text-muted-foreground">
+          {releasesPending ? (
+            <>
+              <LoaderCircle className="size-4 animate-spin" />
+              Checking for updates…
+            </>
+          ) : (
+            "No public Kiln releases are available yet."
+          )}
+        </p>
+      )}
       {hearthTarget ? (
         <UpdateTargetRow
           activityStore={activityStore}
-          first
+          first={latestVersion !== ""}
           focused={false}
-          latestVersion={latestRelease.version}
+          latestVersion={latestVersion}
           releases={releases}
           target={hearthTarget}
           onChangelog={onChangelog}
@@ -1667,7 +1971,7 @@ const UpdateTargetList = React.memo(function UpdateTargetList({
           <UpdateGroupHeader
             collapsed={collapsed.has(group)}
             count={groupTargets.length}
-            first={!hearthTarget && index === 0}
+            first={!hearthTarget && index === 0 && latestVersion !== ""}
             group={group}
             onToggle={toggleGroup}
           />
@@ -1678,7 +1982,7 @@ const UpdateTargetList = React.memo(function UpdateTargetList({
                   activityStore={activityStore}
                   focused={target.relayId === focusedRelayId}
                   key={target.key}
-                  latestVersion={latestRelease.version}
+                  latestVersion={latestVersion}
                   releases={releases}
                   target={target}
                   onChangelog={onChangelog}
@@ -1753,6 +2057,14 @@ function targetActionRank(
   releases: ReadonlyArray<PublicKilnRelease>
 ): number {
   if (!target.reachable) return 3
+  // Placed by its version until its Relay says whether it can update.
+  if (target.checking) {
+    const comparison = compareLatestReleaseVersion(
+      target.currentVersion,
+      releases
+    )
+    return comparison === 1 ? 0 : comparison === 0 ? 1 : 2
+  }
   if (targetHasUpdate(target, releases)) return 0
   return target.eligible ||
     compareLatestReleaseVersion(target.currentVersion, releases) === 0
@@ -1767,29 +2079,47 @@ function rankGroup(rank: number): UpdateGroup {
 /**
  * Relays grouped by what they need, your own first in each group. Groups are
  * fixed while the dialog is open: a Relay that finishes updating stays where
- * it was instead of jumping to Up to date. New Relays join by their state.
+ * it was instead of jumping to Up to date. New Relays join by their state,
+ * one placed while its Relay was still being asked is placed again once it
+ * has answered, and all are placed again when a newer release is found.
  */
 function useActionGroups(
   relays: ReadonlyArray<UpdateTarget>,
   releases: ReadonlyArray<PublicKilnRelease>
 ): Array<{ group: UpdateGroup; targets: Array<UpdateTarget> }> {
-  const ranksRef = React.useRef<Map<string, number> | null>(null)
-  const relayKeys = relays.map((relay) => relay.key).join("\n")
-  // Only a change in which Relays exist regroups; versions alone don't.
+  const ranksRef = React.useRef<{
+    latest: string | undefined
+    ranks: Map<string, { checking: boolean; rank: number }>
+  } | null>(null)
+  const latest = releases[0]?.version
+  const relayKeys = relays
+    .map((relay) => `${relay.key}:${relay.checking ? 1 : 0}`)
+    .join("\n")
+  // Only a change in which Relays exist, one answering, or a newer release
+  // found regroups; versions alone don't.
   const ranks = React.useMemo(() => {
-    const previous = ranksRef.current
+    const kept = ranksRef.current
+    const previous = kept && kept.latest === latest ? kept.ranks : null
     const next = new Map(
-      relays.map((relay) => [
-        relay.key,
-        previous?.get(relay.key) ?? targetActionRank(relay, releases),
-      ])
+      relays.map((relay) => {
+        const kept = previous?.get(relay.key)
+        return [
+          relay.key,
+          kept && (!kept.checking || relay.checking)
+            ? kept
+            : {
+                checking: relay.checking,
+                rank: targetActionRank(relay, releases),
+              },
+        ]
+      })
     )
-    ranksRef.current = next
+    ranksRef.current = { latest, ranks: next }
     return next
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [relayKeys])
+  }, [latest, relayKeys])
   return React.useMemo(() => {
-    const rankOf = (relay: UpdateTarget) => ranks.get(relay.key) ?? 3
+    const rankOf = (relay: UpdateTarget) => ranks.get(relay.key)?.rank ?? 3
     return updateGroups.flatMap((group) => {
       const targets = relays
         .filter((relay) => rankGroup(rankOf(relay)) === group)
@@ -2222,6 +2552,30 @@ const UpdateTargetAction = React.memo(function UpdateTargetAction({
       </Button>
     )
   }
+  if (target.checking && state !== "failed") {
+    return (
+      <Button className="w-24" disabled size="sm" type="button" variant="ghost">
+        {latest ? (
+          "Up to date"
+        ) : (
+          <>
+            <LoaderCircle className="animate-spin" />
+            Checking
+          </>
+        )}
+      </Button>
+    )
+  }
+  if (
+    target.waitsForHearth &&
+    (state === "failed" || targetHasUpdate(target, releases))
+  ) {
+    return (
+      <Button className="w-24" disabled size="sm" type="button" variant="ghost">
+        Waiting
+      </Button>
+    )
+  }
   if (
     state === "failed" ||
     targetHasUpdate(target, releases) ||
@@ -2377,8 +2731,17 @@ const UpdaterFooter = React.memo(function UpdaterFooter({
     )
   }
 
+  // Relays waiting for Hearth go with it when it updates too.
+  const hearthUpdates = targets.some(
+    (target) =>
+      target.component === "hearth" && targetHasUpdate(target, releases)
+  )
   const availableTargets = latestRelease
-    ? targets.filter((target) => targetHasUpdate(target, releases))
+    ? targets.filter(
+        (target) =>
+          targetHasUpdate(target, releases) &&
+          (!target.waitsForHearth || hearthUpdates)
+      )
     : []
   return (
     <UpdaterFooterBar tone={checkFailed ? "warning" : "default"}>
@@ -2505,24 +2868,39 @@ const LastCheckedLabel = React.memo(function LastCheckedLabel({
     activityStore.getBusySnapshot,
     activityStore.getBusySnapshot
   )
-  // When Hearth last asked GitHub, which is what a check refreshes.
-  const { data: checkedAt } = useQuery({
+  const enabled = () => open && !updating && canRefetchSystemUpdateOverview()
+  // When Hearth last asked GitHub, which is what a check refreshes: by the
+  // overview, or by the check the dialog ran after it.
+  const { data: overviewCheckedAt } = useQuery({
     ...updateOverviewQueryOptions(),
-    enabled: () => open && !updating && canRefetchSystemUpdateOverview(),
+    enabled,
     select: selectReleasesCheckedAt,
     notifyOnChangeProps: ["data"],
   })
+  const { data: latestCheckedAt, isFetching: checking } = useQuery({
+    ...latestReleasesQueryOptions(),
+    enabled,
+    select: selectLatestCheckedAt,
+    notifyOnChangeProps: ["data", "isFetching"],
+  })
+  const checkedAt = Math.max(overviewCheckedAt ?? 0, latestCheckedAt ?? 0)
   return (
     <span className="truncate">
-      {checkedAt
-        ? `Checked ${lastCheckedFormatter.format(new Date(checkedAt))}`
-        : null}
+      {checking
+        ? "Checking for updates…"
+        : checkedAt
+          ? `Checked ${lastCheckedFormatter.format(new Date(checkedAt))}`
+          : null}
     </span>
   )
 })
 
 function selectReleasesCheckedAt(overview: UpdateOverview): number | null {
   return overview.releasesCheckedAt
+}
+
+function selectLatestCheckedAt(latest: LatestKilnReleases): number | null {
+  return latest.checkedAt
 }
 
 // Rows have fixed heights so the virtualizer never measures, and nothing
@@ -3503,15 +3881,18 @@ function ChangelogSkeleton() {
 // that many fake Relays on recent releases, many sharing one, to try the
 // updater with a large fleet.
 function withDevMockRelays(
-  overview: UpdateOverview | undefined
-): UpdateOverview | undefined {
+  overview: UpdateOverview | undefined,
+  eligibility: UpdateEligibility | undefined
+): readonly [UpdateOverview | undefined, UpdateEligibility | undefined] {
   const count = Number(
     Result.getOrElse(
       Result.try(() => window.localStorage.getItem("kiln.dev.mockRelays")),
       () => null
     ) ?? 0
   )
-  if (!overview || !Number.isInteger(count) || count <= 0) return overview
+  if (!overview || !Number.isInteger(count) || count <= 0) {
+    return [overview, eligibility] as const
+  }
   const { releases } = overview
   const versionAt = (index: number) =>
     releases[Math.min(index, releases.length - 1)]?.version ?? null
@@ -3522,9 +3903,10 @@ function withDevMockRelays(
     const current = versionAt(index < count * 0.6 ? 2 : index % 2 ? 5 : 12)
     const previous = versionAt(index % 3 === 0 ? 5 : 20)
     if (previous) previousVersions[`relay:${relayId}`] = previous
-    const base = {
-      container: "",
-      currentImage: "",
+    // A third can update, a third can't, and a third are offline. Updating
+    // one for real fails; the footer's Mock buttons simulate it instead.
+    const offline = index % 3 === 2
+    return {
       currentVersion: current,
       name: `relay-${["eu", "us", "ap"][index % 3]}-${String(index + 1).padStart(2, "0")}`,
       ownedByViewer: index % 4 === 0,
@@ -3533,33 +3915,25 @@ function withDevMockRelays(
         index % 4 === 0
           ? null
           : (["Notch", "jeb_", "Dinnerbone"][index % 3] ?? null),
+      reachable: !offline,
+      reason: offline ? "Development mock Relay" : null,
       relayId,
     }
-    // A third can update, a third can't, and a third are offline. Updating
-    // one for real fails; the footer's Mock buttons simulate it instead.
-    return index % 3 === 2
-      ? {
-          ...base,
-          component: "relay" as const,
-          eligible: false,
-          reachable: false as const,
-          reason: "Development mock Relay",
-        }
-      : {
-          ...base,
-          component: "relay" as const,
-          eligible: index % 3 === 1,
-          installationId: null,
-          reachable: true as const,
-          reason: index % 3 === 1 ? null : "Development mock Relay",
-          sameInstallation: true,
-        }
   })
-  return {
-    ...overview,
-    previousVersions,
-    relays: [...overview.relays, ...relays],
-  }
+  const mockEligibility = relays.map((relay, index) => ({
+    eligible: index % 3 === 1,
+    pending: false as const,
+    reachable: relay.reachable,
+    reason: index % 3 === 1 ? null : "Development mock Relay",
+    relayId: relay.relayId,
+  }))
+  return [
+    { ...overview, previousVersions, relays: [...overview.relays, ...relays] },
+    eligibility && {
+      ...eligibility,
+      relays: [...eligibility.relays, ...mockEligibility],
+    },
+  ] as const
 }
 
 function changelogMarkers(
@@ -3699,36 +4073,70 @@ function UpdateDialogError({
   )
 }
 
-function updateTargets(overview: UpdateOverview): Array<UpdateTarget> {
+// Each target from the overview, with whether it can update once its Relay
+// has said; until then it's `checking`. When Hearth couldn't be asked
+// (`failed`), the targets it didn't answer for are unavailable instead.
+function updateTargets(
+  overview: UpdateOverview,
+  eligibility: UpdateEligibility | undefined,
+  failed = false
+): Array<UpdateTarget> {
+  const unanswered = failed
+    ? "Couldn't check whether this can update. Try again."
+    : null
+  const hearthChecking =
+    !failed && (eligibility === undefined || eligibility.hearthPending)
+  const hearthTarget = eligibility?.hearth ?? null
   const hearth: UpdateTarget = {
+    checking: hearthChecking,
     component: "hearth",
-    currentVersion:
-      overview.hearth?.currentVersion ?? overview.currentVersion ?? null,
-    eligible: overview.hearth?.eligible ?? false,
+    currentVersion: hearthTarget?.currentVersion ?? overview.currentVersion,
+    eligible: hearthTarget?.eligible ?? false,
     key: "hearth",
     name: "Panel",
     ownerName: null,
     ownedByViewer: false,
     reachable: true,
-    reason:
-      overview.hearth?.reason ??
-      "Pair a Relay running on Hearth's Docker host to enable updates.",
-    relayId: overview.hearth?.relayId ?? null,
+    reason: hearthChecking
+      ? null
+      : (hearthTarget?.reason ??
+        (hearthTarget
+          ? null
+          : eligibility && !eligibility.hearthPending
+            ? "Pair a Relay running on Hearth's Docker host to enable updates."
+            : unanswered)),
+    relayId: hearthTarget?.relayId ?? null,
+    waitsForHearth: false,
   }
+  const inspected = new Map(
+    eligibility?.relays.flatMap((relay) =>
+      relay.pending ? [] : [[relay.relayId, relay] as const]
+    )
+  )
   return [
     ...(overview.canUpdateHearth ? [hearth] : []),
-    ...overview.relays.map((relay): UpdateTarget => ({
-      component: "relay",
-      currentVersion: relay.currentVersion,
-      eligible: relay.eligible,
-      key: relayTargetKey(relay.relayId),
-      name: relay.name,
-      ownerName: relay.ownerName,
-      ownedByViewer: relay.ownedByViewer,
-      reachable: relay.reachable,
-      reason: relay.reason,
-      relayId: relay.relayId,
-    })),
+    ...overview.relays.map((relay): UpdateTarget => {
+      const inspection = inspected.get(relay.relayId)
+      const reachable = relay.reachable && (inspection?.reachable ?? true)
+      const checking = reachable && !inspection && !failed
+      return {
+        checking,
+        component: "relay",
+        currentVersion: relay.currentVersion,
+        eligible: inspection?.eligible ?? false,
+        key: relayTargetKey(relay.relayId),
+        name: relay.name,
+        ownerName: relay.ownerName,
+        ownedByViewer: relay.ownedByViewer,
+        reachable,
+        reason:
+          inspection?.reason ??
+          relay.reason ??
+          (reachable && !inspection ? unanswered : null),
+        relayId: relay.relayId,
+        waitsForHearth: overview.relaysWaitForHearth,
+      }
+    }),
   ]
 }
 
@@ -3741,7 +4149,7 @@ function reportedActiveUpdate(
   const targetKey =
     update.component === "hearth" ? "hearth" : relayTargetKey(report.relayId)
   const target = overview
-    ? updateTargets(overview).find(({ key }) => key === targetKey)
+    ? updateTargets(overview, undefined).find(({ key }) => key === targetKey)
     : undefined
   return {
     component: update.component,
@@ -3756,6 +4164,27 @@ function reportedActiveUpdate(
     versionName:
       overview?.releases.find(({ version }) => version === update.version)
         ?.name ?? friendlyVersionName(update.version),
+  }
+}
+
+// Relays update to the release Hearth runs, so an update with Hearth starts
+// with it and the Relay that updates it, whose updater keeps its version if
+// Hearth's fails. The rest wait for the new Hearth.
+function updatePhases(targets: ReadonlyArray<UpdateTarget>): {
+  afterHearth: Array<UpdateTarget>
+  now: Array<UpdateTarget>
+} {
+  const hearth = targets.find(({ component }) => component === "hearth")
+  const now = targets.filter(
+    (target) =>
+      !hearth ||
+      !target.waitsForHearth ||
+      target.component === "hearth" ||
+      target.relayId === hearth.relayId
+  )
+  return {
+    afterHearth: targets.filter((target) => !now.includes(target)),
+    now,
   }
 }
 
@@ -3798,6 +4227,7 @@ async function startUpdates(
               component,
               relayId,
             })),
+            version: latestVersion,
           },
         })
       ).pipe(Effect.result)
@@ -3985,6 +4415,31 @@ function showSystemUpdateFailureToast(
   })
 }
 
+function showSystemUpdateUnconfirmedToast(
+  updates: ReadonlyArray<UpdateFailure>,
+  onRetryTarget: (relayId: string | null) => void
+): void {
+  const first = updates[0]
+  if (!first) return
+  showToast({
+    type: "warning",
+    message: "Kiln couldn't confirm the update",
+    id: systemUpdateToastId,
+    description:
+      updates.length === 1
+        ? `${first.target.name}: ${first.message} Check its version in the updater.`
+        : `${updates.map(({ target }) => target.name).join(", ")}: their Relays have no record of how the updates ended. Check their versions in the updater.`,
+    duration: Infinity,
+    action: {
+      label: "Open updater",
+      onClick: () =>
+        onRetryTarget(
+          first.target.component === "hearth" ? null : first.target.relayId
+        ),
+    },
+  })
+}
+
 function dismissConnectionToasts(
   update: Pick<ActiveUpdate, "component" | "relayId">
 ): void {
@@ -4046,6 +4501,7 @@ function areUpdateTargetsEqual(
   next: UpdateTarget
 ): boolean {
   return (
+    previous.checking === next.checking &&
     previous.component === next.component &&
     previous.currentVersion === next.currentVersion &&
     previous.eligible === next.eligible &&
@@ -4055,7 +4511,8 @@ function areUpdateTargetsEqual(
     previous.ownedByViewer === next.ownedByViewer &&
     previous.reachable === next.reachable &&
     previous.reason === next.reason &&
-    previous.relayId === next.relayId
+    previous.relayId === next.relayId &&
+    previous.waitsForHearth === next.waitsForHearth
   )
 }
 
@@ -4074,6 +4531,7 @@ function targetHasUpdate(
   target: UpdateTarget,
   releases: ReadonlyArray<PublicKilnRelease>
 ): boolean {
+  if (releases.length === 0) return false
   const comparison = compareLatestReleaseVersion(
     target.currentVersion,
     releases
@@ -4099,6 +4557,10 @@ function targetNote(
   if (comparison === 0) return null
   if (comparison === -1) {
     return { text: "Newer than the latest release", tone: "info" }
+  }
+  if (target.checking) return { text: "Checking…", tone: "muted" }
+  if (target.waitsForHearth && target.eligible) {
+    return { text: "Updates after the Panel", tone: "muted" }
   }
   if (!target.eligible) {
     return {
@@ -4144,81 +4606,6 @@ function compactReleaseName(name: string): string {
   return name.replace(/^v\d+\.\d+\.\d+\s+(?=Nightly\b)/u, "")
 }
 
-function parseActiveUpdates(value: unknown): Array<ActiveUpdate> {
-  const values = Array.isArray(value) ? value : [value]
-  const active: Array<ActiveUpdate> = []
-
-  for (const item of values) {
-    const parsed = parseActiveUpdate(item)
-    if (parsed) active.push(parsed)
-  }
-
-  return active
-}
-
-function parseActiveUpdate(value: unknown): ActiveUpdate | null {
-  if (
-    typeof value === "object" &&
-    value !== null &&
-    "component" in value &&
-    (value.component === "hearth" || value.component === "relay") &&
-    "operationId" in value &&
-    typeof value.operationId === "string" &&
-    "relayId" in value &&
-    typeof value.relayId === "string"
-  ) {
-    const component = value.component
-    const relayId = value.relayId
-    return {
-      component,
-      name:
-        "name" in value && typeof value.name === "string"
-          ? value.name
-          : displayComponent(component),
-      operationId: value.operationId,
-      phase:
-        "phase" in value && typeof value.phase === "string"
-          ? value.phase
-          : undefined,
-      previousVersion:
-        "previousVersion" in value &&
-        (typeof value.previousVersion === "string" ||
-          value.previousVersion === null)
-          ? value.previousVersion
-          : null,
-      relayId,
-      targetVersion:
-        "targetVersion" in value &&
-        (typeof value.targetVersion === "string" ||
-          value.targetVersion === null)
-          ? value.targetVersion
-          : null,
-      targetKey:
-        "targetKey" in value && typeof value.targetKey === "string"
-          ? value.targetKey
-          : component === "hearth"
-            ? "hearth"
-            : relayTargetKey(relayId),
-      versionName:
-        "versionName" in value && typeof value.versionName === "string"
-          ? value.versionName
-          : undefined,
-    }
-  }
-  return null
-}
-
-function storeActiveUpdates(active: ReadonlyArray<ActiveUpdate>): void {
-  if (active.length === 0) {
-    window.localStorage.removeItem(activeSystemUpdateStorageKey)
-    return
-  }
-  window.localStorage.setItem(
-    activeSystemUpdateStorageKey,
-    JSON.stringify(active)
-  )
-}
-
 function incrementUpdateFailureCount(targetKey: string): number {
   const failures = readStorageRecord<number>(updateFailureStorageKey)
   const previousCount = failures[targetKey]
@@ -4256,10 +4643,6 @@ function readStorageRecord<Value>(key: string): Record<string, Value> {
     }),
     () => ({})
   )
-}
-
-function displayComponent(component: "hearth" | "relay"): string {
-  return component === "hearth" ? "Panel" : "Relay"
 }
 
 function relayTargetKey(relayId: string): string {

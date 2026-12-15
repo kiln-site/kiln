@@ -1,4 +1,4 @@
-import { Context, Deferred, Effect, Exit, Layer } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Redacted } from "effect"
 import { createClient } from "redis"
 import type { RedisClientOptions } from "redis"
 
@@ -194,7 +194,7 @@ function destroy(client: RedisClient) {
 function redisOptions(config: CacheConnectionConfig): RedisClientOptions {
   return {
     username: config.username,
-    password: config.password,
+    password: config.password && Redacted.value(config.password),
     database: config.database,
     disableOfflineQueue: true,
     socket: {

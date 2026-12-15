@@ -1,0 +1,90 @@
+name: Relay AOT image
+
+# Builds the Relay's AOT image (apps/relay/Dockerfile, runtime-aot) on each
+# architecture, boots it against a fake Docker API, checks its roles, and
+# updates a Relay from the Node image to it inside a Docker daemon of its
+# own. See scripts/relay-aot.
+on:
+  pull_request:
+    paths:
+      - "apps/relay/**"
+      - "scripts/relay-aot/**"
+      - "packages/contracts/**"
+      - "packages/operations/**"
+      - "packages/telemetry/**"
+      - "patches/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig.json"
+      - "vite.config.ts"
+      - ".github/workflows/relay-aot.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: relay-aot-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Relay AOT smoke${{ matrix.architecture == 'arm64' && ' · arm64' || '' }}
+    runs-on: ${{ matrix.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: [amd64, arm64]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the AOT image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: .
+          file: apps/relay/Dockerfile
+          target: runtime-aot
+          platforms: linux/${{ matrix.architecture }}
+          load: true
+          tags: kiln-relay:aot
+          cache-from: type=gha,scope=relay-aot-${{ matrix.architecture }}
+          cache-to: type=gha,mode=max,scope=relay-aot-${{ matrix.architecture }}
+
+      - name: Build the Node image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: .
+          file: apps/relay/Dockerfile
+          target: runtime
+          platforms: linux/${{ matrix.architecture }}
+          load: true
+          tags: kiln-relay:node
+          cache-from: type=gha,scope=relay-aot-${{ matrix.architecture }}
+
+      - name: Boot the AOT image and run its roles
+        run: node scripts/relay-aot/smoke.mjs kiln-relay:aot
+
+      - name: Update a Relay from the Node image to the AOT image
+        run: |
+          docker run --detach --privileged --name kiln-update-daemon \
+            --volume "$PWD/scripts/relay-aot:/smoke:ro" docker:28.5.2-dind
+          trap 'docker rm --force --volumes kiln-update-daemon >/dev/null' EXIT
+          for _ in $(seq 60); do
+            docker exec kiln-update-daemon docker info >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker save kiln-relay:node kiln-relay:aot |
+            docker exec --interactive kiln-update-daemon docker load
+          docker exec kiln-update-daemon apk add --quiet nodejs
+          docker exec kiln-update-daemon \
+            node /smoke/update-path.mjs kiln-relay:node kiln-relay:aot

@@ -16,7 +16,8 @@ import { constants as fsConstants } from "node:fs"
 import type { Stats } from "node:fs"
 import type { AddressInfo } from "node:net"
 import { dirname, posix, resolve, sep } from "node:path"
-import { Effect, Fiber } from "effect"
+import { couldBeCliAccessToken } from "@workspace/contracts"
+import { Effect, Fiber, Metric, Semaphore } from "effect"
 import ssh2 from "ssh2"
 import type { Attributes, Connection, FileEntry, SFTPWrapper } from "ssh2"
 import type { FileHandle } from "node:fs/promises"
@@ -26,7 +27,7 @@ import type { RelayConfig } from "./config.js"
 import type { ControlSocketServer } from "./control-socket.js"
 import type { DockerDriver } from "./docker.js"
 import { laneKeys, type OperationLanes } from "./operation-lanes.js"
-import { fileRootTransferLocks } from "./operation-plans.js"
+import { instanceFileLocks } from "./operation-plans.js"
 
 const DEVELOPMENT_PASSWORD = "dev123"
 const MAX_OPEN_HANDLES = 128
@@ -35,6 +36,13 @@ const MAX_DIRECTORY_ENTRIES = 10_000
 const MAX_SFTP_CONNECTIONS = 64
 const HOST_KEY_GENERATION_ATTEMPTS = 8
 const DIRECTORY_MODE = fsConstants.S_IFDIR | 0o755
+// The Relay's SFTP port is usually open to the internet, so most of these are
+// bots guessing passwords. Only a refused token reached Hearth.
+const failedLogins = Metric.counter("relay.sftp.logins.failed", {
+  description: "SFTP logins the Relay refused",
+  attributes: { unit: "{login}" },
+  incremental: true,
+})
 const { Server, utils } = ssh2
 const { OPEN_MODE, STATUS_CODE } = utils.sftp
 
@@ -54,7 +62,7 @@ interface OpenFile {
   grantId: string
   /**
    * How many times the server had been replaced when the file was opened.
-   * Writes stop once a restore, reinstall, or delete has replaced it since.
+   * Writes stop once a restore, redeploy, or delete has replaced it since.
    */
   generation: number
   kind: "file"
@@ -78,6 +86,8 @@ interface ResolvedPath {
 
 export interface SftpServerHandle {
   close: () => Promise<void>
+  /** SFTP connections open, logged in or not. */
+  connections: () => number
   hostKeyFingerprint: string
   port: number
 }
@@ -98,6 +108,19 @@ export async function attachSftpServer(options: {
   const connections = new Set<Connection>()
   const server = new Server(
     {
+      // Of the client's ciphers, the first the server has is used, so
+      // chacha20-poly1305, which clients list first, is left out rather
+      // than put last: without ssh2's optional native binding, which the
+      // Relay's image doesn't build, it authenticates through a WebAssembly
+      // module, far slower than AES-GCM and AES-CTR, which every SFTP client
+      // has too.
+      algorithms: {
+        cipher: {
+          append: [],
+          prepend: [],
+          remove: "chacha20-poly1305@openssh.com",
+        },
+      },
       hostKeys: [hostKey],
       ident: "kiln-relay",
       keepaliveCountMax: 3,
@@ -141,6 +164,7 @@ export async function attachSftpServer(options: {
           options.config.sftpDevAuthentication
         )
         if (!authentication) {
+          countFailedLogin("not_a_token")
           context.reject(["password"])
           return
         }
@@ -157,6 +181,7 @@ export async function attachSftpServer(options: {
             Effect.match({
               onSuccess: (authorized) => {
                 if (!authorized.length) {
+                  countFailedLogin("refused")
                   context.reject(["password"])
                   return
                 }
@@ -271,6 +296,7 @@ export async function attachSftpServer(options: {
           for (const connection of connections) connection.end()
         }).pipe(Effect.andThen(closeSftpServerEffect(server)))
       ),
+    connections: () => connections.size,
     hostKeyFingerprint,
     port,
   }
@@ -504,17 +530,23 @@ function serveSftp(
   const operations = new Set<Fiber.Fiber<void, never>>()
   let nextHandle = 1
 
-  // Each change runs in the server's file lane, alongside its other file
-  // work, so a restore or delete waits for it and it waits for them.
+  // Each change takes the server's file lane, as Hearth's file changes do,
+  // so a save that checks a file is unchanged can't miss one, and a restore
+  // or delete waits for it. The lane is held for one request, never across
+  // an open handle. A client sends many requests at once, so its changes
+  // wait their turn here rather than fill the Relay's lanes.
+  const changes = Semaphore.makeUnsafe(1)
   const inLane = <T>(
     grantId: string,
     label: string,
     run: () => Promise<T>
   ): Promise<T> =>
     Effect.runPromise(
-      lanes.run(
-        { label, locks: fileRootTransferLocks(grantId) },
-        sftpOperation(run)
+      changes.withPermit(
+        lanes.run(
+          { label, locks: instanceFileLocks(grantId) },
+          sftpOperation(run)
+        )
       )
     )
   const generation = (grantId: string) =>
@@ -1201,7 +1233,14 @@ function resolveSftpAuthentication(
   if (developmentAuthentication && safeEqual(password, DEVELOPMENT_PASSWORD)) {
     return { credential: undefined }
   }
-  return password.length === 0 ? null : { credential: password }
+  // Hearth would refuse anything else, so a guessed password stops here.
+  return couldBeCliAccessToken(password) ? { credential: password } : null
+}
+
+function countFailedLogin(reason: "not_a_token" | "refused"): void {
+  Effect.runSync(
+    Metric.update(Metric.withAttributes(failedLogins, { reason }), 1)
+  )
 }
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {

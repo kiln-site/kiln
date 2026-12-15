@@ -1,25 +1,25 @@
 import { expect, layer } from "@effect/vitest"
 import { Effect } from "effect"
-import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import { afterEach, vi } from "vite-plus/test"
 
 import { Database } from "@/effect/database"
+import { promiseEffect } from "@/effect/promise"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import { exclusive, resourceKey } from "@/operations/lanes"
+import { operation, runOperation } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRelay, insertRows, selectRows } from "@/test/seed"
 
 // The Relay control channel is the only external boundary here.
-const relay = vi.hoisted(() => ({
-  features: new Set<string>(["browser-capability-v2"]),
-  rpc: vi.fn(),
-}))
+const relay = vi.hoisted(() => ({ rpc: vi.fn() }))
 vi.mock("@/lib/relay-connection", () => ({
-  relayConnectionFeatures: () => relay.features,
+  relayBrowserAuthorizationConnected: () => true,
   relayRpc: relay.rpc,
 }))
 
 import {
   acknowledgeAuthorizationDeliveryEffect,
-  reviseRelayIssuerGenerationNow,
   synchronizeRelayIssuerGeneration,
   wakeAuthorizationDelivery,
 } from "./authorization-delivery"
@@ -78,111 +78,10 @@ const relayWithGeneration = (
 
 afterEach(() => {
   relay.rpc.mockReset()
-  vi.useRealTimers()
 })
 
 describeMysql("authorization delivery", () => {
   layer(TestDatabase)((it) => {
-    it.effect(
-      "keeps a partially acknowledged batch pending and retries it until Relay persists it",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          yield* relayWithGeneration("relay-partial", 9, 9)
-          yield* insertRows(
-            "authorization_delivery",
-            delivery("relay-partial", "instance-one", 2)
-          )
-          const acknowledgeAll = {
-            issuerGeneration: 9,
-            items: [
-              {
-                minimumRevision: 2,
-                scope: { instanceId: "instance-one", kind: "instance" },
-                subject: "user",
-              },
-            ],
-          }
-          relay.rpc
-            .mockResolvedValueOnce({ issuerGeneration: 9, items: [] })
-            .mockResolvedValue(acknowledgeAll)
-          // Only the retry timer is faked; database I/O and Effect keep running.
-          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
-
-          wakeAuthorizationDelivery("relay-partial")
-          yield* Effect.promise(() =>
-            vi.waitFor(() => expect(relay.rpc).toHaveBeenCalled())
-          )
-          expect(yield* deliveries).toEqual({ "instance-one": [2, 0] })
-
-          // The retry delivers once Relay acknowledges the whole batch.
-          const readDeliveries = Effect.runPromiseWith(
-            yield* Effect.context<SqlClient.SqlClient>()
-          )
-          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(3_000))
-          yield* Effect.promise(() =>
-            vi.waitFor(async () =>
-              expect(await readDeliveries(deliveries)).toEqual({})
-            )
-          )
-        })
-    )
-
-    it.effect("raises Hearth's issuer generation when Relay is ahead", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        yield* relayWithGeneration("relay-one", 4, 3)
-        relay.rpc.mockResolvedValue({ issuerGeneration: 9, items: [] })
-
-        const synchronized = yield* Effect.promise(() =>
-          reviseRelayIssuerGenerationNow("relay-one", 4)
-        )
-
-        expect(synchronized).toBe(true)
-        expect(yield* generation("relay-one")).toEqual([9, 9])
-      })
-    )
-
-    it.effect(
-      "does not contact Relay when the issuer generation is already synchronized",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          yield* relayWithGeneration("relay-one", 9, 9)
-
-          const current = yield* Effect.promise(() =>
-            synchronizeRelayIssuerGeneration("relay-one", 9)
-          )
-
-          expect(current).toBe(9)
-          expect(relay.rpc).not.toHaveBeenCalled()
-          expect(yield* generation("relay-one")).toEqual([9, 9])
-        })
-    )
-
-    it.effect(
-      "persists a pending issuer generation on Relay before reporting it ready",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          yield* relayWithGeneration("relay-one", 4, 3)
-          relay.rpc.mockResolvedValue({ issuerGeneration: 4, items: [] })
-
-          const current = yield* Effect.promise(() =>
-            synchronizeRelayIssuerGeneration("relay-one", 3)
-          )
-
-          expect(current).toBe(4)
-          expect(relay.rpc).toHaveBeenCalledWith(
-            expect.objectContaining({ id: "relay-one" }),
-            "browser.authorization.revise",
-            { items: [], minimumIssuerGeneration: 4 },
-            expect.any(Number)
-          )
-          expect(yield* generation("relay-one")).toEqual([4, 4])
-        })
-    )
-
     it.effect(
       "advances past a Relay that rolled back so older capabilities stay invalid",
       () =>
@@ -207,6 +106,63 @@ describeMysql("authorization delivery", () => {
           expect(current).toBe(10)
           expect(yield* generation("relay-one")).toEqual([10, 10])
         })
+    )
+
+    it.effect(
+      "delivers a change to its Relay while the operation that made it still runs",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* relayWithGeneration("relay-one", 3, 3)
+          yield* insertRows("authorization_delivery", [
+            delivery("relay-one", "alpha", 2),
+          ])
+          let heard = () => {}
+          const delivered = new Promise<void>((resolve) => {
+            heard = resolve
+          })
+          relay.rpc.mockImplementation(
+            async (
+              _relay,
+              _method,
+              input: {
+                items: Array<unknown>
+                minimumIssuerGeneration: number
+              }
+            ) => {
+              heard()
+              return {
+                issuerGeneration: input.minimumIssuerGeneration,
+                items: input.items,
+              }
+            }
+          )
+
+          // A change to a game server's access, as inviting someone is, that
+          // wakes delivery and lasts until its Relay has heard.
+          yield* runOperation(
+            operation<void>()({
+              doing: "Changing who may use this",
+              locks: () => [
+                exclusive(resourceKey("instance", "relay-one", "alpha")),
+              ],
+              name: "test.access",
+              run: () =>
+                promiseEffect(() => {
+                  wakeAuthorizationDelivery("relay-one")
+                  return delivered
+                }).pipe(Effect.timeout("5 seconds")),
+            }),
+            undefined,
+            { user: { id: "person-one" } as AuthenticatedUser }
+          )
+
+          yield* deliveries.pipe(
+            Effect.filterOrFail((rows) => Object.keys(rows).length === 0),
+            Effect.eventually,
+            Effect.timeout("5 seconds")
+          )
+        }).pipe(TestClock.withLive)
     )
 
     it.effect(

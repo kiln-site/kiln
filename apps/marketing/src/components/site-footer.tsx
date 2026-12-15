@@ -10,7 +10,7 @@ import { newTab } from "~/lib/new-tab"
 import { useSiteConfig } from "~/lib/use-site-config"
 
 export function SiteFooter() {
-  const { docsUrl, hearthUrl } = useSiteConfig()
+  const { hearthUrl } = useSiteConfig()
 
   return (
     <footer className="border-t border-border">
@@ -44,7 +44,7 @@ export function SiteFooter() {
               <Link to="/compare">Compare</Link>
             </FooterLink>
             <FooterLink>
-              <a href={`${docsUrl}/`}>Docs</a>
+              <Link to="/docs">Docs</Link>
             </FooterLink>
             <FooterLink>
               <a href={signInUrl(hearthUrl)}>Log in</a>

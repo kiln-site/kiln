@@ -11,22 +11,29 @@ import {
 
 import { AppRouteContent } from "@/components/app-route-content"
 import { AppSidebar } from "@/components/app-sidebar"
+import { HearthUpdateReloadNotice } from "@/components/hearth-update-reload"
 import { InfraUpdateDialogProvider } from "@/components/infra-update-dialog-provider"
 import { NotificationsProvider } from "@/components/notifications"
 import { PanelFooter } from "@/components/panel-footer"
 import { PushNotificationsPrompt } from "@/components/push-notifications-prompt"
 import { RealtimeSync } from "@/components/realtime-sync"
+import { RecoveryCodeToast } from "@/components/recovery-code/recovery-code-toast"
 import { RelayConnectionToastMonitor } from "@/components/relay-connection-toast"
-import { ServerMigrationToasts } from "@/components/server/server-migration-toasts"
+import { ResourceMigrationToasts } from "@/components/resource-migration-toasts"
 import { applyAppearance, saveAppearanceCache } from "@/lib/appearance"
 import type { AppearancePreferences } from "@/lib/appearance"
 import { uiPreferencesQueryOptions } from "@/lib/query-options"
 import type { UiPreferences } from "@/lib/query-options"
 
+// A development stack's data is disposable, so only builds ask for its
+// recovery code to be saved, unless the reminder itself is being worked on.
+const remindsOfRecoveryCode =
+  !import.meta.env.DEV || import.meta.env.VITE_RECOVERY_CODE_REMINDER === "true"
+
 function selectAppFramePreferences(preferences: UiPreferences) {
   return {
     appearance: preferences.appearance,
-    selectedInstanceRouteId: preferences.selectedInstanceRouteId,
+    selectedInstance: preferences.selectedInstance,
     sidebarOpen: preferences.sidebarOpen,
   }
 }
@@ -48,20 +55,20 @@ export const AppFrame = React.memo(function AppFrame({
         <NotificationsProvider>
           <AccountStatusSync />
           <RealtimeSync />
+          <HearthUpdateReloadNotice />
           <RelayConnectionToastMonitor />
-          <ServerMigrationToasts />
+          <ResourceMigrationToasts />
           <PushNotificationsPrompt />
           <MobileSidebarNavigationDismiss />
           <AppSidebar
-            initialSelectedInstanceRouteId={
-              uiPreferences.selectedInstanceRouteId
-            }
+            initialSelectedInstance={uiPreferences.selectedInstance}
           />
           <SidebarInset className="h-dvh min-w-0 overflow-hidden">
             <div
               data-slot="app-content"
               className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
             >
+              {remindsOfRecoveryCode ? <RecoveryCodeToast /> : null}
               <AppRouteContent>{children}</AppRouteContent>
             </div>
             <PanelFooter />

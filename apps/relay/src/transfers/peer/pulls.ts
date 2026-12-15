@@ -25,7 +25,7 @@ import {
 
 import type { RelayIdentity } from "../../effect/identity.js"
 import type { OperationLanes } from "../../operation-lanes.js"
-import { fetchArtifactRange, PeerFetchError } from "./client.js"
+import { fetchArtifactRange, PeerFetchError, withCode } from "./client.js"
 import {
   ensureTransferDirectory,
   readTransferRecords,
@@ -122,6 +122,8 @@ export class TransferPulls {
         "kiln.file_root.id": input.target.rootId,
       })
       const grant = yield* decodeGrant(input.grant)
+      // A grant names the Relay that may fetch by its key's fingerprint,
+      // which the source checks each request's key against.
       if (
         grant.transferId !== input.transferId ||
         grant.peer !== this.#options.identity.fingerprint
@@ -262,11 +264,7 @@ export class TransferPulls {
       )
       yield* options.lanes.run(
         { label: "transfer.pull.install", locks: target.installLocks },
-        target.filesystem.installTransferArchive(
-          target.root,
-          record.pull.target.path,
-          this.#partPath(transferId)
-        )
+        target.install(record.pull.target.path, this.#partPath(transferId))
       )
       yield* this.#removePart(transferId)
       yield* this.#update(transferId, { error: null, state: "completed" })
@@ -377,9 +375,11 @@ export class TransferPulls {
           ),
         catch: (cause) =>
           new PeerFetchError({
-            reason: `The transfer stopped after ${received} bytes`,
+            reason: withCode(
+              `The transfer stopped after ${received} bytes`,
+              cause
+            ),
             retryable: true,
-            cause,
           }),
       })
       yield* this.#update(transferId, { receivedBytes: received })

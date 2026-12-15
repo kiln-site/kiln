@@ -1,7 +1,6 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { LoaderCircle, ToyBrick } from "lucide-react"
 
 import { DeleteAppDialog } from "@/components/app/app-dialogs"
 import {
@@ -11,96 +10,83 @@ import {
 import { AppContainerSection } from "@/components/app/app-container-section"
 import { AppInfoRail } from "@/components/app/app-info-rail"
 import { appRelayAvailable, type App } from "@/components/app/app-presentation"
-import {
-  AppGeneralSettings,
-  AppSourceSettings,
-  AppWebRouteSettings,
-} from "@/components/app/app-settings"
+import { AppProfile } from "@/components/app/app-profile"
+import { AppWebRouteSettings } from "@/components/app/app-settings"
 import { AppVolumesSection } from "@/components/app/app-volumes-section"
-import { ResourceSecurityAlert } from "@/components/resource-security-alert"
+import { ResourceDeletionAlert } from "@/components/resource-deletion-alert"
+import { ResourceMigrationAlert } from "@/components/resource-migration-alert"
+import { ResourceMigrationSection } from "@/components/resource-migration-section"
 import { useAppWorkspace } from "@/components/app/app-workspace-context"
 import {
   InfoDangerAction,
   InfoDangerZone,
   InfoPage,
-  InfoSection,
 } from "@/components/info-page"
 import { appConfigQueryOptions } from "@/lib/query-options"
 
-// The app's details, its containers, and what it runs, each section with
-// the actions that change it, and a rail summing up where it runs, who owns
-// it, and its deployment. An app opens here.
+// What the app is and runs, its containers with their usage, its volumes
+// and domains, each section with the actions that change it, and a rail
+// summing up where it runs, who owns it, and its deployment. An app opens
+// here.
 export function AppInfoPage() {
-  const { app, routeId } = useAppWorkspace()
+  const { app } = useAppWorkspace()
   // Another app is a fresh page, so an open dialog's draft and the selected
   // container can't carry over to it.
-  return (
-    <AppInfoContent
-      key={`${app.relayId}:${app.id}`}
-      app={app}
-      routeId={routeId}
-    />
-  )
+  return <AppInfoContent key={`${app.relayId}:${app.id}`} app={app} />
 }
 
-function AppInfoContent({ app, routeId }: { app: App; routeId: string }) {
+function AppInfoContent({ app }: { app: App }) {
   const config = useQuery(appConfigQueryOptions(app.relayId, app.id))
   const [selection] = React.useState(createAppContainerSelection)
   const canManage =
     app.permissions.includes("app.manage") && appRelayAvailable(app)
+  // Copying it reads its settings, secrets among them, and its files.
+  const canCopy =
+    app.permissions.includes("app.manage") &&
+    app.permissions.includes("instance.files.read") &&
+    !app.provisioning
 
   return (
     <AppContainerSelectionContext.Provider value={selection}>
-      <InfoPage rail={<AppInfoRail app={app} routeId={routeId} />}>
-        <ResourceSecurityAlert
+      <InfoPage rail={<AppInfoRail app={app} />}>
+        <ResourceDeletionAlert
+          canDelete={app.permissions.includes("app.delete")}
+          kind="app"
+          name={app.name}
           relayId={app.relayId}
           resourceId={app.id}
-          resourceType="app"
         />
-        {/* What the app is and what it runs, side by side when there's
-            room. */}
-        <div className="@container">
-          <div className="grid gap-4 @2xl:grid-cols-2">
-            <AppGeneralSettings
-              app={app}
-              canRename={app.permissions.includes("app.manage")}
-            />
-            {config.data ? (
-              <AppSourceSettings
-                app={app}
-                canManage={canManage}
-                config={config.data.config}
-                routeId={routeId}
-              />
-            ) : (
-              <InfoSection icon={<ToyBrick />} title="Brick" content>
-                {config.isError ? (
-                  <p className="text-xs text-destructive">
-                    {config.error.message}
-                  </p>
-                ) : (
-                  <div className="grid h-16 place-items-center">
-                    <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
-                  </div>
-                )}
-              </InfoSection>
-            )}
-          </div>
-        </div>
-        <AppContainerSection app={app} routeId={routeId} />
+        <ResourceMigrationAlert
+          canRetry={canCopy}
+          relayConnected={appRelayAvailable(app)}
+          resource={{
+            id: app.id,
+            kind: "app",
+            name: app.name,
+            relayId: app.relayId,
+          }}
+        />
+        <AppProfile app={app} canManage={canManage} />
+        <AppContainerSection app={app} config={config.data?.config} />
         {config.data ? (
           <AppVolumesSection
             app={app}
             canManage={canManage}
             config={config.data.config}
-            routeId={routeId}
           />
         ) : null}
-        <AppWebRouteSettings
-          app={app}
-          canManage={canManage}
-          routeId={routeId}
-        />
+        <AppWebRouteSettings app={app} canManage={canManage} />
+        {canCopy ? (
+          <ResourceMigrationSection
+            relayConnected={appRelayAvailable(app)}
+            resource={{
+              id: app.id,
+              kind: "app",
+              name: app.name,
+              relayId: app.relayId,
+            }}
+          />
+        ) : null}
         {app.permissions.includes("app.delete") ? (
           <AppDangerZone app={app} />
         ) : null}
@@ -126,7 +112,7 @@ function AppDangerZone({ app }: { app: App }) {
           />
         )}
       >
-        Delete app
+        Delete App
       </InfoDangerAction>
     </InfoDangerZone>
   )

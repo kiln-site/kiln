@@ -1,3 +1,4 @@
+import { publicBrickSource } from "@workspace/contracts"
 import { Schema } from "effect"
 
 export class CommandError extends Schema.TaggedError<CommandError>()(
@@ -55,10 +56,27 @@ export class BrickRecipeError extends Schema.TaggedError<BrickRecipeError>()(
     code: Schema.String,
     source: Schema.String,
     reason: Schema.String,
+    /** The Brick's ID, once its document has been read. */
+    brick: Schema.optional(Schema.String),
+    /**
+     * Whether the reason is words the Relay wrote for whoever asked, which
+     * Hearth may pass on. False for text it only carries: a parser's
+     * diagnostic, or a transport's or a remote's own failure.
+     */
+    refusal: Schema.Boolean,
   }
 ) {
+  // The message reaches whoever asked, the deployment's log and Hearth's
+  // record of it, none of which may read the instance's configuration or
+  // the Relay's disk. The Brick is named by its ID, or by its HTTPS source
+  // without credentials; a local source is a path on the Relay.
   override get message() {
-    return `${this.reason} (${this.source})`
+    const named =
+      this.brick ??
+      (this.source.startsWith("https:")
+        ? publicBrickSource(this.source)
+        : undefined)
+    return named === undefined ? this.reason : `${this.reason} (${named})`
   }
 }
 
@@ -68,6 +86,39 @@ export class BrickRecipeError extends Schema.TaggedError<BrickRecipeError>()(
  */
 export class RelayNotFoundError extends Schema.TaggedError<RelayNotFoundError>()(
   "RelayNotFoundError",
+  { message: Schema.String }
+) {}
+
+/**
+ * A request the Relay refuses, in a sentence its own code wrote for whoever
+ * asked, which Hearth passes on. It answers the request, so the Relay
+ * doesn't report it as an error. `invalid_input` when asking otherwise
+ * would do, such as a smaller limit or another port; `state_conflict` when
+ * the instance's state is in the way; `operation_refused` when the Relay's
+ * own setting forbids it. Never `state_conflict` for what a game server's
+ * provisioning can refuse: Hearth reads that there as another request's job
+ * (`ProvisioningConflictError`), and leaves what it prepared in place.
+ */
+export class RelayRefusalError extends Schema.TaggedError<RelayRefusalError>()(
+  "RelayRefusalError",
+  {
+    code: Schema.Literals([
+      "invalid_input",
+      "operation_refused",
+      "state_conflict",
+    ]),
+    message: Schema.String,
+  }
+) {}
+
+/**
+ * A provisioning request that isn't the one its job was made for: its key,
+ * or the instance it names, already has a job for a request with other
+ * input. Nothing changed, and that job stays, so Hearth must not undo it as
+ * it undoes a prepare that failed. Its message is written for whoever asked.
+ */
+export class ProvisioningConflictError extends Schema.TaggedError<ProvisioningConflictError>()(
+  "ProvisioningConflictError",
   { message: Schema.String }
 ) {}
 
@@ -125,6 +176,12 @@ export class RelayFilesystemError extends Schema.TaggedError<RelayFilesystemErro
     code: Schema.String,
     operation: Schema.String,
     reason: Schema.String,
+    /**
+     * Whether the reason is words the Relay wrote for whoever asked, which
+     * Hearth may pass on. False for the system's own text, which names the
+     * Relay's paths.
+     */
+    refusal: Schema.Boolean,
     cause: Schema.optional(Schema.Defect()),
   }
 ) {
@@ -133,11 +190,20 @@ export class RelayFilesystemError extends Schema.TaggedError<RelayFilesystemErro
   }
 }
 
+/**
+ * Browsing or changing a database failed. With `refusal`, its reason is
+ * written for whoever asked, as the database's own answer to the SQL they
+ * ran, and is passed on with that control code; without, it is the Relay's
+ * failure.
+ */
 export class RelayDatabaseBrowserError extends Schema.TaggedError<RelayDatabaseBrowserError>()(
   "RelayDatabaseBrowserError",
   {
     code: Schema.String,
     reason: Schema.String,
+    refusal: Schema.optional(
+      Schema.Literals(["invalid_input", "operation_refused", "state_conflict"])
+    ),
     cause: Schema.optional(Schema.Defect()),
   }
 ) {

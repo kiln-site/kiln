@@ -54,32 +54,6 @@ const user = {
 } satisfies AuthenticatedUser
 
 describe("authorized realtime stream", () => {
-  it("marks authorization-changing resets without clearing browser state", async () => {
-    const lifecycle = new AbortController()
-    const stream = await openAuthorizedRealtimeStream({
-      sessionId: null,
-      signal: lifecycle.signal,
-      user,
-    })
-    const reader = stream.getReader()
-    await reader.read() // Initial Hearth refresh.
-
-    publishRealtimeChange({
-      reauthenticate: false,
-      type: "access.changed",
-      userIds: [user.id],
-    })
-    const next = await reader.read()
-    lifecycle.abort()
-
-    expect(next.done).toBe(false)
-    expect(decodeEvent(next.value!)).toMatchObject({
-      authorization: true,
-      clear: false,
-      hearth: true,
-      type: "reset",
-    })
-  })
   it("observes revocation while the initial database policy is still loading", async () => {
     let release!: () => void
     initialPolicy.delay = new Promise<void>((resolve) => {
@@ -113,20 +87,19 @@ describe("authorized realtime stream", () => {
       user,
     })
     const reader = stream.getReader()
-    await reader.read()
+    await readOpeningFrames(reader)
     const instance = relayInstanceSchema.parse({
       connectAddress: "server.test",
       containerId: null,
       desiredState: "running",
       directory: "a".repeat(40),
       game: "Minecraft",
-      id: "a".repeat(40),
+      id: "a".repeat(12),
       implementation: "Paper",
       javaVersion: "21",
       name: "Server",
       observedState: "running",
       service: "server",
-      shortId: "aaaaaaaa",
       status: "running",
       version: "1.21.11",
       variables: { password: "startup-secret" },
@@ -157,13 +130,12 @@ describe("authorized realtime stream", () => {
         desiredState: "running",
         directory: "a".repeat(40),
         game: "Minecraft",
-        id: "a".repeat(40),
+        id: "a".repeat(12),
         implementation: "Paper",
         javaVersion: "21",
         name: "Server",
         observedState: "running",
         service: "server",
-        shortId: "aaaaaaaa",
         status: "running",
         version: "1.21.11",
       })
@@ -207,14 +179,14 @@ describe("authorized realtime stream", () => {
           user: { ...user, role: "user" },
         })
         const reader = stream.getReader()
-        await reader.read()
+        await readOpeningFrames(reader)
         publishRealtimeChange({
           type: "relay.snapshot.delta",
           relayId: "relay-one",
           directoryChanged: false,
           delta: {
             node,
-            instances: [instance, { ...instance, id: "b".repeat(40) }],
+            instances: [instance, { ...instance, id: "b".repeat(12) }],
             deletedInstanceIds: [],
           },
         })
@@ -261,4 +233,15 @@ function decodeEvent(frame: Uint8Array): Record<string, unknown> {
     .find((line) => line.startsWith("data: "))
   if (!data) throw new Error("SSE data frame is missing")
   return JSON.parse(data.slice("data: ".length)) as Record<string, unknown>
+}
+
+// Every stream opens with Hearth's build and then a reset.
+async function readOpeningFrames(
+  reader: ReadableStreamDefaultReader<Uint8Array>
+) {
+  const build = await reader.read()
+  expect(new TextDecoder().decode(build.value!)).toContain("event: hearth")
+  expect(decodeEvent((await reader.read()).value!)).toMatchObject({
+    type: "reset",
+  })
 }

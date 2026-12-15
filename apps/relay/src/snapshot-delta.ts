@@ -1,4 +1,1 @@
-export {
-  applyRelaySnapshotDelta,
-  createRelaySnapshotDelta,
-} from "@workspace/contracts"
+export { createRelaySnapshotDelta } from "@workspace/contracts"

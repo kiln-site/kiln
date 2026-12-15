@@ -4,6 +4,7 @@ import { Clock, Effect, Schedule, Semaphore } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
+import { claimInstanceIdEffect, InstanceDirectory } from "@/effect/instance-ids"
 import { runAppEffect } from "@/effect/runtime"
 import {
   instanceDirectoryMetadata,
@@ -130,7 +131,7 @@ export function claimInstanceOwnerEffect<E, R>(
   return Effect.gen(function* () {
     // The Relay first, then the server, as access changes take them.
     yield* transaction.queryRows(
-      `SELECT id FROM ${databaseTable("relay")} WHERE id = ? FOR SHARE`,
+      `SELECT id FROM ${databaseTable("relay")} WHERE id = ? LOCK IN SHARE MODE`,
       [scope.relayId]
     )
     // Create a new server's row, or take the existing one exclusively, before
@@ -199,6 +200,7 @@ export const reservePreparedInstanceEffect = Effect.fn(
   instance: Pick<RelayInstance, "id">,
   ownerId: string
 ) {
+  yield* requireServerIdEffect(relayId, instance.id)
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
   const displaced = yield* database.transaction(
@@ -386,6 +388,11 @@ function upsertInstancesStatement(
  * snapshots never create or remove records: Hearth records a server when it
  * creates one and removes the record when it deletes one, so a snapshot read
  * before a deletion cannot bring the server back.
+ *
+ * The instance directory does learn where each server a Relay reports is,
+ * as it does when Hearth starts: a Relay paired with servers already on it
+ * has them found by their IDs at once, not from Hearth's next start. One
+ * whose ID another instance holds is refused, as then.
  */
 export const updateInstanceDirectoryEffect = Effect.fn(
   "instances.directory.update"
@@ -395,6 +402,10 @@ export const updateInstanceDirectoryEffect = Effect.fn(
     "instance.count": instances.length,
   })
   if (instances.length === 0) return
+  yield* claimServerIdsEffect(
+    relayId,
+    instances.map((instance) => instance.id)
+  )
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
   const incoming = instances
@@ -421,33 +432,37 @@ export const updateInstanceDirectoryEffect = Effect.fn(
   )
 })
 
-/** Records a server Hearth created outside the provisioning flow. */
-export const recordCreatedInstanceEffect = Effect.fn(
-  "instances.registry.recordCreated"
-)(function* (
-  relayId: string,
-  instance: DirectoryInstance,
-  ownerId: string
-) {
-  const database = yield* Database
-  const now = yield* Clock.currentTimeMillis
-  const displaced = yield* lifecycleWrite(relayId, { created: instance.id })(
-    database.transaction("instances.registry.recordCreated", (tx) =>
-      claimInstanceOwnerEffect(
-        tx,
-        { instanceId: instance.id, ownerId, relayId },
-        tx.execute(
-          ...upsertInstancesStatement(relayId, [instance], now, {
-            id: ownerId,
-            standIn: false,
-          })
-        )
-      )
+/**
+ * Reserves the IDs of a Relay's game servers in Hearth's instance directory,
+ * bound to that Relay, so no other instance is given one. Returns the IDs
+ * another instance already holds — another Relay's game server, or another
+ * kind — which Hearth doesn't record for this Relay: a Relay can't pass a
+ * server off as one it doesn't run.
+ */
+const claimServerIdsEffect = Effect.fn("instances.registry.claimIds")(
+  function* (relayId: string, ids: ReadonlyArray<string>) {
+    const directory = yield* InstanceDirectory
+    const refused = new Set(
+      (yield* directory.claimEach(
+        "server",
+        ids.map((id) => ({ id, relayId }))
+      )).map(({ id }) => id)
     )
-  )
-  yield* wakeDisplacedOwnerDelivery(displaced)
-  yield* publishDirectoryChange(relayId)
-})
+    if (refused.size > 0) {
+      yield* Effect.logWarning(
+        "Instance IDs a Relay reported already belong to other instances",
+        { "instance.ids": [...refused].join(" "), "relay.id": relayId }
+      )
+    }
+    return refused
+  }
+)
+
+const requireServerIdEffect = Effect.fn("instances.registry.requireId")(
+  function* (relayId: string, id: string) {
+    yield* claimInstanceIdEffect("server", id, relayId)
+  }
+)
 
 /** Removes the record of a server its Relay has deleted. */
 export const removeDeletedInstanceEffect = Effect.fn(
@@ -461,7 +476,10 @@ export const removeDeletedInstanceEffect = Effect.fn(
 /**
  * Reconciles a Relay's records with a fresh snapshot when Hearth starts. The
  * snapshot was read moments before this commits, so servers Hearth created
- * or deleted on the Relay in between keep their outcome.
+ * or deleted on the Relay in between keep their outcome. Only placeholders
+ * of servers no Relay ever reported are removed: one that's gone from its
+ * Relay, as after Kiln is restored on a new machine, keeps its name, access
+ * and backups until someone deletes it.
  */
 export const syncInstanceRegistryEffect = Effect.fn("instances.registry.sync")(
   function* (relayId: string, instances: ReadonlyArray<DirectoryInstance>) {
@@ -474,8 +492,13 @@ export const syncInstanceRegistryEffect = Effect.fn("instances.registry.sync")(
     yield* lifecycle.writes.withPermit(
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
+        const refused = yield* claimServerIdsEffect(
+          relayId,
+          instances.map((instance) => instance.id)
+        )
         const listed = instances.filter(
-          (instance) => !lifecycle.deleted.has(instance.id)
+          (instance) =>
+            !lifecycle.deleted.has(instance.id) && !refused.has(instance.id)
         )
         // Keep what the snapshot lists and what Hearth itself created.
         const kept = [
@@ -504,6 +527,7 @@ export const syncInstanceRegistryEffect = Effect.fn("instances.registry.sync")(
             yield* transaction.execute(
               `DELETE FROM ${databaseTable("instance")}
                 WHERE relay_id = ?
+                  AND directory_metadata IS NULL
                   ${kept.length ? `AND instance_id NOT IN (${kept.map(() => "?").join(", ")})` : ""}
                   AND (
                     provisioning_reserved_until IS NULL

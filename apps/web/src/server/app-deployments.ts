@@ -3,19 +3,27 @@ import {
   appGitHubBuildSchema,
   appIdSchema,
   appRepositoryPathSchema,
+  githubBranchNameSchema,
   githubRepositoryNameSchema,
+  instanceIdSchema,
   relayIdSchema,
 } from "@workspace/contracts"
 import { z } from "zod"
 
+import { runOperationPromise } from "@/operations/operation"
 import {
-  getAppDeploymentLogHandler,
+  cancelQueuedAppDeployHandler,
+  getAppDeployStatesHandler,
   getAppDeploymentsHandler,
   getAppDeploymentSummaryHandler,
   getAppGitHubSourceFileHandler,
+  getDeploymentLogHandler,
+  getDeploymentsHandler,
   redeployAppDeploymentHandler,
-  saveAppGitHubSourceHandler,
+  saveGitHubSource,
 } from "@/server/app-deployments.server"
+import { requireEligibleResourceUser } from "@/server/auth"
+import { resourceOperation } from "@/server/resource-operation.server"
 
 const appInputSchema = z.strictObject({
   appId: appIdSchema,
@@ -24,12 +32,17 @@ const appInputSchema = z.strictObject({
 
 const deploymentInputSchema = z.strictObject({ deploymentId: z.uuid() })
 
-const branchSchema = z
-  .string()
-  .trim()
-  .min(1, "Choose a branch")
-  .max(255)
-  .refine((branch) => !branch.includes(".."), "Invalid branch name")
+const deploymentLogInputSchema = z.strictObject({
+  deploymentId: z.uuid(),
+  instance: z.strictObject({
+    id: instanceIdSchema,
+    kind: z.enum(["app", "database", "server", "gateway"]),
+  }),
+})
+
+const cancelDeployInputSchema = appInputSchema.extend({
+  operationId: z.uuid(),
+})
 
 const deploymentsInputSchema = z.strictObject({
   // One app, one Relay's apps, or every app the person can read.
@@ -40,9 +53,23 @@ const deploymentsInputSchema = z.strictObject({
   relayId: relayIdSchema.optional(),
 })
 
+const allDeploymentsInputSchema = z.strictObject({
+  // One App's or game server's, one Relay's, or every one the person reads.
+  before: z
+    .strictObject({ id: z.uuid(), startedAt: z.iso.datetime() })
+    .optional(),
+  instance: z
+    .strictObject({
+      id: instanceIdSchema,
+      kind: z.enum(["app", "server", "database", "gateway"]),
+    })
+    .optional(),
+  relayId: relayIdSchema.optional(),
+})
+
 const saveSourceInputSchema = appInputSchema.extend({
   autoDeploy: z.boolean(),
-  branch: branchSchema,
+  branch: githubBranchNameSchema,
   build: appGitHubBuildSchema,
   connectionId: z.uuid(),
   /** Deploys the branch's head once saved. */
@@ -55,22 +82,63 @@ export const getAppDeployments = createServerFn({ method: "GET" })
   .validator(deploymentsInputSchema)
   .handler(({ data }) => getAppDeploymentsHandler(data))
 
+// App and game server deployments together, for the Deployments page.
+export const getDeployments = createServerFn({ method: "GET" })
+  .validator(allDeploymentsInputSchema)
+  .handler(({ data }) => getDeploymentsHandler(data))
+
+// Which apps have a deploy waiting its turn or running, for their buttons.
+export const getAppDeployStates = createServerFn({ method: "GET" }).handler(
+  async () => getAppDeployStatesHandler(await requireEligibleResourceUser())
+)
+
+const cancelQueuedDeploy = resourceOperation({
+  kind: "app",
+  id: (input: z.infer<typeof cancelDeployInputSchema>) => input.appId,
+  name: "app.deploy.cancel",
+  doing: "Cancelling this App's queued deploy",
+  permission: () => "instance.deploy",
+  lock: "shared",
+  run: cancelQueuedAppDeployHandler,
+})
+
+export const cancelQueuedAppDeploy = createServerFn({ method: "POST" })
+  .validator(cancelDeployInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(cancelQueuedDeploy, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
 export const getAppDeploymentSummary = createServerFn({ method: "GET" })
   .validator(appInputSchema)
   .handler(({ data }) => getAppDeploymentSummaryHandler(data))
 
 export const getAppGitHubSourceFile = createServerFn({ method: "GET" })
   .validator(appInputSchema)
-  .handler(({ data }) => getAppGitHubSourceFileHandler(data))
+  .handler(async ({ data }) =>
+    getAppGitHubSourceFileHandler(await requireEligibleResourceUser(), data)
+  )
 
 export const saveAppGitHubSource = createServerFn({ method: "POST" })
   .validator(saveSourceInputSchema)
-  .handler(({ data }) => saveAppGitHubSourceHandler(data))
+  .handler(async ({ data }) =>
+    runOperationPromise(saveGitHubSource, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
 
+// Deploys a past deployment's commit or digest again, queued behind any
+// deployment running; the deployment it asks for checks the person may.
 export const redeployAppDeployment = createServerFn({ method: "POST" })
   .validator(deploymentInputSchema)
-  .handler(({ data }) => redeployAppDeploymentHandler(data))
+  .handler(async ({ data }) =>
+    redeployAppDeploymentHandler(await requireEligibleResourceUser(), data)
+  )
 
-export const getAppDeploymentLog = createServerFn({ method: "GET" })
-  .validator(deploymentInputSchema)
-  .handler(({ data }) => getAppDeploymentLogHandler(data))
+// Any kind of instance's deployment log.
+export const getDeploymentLog = createServerFn({ method: "GET" })
+  .validator(deploymentLogInputSchema)
+  .handler(async ({ data }) =>
+    getDeploymentLogHandler(await requireEligibleResourceUser(), data)
+  )

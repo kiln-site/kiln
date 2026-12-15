@@ -1,32 +1,23 @@
 import { createHash } from "node:crypto"
 
-import type {
-  RelayNetworking,
-  RelayTailscaleSettings,
-  RelayTailscaleStackConfig,
-} from "@workspace/contracts"
-import {
-  relayTailscaleStackConfigSchema,
-  relayTailscaleStackDnsSchema,
-} from "@workspace/contracts"
+import type { TunnelConfig } from "@workspace/contracts"
+import { tunnelConfigSchema } from "@workspace/contracts"
 
 /**
- * Private networking for Relay servers: CoreDNS zones, Tailscale stack subnet
- * and address allocation, the stack forwarding allowlist, and its DNS records.
+ * Tunnels' private networking: subnet and address allocation, the
+ * forwarding allowlist, and their DNS files.
  */
 
-export const TAILSCALE_STACK_FORWARD_CHAIN = "KILN-TAILSCALE"
-const TAILSCALE_STACK_SUBNET_COUNT = 64 * 256
+export const TUNNEL_FORWARD_CHAIN = "KILN-TAILSCALE"
+const TUNNEL_SUBNET_COUNT = 64 * 256
 
-export function tailscaleStackFirewallRules(
-  bindings: ReadonlyArray<
-    Pick<RelayTailscaleStackConfig["bindings"][number], "address">
-  >
+export function tunnelFirewallRules(
+  bindings: ReadonlyArray<Pick<TunnelConfig["bindings"][number], "address">>
 ): Array<Array<string>> {
   return [
     ...bindings.map(({ address }) => [
       "-A",
-      TAILSCALE_STACK_FORWARD_CHAIN,
+      TUNNEL_FORWARD_CHAIN,
       "-d",
       `${address}/32`,
       "-j",
@@ -34,84 +25,46 @@ export function tailscaleStackFirewallRules(
       // packet for masquerading. ACCEPT here would bypass that return path.
       "RETURN",
     ]),
-    ["-A", TAILSCALE_STACK_FORWARD_CHAIN, "-j", "DROP"],
+    ["-A", TUNNEL_FORWARD_CHAIN, "-j", "DROP"],
   ]
 }
 
-export function tailscaleStackFirewallIsCurrent(
+export function tunnelFirewallIsCurrent(
   hookExists: boolean,
   specification: string,
-  bindings: ReadonlyArray<
-    Pick<RelayTailscaleStackConfig["bindings"][number], "address">
-  >
+  bindings: ReadonlyArray<Pick<TunnelConfig["bindings"][number], "address">>
 ): boolean {
   if (!hookExists) return false
   const current = specification
     .split("\n")
     .map((line) => line.trim())
-    .filter((line) => line.startsWith(`-A ${TAILSCALE_STACK_FORWARD_CHAIN} `))
-  const expected = tailscaleStackFirewallRules(bindings).map((rule) =>
-    rule.join(" ")
-  )
+    .filter((line) => line.startsWith(`-A ${TUNNEL_FORWARD_CHAIN} `))
+  const expected = tunnelFirewallRules(bindings).map((rule) => rule.join(" "))
   return (
     current.length === expected.length &&
     current.every((line, index) => line === expected[index])
   )
 }
 
-function coreDnsHostnamePattern(
-  domain: string,
-  hostnames: ReadonlyArray<string>
-): string {
-  const suffix = `.${domain}`
-  const names = Array.from(
-    new Set(
-      hostnames
-        .map((hostname) => hostname.toLowerCase().replace(/\.$/u, ""))
-        .filter((hostname) => hostname.endsWith(suffix))
-    )
-  ).sort()
-  return names.length === 0
-    ? "^$"
-    : `(?i)^(?:${names.map(escapeRegex).join("|")})[.]$`
-}
-
-export function coreDnsConfiguration(
-  networking: RelayNetworking,
-  hostnames: ReadonlyArray<string>
-): string {
-  const pattern = coreDnsHostnamePattern(networking.domain, hostnames)
-  return `${networking.domain}:${networking.dnsPort} {\n    errors\n    template IN A {\n        match "${pattern}"\n        answer "{{ .Name }} 60 IN A {$KILN_NODE_ADDRESS}"\n    }\n    template IN AAAA {\n        match "${pattern}"\n        rcode NOERROR\n    }\n}\n`
-}
-
-export function tailscaleCoreDnsConfiguration(
-  settings: RelayTailscaleSettings,
-  address: string,
-  hostnames: ReadonlyArray<string>
-): string {
-  const pattern = coreDnsHostnamePattern(settings.domain, hostnames)
-  return `${settings.domain}:${settings.dnsPort} {\n    bind ${address}\n    errors\n    template IN A {\n        match "${pattern}"\n        answer "{{ .Name }} 60 IN A ${address}"\n    }\n    template IN AAAA {\n        match "${pattern}"\n        rcode NOERROR\n    }\n}\n`
-}
-
-export function allocateTailscaleStackSubnet(
+export function allocateTunnelSubnet(
   stackId: string,
   nodeId: string,
   reserved: ReadonlySet<string>
 ): string {
   const digest = createHash("sha256").update(`${stackId}:${nodeId}`).digest()
   const start =
-    (((digest[0] ?? 0) << 8) | (digest[1] ?? 0)) % TAILSCALE_STACK_SUBNET_COUNT
+    (((digest[0] ?? 0) << 8) | (digest[1] ?? 0)) % TUNNEL_SUBNET_COUNT
   const stepSeed = ((digest[2] ?? 0) << 8) | (digest[3] ?? 0)
-  const step = (stepSeed % (TAILSCALE_STACK_SUBNET_COUNT / 2)) * 2 + 1
-  for (let offset = 0; offset < TAILSCALE_STACK_SUBNET_COUNT; offset += 1) {
-    const index = (start + offset * step) % TAILSCALE_STACK_SUBNET_COUNT
+  const step = (stepSeed % (TUNNEL_SUBNET_COUNT / 2)) * 2 + 1
+  for (let offset = 0; offset < TUNNEL_SUBNET_COUNT; offset += 1) {
+    const index = (start + offset * step) % TUNNEL_SUBNET_COUNT
     const subnet = `10.${128 + Math.floor(index / 256)}.${index % 256}.0/24`
     if (!reserved.has(subnet)) return subnet
   }
   throw new Error("No private Tailscale subnets remain on this Relay")
 }
 
-export function tailscaleStackServiceAddress(subnet: string): string {
+export function tunnelServiceAddress(subnet: string): string {
   const prefix = subnet.replace(/\.0\/24$/u, "")
   if (prefix === subnet) throw new Error(`Invalid Tailscale subnet ${subnet}`)
   return `${prefix}.2`
@@ -139,34 +92,29 @@ export function assignTailscaleBindingAddresses(
   existing: ReadonlyArray<{
     address: string
     enabled?: boolean
-    hostname: string
-    instanceId: string
+    memberId: string
   }>,
   desired: ReadonlyArray<{
     enabled?: boolean
-    hostname: string
-    instanceId: string
+    memberId: string
   }>
 ): Array<{
   address: string
   enabled: boolean
-  hostname: string
-  instanceId: string
+  memberId: string
 }> {
-  const desiredInstanceIds = new Set(
-    desired.map(({ instanceId }) => instanceId)
-  )
-  const previousByInstance = new Map(
-    existing.map((binding) => [binding.instanceId, binding])
+  const desiredMemberIds = new Set(desired.map(({ memberId }) => memberId))
+  const previousByMember = new Map(
+    existing.map((binding) => [binding.memberId, binding])
   )
   const reserved = new Set(
     existing
-      .filter(({ instanceId }) => desiredInstanceIds.has(instanceId))
+      .filter(({ memberId }) => desiredMemberIds.has(memberId))
       .map(({ address }) => address)
   )
 
   return desired.map((binding) => {
-    const previous = previousByInstance.get(binding.instanceId)
+    const previous = previousByMember.get(binding.memberId)
     return {
       ...binding,
       address:
@@ -176,73 +124,61 @@ export function assignTailscaleBindingAddresses(
   })
 }
 
-export function activeTailscaleStackBindings<
-  TBinding extends { enabled: boolean },
->(bindings: ReadonlyArray<TBinding>): Array<TBinding> {
+export function activeTunnelBindings<TBinding extends { enabled: boolean }>(
+  bindings: ReadonlyArray<TBinding>
+): Array<TBinding> {
   return bindings.filter((binding) => binding.enabled)
 }
 
-export function tailscaleStackWithoutInstance(
-  config: RelayTailscaleStackConfig,
-  records: ReadonlyArray<{ address: string; hostname: string }>,
-  instanceId: string
-): {
-  config: RelayTailscaleStackConfig
-  records: Array<{ address: string; hostname: string }>
-} {
-  const removedAddresses = new Set(
-    config.bindings
-      .filter((binding) => binding.instanceId === instanceId)
-      .map(({ address }) => address)
-  )
-  return {
-    config: relayTailscaleStackConfigSchema.parse({
-      ...config,
-      bindings: config.bindings.filter(
-        (binding) => binding.instanceId !== instanceId
-      ),
-    }),
-    records: records.filter((record) => !removedAddresses.has(record.address)),
-  }
+// The stack without the members that match. Their DNS records are Hearth's
+// to drop, with every node's.
+export function tunnelWithoutMembers(
+  config: TunnelConfig,
+  matches: (memberId: string) => boolean
+): TunnelConfig {
+  return tunnelConfigSchema.parse({
+    ...config,
+    bindings: config.bindings.filter((binding) => !matches(binding.memberId)),
+  })
 }
 
-export function tailscaleStackCoreDnsConfiguration(
-  domain: string,
-  records: ReadonlyArray<{ address: string; hostname: string }>
+/**
+ * A tunnel's Corefile: its tailnet's TLDs, answered from its hosts file,
+ * which CoreDNS reads again by itself as it changes. CoreDNS also watches
+ * the Corefile and reloads it gracefully, keeping the old one if the new one
+ * fails, so a change to either never restarts it.
+ */
+export function tunnelCorefile(domains: ReadonlyArray<string>): string {
+  const zones = domains.map((domain) => `${domain}:53`).join(" ")
+  return `${zones} {\n    errors\n    cache 30\n    hosts ${TUNNEL_DNS_MOUNT}/hosts {\n        ttl 60\n    }\n    reload 4s 1s\n}\n`
+}
+
+/** A tunnel's records, as the hosts file its CoreDNS answers from. */
+export function tunnelHostsFile(
+  records: ReadonlyArray<{ address: string; name: string }>
 ): string {
-  const entries = [...records]
-    .sort((left, right) => left.hostname.localeCompare(right.hostname))
-    .map(
-      ({ address, hostname }) =>
-        `        ${address} ${hostname.replace(/\.$/u, "")}.${domain}`
-    )
-    .join("\n")
-  return `${domain}:53 {\n    errors\n    cache 30\n    hosts {\n${entries}${entries ? "\n" : ""}        ttl 60\n    }\n}\n`
+  return [...records]
+    .sort((left, right) => left.name.localeCompare(right.name))
+    .map(({ address, name }) => `${address} ${name}\n`)
+    .join("")
 }
 
-export function tailscaleStackCoreDnsRecords(
+/** Where a tunnel's CoreDNS finds its Corefile and hosts file. */
+export const TUNNEL_DNS_MOUNT = "/etc/coredns"
+
+// A tunnel's Corefile from before it answered from a hosts file, with its
+// records inline under one domain: read once, as its tunnel moves on.
+export function tunnelCoreDnsRecords(
   domain: string,
   configuration: string
 ): Array<{ address: string; hostname: string }> {
   const suffix = `.${domain}`
-  const records = configuration
+  return configuration
     .split("\n")
     .map((line) => line.trim().split(/\s+/u))
-    .flatMap(([address, name]) => {
-      if (!address || !name || !name.endsWith(suffix)) return []
-      return [
-        {
-          address,
-          hostname: name.slice(0, -suffix.length),
-        },
-      ]
-    })
-  return relayTailscaleStackDnsSchema.parse({
-    id: "0".repeat(40),
-    records,
-  }).records
-}
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
+    .flatMap(([address, name]) =>
+      address && name?.endsWith(suffix) && /^\d+\.\d+\.\d+\.\d+$/u.test(address)
+        ? [{ address, hostname: name.slice(0, -suffix.length) }]
+        : []
+    )
 }

@@ -5,9 +5,26 @@
     "moduleResolution": "bundler",
     "paths": {
       "@workspace/contracts": ["./packages/contracts/src/index.ts"],
+      "@workspace/contracts/*": ["./packages/contracts/src/*.ts"],
+      "@workspace/operations": ["./packages/operations/src/index.ts"],
       "@workspace/telemetry": ["./packages/telemetry/src/index.ts"]
     },
     "skipLibCheck": true,
-    "strict": true
+    "strict": true,
+    // Effect's diagnostics, reported by `vp run typecheck` (@effect/tsgo).
+    // Warnings fail it like errors. The typed-error rules stay suggestions,
+    // which tsc leaves out, until the code they flag is converted.
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "includeSuggestionsInTsc": false,
+        "diagnosticSeverity": {
+          "unstableApiUsage": "off",
+          "globalErrorInEffectCatch": "suggestion",
+          "globalErrorInEffectFailure": "suggestion",
+          "unknownInEffectCatch": "suggestion"
+        }
+      }
+    ]
   }
 }

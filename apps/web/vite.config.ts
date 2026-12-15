@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { globSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
 
 import { Effect, Result } from "effect"
@@ -15,6 +15,7 @@ import viteReact from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 
 import { emailTheme } from "./scripts/email-theme"
+import { EvenShards } from "./scripts/test-shards"
 
 const repositoryRoot = resolve(import.meta.dirname, "../..")
 const release = JSON.parse(
@@ -44,7 +45,24 @@ const telemetryEnvironment = [
   "OTEL_TRACES_SAMPLER_ARG",
 ]
 
+const testFiles = [
+  "src/**/*.test.ts",
+  "src/**/*.test.tsx",
+  "scripts/**/*.test.mjs",
+  "keyring.test.mjs",
+]
+// The test files with a real-MySQL suite, found by what they call, so a new
+// suite lands in the right project unasked.
+const mysqlTests = () =>
+  globSync(testFiles, { cwd: import.meta.dirname }).filter((file) =>
+    readFileSync(resolve(import.meta.dirname, file), "utf8").includes(
+      "describeMysql("
+    )
+  )
+
 const config = defineConfig(({ command, mode }) => {
+  // Only tests need them, and finding them reads every test file.
+  const mysqlTestFiles = mode === "test" ? mysqlTests() : []
   const sourceCommit = resolveBuildCommit()
   const buildCommit = command === "serve" ? "" : sourceCommit
   const reactScanEnabled =
@@ -70,13 +88,11 @@ const config = defineConfig(({ command, mode }) => {
             ],
           },
         },
+        // The tests that need no database; `pnpm verify hearth` runs those
+        // on real MySQL. Tests read the workspace packages' source, so
+        // nothing is built for them first.
         test: {
-          command: "vp test run",
-          dependsOn: [{ task: "build", from: "dependencies" }],
-          cache: {
-            // Opt-in real-MySQL suites, see src/test/database.ts.
-            env: ["KILN_TEST_MYSQL", "DB_*"],
-          },
+          command: "vp test run --project unit",
         },
         typecheck: {
           command: "node ../../scripts/typecheck.mjs",
@@ -90,6 +106,11 @@ const config = defineConfig(({ command, mode }) => {
       "import.meta.env.VITE_KILN_SOURCE_SHA": JSON.stringify(sourceCommit),
       "import.meta.env.VITE_KILN_VERSION": JSON.stringify(
         process.env.KILN_VERSION?.trim() || release.releaseLine
+      ),
+      // Release images pass their version; development and local builds
+      // report the bare release line instead.
+      "import.meta.env.VITE_KILN_RELEASE_BUILD": JSON.stringify(
+        Boolean(process.env.KILN_VERSION?.trim())
       ),
       // Hearth's colors as hex for emails; see scripts/email-theme.ts.
       __KILN_EMAIL_THEME__: JSON.stringify(emailTheme(hearthStylesheet)),
@@ -117,6 +138,20 @@ const config = defineConfig(({ command, mode }) => {
       ],
       tsconfigPaths: true,
     },
+    environments: {
+      ssr: {
+        build: {
+          rolldownOptions: {
+            // Vite leaves server output unminified. Minified, the server
+            // bundle is about a third smaller and an idle Hearth holds about
+            // 12 MB less. Names stay unmangled, so stack traces still name
+            // their functions, and keepNames holds every function's and
+            // class's `name`, which bundled libraries compare at runtime.
+            output: { keepNames: true, minify: { mangle: false } },
+          },
+        },
+      },
+    },
     ssr: {
       external: ["better-sqlite3", "pg", "tedious"],
       ...(command === "serve" ? {} : { noExternal: true }),
@@ -140,18 +175,26 @@ const config = defineConfig(({ command, mode }) => {
       viteReact(),
     ]),
     test: {
-      include: [
-        "src/**/*.test.ts",
-        "src/**/*.test.tsx",
-        "scripts/**/*.test.mjs",
-        "keyring.test.mjs",
+      // Two projects, so CI can run each where it fits: `mysql` holds the
+      // files with a real-MySQL suite (src/test/database.ts), `unit` the
+      // rest, which need no database. Together they are every test.
+      projects: [
+        {
+          extends: true,
+          test: { name: "unit", include: testFiles, exclude: mysqlTestFiles },
+        },
+        { extends: true, test: { name: "mysql", include: mysqlTestFiles } },
       ],
+      sequence: { sequencer: EvenShards },
       setupFiles: ["src/test/setup.ts"],
       // Worker threads start faster than forked processes.
       pool: "threads",
-      // Creating and migrating a fresh per-worker MySQL database takes longer
-      // than the default hook timeout.
-      hookTimeout: 60_000,
+      // These only catch hangs. Tests share the box's MySQL with every other
+      // stack and test run, so the same test can take many times as long
+      // while they're busy, and building a fresh per-worker database most of
+      // all.
+      testTimeout: 60_000,
+      hookTimeout: 300_000,
     },
   }
 })
@@ -281,7 +324,9 @@ function relayControlUpgrades(): Plugin {
     name: "kiln:relay-control-upgrades",
     configureServer(server) {
       server.httpServer?.on("upgrade", (request, socket, head) => {
+        const desktop = request.url?.startsWith("/desktop-client/ws")
         if (
+          !desktop &&
           !request.url?.startsWith("/api/relays/control") &&
           !request.url?.startsWith("/api/relays/tunnel")
         ) {
@@ -292,11 +337,36 @@ function relayControlUpgrades(): Plugin {
           socket.destroy()
           return
         }
+        // Hearth's entry first, as serve.mjs loads it: it reads Kiln's
+        // settings before anything of Hearth's runs with them.
+        const load = <Module>(path: string) =>
+          environment.runner
+            .import("/src/server.ts")
+            .then(() => environment.runner.import<Module>(path))
+        if (desktop) {
+          Effect.runFork(
+            Effect.tryPromise(() =>
+              load<typeof import("./src/lib/relay-desktop.server")>(
+                "/src/lib/relay-desktop.server.ts"
+              )
+            ).pipe(
+              Effect.match({
+                onFailure: () => socket.destroy(),
+                onSuccess: (module) => {
+                  if (!module.handleDesktopUpgrade(request, socket, head)) {
+                    socket.destroy()
+                  }
+                },
+              })
+            )
+          )
+          return
+        }
         Effect.runFork(
           Effect.tryPromise(() =>
-            environment.runner.import<
-              typeof import("./src/lib/relay-control-dial.server")
-            >("/src/lib/relay-control-dial.server.ts")
+            load<typeof import("./src/lib/relay-control-dial.server")>(
+              "/src/lib/relay-control-dial.server.ts"
+            )
           ).pipe(
             Effect.match({
               onFailure: (cause) => {

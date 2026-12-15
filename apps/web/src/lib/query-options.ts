@@ -5,22 +5,29 @@ import {
 } from "@tanstack/react-query"
 import type { QueryClient } from "@tanstack/react-query"
 import type {
-  BackupTarget,
-  RelayPlatformTarget,
   RelayConsoleResource,
   RelayFileEntry,
   RelayInstance,
+  ResourceKind,
+  ResourceType,
 } from "@workspace/contracts"
 
+import type { BackupTarget } from "@workspace/contracts"
 import { getAccessCapabilities, getInvitationPreview } from "@/server/access"
+import type { InvitationReference } from "@/lib/invitation-auth"
+import { getAppDestinations } from "@/server/app-destinations"
 import { getActivity } from "@/server/activity"
 import {
+  getAppBackups,
   getBackupPolicy,
   getBackupRunsPage,
   getBackupUsage,
+  getUnfinishedRestores,
 } from "@/server/backups"
 import { getBackupStorage } from "@/server/backup-storage"
-import { getKilnPlatform, getKilnPlatformLogs } from "@/server/platform"
+import { getKilnInstallationId } from "@/server/kiln-settings"
+import { getKilnPlatform } from "@/server/platform"
+import { getRecoveryCodeStatus } from "@/server/recovery-code"
 import {
   getBrickCatalog,
   getBrickIconPresentations,
@@ -41,10 +48,17 @@ import {
   listGitHubFolders,
   listGitHubRepositories,
 } from "@/server/github-sync"
-import { getDomainSettings, getInstanceDomain } from "@/server/domains"
+import {
+  getDomainSettings,
+  getInstanceDomain,
+  getManualWebHostnames,
+  getResourceWebHostnames,
+  getWebRoutes,
+} from "@/server/domains"
 import { getHearthEdge } from "@/server/hearth-edge"
 import { getResourceLimitsCapacity } from "@/server/resource-limits"
 import {
+  getDatabaseBricks,
   getManagedDatabaseCredential,
   getManagedDatabaseContainer,
   getManagedDatabaseDirectory,
@@ -61,8 +75,9 @@ import {
   type InstanceFavorite,
 } from "@/lib/instance-favorites"
 import { getRelayResources } from "@/server/relay-host"
-import { getRelayVolumes } from "@/server/relay-volumes"
-import { isDatabaseFilePath } from "@/lib/database-files"
+import { getAppVolumes, getRelayVolumes } from "@/server/relay-volumes"
+import { getRelayDockerStorage } from "@/server/relay-docker"
+import { fileViewerKind, fileViewerReadsText } from "@/lib/file-viewers"
 import { traceFileWork } from "@/lib/file-timing"
 import { reconcilePendingPowerSnapshot } from "@/lib/instance-power-state"
 import { systemUpdateOverviewRefetchPolicy } from "@/lib/system-update-presence"
@@ -73,7 +88,6 @@ import {
   getRelayFileEntry,
   getRelayFile,
   getRelayFileActivity,
-  getInstanceWebRoutes,
   getRelayNodeReadings,
   getRelayProxyModes,
   getRelaySnapshot,
@@ -84,22 +98,30 @@ import {
   getRelayConnection,
   getRelayWebRoutes,
   getRelayHostFiles,
-  getRelayTailscale,
   getRelays,
 } from "@/server/relays"
-import { getTailscaleStacks } from "@/server/tailscale"
+import { getTunnels, getTunnelBricks } from "@/server/tunnels"
 import { getAuthState } from "@/server/auth"
 import type { ReleaseHistoryCursor } from "@/effect/kiln-release-feed"
+import type { UpdateEligibility } from "@/server/updates"
 import {
+  getLatestKilnReleases,
   getRelayRelease,
   getReleaseHistory,
+  getUpdateEligibility,
+  getUpdateIndicator,
   getUpdateOverview,
 } from "@/server/updates"
+import { traceUpdaterWork } from "@/lib/updater-timing"
 import {
   getResourceOwner,
   getResourceUserCount,
 } from "@/server/resource-access"
-import { getScheduleOptions, getSchedules } from "@/server/schedules"
+import {
+  getScheduleOptions,
+  getSchedules,
+  getScheduleVolumeOptions,
+} from "@/server/schedules"
 import type { RelayFleetSnapshot } from "@/lib/relay-fleet"
 import { readRelayReachability } from "@/lib/relay-reachability"
 import type { ServerNavigationInput } from "@/lib/server-navigation"
@@ -108,16 +130,24 @@ import {
   getServerNavigation,
 } from "@/server/infra-directory"
 import {
-  getAppDeploymentLog,
   getAppDeployments,
+  getAppDeployStates,
   getAppDeploymentSummary,
   getAppGitHubSourceFile,
+  getDeploymentLog,
+  getDeployments,
 } from "@/server/app-deployments"
 import {
+  getInstanceGroup,
+  getInstanceGroupById,
+  getInstanceGroups,
+} from "@/server/instance-groups"
+import { getRepositoryKilnFile } from "@/server/kiln-file"
+import {
+  getAppBricks,
   getAppConfig,
   getAppDirectory,
   getAppOwner,
-  getAppWebRoutes,
 } from "@/server/apps"
 import {
   backupRunScopesEqual,
@@ -151,6 +181,11 @@ export const queryKeys = {
     policy: (relayId: string, target: BackupTarget) =>
       ["backups", "policy", relayId, target.kind, target.id] as const,
     storage: ["backups", "storage"] as const,
+    /** An App's backup settings. */
+    app: (relayId: string, appId: string) =>
+      ["backups", "app", relayId, appId] as const,
+    /** Restores whose swap didn't finish, on every Relay. */
+    unfinished: ["backups", "unfinished"] as const,
     usage: (relayId: string, target: BackupTarget) =>
       ["backups", "usage", relayId, target.kind, target.id] as const,
   },
@@ -163,6 +198,11 @@ export const queryKeys = {
   brickVersions: (type: string, variant: string) =>
     ["bricks", "versions", type, variant] as const,
   domains: {
+    hostnames: (
+      relayId: string,
+      resourceType: ResourceType,
+      resourceId: string
+    ) => ["domains", "hostnames", relayId, resourceType, resourceId] as const,
     instance: (relayId: string, instanceId: string) =>
       ["domains", "instances", relayId, instanceId] as const,
     settings: ["domains", "settings"] as const,
@@ -181,6 +221,12 @@ export const queryKeys = {
     sources: ["github-sync", "sources"] as const,
   },
   hearthEdge: ["hearth", "edge"] as const,
+  // Apart from its source's keys, so their changes don't read the file from
+  // GitHub again.
+  kilnFile: {
+    repository: (connectionId: string, repository: string, branch: string) =>
+      ["kiln-file", "repository", connectionId, repository, branch] as const,
+  },
   servers: {
     directory: ["servers", "directory"] as const,
     navigation: ["servers", "navigation"] as const,
@@ -196,18 +242,37 @@ export const queryKeys = {
   appDeployments: {
     list: (scope: { appId?: string; relayId?: string }) =>
       ["app-deployments", "list", scope] as const,
-    log: (deploymentId: string) =>
-      ["app-deployments", "log", deploymentId] as const,
+    // Any kind's deployment log.
+    log: (instance: DeploymentInstance, deploymentId: string) =>
+      [
+        "app-deployments",
+        "log",
+        instance.kind,
+        instance.id,
+        deploymentId,
+      ] as const,
+    // App and game server deployments together.
+    all: (scope: DeploymentsScope) =>
+      ["app-deployments", "all", scope] as const,
     summary: (relayId: string, appId: string) =>
       ["app-deployments", "summary", relayId, appId] as const,
+    // A game server's or a database's updates; an App's are in its summary.
+    updates: (relayId: string, instanceId: string) =>
+      ["app-deployments", "updates", relayId, instanceId] as const,
+    states: ["app-deployments", "states"] as const,
   },
   apps: {
     all: ["apps"] as const,
     config: (relayId: string, appId: string) =>
       ["apps", relayId, appId, "config"] as const,
     directory: ["apps", "directory"] as const,
-    webRoutes: (relayId: string, appId: string) =>
-      ["apps", relayId, appId, "web-routes"] as const,
+  },
+  instanceGroups: {
+    all: ["instance-groups"] as const,
+    list: ["instance-groups", "list"] as const,
+    group: (groupId: string) => ["instance-groups", "group", groupId] as const,
+    of: (kind: string, relayId: string, instanceId: string) =>
+      ["instance-groups", relayId, kind, instanceId] as const,
   },
   databases: {
     all: ["databases"] as const,
@@ -217,9 +282,6 @@ export const queryKeys = {
     // Outside "databases", so list refreshes don't measure the volume again.
     container: (relayId: string, databaseId: string) =>
       ["database-container", relayId, databaseId] as const,
-    // Outside "databases": it asks the Relay for every instance's limits.
-    capacity: (relayId: string, databaseId: string) =>
-      resourceLimitsCapacityKey(relayId, "database", databaseId),
   },
   fileActivity: (relayId: string, instanceId: string) =>
     ["file-activity", relayId, instanceId] as const,
@@ -263,25 +325,44 @@ export const queryKeys = {
   schedules: {
     all: ["schedules"] as const,
     options: ["schedules", "options"] as const,
+    // Kept apart from the schedules' own keys: refreshing them must not ask
+    // every Relay for its volumes again.
+    volumeOptions: ["schedule-volume-options"] as const,
   },
   relays: ["relays"] as const,
   relayProxy: (relayId: string) => ["relays", "proxy", relayId] as const,
   relayControlDial: (relayId: string) =>
     ["relays", "control-dial", relayId] as const,
+  // Under the Relay's, so whatever refreshes those refreshes these.
+  appVolumes: (relayId: string, appId: string) =>
+    ["relays", "volumes", relayId, "app", appId] as const,
   relayVolumes: (relayId: string) => ["relays", "volumes", relayId] as const,
+  relayDockerPolicy: (relayId: string) =>
+    ["relays", "docker-policy", relayId] as const,
+  relayDockerStorage: (relayId: string) =>
+    ["relays", "docker-storage", relayId] as const,
   relayProxyModes: ["relays", "proxy-modes"] as const,
   // Beside each game server's own routes, so route changes refresh both.
   relayWebRoutes: (relayId: string) => ["web-routes", relayId] as const,
   relayHostFiles: (relayId: string) =>
     ["relays", "host-files", relayId] as const,
-  tailscale: (relayId: string) => ["tailscale", "relays", relayId] as const,
-  tailscaleStacks: ["tailscale", "stacks"] as const,
+  tunnels: ["tailscale", "tunnels"] as const,
   kilnPlatform: {
     all: ["kiln-platform"] as const,
-    logs: (relayId: string, role: RelayPlatformTarget) =>
-      ["kiln-platform", "logs", relayId, role] as const,
   },
+  // The installation's settings, and where each Relay stands with them.
+  kilnSettings: {
+    all: ["kiln-settings"] as const,
+    installationId: ["kiln-installation-id"] as const,
+    rows: ["kiln-settings", "rows"] as const,
+  },
+  recoveryCode: ["recovery-code"] as const,
+  // The eligibility and latest-release reads sit under the overview, so
+  // invalidating it after updates reads them again too.
   updates: ["updates", "overview"] as const,
+  updateEligibility: ["updates", "overview", "eligibility"] as const,
+  latestReleases: ["updates", "overview", "latest-releases"] as const,
+  updateIndicator: ["updates", "indicator"] as const,
   releaseHistory: ["updates", "release-history"] as const,
   relayRelease: (relayId: string, version: string) =>
     ["updates", "relay", relayId, version] as const,
@@ -310,6 +391,19 @@ export function scheduleOptionsQueryOptions() {
   return queryOptions({
     queryKey: queryKeys.schedules.options,
     queryFn: () => getScheduleOptions(),
+    staleTime: 30_000,
+  })
+}
+
+/**
+ * The volumes the schedule editor offers, as every Relay lists them. Asked
+ * only while the editor is open, since it asks each Relay.
+ */
+export function scheduleVolumeOptionsQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.schedules.volumeOptions,
+    queryFn: () => getScheduleVolumeOptions(),
+    retry: false,
     staleTime: 30_000,
   })
 }
@@ -344,7 +438,6 @@ function mergeRelaySnapshotInstance(
       : updated.connectAddress,
     relayName: current.relayName,
     relayStatus: current.relayStatus,
-    routeId: current.routeId,
   }
 }
 
@@ -381,6 +474,12 @@ export function backupRunsInfiniteQueryOptions(input: BackupRunsQuery) {
     refetchOnWindowFocus: false,
   })
 }
+
+export const appDestinationsQuery = queryOptions({
+  queryKey: ["app-destinations"],
+  queryFn: () => getAppDestinations(),
+  refetchOnWindowFocus: "always",
+})
 
 export function backupStorageQueryOptions() {
   return queryOptions({
@@ -516,7 +615,10 @@ export function relayReachabilityQueryOptions() {
   })
 }
 
-/** Polled only while a Relay memory cell is mounted and the tab is visible. */
+/**
+ * Polled only while the overview map or a Relay node card is mounted and the
+ * tab is visible.
+ */
 export type RelayNodeReading = Awaited<
   ReturnType<typeof getRelayNodeReadings>
 >[number]
@@ -542,6 +644,15 @@ export function relayResourcesQueryOptions(relayId: string) {
     refetchOnWindowFocus: false,
     staleTime: 2_000,
   })
+}
+
+export function selectBackupRelays(
+  snapshot: Awaited<ReturnType<typeof getRelaySnapshot>>
+) {
+  return snapshot.nodes.map(({ relayId, relayName }) => ({
+    relayId,
+    relayName,
+  }))
 }
 
 export function relaySnapshotQueryOptions() {
@@ -617,7 +728,7 @@ export function serverNavigationQueryOptions(input: ServerNavigationInput) {
     queryKey: [
       ...queryKeys.servers.navigation,
       "serverId" in input ? input.serverId : null,
-      "selectedRouteId" in input ? input.selectedRouteId : null,
+      "selectedServerId" in input ? input.selectedServerId : null,
     ],
     queryFn: ({ signal }) => getServerNavigation({ data: input, signal }),
     refetchOnWindowFocus: false,
@@ -631,14 +742,6 @@ export function appDirectoryQueryOptions() {
     queryFn: ({ signal }) => getAppDirectory({ signal }),
     refetchOnWindowFocus: false,
     staleTime: 30_000,
-  })
-}
-
-export function appWebRoutesQueryOptions(relayId: string, appId: string) {
-  return queryOptions({
-    queryKey: queryKeys.apps.webRoutes(relayId, appId),
-    queryFn: () => getAppWebRoutes({ data: { appId, relayId } }),
-    staleTime: 10_000,
   })
 }
 
@@ -689,34 +792,20 @@ export function managedDatabaseContainerQueryOptions(
   })
 }
 
-function resourceLimitsCapacityKey(
-  relayId: string,
-  kind: "app" | "database",
-  id: string
-) {
-  return ["resource-limits-capacity", relayId, kind, id] as const
-}
-
-// What the node can still give an app or database, for its limits editor;
-// null for those who can't see the node.
+// What the node can still give an instance, for its limits; null for those
+// who can't see the node. Its own key, as it asks the Relay for every
+// instance's limits, so list refreshes shouldn't repeat it.
 export function resourceLimitsCapacityQueryOptions(
   relayId: string,
-  kind: "app" | "database",
+  kind: ResourceKind,
   id: string
 ) {
   return queryOptions({
-    queryKey: resourceLimitsCapacityKey(relayId, kind, id),
+    queryKey: ["resource-limits-capacity", relayId, kind, id] as const,
     queryFn: () => getResourceLimitsCapacity({ data: { id, kind, relayId } }),
     retry: false,
     staleTime: 30_000,
   })
-}
-
-export function managedDatabaseCapacityQueryOptions(
-  relayId: string,
-  databaseId: string
-) {
-  return resourceLimitsCapacityQueryOptions(relayId, "database", databaseId)
 }
 
 export function accessCapabilitiesQueryOptions() {
@@ -741,10 +830,14 @@ export function activityQueryOptions(from?: string, to?: string) {
   })
 }
 
-export function invitationPreviewQueryOptions(token: string) {
+export function invitationPreviewQueryOptions(reference: InvitationReference) {
   return queryOptions({
-    queryKey: queryKeys.access.invitation(token),
-    queryFn: () => getInvitationPreview({ data: { token } }),
+    queryKey: queryKeys.access.invitation(
+      "token" in reference
+        ? reference.token
+        : `${reference.id}:${reference.key}`
+    ),
+    queryFn: () => getInvitationPreview({ data: reference }),
     staleTime: 30_000,
   })
 }
@@ -865,14 +958,80 @@ export function relayWebRoutesQueryOptions(relayId: string) {
 
 // Sizes are Docker's last measure, taken in the background; changes
 // refresh the list through the `relay-volumes` topic.
+// An App's backup settings: what's backed up and what isn't. Checked often while
+// a backup of it runs.
+export function appBackupsQueryOptions(relayId: string, appId: string) {
+  return queryOptions({
+    queryFn: () => getAppBackups({ data: { appId, relayId } }),
+    queryKey: queryKeys.backups.app(relayId, appId),
+    refetchInterval: (query) =>
+      query.state.data?.targets.some(
+        (target) =>
+          target.latest?.taskStatus === "queued" ||
+          target.latest?.taskStatus === "running" ||
+          target.restore?.taskStatus === "queued" ||
+          target.restore?.taskStatus === "running"
+      )
+        ? 3_000
+        : false,
+    staleTime: 15_000,
+  })
+}
+
+// Restores whose swap didn't finish, each fencing its volume until someone
+// finishes or abandons it.
+export function unfinishedRestoresQueryOptions() {
+  return queryOptions({
+    queryFn: () => getUnfinishedRestores(),
+    queryKey: queryKeys.backups.unfinished,
+    staleTime: 30_000,
+  })
+}
+
+// What one App owns or uses, which takes only reading that App.
+export function appVolumesQueryOptions(relayId: string, appId: string) {
+  return queryOptions({
+    queryFn: () => getAppVolumes({ data: { appId, relayId } }),
+    queryKey: queryKeys.appVolumes(relayId, appId),
+    refetchInterval: (query) =>
+      query.state.data?.measuring
+        ? 2_000
+        : query.state.data?.referencesKnown === false
+          ? 10_000
+          : false,
+    retry: false,
+    staleTime: 30_000,
+  })
+}
+
 export function relayVolumesQueryOptions(relayId: string) {
   return queryOptions({
     queryFn: () => getRelayVolumes({ data: { relayId } }),
     queryKey: queryKeys.relayVolumes(relayId),
-    // Docker measures sizes in the background; check back until it's done.
-    refetchInterval: (query) => (query.state.data?.measuring ? 2_000 : false),
+    // Docker measures sizes in the background, and other Hearths send which
+    // volumes their Apps name; check back until both are done.
+    refetchInterval: (query) =>
+      query.state.data?.measuring
+        ? 2_000
+        : query.state.data?.protection.ready === false
+          ? 10_000
+          : false,
     retry: false,
     staleTime: 30_000,
+  })
+}
+
+// Docker counts every image's layers for these figures, so they're read
+// when someone opens the Relay's Info page and after a cleanup.
+export function relayDockerStorageQueryOptions(relayId: string) {
+  return queryOptions({
+    queryFn: () => getRelayDockerStorage({ data: { relayId } }),
+    queryKey: queryKeys.relayDockerStorage(relayId),
+    // While a cleanup runs in the background the Relay answers from the
+    // figures it last counted, so checking for its end is cheap.
+    refetchInterval: (query) => (query.state.data?.cleaning ? 3_000 : false),
+    retry: false,
+    staleTime: 60_000,
   })
 }
 
@@ -911,15 +1070,6 @@ export function relayHostFilesQueryOptions(
   })
 }
 
-export function relayTailscaleQueryOptions(relayId: string) {
-  return queryOptions({
-    queryKey: queryKeys.tailscale(relayId),
-    queryFn: () => getRelayTailscale({ data: { id: relayId } }),
-    retry: false,
-    staleTime: 5_000,
-  })
-}
-
 // Kiln's own services, for its pages. Polled while one is open, since
 // a restart or repair changes them over the next minute.
 export function kilnPlatformQueryOptions() {
@@ -932,33 +1082,100 @@ export function kilnPlatformQueryOptions() {
   })
 }
 
-export function kilnPlatformLogsQueryOptions(
-  relayId: string,
-  role: RelayPlatformTarget
-) {
+/** This installation's ID, which never changes while Hearth runs. */
+export function kilnInstallationIdQueryOptions() {
   return queryOptions({
-    queryKey: queryKeys.kilnPlatform.logs(relayId, role),
-    queryFn: () => getKilnPlatformLogs({ data: { lines: 500, relayId, role } }),
-    retry: false,
-    staleTime: 0,
+    queryKey: queryKeys.kilnSettings.installationId,
+    queryFn: () => getKilnInstallationId(),
+    staleTime: Infinity,
   })
 }
 
-export function tailscaleStacksQueryOptions() {
+/**
+ * Whether Kiln's recovery code was saved. Platform administrators only. It
+ * changes only when someone saves it, which invalidates it.
+ */
+export function recoveryCodeStatusQueryOptions() {
   return queryOptions({
-    queryKey: queryKeys.tailscaleStacks,
-    queryFn: () => getTailscaleStacks(),
+    queryKey: queryKeys.recoveryCode,
+    queryFn: () => getRecoveryCodeStatus(),
+    retry: false,
+    staleTime: 5 * 60_000,
+  })
+}
+
+export function tunnelsQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.tunnels,
+    queryFn: () => getTunnels(),
     retry: false,
     staleTime: 10_000,
   })
 }
 
+// Everything the Updates dialog shows at once, from what Hearth already
+// knows. Whether each target can update is `updateEligibilityQueryOptions`,
+// and asking GitHub for newer releases is `latestReleasesQueryOptions`.
 export function updateOverviewQueryOptions() {
   return queryOptions({
     ...systemUpdateOverviewRefetchPolicy,
     queryKey: queryKeys.updates,
-    queryFn: () => getUpdateOverview(),
+    queryFn: () => traceUpdaterWork("overview", () => getUpdateOverview()),
     staleTime: 30_000,
+  })
+}
+
+// Whether anything this person can update is behind or updating, for the
+// sidebar's update button; it reads only what Hearth has. The realtime
+// stream's `updates` topic keeps it current in every tab, and a slow poll
+// catches what it doesn't announce, like a withdrawn release. It sits
+// outside the overview's key, which an update in this tab holds still.
+export function updateIndicatorQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.updateIndicator,
+    queryFn: () => getUpdateIndicator(),
+    refetchInterval: 5 * 60_000,
+    staleTime: 5 * 60_000,
+  })
+}
+
+// Asks each Relay whether its target can update. Hearth answers for those
+// that reply within a second and marks the rest pending; asking again
+// joins their inspections, so a slow Relay holds back only its own row.
+export function updateEligibilityQueryOptions() {
+  return queryOptions({
+    ...systemUpdateOverviewRefetchPolicy,
+    queryKey: queryKeys.updateEligibility,
+    queryFn: () =>
+      traceUpdaterWork("eligibility", () => getUpdateEligibility()),
+    // Not after a failed read: the dialog's Retry asks again.
+    refetchInterval: (query) =>
+      query.state.status !== "error" &&
+      query.state.data &&
+      eligibilityPending(query.state.data)
+        ? 100
+        : false,
+    retry: false,
+    staleTime: 30_000,
+  })
+}
+
+export function eligibilityPending(eligibility: UpdateEligibility): boolean {
+  return (
+    eligibility.hearthPending ||
+    eligibility.relays.some((relay) => relay.pending)
+  )
+}
+
+// Hearth asks GitHub at most every five minutes however often this is read,
+// so reading it more often only repeats Hearth's answer.
+export function latestReleasesQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.latestReleases,
+    queryFn: () => traceUpdaterWork("releases", () => getLatestKilnReleases()),
+    refetchOnWindowFocus: false,
+    retry: false,
+    staleTime: 5 * 60_000,
   })
 }
 
@@ -985,6 +1202,68 @@ export function releaseHistoryInfiniteQueryOptions() {
     // so reopening the changelog shows them at once while they refresh.
     gcTime: 30 * 60_000,
     refetchOnWindowFocus: false,
+    staleTime: 5 * 60_000,
+  })
+}
+
+/** The Bricks a database can be created from. */
+/** The Bricks a tunnel can be made from: Kiln's own tunnel Bricks. */
+export function tunnelBricksQueryOptions() {
+  return queryOptions({
+    queryKey: ["bricks", "tunnels"] as const,
+    queryFn: () => getTunnelBricks(),
+    staleTime: 5 * 60_000,
+  })
+}
+
+export function databaseBricksQueryOptions() {
+  return queryOptions({
+    queryKey: ["bricks", "databases"] as const,
+    queryFn: () => getDatabaseBricks(),
+    staleTime: 5 * 60_000,
+  })
+}
+
+/** The group an instance is in, or null. */
+export function instanceGroupQueryOptions(member: {
+  instanceId: string
+  kind: ResourceKind
+  relayId: string
+}) {
+  return queryOptions({
+    queryKey: queryKeys.instanceGroups.of(
+      member.kind,
+      member.relayId,
+      member.instanceId
+    ),
+    queryFn: () => getInstanceGroup({ data: member }),
+    staleTime: 60_000,
+  })
+}
+
+/** One group by its ID, as this person may see it, for its page. */
+export function instanceGroupByIdQueryOptions(groupId: string) {
+  return queryOptions({
+    queryKey: queryKeys.instanceGroups.group(groupId),
+    queryFn: () => getInstanceGroupById({ data: { groupId } }),
+    staleTime: 30_000,
+  })
+}
+
+/** Every group, each with the members this person may see. */
+export function instanceGroupsQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.instanceGroups.list,
+    queryFn: () => getInstanceGroups(),
+    staleTime: 60_000,
+  })
+}
+
+/** The Bricks an App can be installed from. */
+export function appBricksQueryOptions() {
+  return queryOptions({
+    queryKey: ["bricks", "apps"] as const,
+    queryFn: () => getAppBricks(),
     staleTime: 5 * 60_000,
   })
 }
@@ -1033,6 +1312,19 @@ export function domainSettingsQueryOptions() {
   })
 }
 
+/**
+ * Web route hostnames on no connected domain, read from the Relays. Under
+ * the settings key, so whatever refreshes the page refreshes these too.
+ */
+export function manualWebHostnamesQueryOptions() {
+  return queryOptions({
+    queryKey: [...queryKeys.domains.settings, "manual"] as const,
+    queryFn: () => getManualWebHostnames(),
+    retry: false,
+    staleTime: 30_000,
+  })
+}
+
 export function githubSyncOverviewQueryOptions() {
   return queryOptions({
     queryKey: queryKeys.github.overview,
@@ -1059,6 +1351,14 @@ export function appDeploymentsQueryOptions(scope: {
       }),
     initialPageParam: null as { id: string; startedAt: string } | null,
     getNextPageParam: (page) => page.nextCursor,
+  })
+}
+
+// Which apps have a deploy waiting its turn or running, as Hearth has it.
+export function appDeployStatesQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.appDeployments.states,
+    queryFn: () => getAppDeployStates(),
   })
 }
 
@@ -1090,11 +1390,48 @@ export function appGitHubSourceFileQueryOptions(
   })
 }
 
-export function appDeploymentLogQueryOptions(deploymentId: string) {
+/** An instance whose deployments are listed or read. */
+export interface DeploymentInstance {
+  id: string
+  kind: ResourceKind | "gateway"
+}
+
+/** Any kind of instance's deployment log, from its Relay. */
+export function deploymentLogQueryOptions(
+  instance: DeploymentInstance,
+  deploymentId: string
+) {
   return queryOptions({
-    queryKey: queryKeys.appDeployments.log(deploymentId),
-    queryFn: () => getAppDeploymentLog({ data: { deploymentId } }),
+    queryKey: queryKeys.appDeployments.log(instance, deploymentId),
+    queryFn: () =>
+      getDeploymentLog({
+        data: {
+          deploymentId,
+          instance: { id: instance.id, kind: instance.kind },
+        },
+      }),
     retry: false,
+    // A finished log never changes; one that couldn't be read may come back.
+    staleTime: (query) =>
+      query.state.data?.log?.deployment.finishedAt ? Infinity : 0,
+  })
+}
+
+/** One App's or game server's deployments, one Relay's, or all. */
+export interface DeploymentsScope {
+  instance?: DeploymentInstance
+  relayId?: string
+}
+
+export function deploymentsQueryOptions(scope: DeploymentsScope) {
+  return infiniteQueryOptions({
+    queryKey: queryKeys.appDeployments.all(scope),
+    queryFn: ({ pageParam }) =>
+      getDeployments({
+        data: { ...scope, ...(pageParam && { before: pageParam }) },
+      }),
+    initialPageParam: null as { id: string; startedAt: string } | null,
+    getNextPageParam: (page) => page.nextCursor,
   })
 }
 
@@ -1152,6 +1489,26 @@ export function githubFoldersQueryOptions(
   })
 }
 
+// The Kiln file at the top of a repository's branch, null when it has none.
+// Read from GitHub, so once for a branch rather than as its form changes.
+export function repositoryKilnFileQueryOptions({
+  branch,
+  connectionId,
+  repository,
+}: {
+  branch: string
+  connectionId: string
+  repository: string
+}) {
+  return queryOptions({
+    queryKey: queryKeys.kilnFile.repository(connectionId, repository, branch),
+    queryFn: () =>
+      getRepositoryKilnFile({ data: { branch, connectionId, repository } }),
+    retry: false,
+    staleTime: 30_000,
+  })
+}
+
 // Fixed for the life of the page: the address comes from Hearth's
 // configuration and the edge from the request path.
 export function hearthEdgeQueryOptions() {
@@ -1159,6 +1516,31 @@ export function hearthEdgeQueryOptions() {
     queryKey: queryKeys.hearthEdge,
     queryFn: () => getHearthEdge(),
     staleTime: Infinity,
+  })
+}
+
+/**
+ * The DNS records Kiln keeps for a game server's or app's web routes, and
+ * which of them still wait on a certificate.
+ */
+export function resourceWebHostnamesQueryOptions(
+  relayId: string,
+  resourceType: ResourceType,
+  resourceId: string
+) {
+  return queryOptions({
+    queryKey: queryKeys.domains.hostnames(relayId, resourceType, resourceId),
+    queryFn: () =>
+      getResourceWebHostnames({
+        data:
+          resourceType === "app"
+            ? { relayId, resourceId, resourceType }
+            : resourceType === "database"
+              ? { relayId, resourceId, resourceType }
+              : { relayId, resourceId, resourceType },
+      }),
+    retry: false,
+    staleTime: 10_000,
   })
 }
 
@@ -1279,13 +1661,15 @@ export function relayFileQueryOptions(
 /**
  * Whether to read a file alongside its entry rather than after it, saving a
  * round trip. The entry still decides what the path is; this skips paths the
- * read would fail on or go unused for: directories and database files.
+ * read would fail on or go unused for: directories and files a viewer reads
+ * its own way.
  */
 export function readsFileWithEntry(
   path: string,
   kind: RelayFileEntry["kind"] | undefined
 ) {
-  if (!path || path.endsWith("/") || isDatabaseFilePath(path)) return false
+  if (!path || path.endsWith("/")) return false
+  if (!fileViewerReadsText(fileViewerKind(path))) return false
   if (kind) return kind === "file"
   // An unlisted path, as on a direct load: a name with an extension is
   // almost always a file.
@@ -1309,16 +1693,17 @@ export function relayFileEntryQueryOptions(
   })
 }
 
-export function instanceWebRoutesQueryOptions(
-  relayId: string,
-  instanceId: string
-) {
-  return queryOptions({
-    queryKey: queryKeys.relay.webRoutes(relayId, instanceId),
-    queryFn: () => getInstanceWebRoutes({ data: { instanceId, relayId } }),
+/** An instance's web routes, whatever kind it is. */
+export const webRoutesQueryOptions = (resource: {
+  relayId: string
+  resourceId: string
+  resourceType: "app" | "instance"
+}) =>
+  queryOptions({
+    queryKey: queryKeys.relay.webRoutes(resource.relayId, resource.resourceId),
+    queryFn: () => getWebRoutes({ data: resource }),
     staleTime: 10_000,
   })
-}
 
 export function relayFileActivityQueryOptions(
   relayId: string,

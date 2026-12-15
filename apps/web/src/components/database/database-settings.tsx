@@ -1,6 +1,12 @@
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import type { BackupTarget, ResourceLimits } from "@workspace/contracts"
+import { Link } from "@tanstack/react-router"
+import {
+  databaseConnectionUrl,
+  databaseEngineHasNamedDatabase,
+  type ResourceLimits,
+  databaseTailscaleMember,
+} from "@workspace/contracts"
 import {
   ArrowRight,
   Cable,
@@ -10,10 +16,11 @@ import {
   HardDriveDownload,
   KeyRound,
   LoaderCircle,
+  ScrollText,
   Upload,
 } from "lucide-react"
 
-import { Button } from "@workspace/ui/components/button"
+import { Button, buttonVariants } from "@workspace/ui/components/button"
 import {
   Tooltip,
   TooltipContent,
@@ -28,33 +35,39 @@ import {
   useDatabaseExport,
 } from "@/components/database/database-dialogs"
 import {
+  databaseAddress,
   engineProductLabel,
   type ManagedDatabase,
 } from "@/components/database/database-presentation"
+import type { BackupTarget } from "@workspace/contracts"
 import { EditableIcon } from "@/components/icon-editor-dialog"
 import {
   InfoCopyValue,
   InfoFact,
-  InfoProfile,
   InfoSecretValue,
   InfoSection,
   InfoSectionLink,
 } from "@/components/info-page"
-import { InstanceFavoriteButton } from "@/components/instance-favorite"
+import { InstanceContainerSection } from "@/components/instance-container-section"
+import { InstanceFavoriteToggle } from "@/components/instance-favorite"
+import {
+  InstanceProfile,
+  InstanceProfileBrick,
+} from "@/components/instance-profile"
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
+import { TunnelNameFacts } from "@/components/tunnel/tunnel-name-facts"
+import { LiveServerBrickIcon } from "@/components/server-brick-icon"
 import { RenameButton } from "@/components/rename-dialog"
 import { useCopyFeedback } from "@/components/workspace-header"
+import { formatBytes } from "@/lib/format-bytes"
 import {
   backupUsageQueryOptions,
-  managedDatabaseCapacityQueryOptions,
+  managedDatabaseContainerQueryOptions,
   managedDatabaseCredentialQueryOptions,
   queryKeys,
 } from "@/lib/query-options"
-import { ResourceLimitsSection } from "@/components/resource-limits-section"
-import {
-  renameManagedDatabase,
-  updateManagedDatabaseLimits,
-} from "@/server/databases"
+import { formatDiskLimit } from "@/lib/resource-limits"
+import { changeInstanceLimits, renameInstanceTo } from "@/lib/instance-actions"
 
 // The database's details on its Info page, one section per concern, each
 // with the actions that change it.
@@ -62,7 +75,9 @@ import {
 const DATABASE_NAME_MAX_LENGTH = 120
 const MASK = "••••••••••••"
 
-export function DatabaseGeneralSettings({
+// What the database is, in the profile every kind of instance has: the
+// engine it runs and the image that is deployed from.
+export function DatabaseProfile({
   canRename,
   database,
 }: {
@@ -84,30 +99,40 @@ export function DatabaseGeneralSettings({
     [database.id, database.relayId]
   )
   return (
-    <InfoProfile
+    <InstanceProfile
+      alias="inline"
+      brick={
+        <InstanceProfileBrick
+          icon={
+            <LiveServerBrickIcon
+              brickId={database.brickId}
+              className="size-4 shrink-0"
+              implementation={database.engine}
+            />
+          }
+        >
+          {engineProductLabel(database)}
+        </InstanceProfileBrick>
+      }
+      favorite={
+        <InstanceFavoriteToggle
+          id={database.id}
+          kind="database"
+          name={database.name}
+          relayId={database.relayId}
+          variant="outline"
+        />
+      }
       icon={<EditableIcon canEdit={canRename} editor={editor} />}
       id={database.id}
       idLabel="database ID"
       name={database.name}
-      actions={
-        <>
-          {canRename ? <DatabaseRenameButton database={database} /> : null}
-          <InstanceFavoriteButton
-            id={database.id}
-            kind="database"
-            relayId={database.relayId}
-          />
-        </>
-      }
+      rename={canRename ? <DatabaseRenameButton database={database} /> : null}
     >
-      <InfoFact label="Engine">
-        <InfoCopyValue
-          label="engine"
-          mono={false}
-          value={engineProductLabel(database)}
-        />
+      <InfoFact label="Image">
+        <InfoCopyValue label="image" value={database.image} />
       </InfoFact>
-    </InfoProfile>
+    </InstanceProfile>
   )
 }
 
@@ -116,15 +141,17 @@ function DatabaseRenameButton({ database }: { database: ManagedDatabase }) {
   const queryClient = useQueryClient()
   const rename = React.useCallback(
     async (name: string) => {
-      await renameManagedDatabase({
-        data: { databaseId: database.id, name, relayId: database.relayId },
-      })
+      await renameInstanceTo(
+        { id: database.id, kind: "database", relayId: database.relayId },
+        name
+      )
       await queryClient.invalidateQueries({ queryKey: queryKeys.databases.all })
     },
     [database.id, database.relayId, queryClient]
   )
   return (
     <RenameButton
+      compact
       id={database.id}
       maxLength={DATABASE_NAME_MAX_LENGTH}
       name={database.name}
@@ -169,11 +196,14 @@ export function DatabaseCredentialsSection({
           <CopyConnectionUrlButton
             url={
               values
-                ? databaseConnectionUrl(
-                    database,
-                    values.username,
-                    encodeURIComponent(values.password)
-                  )
+                ? databaseConnectionUrl({
+                    databaseName: database.databaseName,
+                    engine: database.engine,
+                    host: database.hostname,
+                    password: encodeURIComponent(values.password),
+                    port: database.internalPort,
+                    username: values.username,
+                  })
                 : null
             }
           />
@@ -270,7 +300,6 @@ export function DatabaseDataSection({
   canRestore,
   canView,
   database,
-  routeId,
 }: {
   available: boolean
   canExport: boolean
@@ -278,7 +307,6 @@ export function DatabaseDataSection({
   canRestore: boolean
   canView: boolean
   database: ManagedDatabase
-  routeId: string
 }) {
   const exportDump = useDatabaseExport(database)
   const unavailableReason = available
@@ -312,7 +340,7 @@ export function DatabaseDataSection({
           {canView ? (
             <InfoSectionLink
               to="/db/$databaseId/viewer"
-              params={{ databaseId: routeId }}
+              params={{ databaseId: database.id }}
             >
               View Data
             </InfoSectionLink>
@@ -471,18 +499,26 @@ export function SqlImportDropZone({
   )
 }
 
-// How game servers reach the database: only from inside the Relay, once
-// they're connected on its network.
+// How game servers, Apps, and other databases reach the database: only from
+// inside the Relay, once they're connected on its network.
 export function DatabaseConnectionSettings({
   canViewNetwork,
   database,
-  routeId,
 }: {
   canViewNetwork: boolean
   database: ManagedDatabase
-  routeId: string
 }) {
-  const connected = database.connectedInstanceIds.length
+  const connected = database.members.length
+  // Its names in the tunnels it's connected to.
+  const isMember = React.useCallback(
+    (memberId: string) => databaseTailscaleMember(memberId) === database.id,
+    [database.id]
+  )
+  const { engine, internalPort } = database
+  const address = React.useCallback(
+    (hostname: string) => databaseAddress(hostname, { engine, internalPort }),
+    [engine, internalPort]
+  )
   return (
     <InfoSection
       icon={<Cable />}
@@ -491,7 +527,7 @@ export function DatabaseConnectionSettings({
         canViewNetwork ? (
           <InfoSectionLink
             to="/db/$databaseId/network"
-            params={{ databaseId: routeId }}
+            params={{ databaseId: database.id }}
           >
             Network
           </InfoSectionLink>
@@ -501,92 +537,134 @@ export function DatabaseConnectionSettings({
       <InfoFact label="Internal address">
         <InfoCopyValue
           label="internal address"
-          value={`${database.hostname}:${database.internalPort}`}
+          value={databaseAddress(database.hostname, database)}
         />
       </InfoFact>
-      <InfoFact label="Game servers">
+      <InfoFact label="Connections">
         <span className={connected === 0 ? "text-muted-foreground" : undefined}>
-          {connected === 0 ? "None connected" : `${connected} connected`}
+          {connected === 0 ? "None" : connected}
         </span>
       </InfoFact>
+      <TunnelNameFacts address={address} isMember={isMember} />
     </InfoSection>
   )
 }
 
 function hasNamedDatabase(database: Pick<ManagedDatabase, "engine">): boolean {
-  return database.engine !== "redis" && database.engine !== "valkey"
+  return databaseEngineHasNamedDatabase(database.engine)
 }
 
-function databaseConnectionUrl(
-  database: Pick<
-    ManagedDatabase,
-    "databaseName" | "engine" | "hostname" | "internalPort"
-  >,
-  username: string,
-  // Already encoded, or a mask shown in its place.
-  password: string
-): string {
-  const scheme =
-    database.engine === "postgres"
-      ? "postgresql"
-      : hasNamedDatabase(database)
-        ? "mysql"
-        : "redis"
-  const path =
-    scheme === "redis" ? "" : `/${encodeURIComponent(database.databaseName)}`
-  return `${scheme}://${encodeURIComponent(username)}:${password}@${database.hostname}:${database.internalPort}${path}`
-}
-
-// Databases warn rather than stop at their disk limit, so a full disk never
-// takes one offline.
-export function DatabaseLimitsSection({
+// A database's container: what it is, its usage against its limits, and
+// those limits, which open from the header. Databases warn rather than
+// stop at their disk limit, so a full disk never takes one offline. The
+// Relay reports the container's name, data folder, and volume size on
+// request, and only while it's reachable.
+export function DatabaseContainerSection({
   available,
+  canReadLogs,
   database,
   editable,
 }: {
   available: boolean
+  canReadLogs: boolean
   database: ManagedDatabase
   editable: boolean
 }) {
   const queryClient = useQueryClient()
-  const { data: capacity = null } = useQuery({
-    ...managedDatabaseCapacityQueryOptions(database.relayId, database.id),
-    enabled: editable && available,
+  const { data, isPending } = useQuery({
+    ...managedDatabaseContainerQueryOptions(database.relayId, database.id),
+    enabled: available,
   })
+  const pending = available && isPending
   const groups = React.useMemo(
     () => [{ key: "database", limits: database.limits }],
     [database.limits]
+  )
+  const target = React.useMemo(
+    () => ({
+      id: database.id,
+      kind: "database" as const,
+      relayId: database.relayId,
+    }),
+    [database.id, database.relayId]
+  )
+  const running = database.observedState === "running"
+  const usage = React.useMemo(() => ({ ...target, running }), [running, target])
+  const container = React.useMemo(
+    () => ({
+      id: database.containerId,
+      name: data?.containerName ?? null,
+      pending,
+    }),
+    [data?.containerName, database.containerId, pending]
   )
   const save = React.useCallback(
     async (limits: Readonly<Record<string, ResourceLimits>>) => {
       const next = limits.database
       if (!next) return
-      await updateManagedDatabaseLimits({
-        data: {
-          databaseId: database.id,
-          limits: next,
-          relayId: database.relayId,
-        },
-      })
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.databases.all }),
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.databases.capacity(database.relayId, database.id),
-        }),
-      ])
+      await changeInstanceLimits(
+        { id: database.id, kind: "database", relayId: database.relayId },
+        { limits: next }
+      )
+      await queryClient.invalidateQueries({ queryKey: queryKeys.databases.all })
     },
     [database.id, database.relayId, queryClient]
   )
   return (
-    <ResourceLimitsSection
-      capacity={capacity}
-      disabledReason={
-        available ? undefined : "Reconnect this database's Relay first"
+    <InstanceContainerSection
+      container={container}
+      dataDirectory={data?.dataDirectory ?? null}
+      disk={
+        data?.volumeBytes != null ? (
+          <span className="tabular-nums">
+            {formatBytes(data.volumeBytes)} used
+            {database.limits.diskBytes === null
+              ? ""
+              : ` of ${formatBytes(database.limits.diskBytes)}`}
+          </span>
+        ) : pending ? (
+          <LoaderCircle
+            aria-label="Loading"
+            className="size-3.5 animate-spin text-muted-foreground"
+          />
+        ) : (
+          <span className="tabular-nums">
+            {formatDiskLimit(database.limits.diskBytes)}
+          </span>
+        )
       }
-      editable={editable}
-      groups={groups}
-      hint="Changing memory or CPU applies at once. Removing one restarts the database. Over its disk limit, the database keeps running and everyone with access is warned."
-      onSave={save}
+      limits={database.limits}
+      limitsDialog={{
+        disabledReason: available
+          ? undefined
+          : "Reconnect this database's Relay first",
+        editable,
+        groups,
+        hint: "Changing memory or CPU applies at once. Removing one restarts the database. Over its disk limit, the database keeps running and everyone with access is warned.",
+        onSave: save,
+        target,
+      }}
+      links={
+        canReadLogs ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Link
+                aria-label="Logs"
+                to="/db/$databaseId/logs"
+                params={{ databaseId: database.id }}
+                className={cn(
+                  buttonVariants({ size: "icon-sm", variant: "ghost" }),
+                  "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <ScrollText />
+              </Link>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Logs</TooltipContent>
+          </Tooltip>
+        ) : null
+      }
+      usage={usage}
     />
   )
 }

@@ -26,6 +26,8 @@ services:
     environment:
       KILN_RELAY_MODE: platform
       KILN_RELAY_CONTAINER: kiln-relay
+      # How Kiln was installed, which its telemetry reports.
+      KILN_INSTALL_METHOD: compose
       # Inside the container, whatever .env says: KILN_SFTP_PORT moves the
       # host's side.
       KILN_RELAY_SFTP_PORT: "2022"

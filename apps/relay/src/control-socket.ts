@@ -17,6 +17,7 @@ import {
   Schedule,
   Schema,
 } from "effect"
+import { cloudflareRayAttributes } from "@workspace/telemetry"
 import type { Effect as EffectType } from "effect"
 import { WebSocket, WebSocketServer } from "ws"
 
@@ -26,49 +27,16 @@ import {
   relayAuthChallengeTranscript,
   relayAuthResponseTranscript,
   relayHearthContainerTranscript,
-  relayBrowserCapabilityV2Feature,
-  relayBrowserLeaseRenewalV1Feature,
   relayControlDeadlineMs,
   relayControlMaxFrameBytes,
   relayControlRequestTimeoutMs,
   relayControlProtocol,
-  relayConsoleResourcesV1Feature,
-  relayAppsV1Feature,
-  relayLogsV1Feature,
-  relayProxyConfigurationV1Feature,
-  relayWebRouteOptionsV1Feature,
-  relayHostFilesV1Feature,
-  relayLinkedBackupsV1Feature,
-  relayTransferSpaceV1Feature,
-  relayPeerTransfersV1Feature,
-  relayControlDialV1Feature,
-  relayTunnelV1Feature,
-  relayRestartV1Feature,
-  relayResourcesV1Feature,
-  relayFilePutV1Feature,
-  relayResourceLimitsV1Feature,
-  relayDatabaseLimitsV1Feature,
-  relayAppLimitsV1Feature,
-  relayAppGitHubV1Feature,
-  relayAppImageUpdatesV1Feature,
-  relaySecurityInventoryV1Feature,
-  relayIconReadV1Feature,
-  relayPlatformV1Feature,
-  relayPlatformV2Feature,
-  relayPlatformDatabaseV1Feature,
-  relayDatabaseDumpFilesV1Feature,
-  relayInstallationV1Feature,
-  relayVolumesV1Feature,
-  relayDatabaseProvisioningV1Feature,
-  relayAppProvisioningV1Feature,
-  appIdFromFileRoot,
-  isRelayFileRoot,
-  relayFileRequestReplayV1Feature,
-  relaySnapshotDeltaFeature,
-  relaySnapshotNodeResourcesFeature,
+  peerTransferAction,
   isAuditedRelayControlOperation,
   relayControlOperationChanges,
   relayControlOperationRefusedWhilePaused,
+  relayAuditSubject,
+  type HostedScopeType,
 } from "@workspace/contracts"
 import type {
   RelayAuthChallenge,
@@ -83,9 +51,17 @@ import type {
   RelaySnapshot,
 } from "@workspace/contracts"
 
-import { RelayNotFoundError } from "./effect/errors.js"
+import {
+  BrickRecipeError,
+  ProvisioningConflictError,
+  RelayDatabaseBrowserError,
+  RelayFilesystemError,
+  RelayNotFoundError,
+  RelayRefusalError,
+} from "./effect/errors.js"
 import { promiseEffect } from "./effect/promise.js"
 import {
+  logRelayEvent,
   reportRelayError,
   traceParentSpan,
   traceRelayEffect,
@@ -94,7 +70,7 @@ import {
 import {
   actionsForRole,
   fileMutationAction,
-  fileTransferAction,
+  fileRootAction,
   isActionAllowed,
 } from "./permissions.js"
 import { relayBuildLabel } from "./build-info.js"
@@ -127,6 +103,7 @@ const MAX_CONTROL_SESSIONS = 128
 const MAX_CONTROL_SESSIONS_PER_CLIENT = 4
 
 export interface HearthContainerClaim {
+  readonly clientId: string
   readonly containerId: string
   readonly installationId: string
   readonly proof: string
@@ -137,6 +114,8 @@ export interface ControlSocketOptions {
   // Saves the installation ID a full-access Hearth authenticated with. The
   // session is ready only once this settles; it reports its own failures.
   readonly adoptInstallationId?: (installationId: string) => Promise<void>
+  // Saves the name a full-access Hearth calls this Relay, the same way.
+  readonly adoptRelayName?: (name: string) => Promise<void>
   /**
    * Checks, in the background, the container a full-access Hearth says it
    * runs in: `proof` must be an HMAC of `transcript` keyed by that
@@ -149,6 +128,12 @@ export interface ControlSocketOptions {
    * wait for the build it is about to remove.
    */
   readonly beforeRun?: (request: RelayControlRequest) => void
+  /**
+   * Runs as a Hearth's control connection authenticates, before it takes
+   * requests, with an ID that connection alone has; `execute` gets it with
+   * each request the connection sent.
+   */
+  readonly clientConnected?: (clientId: string, connectionId: string) => void
   readonly execute: (
     request: RelayControlRequest,
     client: RelayClientGrant,
@@ -158,11 +143,13 @@ export interface ControlSocketOptions {
       payload: unknown,
       timeoutMs: number
     ) => Promise<unknown>,
-    /** What the connected Hearth announced it understands. */
-    hearthFeatures: ReadonlySet<string>
+    /** The control connection the request came on (`clientConnected`). */
+    connectionId: string
   ) => Promise<unknown>
   readonly identity: RelayIdentity
   readonly initialSnapshot: () => Promise<unknown>
+  /** This Relay's journal of changes (`RelayStateStore.operationJournalId`). */
+  readonly journalId: string
   /** The lanes every Relay mutation waits in. */
   readonly lanes: OperationLanes
   /**
@@ -194,11 +181,14 @@ export interface ControlSocketServer {
   readonly adoptDialed: (
     socket: WebSocket,
     binding: RelayDialBinding,
-    peerAddress: string | undefined
+    peerAddress: string | undefined,
+    cfRay: string | undefined
   ) => void
   /** How full the control sessions are, across every Hearth session. */
   readonly capacity: () => ControlCapacity
   readonly close: () => Promise<void>
+  /** Control websockets open, authenticated or not. */
+  readonly connections: () => number
   readonly requestClients: (
     operation: RelayControlOperation,
     payload: unknown,
@@ -261,6 +251,7 @@ export function attachControlSocket(
   const serve = (
     socket: WebSocket,
     peerAddress: string | undefined,
+    cfRay: string | undefined,
     dial: RelayDialBinding | null
   ) => {
     if (sockets.size >= MAX_CONTROL_SESSIONS) {
@@ -278,6 +269,7 @@ export function attachControlSocket(
       operations,
       capacity,
       peerAddress,
+      cfRay,
       dial
     )
     socket.once("close", () => {
@@ -290,7 +282,13 @@ export function attachControlSocket(
   }
 
   wss.on("connection", (socket, request) => {
-    serve(socket, request.socket.remoteAddress, null)
+    const cfRay = request.headers["cf-ray"]
+    serve(
+      socket,
+      request.socket.remoteAddress,
+      typeof cfRay === "string" ? cfRay : undefined,
+      null
+    )
   })
 
   const heartbeatFiber = Effect.runFork(
@@ -300,6 +298,7 @@ export function attachControlSocket(
           for (const socket of sockets) {
             const tracked = socket as TrackedWebSocket
             if (tracked.kilnAlive === false) {
+              tracked.kilnUnresponsive = true
               socket.terminate()
               continue
             }
@@ -313,8 +312,8 @@ export function attachControlSocket(
   )
 
   return {
-    adoptDialed: (socket, binding, peerAddress) => {
-      serve(socket, peerAddress, binding)
+    adoptDialed: (socket, binding, peerAddress, cfRay) => {
+      serve(socket, peerAddress, cfRay, binding)
     },
     capacity: () => {
       const now = Date.now()
@@ -340,6 +339,7 @@ export function attachControlSocket(
         reversePending,
       }
     },
+    connections: () => sockets.size,
     close: () =>
       Effect.runPromise(
         Effect.gen(function* () {
@@ -401,6 +401,8 @@ export function attachControlSocket(
 
 interface TrackedWebSocket extends WebSocket {
   kilnAlive?: boolean
+  // Set when the heartbeat dropped it for not answering a ping.
+  kilnUnresponsive?: boolean
 }
 
 interface InFlightRequest {
@@ -442,13 +444,15 @@ function authenticateSocket(
   operations: OperationRegistry,
   capacity: CapacityTracking,
   peerAddress: string | undefined,
+  // The Cloudflare request the connection came through, if it did.
+  cfRay: string | undefined,
   dial: RelayDialBinding | null
 ): void {
   const unsignedChallenge = {
     ...(dial ? { dial } : {}),
     expiresAt: Date.now() + relayAuthenticationWindowMs,
     nonce: randomBytes(32).toString("base64url"),
-    relayId: options.identity.fingerprint,
+    relayId: options.identity.id,
     sessionId: randomUUID(),
     type: "auth.challenge" as const,
     v: 1 as const,
@@ -464,12 +468,10 @@ function authenticateSocket(
   send(socket, challenge)
 
   let authenticatedClient: RelayClientGrant | null = null
+  const connectionId = randomUUID()
   let unsubscribeSnapshots: (() => void) | null = null
   let eventSequence = 0
   let previousSnapshot: RelaySnapshot | null = null
-  let snapshotDeltasEnabled = false
-  let hearthFeatures: ReadonlySet<string> = new Set()
-  let nodeResourceDeltasEnabled = false
   const inFlight = new Map<string, InFlightRequest>()
   const reversePending = new Map<string, Deferred.Deferred<unknown, Error>>()
   const tracked = { inFlight, reversePending }
@@ -487,7 +489,17 @@ function authenticateSocket(
     )
   )
 
+  // What the log says about this session when it closes.
+  const openedAt = Date.now()
+  let authenticatedAt: number | null = null
+  let lastPongAt = openedAt
+  let socketError: string | null = null
+  socket.on("error", (cause) => {
+    socketError ??= cause.message
+  })
+
   socket.on("pong", () => {
+    lastPongAt = Date.now()
     ;(socket as TrackedWebSocket).kilnAlive = true
   })
   ;(socket as TrackedWebSocket).kilnAlive = true
@@ -517,8 +529,8 @@ function authenticateSocket(
         authenticateClientEffect(
           message.clientId,
           message.signature,
-          message.features ?? [],
           message.installationId,
+          message.relayName,
           message.hearthContainer
         ).pipe(
           Effect.tap(() =>
@@ -573,9 +585,7 @@ function authenticateSocket(
       return
     }
     if (inFlight.size >= MAX_IN_FLIGHT_REQUESTS) {
-      Effect.runFork(
-        countRelayRefusal(options.identity.fingerprint, "in_flight_limit")
-      )
+      Effect.runFork(countRelayRefusal(options.identity.id, "in_flight_limit"))
       sendError(
         socket,
         message.id,
@@ -591,6 +601,20 @@ function authenticateSocket(
         message.id,
         "duplicate_request",
         "A request with this ID is already in flight"
+      )
+      return
+    }
+    // Sent for a journal this Relay no longer keeps: the change, or the
+    // outcome asked about, may be one it forgot when its state was rebuilt.
+    if (
+      message.journalId !== undefined &&
+      message.journalId !== options.journalId
+    ) {
+      sendError(
+        socket,
+        message.id,
+        "journal_changed",
+        "This Relay's state was rebuilt since that change was sent"
       )
       return
     }
@@ -614,7 +638,10 @@ function authenticateSocket(
     const ticket =
       locks === null
         ? null
-        : options.lanes.admit({ label: message.operation, locks })
+        : options.lanes.admit({
+            label: message.operation,
+            locks,
+          })
     const request: InFlightRequest = {
       controller,
       fiber: null,
@@ -675,7 +702,10 @@ function authenticateSocket(
     )
   })
 
-  socket.once("close", () => {
+  socket.once("close", (code, reason) => {
+    if (authenticatedClient) {
+      logSessionClosed(code, reason.toString())
+    }
     authenticationTimeoutFiber.interruptUnsafe()
     authenticationAttempt?.interruptUnsafe()
     authenticationAttempt = null
@@ -701,11 +731,53 @@ function authenticateSocket(
     reversePending.clear()
   })
 
+  // One line for every session that authenticated, so a brief drop leaves
+  // a record on the Relay of who closed it and why. Hearth logs its side
+  // under the same session ID, and the same Cloudflare request.
+  const ingress = cloudflareRayAttributes(cfRay)
+  function sessionLogAttributes() {
+    return {
+      ...ingress,
+      "kiln.hearth.client_id": authenticatedClient?.id ?? null,
+      "kiln.relay.connection_id": connectionId,
+      "kiln.relay.control.opener": dial ? "relay" : "hearth",
+      "kiln.relay.session_id": challenge.sessionId,
+    }
+  }
+
+  function logSessionClosed(code: number, reason: string): void {
+    const now = Date.now()
+    const unresponsive = (socket as TrackedWebSocket).kilnUnresponsive === true
+    // Ones that closed cleanly, such as Hearth moving to another socket or
+    // the Relay shutting down, aren't drops.
+    const clean = !unresponsive && (code === 1000 || code === 1001)
+    logRelayEvent(
+      clean ? "info" : "warning",
+      unresponsive
+        ? "Dropped Hearth's control connection: it stopped answering pings"
+        : "Hearth's control connection closed",
+      {
+        ...sessionLogAttributes(),
+        "kiln.relay.control.close_cause": unresponsive
+          ? "heartbeat"
+          : socketError
+            ? "error"
+            : "closed",
+        "kiln.relay.control.error": socketError,
+        "kiln.relay.control.in_flight": inFlight.size,
+        "kiln.relay.control.last_pong_ms": now - lastPongAt,
+        "kiln.relay.control.session_ms": now - (authenticatedAt ?? openedAt),
+        "websocket.close.code": code,
+        "websocket.close.reason": reason || null,
+      }
+    )
+  }
+
   function authenticateClientEffect(
     clientId: string,
     signature: string,
-    features: ReadonlyArray<string>,
     installationId: string | undefined,
+    relayName: string | undefined,
     hearthContainer: { readonly id: string; readonly proof: string } | undefined
   ): EffectType.Effect<void, Error> {
     return Effect.gen(function* () {
@@ -732,14 +804,10 @@ function authenticateSocket(
       ) {
         return yield* controlFailure("Invalid Hearth identity proof")
       }
-      hearthFeatures = new Set(features)
-      snapshotDeltasEnabled = features.includes(relaySnapshotDeltaFeature)
-      nodeResourceDeltasEnabled = features.includes(
-        relaySnapshotNodeResourcesFeature
-      )
       yield* completedAuthenticationEffect(
         client,
         installationId,
+        relayName,
         hearthContainer
       )
     })
@@ -790,11 +858,6 @@ function authenticateSocket(
             })
             return
           }
-          const action = actionForRequest(request)
-          const actions = actionsForRole(
-            currentClient.role,
-            currentClient.actions
-          )
           if (request.operation === "operation.get") {
             const lookup = yield* lookupOperation(
               currentClient.id,
@@ -803,12 +866,7 @@ function authenticateSocket(
             yield* Effect.sync(() => sendResponse(request, lookup))
             return
           }
-          const issuerInternal =
-            request.operation === "browser.authorization.revise"
-          if (
-            !issuerInternal &&
-            (!action || !isActionAllowed(actions, action))
-          ) {
+          if (!requestAllowed(request, currentClient)) {
             yield* Effect.sync(() => {
               sendError(
                 socket,
@@ -819,28 +877,52 @@ function authenticateSocket(
             })
             return
           }
-          const execution = promiseOperation(() => {
-            const running = traceRelayPromise(
-              "relay.control.execute",
-              () =>
-                options.execute(
-                  request,
-                  currentClient,
-                  controller.signal,
-                  (operation, requestPayload, timeoutMs) =>
-                    requestClient(
-                      operation,
-                      requestPayload,
-                      timeoutMs,
-                      request.subject
-                    ),
-                  hearthFeatures
-                ),
-              { "relay.operation": request.operation }
-            )
-            onWork(running)
-            return running
-          })
+          const execute = (client: RelayClientGrant) =>
+            promiseOperation(() => {
+              const running = traceRelayPromise(
+                "relay.control.execute",
+                () =>
+                  options.execute(
+                    request,
+                    client,
+                    controller.signal,
+                    (operation, requestPayload, timeoutMs) =>
+                      requestClient(
+                        operation,
+                        requestPayload,
+                        timeoutMs,
+                        request.subject
+                      ),
+                    connectionId
+                  ),
+                { "relay.operation": request.operation }
+              )
+              onWork(running)
+              return running
+            })
+          // One that waited its turn is checked again as it starts, so a
+          // client revoked, or stripped of the action, while it waited
+          // changes nothing.
+          const execution =
+            ticket?.grantedAtOnce === false
+              ? promiseOperation(() =>
+                  options.runEffect(
+                    options.state.findClientById(sessionClient.id)
+                  )
+                ).pipe(
+                  Effect.flatMap((client) =>
+                    client && requestAllowed(request, client)
+                      ? execute(client)
+                      : Effect.fail(
+                          new RecordedFailure(
+                            "forbidden",
+                            "Relay permission denied",
+                            false
+                          )
+                        )
+                  )
+                )
+              : execute(currentClient)
           if (
             options.lanes.paused &&
             relayControlOperationRefusedWhilePaused(request.operation)
@@ -912,6 +994,13 @@ function authenticateSocket(
         ...(request.operationId
           ? { "relay.operation_id": request.operationId }
           : {}),
+        ...(request.parent
+          ? {
+              "kiln.operation.id": request.parent.operationId,
+              "kiln.operation.name": request.parent.name,
+              "kiln.operation.step": request.parent.step,
+            }
+          : {}),
       },
       traceParentSpan(request.traceparent)
     )
@@ -932,7 +1021,7 @@ function authenticateSocket(
           )
           // Too many changes were already waiting in the lanes.
           return failure.code === "too_many_requests"
-            ? countRelayRefusal(options.identity.fingerprint, "lanes_full")
+            ? countRelayRefusal(options.identity.id, "lanes_full")
             : Effect.void
         })
       )
@@ -1154,6 +1243,7 @@ function authenticateSocket(
   function completedAuthenticationEffect(
     client: RelayClientGrant,
     installationId: string | undefined,
+    relayName: string | undefined,
     hearthContainer: { readonly id: string; readonly proof: string } | undefined
   ): EffectType.Effect<void, Error> {
     return Effect.gen(function* () {
@@ -1176,6 +1266,10 @@ function authenticateSocket(
       if (adopt && installationId && client.role === "full_access") {
         yield* promiseOperation(() => adopt(installationId)).pipe(Effect.ignore)
       }
+      const adoptName = options.adoptRelayName
+      if (adoptName && relayName && client.role === "full_access") {
+        yield* promiseOperation(() => adoptName(relayName)).pipe(Effect.ignore)
+      }
       if (
         options.identifyHearth &&
         hearthContainer &&
@@ -1183,6 +1277,7 @@ function authenticateSocket(
         client.role === "full_access"
       ) {
         options.identifyHearth({
+          clientId: client.id,
           containerId: hearthContainer.id,
           installationId,
           proof: hearthContainer.proof,
@@ -1194,6 +1289,12 @@ function authenticateSocket(
         })
       }
       authenticatedClient = client
+      authenticatedAt = Date.now()
+      logRelayEvent(
+        "info",
+        "Hearth's control connection opened",
+        sessionLogAttributes()
+      )
       yield* Fiber.interrupt(authenticationTimeoutFiber)
       yield* promiseOperation(() =>
         options.runEffect(
@@ -1214,46 +1315,14 @@ function authenticateSocket(
         actions: actionsForRole(client.role, client.actions),
         browserIssuerGeneration: browserAuthorization.issuerGeneration,
         clientId: client.id,
-        features: [
-          relayBrowserCapabilityV2Feature,
-          relayBrowserLeaseRenewalV1Feature,
-          relayFileRequestReplayV1Feature,
-          relayConsoleResourcesV1Feature,
-          relayAppsV1Feature,
-          relayLogsV1Feature,
-          relayProxyConfigurationV1Feature,
-          relayHostFilesV1Feature,
-          relayRestartV1Feature,
-          relayResourcesV1Feature,
-          relayFilePutV1Feature,
-          relayResourceLimitsV1Feature,
-          relayDatabaseLimitsV1Feature,
-          relayAppLimitsV1Feature,
-          relayDatabaseProvisioningV1Feature,
-          relayAppProvisioningV1Feature,
-          relayAppGitHubV1Feature,
-          relayVolumesV1Feature,
-          relayAppImageUpdatesV1Feature,
-          relayPlatformV1Feature,
-          relayPlatformV2Feature,
-          relayPlatformDatabaseV1Feature,
-          relayDatabaseDumpFilesV1Feature,
-          relayInstallationV1Feature,
-          relaySecurityInventoryV1Feature,
-          relayWebRouteOptionsV1Feature,
-          relayPeerTransfersV1Feature,
-          relayIconReadV1Feature,
-          relayLinkedBackupsV1Feature,
-          relayTransferSpaceV1Feature,
-          relayControlDialV1Feature,
-          relayTunnelV1Feature,
-        ],
+        journalId: options.journalId,
         protocol: relayControlProtocol,
         relayBuild: relayBuildLabel(),
         role: client.role,
         type: "auth.ready",
         v: 1,
       }
+      options.clientConnected?.(client.id, connectionId)
       send(socket, ready)
       const initialSnapshot = (yield* promiseOperation(
         options.initialSnapshot
@@ -1274,20 +1343,8 @@ function authenticateSocket(
         const next = payload as RelaySnapshot
         previousSnapshot = next
         if (!previous) return
-        if (!snapshotDeltasEnabled) {
-          const update: RelayControlEvent = {
-            event: "relay.snapshot",
-            id: randomUUID(),
-            payload: next,
-            seq: ++eventSequence,
-            type: "event",
-            v: 1,
-          }
-          send(socket, update)
-          return
-        }
         const delta = createRelaySnapshotDelta(previous, next, {
-          nodeResources: nodeResourceDeltasEnabled,
+          nodeResources: true,
         })
         if (!delta) return
         const update: RelayControlEvent = {
@@ -1345,9 +1402,7 @@ function authenticateSocket(
           v: 1,
         })
         return yield* Deferred.await(response).pipe(
-          Effect.timeout(
-            reverseRequestCancellationGraceMs(operation, duration)
-          ),
+          Effect.timeout(1_000),
           Effect.catchTag("TimeoutError", () =>
             controlFailure(
               `Hearth request timed out after ${duration}ms and did not confirm cancellation`
@@ -1365,6 +1420,24 @@ function authenticateSocket(
   }
 }
 
+// Whether the client's grant lets it send the request: checked as the
+// request arrives, and again once it has waited its turn.
+function requestAllowed(
+  request: RelayControlRequest,
+  client: RelayClientGrant
+): boolean {
+  if (anyClientOperations.has(request.operation)) return true
+  const action = actionForRequest(request)
+  const actions = actionsForRole(client.role, client.actions)
+  const memberActions = memberActionsForRequest(request)
+  return (
+    action !== null &&
+    isActionAllowed(actions, action) &&
+    memberActions !== null &&
+    memberActions.every((member) => isActionAllowed(actions, member))
+  )
+}
+
 // Runs a request in its lane; the lane notes on the request's span how long
 // it waited for its turn.
 function runInLane<A, E>(
@@ -1374,34 +1447,26 @@ function runInLane<A, E>(
   return ticket ? ticket.run(execution) : execution
 }
 
-function reverseRequestCancellationGraceMs(
-  operation: RelayControlOperation,
-  duration: number
-): number {
-  if (operation === "hearth.tailscale.instance.detach") {
-    // A cancelled prepare may be inside one 60s peer RPC, then needs one
-    // additional peer-RPC window to restore every node already changed.
-    return Math.min(130_000, duration * 2 + 1_000)
-  }
-  return 1_000
-}
-
 function auditDetailsForRequest(
   request: RelayControlRequest,
   result: unknown
 ): Readonly<Record<string, unknown>> {
   const details: Record<string, unknown> = { operation: request.operation }
+  // The Hearth operation run it was sent for: Activity shows Hearth's own
+  // record of a change it owns in place of the requests its run sent, as
+  // an App's port change reaches its Relay only as the volumes its
+  // configuration names (`app.volumes.write`).
+  if (request.parent) {
+    details.hearthOperation = request.parent.name
+    details.hearthOperationId = request.parent.operationId
+    details.hearthOperationStep = request.parent.step
+  }
   const permission = actionForRequest(request)
   if (permission) {
     details.permission = permission
   }
   if (request.subject) {
-    const cliSubject = parseCliSubject(request.subject)
-    details.subject = cliSubject?.userId ?? request.subject
-    if (cliSubject) {
-      details.source = "cli"
-      details.cliCredentialId = cliSubject.credentialId
-    }
+    Object.assign(details, relayAuditSubject(request.subject))
   }
   if (
     !request.payload ||
@@ -1421,31 +1486,41 @@ function auditDetailsForRequest(
     details.appId = payload.appId
   }
   if (
-    (request.operation === "app.create" ||
-      request.operation === "app.provision.prepare") &&
+    request.operation === "app.provision.prepare" &&
     typeof payload.id === "string"
   ) {
     details.appId = payload.id
   }
   if (
-    (request.operation === "database.create" ||
-      request.operation === "database.provision.prepare") &&
+    request.operation === "database.provision.prepare" &&
     typeof payload.id === "string"
   ) {
     details.databaseId = payload.id
   }
-  if (
-    (request.operation === "instance.action" ||
-      request.operation === "app.action") &&
-    typeof payload.action === "string"
-  ) {
-    details.action = payload.action
+  if (request.operation === "instance.action") {
+    // Its target under the name each kind's records go by.
+    const target = kindAuditTarget(payload.kind)
+    if (target && typeof payload.id === "string") details[target] = payload.id
+    if (typeof payload.action === "string") details.action = payload.action
   }
   if (
-    request.operation === "instance.startup.write" &&
-    payload.reinstall === true
+    request.operation === "instance.deploy" ||
+    request.operation === "instance.limits.write" ||
+    request.operation === "instance.network.routes.write"
   ) {
-    details.reinstall = true
+    const target = kindAuditTarget(payload.kind)
+    if (target && typeof payload.id === "string") details[target] = payload.id
+  }
+  if (
+    request.operation === "terminal.attach" ||
+    request.operation === "terminal.restart"
+  ) {
+    // Its target under the name each kind's records go by.
+    const target = objectRecord(payload, "target")
+    const kind = objectString(target, "kind")
+    const id = objectString(target, "id")
+    const record = kindAuditTarget(kind)
+    if (record && id) details[record] = id
   }
   if (
     (request.operation === "instance.create" ||
@@ -1460,15 +1535,6 @@ function auditDetailsForRequest(
     }
   }
   return details
-}
-
-function parseCliSubject(
-  subject: string
-): { credentialId: string; userId: string } | null {
-  const match = /^cli\/([0-9a-f-]{36})\/([0-9A-Za-z_-]{1,64})$/u.exec(subject)
-  return match?.[1] && match[2]
-    ? { credentialId: match[1], userId: match[2] }
-    : null
 }
 
 function closeClientSockets(
@@ -1505,7 +1571,91 @@ function authenticationVerifier(options: {
   )
 }
 
-function appFileAction(operation: RelayControlOperation): RelayAction {
+// The one place that says which action a power request takes: the same one
+// for a game server, a database and an App, and none for anything else.
+function powerAction(
+  kind: string | null,
+  action: string | null
+): RelayAction | null {
+  if (!isInstanceKind(kind)) return null
+  if (action === "start") return "instance.power.start"
+  if (action === "stop") return "instance.power.stop"
+  if (action === "restart") return "instance.power.restart"
+  if (action === "kill") return "instance.power.kill"
+  return null
+}
+
+// The one place that says which action a deploy takes: the same one for
+// every kind that deploys, and none for anything else.
+function deployAction(kind: string | null): RelayAction | null {
+  return isInstanceKind(kind) ? "instance.deploy" : null
+}
+
+// The one place that says which action a terminal takes, by what its shell
+// runs in. Null refuses a target it doesn't know.
+function terminalAction(target: object | null): RelayAction | null {
+  switch (objectString(target, "kind")) {
+    // A shell in any kind of instance takes the same action.
+    case "instance":
+    case "database":
+    case "app":
+    case "tunnel":
+      return "instance.terminal"
+    // Kiln's own containers are as much as the host's shell.
+    case "relay":
+    case "platform":
+      return "relay.terminal"
+    default:
+      return null
+  }
+}
+
+// The one place that says which action reading an instance takes: each
+// kind's own, and none for anything else.
+function readAction(kind: string | null): RelayAction | null {
+  return kind === "instance"
+    ? "instance.read"
+    : kind === "database"
+      ? "database.read"
+      : kind === "app"
+        ? "app.read"
+        : null
+}
+
+// The kinds of instance that have web routes.
+function routeKind(kind: string | null): kind is "app" | "instance" {
+  return kind === "instance" || kind === "app"
+}
+
+// The kinds of instance a request that names its kind can be for.
+function isInstanceKind(kind: string | null): kind is HostedScopeType {
+  return (
+    kind === "instance" ||
+    kind === "database" ||
+    kind === "app" ||
+    kind === "tunnel"
+  )
+}
+
+function kindAuditTarget(
+  kind: unknown
+): "appId" | "databaseId" | "instanceId" | "tunnelId" | null {
+  return kind === "instance"
+    ? "instanceId"
+    : kind === "app"
+      ? "appId"
+      : kind === "database"
+        ? "databaseId"
+        : kind === "tunnel"
+          ? "tunnelId"
+          : null
+}
+
+// Whether a file operation only reads, for roots with one action to read and
+// one to change.
+function fileOperationAccess(
+  operation: RelayControlOperation
+): "read" | "write" {
   switch (operation) {
     case "instance.files.list":
     case "instance.files.directory.list":
@@ -1514,28 +1664,80 @@ function appFileAction(operation: RelayControlOperation): RelayAction {
     case "instance.files.stat":
     case "instance.files.read":
     case "instance.files.database.read":
-      return "app.files.read"
+      return "read"
     default:
-      return "app.files.write"
+      return "write"
   }
 }
 
-function actionForRequest(request: RelayControlRequest): RelayAction | null {
-  if (
-    request.operation.startsWith("instance.files.") &&
-    isRelayFileRoot(objectString(request.payload, "instanceId") ?? "")
-  ) {
-    const action = appFileAction(request.operation)
-    return action === "app.files.read"
-      ? "relay.files.read"
-      : "relay.files.write"
+/**
+ * What a request needs besides its action, of the other resource it
+ * changes: a database connection changes its member as well as the
+ * database. Null refuses a request that doesn't say what it changes.
+ */
+function memberActionsForRequest(
+  request: RelayControlRequest
+): ReadonlyArray<RelayAction> | null {
+  switch (request.operation) {
+    case "database.network.write": {
+      const member =
+        request.payload && typeof request.payload === "object"
+          ? (request.payload as Record<string, unknown>).member
+          : undefined
+      switch (objectString(member, "kind")) {
+        case "instance":
+          return ["instance.network.write"]
+        case "app":
+          return ["app.manage"]
+        case "database":
+          return ["database.network.write"]
+        default:
+          return null
+      }
+    }
+    // It connects Apps.
+    case "database.network.import":
+      return ["app.manage"]
+    // An App's deploy carries the configuration it deploys.
+    case "instance.deploy":
+      return objectString(request.payload, "kind") === "app"
+        ? ["app.manage"]
+        : []
+    // A new App connected to databases changes their connections too.
+    case "app.provision.prepare": {
+      const databaseIds =
+        request.payload && typeof request.payload === "object"
+          ? (request.payload as Record<string, unknown>).databaseIds
+          : undefined
+      return Array.isArray(databaseIds) && databaseIds.length > 0
+        ? ["database.network.write"]
+        : []
+    }
+    default:
+      return []
   }
-  // An app's data directory is served by the same file operations.
-  if (
-    request.operation.startsWith("instance.files.") &&
-    appIdFromFileRoot(objectString(request.payload, "instanceId") ?? "")
-  ) {
-    return appFileAction(request.operation)
+}
+
+// Requests any paired Hearth may send, whatever its grant: revising browser
+// authority it issued, and saying which volumes its own Apps' configurations
+// name, or that what it said no longer counts, which only adds protection
+// or replaces what it said before.
+const anyClientOperations = new Set<RelayControlOperation>([
+  "browser.authorization.revise",
+  "relay.volumes.references.import",
+  "relay.volumes.references.hold",
+  "app.volumes.write",
+])
+
+function actionForRequest(request: RelayControlRequest): RelayAction | null {
+  // The host's files are served by the same file operations as a game
+  // server's and an App's, under actions of their own.
+  if (request.operation.startsWith("instance.files.")) {
+    const action = fileRootAction(
+      objectString(request.payload, "instanceId") ?? "",
+      fileOperationAccess(request.operation)
+    )
+    if (action) return action
   }
   switch (request.operation) {
     case "relay.snapshot":
@@ -1545,6 +1747,7 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     case "relay.system.inspect":
     case "relay.update.status":
     case "relay.resources.read":
+    case "relay.capacity.read":
       return "relay.read"
     case "relay.update.apply":
       return "relay.update"
@@ -1556,61 +1759,82 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     // Holding the Relay paused freezes it for every Hearth.
     case "relay.pause.write":
       return "relay.configure"
+    // Only a Hearth of the Relay's installation, which the handler checks.
+    case "relay.settings.write":
+      return "relay.configure"
     case "relay.audit.list":
       return "relay.audit.read"
-    case "relay.networking.read":
+    case "tunnel.list":
+    case "tunnel.state":
       return "instance.network.read"
-    case "relay.networking.write":
-      return "relay.configure"
-    case "relay.tailscale.read":
-    case "relay.tailscale.stack.list":
-      return "instance.network.read"
-    case "relay.tailscale.install":
-    case "relay.tailscale.write":
-      return "relay.configure"
-    case "relay.tailscale.stack.apply":
+    case "tunnel.apply":
       return "instance.create"
-    case "relay.tailscale.stack.dns":
+    case "tunnel.dns":
       return "instance.network.write"
-    case "relay.tailscale.stack.remove":
+    case "tunnel.remove":
       return "instance.delete"
-    case "relay.terminal.attach":
-    case "relay.terminal.heartbeat":
-    case "relay.terminal.detach":
-    case "relay.terminal.write":
-    case "relay.terminal.claim":
-    case "relay.terminal.restart":
+    // Every terminal request takes what its target's shell is as much as.
+    case "terminal.attach":
+    case "terminal.heartbeat":
+    case "terminal.detach":
+    case "terminal.write":
+    case "terminal.claim":
+    case "terminal.restart":
+      return terminalAction(objectRecord(request.payload, "target"))
+    // Watching and driving the node's desktop is as much as a host shell.
+    case "relay.desktop.read":
+    case "relay.desktop.attach":
+    case "relay.desktop.heartbeat":
+    case "relay.desktop.detach":
       return "relay.terminal"
-    // A shell in Kiln's own containers is as much as a host shell.
-    case "relay.platform.terminal.attach":
-    case "relay.platform.terminal.heartbeat":
-    case "relay.platform.terminal.detach":
-    case "relay.platform.terminal.write":
-    case "relay.platform.terminal.claim":
-    case "relay.platform.terminal.restart":
-      return "relay.terminal"
-    // A root shell on the host could reboot it anyway.
+    // A root shell on the host could reboot it anyway, or update it.
     case "relay.host.restart":
+    case "relay.host.packages.read":
+    case "relay.host.packages.update":
       return "relay.terminal"
-    case "relay.database.read":
-      return "relay.database.read"
     case "relay.host.read":
     case "relay.proxy.read":
+    case "relay.web.reach":
     case "relay.security.targets":
     case "relay.security.inventory":
       return "relay.read"
+    // What acting on the host's vulnerabilities takes.
+    case "relay.security.cancel":
+      return "relay.update"
     case "relay.host.files.mount":
       return "relay.files.mount"
     case "relay.proxy.config.read":
       return "instance.network.read"
     case "relay.proxy.write":
+    case "relay.proxy.trial":
+      return "relay.configure"
+    // Has Traefik ask again for a route's certificate: what changing that
+    // route takes. Hearth checks the person may.
+    case "relay.certificates.check": {
+      const kind = objectString(objectRecord(request.payload, "owner"), "kind")
+      // A database's one name is its public address.
+      return kind === "app" || kind === "server"
+        ? "instance.network.write"
+        : kind === "database"
+          ? "database.network.public-port.write"
+          : null
+    }
+    case "relay.certificates.release":
       return "relay.configure"
     case "relay.volumes.read":
+    case "relay.docker.storage":
       return "relay.read"
+    case "relay.storage.sync":
     case "relay.volumes.create":
     case "relay.volumes.rename":
     case "relay.volumes.delete":
+    case "relay.docker.policy.read":
+    case "relay.docker.policy.write":
+    case "relay.docker.cleanup":
       return "relay.configure"
+    case "relay.volumes.references.import":
+    case "relay.volumes.references.hold":
+      return null
     case "relay.pairing.create":
       return "relay.pairing.create"
     case "relay.pairing.list":
@@ -1623,13 +1847,13 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     // Relay installed may restart or repair it; the Relay checks that too.
     case "relay.platform.read":
       return "relay.read"
-    case "relay.platform.logs":
-      return "relay.logs.read"
     case "relay.platform.action":
       return "relay.update"
-    // Hearth's own database holds everything Hearth knows.
+    // Hearth's own database holds everything Hearth knows, and the recovery
+    // code opens every backup of it.
     case "relay.platform.database.read":
     case "relay.platform.database.write":
+    case "relay.platform.recovery.read":
       return "relay.update"
     // Only full access, which the handler checks too.
     case "relay.installation.read":
@@ -1646,25 +1870,30 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
       return "brick.read"
     case "database.list":
     case "database.inspect":
+    case "database.resources.read":
       return "database.read"
-    // Limits are part of what a database is created with, as a game
-    // server's startup settings are.
-    case "database.create":
     case "database.provision.prepare":
     case "database.provision.claim":
-    case "database.limits.write":
       return "database.create"
+    // Changing resource limits takes one action, whatever kind's they are.
+    case "instance.limits.write":
+      return isInstanceKind(objectString(request.payload, "kind"))
+        ? "instance.limits.write"
+        : null
     // Wiping deletes all of a database's data, so it takes deletion.
     case "database.provision.cancel":
     case "database.delete":
     case "database.wipe":
       return "database.delete"
-    case "database.action":
-      return "database.power"
     case "database.credentials.rotate":
       return "database.credentials.rotate"
     case "database.network.write":
+    // Hearth hands over the connections it kept for Apps.
+    case "database.network.import":
       return "database.network.write"
+    // Opening one to the internet is never part of changing its networks.
+    case "database.public.write":
+      return "database.network.public-port.write"
     case "database.dump.export":
       return "database.dump.export"
     case "database.dump.import":
@@ -1674,40 +1903,36 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
       return "database.dump.export"
     case "database.data.write":
       return "database.dump.import"
-    // A signed-in client can read and change everything a dump carries.
-    case "database.terminal.attach":
-    case "database.terminal.heartbeat":
-    case "database.terminal.detach":
-    case "database.terminal.write":
-    case "database.terminal.claim":
-    case "database.terminal.restart":
-      return "database.dump.import"
     case "app.list":
-    case "app.network.routes.read":
-    case "app.image.check":
+    case "app.resources.read":
       return "app.read"
-    case "app.deployment.read":
-      return "app.logs.read"
-    case "app.create":
     case "app.provision.prepare":
     case "app.provision.claim":
+    // Making a new App's volumes is part of making it.
+    case "app.volumes.keep":
       return "app.create"
     case "app.provision.cancel":
     case "app.delete":
+    // Stopping its build is the first step of deleting it.
+    case "app.deployment.abort":
       return "app.delete"
-    case "app.deploy":
-    case "app.action":
-    case "app.limits.write":
-    case "app.network.write":
-    case "app.network.routes.write":
-      return "app.manage"
-    case "app.terminal.attach":
-    case "app.terminal.heartbeat":
-    case "app.terminal.detach":
-    case "app.terminal.write":
-    case "app.terminal.claim":
-    case "app.terminal.restart":
-      return "app.terminal"
+    // Freezing a resource, or letting it go, is part of deleting it.
+    case "resource.freeze":
+    case "resource.unfreeze": {
+      const kind = objectString(request.payload, "kind")
+      return kind === "instance"
+        ? "instance.delete"
+        : kind === "database"
+          ? "database.delete"
+          : kind === "app"
+            ? "app.delete"
+            : // A Kiln volume, as deleting it takes.
+              kind === "volume"
+              ? "relay.configure"
+              : null
+    }
+    case "app.volumes.write":
+      return null
     case "backup.task.enqueue": {
       const kind = objectString(request.payload, "kind")
       if (kind === "create") return "backup.create"
@@ -1718,37 +1943,40 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     }
     case "backup.task.cancel":
       return "backup.create"
-    case "backup.task.get":
+    // Finishing a restore writes its target as the restore would.
+    case "backup.restore.resolve":
+      return "backup.restore"
     case "backup.task.list":
+    case "backup.restore.unfinished":
       return "backup.read"
     // Copying files between Relays is downloading them from the source and
-    // uploading them to the destination.
+    // uploading them to the destination; copying a database is backing it
+    // up and restoring it. Serving what was packed is checked where it's
+    // fetched, against whoever signed the grant.
     case "transfer.source.prepare":
     case "transfer.source.get":
     case "transfer.source.discard":
-      return fileTransferAction(
+      return peerTransferAction(
         objectString(request.payload, "rootId") ?? "",
-        "download"
+        "pack"
       )
-    // Free disk is the Relay's state; measuring a root reads what a
-    // transfer of it would download.
+    // Free disk is the Relay's state; measuring a root reads what packing
+    // it would.
     case "transfer.space": {
       const rootId = objectString(request.payload, "rootId")
-      return rootId === null
-        ? "relay.read"
-        : fileTransferAction(rootId, "download")
+      return rootId === null ? "relay.read" : peerTransferAction(rootId, "pack")
     }
     case "transfer.pull.start":
-      return fileTransferAction(
+      return peerTransferAction(
         objectString(objectRecord(request.payload, "target") ?? {}, "rootId") ??
           "",
-        "upload"
+        "install"
       )
     case "transfer.pull.get":
     case "transfer.pull.cancel":
-      return fileTransferAction(
+      return peerTransferAction(
         objectString(request.payload, "rootId") ?? "",
-        "upload"
+        "install"
       )
     case "schedule.apply":
     case "schedule.run":
@@ -1769,14 +1997,15 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
       return "instance.rename"
     case "instance.delete":
       return "instance.delete"
-    case "instance.action": {
-      const action = objectString(request.payload, "action")
-      if (action === "start") return "instance.power.start"
-      if (action === "stop") return "instance.power.stop"
-      if (action === "restart") return "instance.power.restart"
-      if (action === "kill") return "instance.power.kill"
-      return null
-    }
+    case "instance.action":
+      return powerAction(
+        objectString(request.payload, "kind"),
+        objectString(request.payload, "action")
+      )
+    case "instance.deploy":
+      return deployAction(objectString(request.payload, "kind"))
+    case "instance.image.check":
+      return readAction(objectString(request.payload, "kind"))
     case "instance.files.list":
     case "instance.files.directory.list":
     case "instance.files.directory.sizes":
@@ -1789,7 +2018,6 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     case "instance.files.write":
     case "instance.files.put":
       return "instance.files.write"
-    case "instance.files.mutate":
     case "instance.files.mutate.result":
       return fileMutationAction(objectString(request.payload, "operation"))
     case "instance.files.upload-url":
@@ -1800,11 +2028,13 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     // container takes reading the app's files; the Relay returns only
     // images from either.
     case "instance.icon.read": {
-      if (objectString(request.payload, "appId")) return "app.files.read"
-      const root = objectString(request.payload, "instanceId") ?? ""
-      if (isRelayFileRoot(root)) return "relay.files.read"
-      if (appIdFromFileRoot(root)) return "app.files.read"
-      return "instance.files.read"
+      if (objectString(request.payload, "appId")) return "instance.files.read"
+      return (
+        fileRootAction(
+          objectString(request.payload, "instanceId") ?? "",
+          "read"
+        ) ?? "instance.files.read"
+      )
     }
     case "instance.files.database.write":
       return "instance.files.write"
@@ -1816,19 +2046,37 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
       return "instance.console.read"
     case "instance.logs.share":
       return "instance.logs.share"
-    case "instance.logs.latest":
+    // Any kind's deployment log takes reading its logs.
+    case "instance.deployment.read":
       return "instance.logs.read"
     case "instance.network.ports.reserve":
     case "instance.network.ports.release":
     case "instance.network.ports.write":
       return "instance.network.write"
-    case "instance.network.routes.read":
-      return "instance.network.read"
     case "instance.network.databases.remove":
-    case "instance.network.routes.write":
       return "instance.network.write"
-    case "hearth.tailscale.instance.detach":
-      return null
+    // A game server's web routes are read with its network. Where an App
+    // is served is read with the App itself.
+    case "instance.network.routes.read":
+    case "instance.network.routes.check":
+      switch (objectString(request.payload, "kind")) {
+        case "instance":
+          return "instance.network.read"
+        case "app":
+          return "app.read"
+        default:
+          return null
+      }
+    // Hearth taking the primary routes a Relay kept before it kept them.
+    case "instance.network.primaries.carried":
+      return "instance.network.read"
+    case "instance.network.primaries.forget":
+      return "instance.network.write"
+    // Saving web routes takes one action, whatever kind's they are.
+    case "instance.network.routes.write":
+      return routeKind(objectString(request.payload, "kind"))
+        ? "instance.network.write"
+        : null
     case "sftp.authorization.resolve":
       return "instance.sftp.connect"
   }
@@ -2127,6 +2375,16 @@ function controlFailureFor(
   if (cause instanceof LaneRejectedError && cause.reason === "paused") {
     return { code: "relay_paused", message: cause.message, retryable: false }
   }
+  // Refused while something the Relay keeps says it mustn't run, such as an
+  // unfinished restore or the resource's deletion: expected, not an error to
+  // report.
+  if (cause instanceof LaneRejectedError && cause.reason === "refused") {
+    return {
+      code: "operation_refused",
+      message: cause.message,
+      retryable: false,
+    }
+  }
   // Withdrawn from its lane before it ran, as when Hearth disconnected.
   if (cause instanceof LaneRejectedError && cause.reason === "cancelled") {
     return {
@@ -2145,6 +2403,32 @@ function controlFailureFor(
   if (cause instanceof RelayNotFoundError) {
     return { code: "not_found", message: cause.message, retryable: false }
   }
+  // Another request's provisioning job holds the key or the instance; it
+  // stays, so Hearth leaves it alone.
+  if (cause instanceof ProvisioningConflictError) {
+    return { code: "state_conflict", message: cause.message, retryable: false }
+  }
+  if (cause instanceof RelayRefusalError) {
+    return { code: cause.code, message: cause.message, retryable: false }
+  }
+  // A Brick's answers or a file request that can't be done as asked, in
+  // words the Relay wrote for whoever asked (`refusal`), which Hearth may
+  // pass on. A parser's, a remote's or the system's own text is a failure.
+  if (cause instanceof BrickRecipeError && cause.refusal) {
+    return { code: "invalid_input", message: cause.message, retryable: false }
+  }
+  if (cause instanceof RelayFilesystemError && cause.refusal) {
+    return {
+      code: filesystemRefusal(cause.code),
+      message: cause.message,
+      retryable: false,
+    }
+  }
+  // The database's own answer to SQL someone ran, such as a syntax error,
+  // or a reason the Relay wrote for them: theirs to read, not a failure.
+  if (cause instanceof RelayDatabaseBrowserError && cause.refusal) {
+    return { code: cause.refusal, message: cause.reason, retryable: false }
+  }
   if (cause instanceof InstallationReplaceError) {
     return { code: cause.code, message: cause.message, retryable: false }
   }
@@ -2160,6 +2444,24 @@ function controlFailureFor(
     code: "operation_failed",
     message: relayControlErrorMessage(cause),
     retryable: false,
+  }
+}
+
+// The control code of a file refusal the Relay worded for whoever asked.
+function filesystemRefusal(
+  code: string
+): "file_too_large" | "invalid_input" | "not_found" | "state_conflict" {
+  switch (code) {
+    case "not_found":
+      return "not_found"
+    case "file_too_large":
+      return "file_too_large"
+    case "file_changed":
+    case "target_exists":
+    case "directory_not_empty":
+      return "state_conflict"
+    default:
+      return "invalid_input"
   }
 }
 

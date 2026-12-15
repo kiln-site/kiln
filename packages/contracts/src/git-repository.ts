@@ -4,6 +4,10 @@ export const LEGACY_KILN_GIT_REPO = "https://github.com/kiln-site/hearth"
 
 const repositorySegment = /^[A-Za-z\d_.-]+$/u
 
+/** A GitHub repository as owner/name, as GitHub spells them. */
+export const GITHUB_REPOSITORY_NAME_PATTERN =
+  /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/u
+
 export function resolveKilnGitRepository(value?: string): string {
   const configured = value?.trim() || DEFAULT_KILN_GIT_REPO
   const candidate = configured.includes("://")
@@ -38,6 +42,14 @@ export function resolveKilnGitRepository(value?: string): string {
 
 export function kilnGitRepositorySlug(value?: string): string {
   return new URL(resolveKilnGitRepository(value)).pathname.slice(1)
+}
+
+/**
+ * The namespace of Kiln's own Bricks: the GitHub account its repository is
+ * under, as `kiln-site`.
+ */
+export function kilnBrickNamespace(value?: string): string {
+  return kilnGitRepositorySlug(value).split("/")[0]!.toLowerCase()
 }
 
 export function kilnGitRepositoryApiUrl(
@@ -84,11 +96,24 @@ export function kilnImageRepository(
   repository?: string
 ): string {
   if (
-    !["hearth", "relay", "bricks-java", "bricks-steamcmd"].includes(component)
+    !["hearth", "relay", "bricks-java", "bricks-steamcmd", "desktop"].includes(
+      component
+    )
   ) {
     throw new Error("Unknown Kiln image component")
   }
   return `${kilnImagePrefix(repository)}/${component}`
+}
+
+/**
+ * voxl's version, which the desktop streamer is published under. A release
+ * checks it's public, and scripts/desktop-image.test.mjs that it's the version
+ * apps/desktop builds and the client Hearth serves.
+ */
+export const KILN_DESKTOP_IMAGE_TAG = "0.3.2-1"
+
+export function kilnDesktopImage(repository?: string): string {
+  return `${kilnImageRepository("desktop", repository)}:${KILN_DESKTOP_IMAGE_TAG}`
 }
 
 export function kilnImageSource(repository?: string): string {

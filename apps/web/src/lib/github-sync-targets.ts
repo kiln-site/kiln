@@ -1,5 +1,13 @@
-import { appFileRootId } from "@workspace/contracts"
+import {
+  appFileRootId,
+  INSTANCE_ID_PATTERN,
+  relayFileRootId,
+} from "@workspace/contracts"
 
+import {
+  fileRootPermission,
+  type FileRootPermission,
+} from "@/lib/file-root-permissions"
 import type { AccessPermission } from "@/lib/permissions"
 
 export type GitHubSyncTargetKind = "app" | "relay" | "server"
@@ -14,43 +22,40 @@ export interface GitHubSyncTargetAccess {
   /** The Relay file root the sync writes through. */
   fileRootId: string
   read: AccessPermission
-  scope: { appId?: string; instanceId?: string; relayId: string }
+  scope: FileRootPermission["scope"] & { relayId: string }
   write: AccessPermission
 }
 
-const resourceIdPattern = /^[a-f0-9]{40}$/u
+const resourceIdPattern = INSTANCE_ID_PATTERN
 
 /**
  * Where a sync target's files are written, and the permissions that cover
- * them. The Relay picks a file root by the shape of its ID, so the ID must
- * match the kind: a game server's ID can't name a Relay's host files. Null
- * for a target that can't exist.
+ * them: a game server's own files, an App's folder (`app:<id>`), or a
+ * Relay's host files (`relay:<id>`). Null for a target that can't exist.
  */
 export function githubSyncTargetAccess(
   target: GitHubSyncTargetRef
 ): GitHubSyncTargetAccess | null {
-  if (target.kind === "relay") {
-    return target.id === target.relayId
-      ? {
-          fileRootId: target.id,
-          read: "relay.files.read",
-          scope: { relayId: target.relayId },
-          write: "relay.files.write",
-        }
-      : null
+  // A Relay's own ID names its host files, never a game server or App.
+  if (
+    target.kind === "relay"
+      ? target.id !== target.relayId
+      : !resourceIdPattern.test(target.id) || target.id === target.relayId
+  )
+    return null
+  const fileRootId =
+    target.kind === "relay"
+      ? relayFileRootId(target.id)
+      : target.kind === "app"
+        ? appFileRootId(target.id)
+        : target.id
+  const read = fileRootPermission(target.relayId, fileRootId, "read")
+  const write = fileRootPermission(target.relayId, fileRootId, "write")
+  if (!read || !write) return null
+  return {
+    fileRootId,
+    read: read.permission,
+    scope: { ...read.scope, relayId: target.relayId },
+    write: write.permission,
   }
-  if (!resourceIdPattern.test(target.id)) return null
-  return target.kind === "app"
-    ? {
-        fileRootId: appFileRootId(target.id),
-        read: "app.files.read",
-        scope: { appId: target.id, relayId: target.relayId },
-        write: "app.files.write",
-      }
-    : {
-        fileRootId: target.id,
-        read: "instance.files.read",
-        scope: { instanceId: target.id, relayId: target.relayId },
-        write: "instance.files.write",
-      }
 }

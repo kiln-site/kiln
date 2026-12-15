@@ -1,16 +1,18 @@
 import { access, constants, readFile, rm, stat } from "node:fs/promises"
 import { hostname } from "node:os"
-import { dirname, extname, join } from "node:path"
-import type { RelayHostFiles } from "@workspace/contracts"
+import { join } from "node:path"
+import type { RelayHostFiles, RelayHostFilesMount } from "@workspace/contracts"
 import { Effect, Schedule } from "effect"
 
 import type { RelayConfig } from "./config.js"
 import { DockerEngine, isDockerNotFound } from "./docker-engine.js"
+import { RelayRefusalError } from "./effect/errors.js"
 import { recoverPromise } from "./effect/promise.js"
-import { HostAccessDisabledError } from "./host-shell.js"
+import { relayRoleCommand } from "./relay-executable.js"
 import {
   isDockerGeneratedHostname,
   networkAliases,
+  userDefinedNetwork,
   type ContainerInspect,
 } from "./update-container.js"
 
@@ -64,10 +66,24 @@ export class HostFiles {
     }
   }
 
-  // Starts the helper, which stops this Relay once it has answered.
-  async mount(): Promise<void> {
-    if (!this.#config.hostAccess) throw new HostAccessDisabledError()
-    if ((await this.#mounted()) || (await this.#helperRunning())) return
+  // Whether the host's files can be read now, without the fuller status's
+  // questions to Docker.
+  async ready(): Promise<boolean> {
+    return this.#config.hostAccess && (await this.#mounted())
+  }
+
+  // Starts the helper, which stops this Relay once it has answered. Already
+  // mounted, or already mounting, it says so and starts nothing.
+  async mount(): Promise<RelayHostFilesMount> {
+    if (!this.#config.hostAccess) {
+      throw RelayRefusalError.make({
+        code: "operation_refused",
+        message:
+          "Host access is turned off on this Relay. Set KILN_RELAY_HOST_ACCESS=true to allow it.",
+      })
+    }
+    if (await this.#mounted()) return { status: "ready" }
+    if (await this.#helperRunning()) return { status: "mounting" }
     const relay = await Effect.runPromise(
       this.#engine.inspectContainer<ContainerInspect>(hostname())
     )
@@ -76,16 +92,11 @@ export class HostFiles {
     await Effect.runPromise(
       this.#engine.removeContainer(this.#helperName, { force: true })
     )
-    // Beside the Relay's own entry, which is TypeScript in development.
-    const main = process.argv[1] ?? ""
-    const development = extname(main) === ".ts"
-    const entry = join(dirname(main), `host-files-helper${extname(main)}`)
     const helper = await Effect.runPromise(
       this.#engine.createContainer(this.#helperName, {
         // The Relay's own image and volumes, so the helper runs this code.
         Image: relay.Image,
-        Entrypoint: [process.execPath],
-        Cmd: [...(development ? ["--import", "tsx"] : []), entry],
+        ...relayRoleCommand("host-files-helper"),
         WorkingDir: process.cwd(),
         Env: [
           `KILN_HOST_FILES_RELAY=${relay.Id}`,
@@ -105,6 +116,7 @@ export class HostFiles {
       })
     )
     await Effect.runPromise(this.#engine.startContainer(helper.Id))
+    return { status: "mounting" }
   }
 
   #mounted(): Promise<boolean> {
@@ -334,14 +346,6 @@ function namedVolumeMounts(current: ContainerInspect): Array<unknown> {
       ReadOnly: volume.RW === false,
     }))
   return [...named, ...unlisted]
-}
-
-// Docker's own bridge, host, and none networks take no aliases.
-function userDefinedNetwork(network: string): boolean {
-  return (
-    !["bridge", "host", "none"].includes(network) &&
-    !network.startsWith("container:")
-  )
 }
 
 // Passes once the replacement's health check does, or at once without one.

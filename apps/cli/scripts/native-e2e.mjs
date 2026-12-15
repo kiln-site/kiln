@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { binaryName, dist, platform, root, version } from "./distribution.mjs"
 import { packageMain } from "./package.mjs"
@@ -35,6 +35,37 @@ const npm = (args, cwd = directory) =>
 try {
   assert.ok(platform)
   assert.equal(run(join(dist, binaryName), ["--version"]), `kiln ${version}`)
+  // Release binaries must be able to supply every topic without a checkout.
+  const skill = join(root, "../../.agents/skills/kiln-cli")
+  const installedSkill = join(directory, ".agents/skills/kiln-cli")
+  run(join(dist, binaryName), ["skill", "install"], { cwd: directory })
+  const status = run(join(dist, binaryName), ["skill", "status", "--json"], {
+    cwd: directory,
+  })
+  const { state, links } = JSON.parse(status)
+  assert.equal(state, "current")
+  assert.ok(links.length > 0)
+  for (const link of links) {
+    assert.equal(link.state, "linked", link.path)
+    assert.equal(
+      await readFile(join(link.path, "SKILL.md"), "utf8"),
+      await readFile(join(skill, "SKILL.md"), "utf8")
+    )
+  }
+  for (const file of await readdir(join(skill, "references"))) {
+    const topic = file.slice(0, -".md".length)
+    const text = run(join(dist, binaryName), ["skill", "show", topic], {
+      cwd: directory,
+    })
+    assert.equal(
+      (await readFile(join(installedSkill, "references", file), "utf8")).trim(),
+      text
+    )
+    assert.equal(
+      text,
+      (await readFile(join(skill, "references", file), "utf8")).trim()
+    )
+  }
   const fixtureSource = join(directory, "fixture.ts")
   await writeFile(
     fixtureSource,
@@ -53,7 +84,7 @@ if (process.argv[2] === "--version") {
     if (String(url).startsWith("https://api.github.com/")) {
       if (String(url) !== "https://api.github.com/repos/example/native-fixture/releases/latest") throw new Error("Wrong source repository: " + url)
       return Response.json({ tag_name: "v1.1.0", draft: false, prerelease: false,
-        assets: [{ name, size: bytes.length, digest: "sha256:" + createHash("sha256").update(bytes).digest("hex"),
+        assets: [{ name, state: "uploaded", size: bytes.length, digest: "sha256:" + createHash("sha256").update(bytes).digest("hex"),
           browser_download_url: cliGitRepository + "/releases/download/v1.1.0/" + name }] })
     }
     return new Response(bytes)
@@ -122,7 +153,7 @@ const assetUrl = "https://github.com/example/native-fixture/releases/download/v1
 globalThis.fetch = async (url) => {
   if (url === "https://api.github.com/repos/example/native-fixture/releases/tags/v1.0.0")
     return Response.json({ tag_name: "v1.0.0", draft: false, prerelease: false,
-      assets: [{ name, size: bytes.length, digest: "sha256:" + createHash("sha256").update(bytes).digest("hex"), browser_download_url: assetUrl }] })
+      assets: [{ name, state: "uploaded", size: bytes.length, digest: "sha256:" + createHash("sha256").update(bytes).digest("hex"), browser_download_url: assetUrl }] })
   if (url === assetUrl) return new Response(bytes)
   throw new Error("Unexpected GitHub request: " + url)
 }
@@ -187,5 +218,10 @@ globalThis.fetch = async (url) => {
     "GitHub bootstrap installation, self-update, npm reinstall, and standalone replacement passed."
   )
 } finally {
-  await rm(directory, { recursive: true, force: true })
+  await rm(directory, {
+    recursive: true,
+    force: true,
+    maxRetries: 25,
+    retryDelay: 200,
+  })
 }

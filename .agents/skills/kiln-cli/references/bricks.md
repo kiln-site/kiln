@@ -1,0 +1,16 @@
+# Bricks and GitHub sources
+
+`kiln bricks list --kind app` lists available recipes. Filter with `--kind database`
+or `--kind server` for the other kinds. Read the ID, required
+inputs, options and defaults. Pass only declared keys as repeated
+`--variable key=value` flags. Generated credentials and sensitive defaults
+are hidden. A repository with a Kiln file can create an App without a Brick.
+
+`kiln sources list` shows GitHub connections and whether they're usable.
+Verify the intended repository and default branch with
+`kiln sources repos <source-id>`. If the repository is missing,
+check the source installation and selected repositories on GitHub before
+assuming access was denied. The CLI list is limited. A public repo still
+needs an authorized GitHub source. When several sources are usable, pass
+`--source <source-id>` explicitly. Never choose another person's connection
+without approval. Install or adjust GitHub access in Hearth.

@@ -8,7 +8,9 @@ import {
   authStateQueryOptions,
   type RelayConnection,
 } from "@/lib/query-options"
+import { hearthBuildEvent, isOtherHearthBuild } from "@/lib/hearth-build"
 import { refreshHearthRealtimeTopics } from "@/lib/hearth-realtime"
+import { hearthUpdateReload } from "@/lib/hearth-update-reload"
 import {
   type HearthRealtimeScope,
   hearthRealtimeTopics,
@@ -34,6 +36,7 @@ import {
 } from "@/lib/realtime-events"
 import { getFreshRelayConnectionState } from "@/server/relay"
 import { notifyRelayBrowserAuthorizationChanged } from "@/lib/relay-browser-credentials"
+import { holdStreamAcrossSessionRotation } from "@/lib/session-rotation"
 
 const maximumBufferedEvents = 256
 const maximumRememberedEvents = 512
@@ -392,6 +395,12 @@ export function startRealtimeSync(
   const handleActivity = () => {
     if (!closed) lastStreamActivityAt = Date.now()
   }
+  // Hearth was updated while this page was open: its code, and the chunks it
+  // would load next, belong to the Hearth that was replaced.
+  const handleHearthBuild = (event: MessageEvent) => {
+    handleActivity()
+    if (!closed && isOtherHearthBuild(event.data)) hearthUpdateReload.start()
+  }
   const handleError = () => {
     if (closed || checkingAuthentication) return
     checkingAuthentication = ensuringPromise(
@@ -417,6 +426,7 @@ export function startRealtimeSync(
     if (!activeSource) return
     source = null
     activeSource.removeEventListener("kiln", handleEvent)
+    activeSource.removeEventListener(hearthBuildEvent, handleHearthBuild)
     activeSource.removeEventListener("open", handleActivity)
     activeSource.removeEventListener("ping", handleActivity)
     activeSource.removeEventListener("error", handleError)
@@ -428,13 +438,21 @@ export function startRealtimeSync(
     source = nextSource
     lastStreamActivityAt = Date.now()
     nextSource.addEventListener("kiln", handleEvent)
+    nextSource.addEventListener(hearthBuildEvent, handleHearthBuild)
     nextSource.addEventListener("open", handleActivity)
     nextSource.addEventListener("ping", handleActivity)
     nextSource.addEventListener("error", handleError)
   }
-  connectSource()
+  const releaseSource = holdStreamAcrossSessionRotation({
+    open: connectSource,
+    close: disconnectSource,
+  })
   streamWatchdog = setInterval(() => {
-    if (closed || !realtimeStreamIsStale(lastStreamActivityAt, Date.now())) {
+    if (
+      closed ||
+      !source ||
+      !realtimeStreamIsStale(lastStreamActivityAt, Date.now())
+    ) {
       return
     }
     console.warn("[Kiln realtime] Stream heartbeat timed out; reconnecting")
@@ -446,6 +464,6 @@ export function startRealtimeSync(
     if (recoveryRetry) clearTimeout(recoveryRetry)
     if (hearthRefreshRetry) clearTimeout(hearthRefreshRetry)
     if (streamWatchdog) clearInterval(streamWatchdog)
-    disconnectSource()
+    releaseSource()
   }
 }

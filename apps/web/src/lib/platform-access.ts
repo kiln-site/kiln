@@ -240,6 +240,33 @@ const ownedResources = {
 } as const
 
 /**
+ * Refuses all but the owner or an administrator a resource's transfer, as
+ * the transfer does again while it holds the resource: checked before the
+ * transfer takes its lanes.
+ */
+export function requireTransferableEffect(
+  user: AuthenticatedUser,
+  scope: ResourceScope
+) {
+  const resource = ownedResources[scope.resourceType]
+  return Effect.gen(function* () {
+    const database = yield* Database
+    const ownerId = yield* database.transaction(
+      "access.resource.transferable",
+      (transaction) =>
+        lockAccessScopeEffect(transaction, scope).pipe(
+          Effect.map((target) => target.owner_id)
+        )
+    )
+    if (!isPlatformAdmin(user) && ownerId !== user.id) {
+      return yield* Effect.fail(
+        new Error(`Only the ${resource.label} owner can transfer ownership`)
+      )
+    }
+  })
+}
+
+/**
  * Makes `userId` the owner of a Relay, game server, database or app. Only an
  * administrator or the current owner may, and the new owner needs an active
  * account and access there already: to own the Relay or hold a grant on it
@@ -318,6 +345,25 @@ export function transferResourceOwnershipEffect(
               )
             )
 
+          if (data.resourceType === "app") {
+            const personal = yield* transaction.queryRows<
+              RowDataPacket & { name: string }
+            >(
+              `SELECT l.name FROM ${databaseTable("value_link")} l
+               JOIN ${databaseTable("shared_variable")} v ON v.id=l.source_id
+               WHERE l.app_id=? AND v.scope_kind='personal' ORDER BY l.name`,
+              [data.resourceId]
+            )
+            if (personal.length)
+              return yield* Effect.fail(
+                new Error(
+                  "Remove Personal grants for " +
+                    personal.map((row) => row.name).join(", ") +
+                    " in Environment, then redeploy to clear them from the running container. " +
+                    "For managed inputs, stop following the Kiln file or detach the Brick first."
+                )
+              )
+          }
           const now = yield* Clock.currentTimeMillis
           if (resource.write) {
             yield* transaction.execute(resource.write, [

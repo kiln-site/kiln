@@ -26,12 +26,6 @@ export const relayCachePolicy = {
     name: "Relay Brick catalog",
     ttlMs: 5 * 60_000,
   }),
-  networking: (relayId: string): CachePolicy => ({
-    fallbackTtlMs: 7 * 24 * 60 * 60_000,
-    key: `relay:${relayId}:networking`,
-    name: "Relay networking",
-    ttlMs: 1_000,
-  }),
   snapshot: (relayId: string): CachePolicy => ({
     fallbackTtlMs: 7 * 24 * 60 * 60_000,
     key: `relay:${relayId}:snapshot`,
@@ -197,28 +191,9 @@ function relayControlRequest(path: string, init?: RequestInit) {
       },
     }
   }
-  if (url.pathname === "/v1/networking") {
-    if (method === "GET") {
-      return { operation: "relay.networking.read" as const, payload: {} }
-    }
-    if (method === "PUT") {
-      return { operation: "relay.networking.write" as const, payload: body }
-    }
-  }
-  if (url.pathname === "/v1/tailscale") {
-    if (method === "GET") {
-      return { operation: "relay.tailscale.read" as const, payload: {} }
-    }
-    if (method === "PUT") {
-      return { operation: "relay.tailscale.write" as const, payload: body }
-    }
-  }
-  if (url.pathname === "/v1/tailscale/install" && method === "POST") {
-    return { operation: "relay.tailscale.install" as const, payload: body }
-  }
   if (url.pathname === "/v1/tailscale/stacks" && method === "GET") {
     return {
-      operation: "relay.tailscale.stack.list" as const,
+      operation: "tunnel.list" as const,
       payload: {},
     }
   }
@@ -229,19 +204,19 @@ function relayControlRequest(path: string, init?: RequestInit) {
     const id = decodeURIComponent(tailscaleStackMatch[1])
     if (url.pathname.endsWith("/dns") && method === "PUT") {
       return {
-        operation: "relay.tailscale.stack.dns" as const,
+        operation: "tunnel.dns" as const,
         payload: { ...body, id },
       }
     }
     if (method === "PUT") {
       return {
-        operation: "relay.tailscale.stack.apply" as const,
+        operation: "tunnel.apply" as const,
         payload: { ...body, id },
       }
     }
     if (method === "DELETE") {
       return {
-        operation: "relay.tailscale.stack.remove" as const,
+        operation: "tunnel.remove" as const,
         payload: { id },
       }
     }
@@ -261,7 +236,7 @@ function relayControlRequest(path: string, init?: RequestInit) {
     return { operation: "instance.provision.prepare" as const, payload: body }
   }
   const match = url.pathname.match(
-    /^\/v1\/instances\/([^/]+)(?:\/(tree|directory|directory-sizes|file-search|file-stat|file|file-mutations|file-database|actions|resources|console|console-completions|console-share|latest-log|ports|web-routes|database-connections|startup|provision))?$/u
+    /^\/v1\/instances\/([^/]+)(?:\/(tree|directory|directory-sizes|file-search|file-stat|file|file-mutations|file-database|resources|console|console-completions|console-share|ports|web-routes|database-connections|startup|deployments|provision))?$/u
   )
   if (!match) throw new Error("Unsupported Relay request")
   const instanceId = decodeURIComponent(match[1])
@@ -275,16 +250,10 @@ function relayControlRequest(path: string, init?: RequestInit) {
       },
     }
   }
-  if (!resource && method === "PUT") {
-    return {
-      operation: "instance.rename" as const,
-      payload: { instanceId, name: body.name },
-    }
-  }
   if (resource === "provision" && method === "POST") {
     return {
       operation: "instance.provision.claim" as const,
-      payload: { instanceId },
+      payload: { ...body, instanceId },
     }
   }
   if (resource === "provision" && method === "DELETE") {
@@ -370,10 +339,10 @@ function relayControlRequest(path: string, init?: RequestInit) {
       payload: { ...body, instanceId },
     }
   }
-  if (resource === "actions" && method === "POST") {
+  if (resource === "deployments" && method === "POST") {
     return {
-      operation: "instance.action" as const,
-      payload: { ...body, instanceId },
+      operation: "instance.deploy" as const,
+      payload: { ...body, id: instanceId, kind: "instance" },
     }
   }
   if (resource === "console") {
@@ -397,12 +366,6 @@ function relayControlRequest(path: string, init?: RequestInit) {
       payload: { ...body, instanceId },
     }
   }
-  if (resource === "latest-log" && method === "GET") {
-    return {
-      operation: "instance.logs.latest" as const,
-      payload: { instanceId },
-    }
-  }
   if (resource === "console-share" && method === "POST") {
     return {
       operation: "instance.logs.share" as const,
@@ -412,7 +375,7 @@ function relayControlRequest(path: string, init?: RequestInit) {
   if (resource === "ports" && method === "PUT") {
     return {
       operation: "instance.network.ports.write" as const,
-      payload: { instanceId, ports: body.ports },
+      payload: { expected: body.expected, instanceId, ports: body.ports },
     }
   }
   if (resource === "ports" && method === "POST") {
@@ -432,17 +395,6 @@ function relayControlRequest(path: string, init?: RequestInit) {
       operation: "instance.network.databases.remove" as const,
       payload: { ...body, instanceId },
     }
-  }
-  if (resource === "web-routes") {
-    return method === "PUT"
-      ? {
-          operation: "instance.network.routes.write" as const,
-          payload: { instanceId, routes: body.routes },
-        }
-      : {
-          operation: "instance.network.routes.read" as const,
-          payload: { instanceId },
-        }
   }
   throw new Error("Unsupported Relay request")
 }

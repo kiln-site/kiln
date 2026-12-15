@@ -1,4 +1,5 @@
 import type {
+  MigratedNotificationResource,
   NotificationContent,
   NotificationResource,
 } from "@/lib/notifications"
@@ -9,17 +10,36 @@ import { kilnReleaseLabel } from "@/lib/release-version"
 // What a notification says in a line or two, shared by the inbox and the
 // push notifications Hearth sends to devices.
 
-const resourceTypeLabels = {
+export const resourceTypeLabels = {
   app: "App",
   database: "Database",
   instance: "Game Server",
   relay: "Relay",
 } satisfies Record<NotificationResource["type"], string>
 
+// What was moved or duplicated, as its notification names it.
+const migratedTitles = {
+  app: "App",
+  database: "Database",
+  instance: "Game Server",
+  volume: "Volume",
+} satisfies Record<MigratedNotificationResource["type"], string>
+
 // The release name GitHub gave the build, e.g. "v0.1.0 Nightly #17", or one
 // made from its version for notifications written without it.
 function releaseName(name: string | undefined, version: string) {
   return name ?? kilnReleaseLabel(version)
+}
+
+// "Hearth and 3 Relays", "Frankfurt".
+function updatedParts({
+  hearth = true,
+  relays = [],
+}: Extract<NotificationContent, { kind: "kiln.updated" }>) {
+  const relayPart =
+    relays.length > 1 ? `${relays.length} Relays` : relays[0]?.name
+  if (!hearth) return relayPart ?? "Kiln"
+  return relayPart ? `Hearth and ${relayPart}` : "Hearth"
 }
 
 // "a Game Server", "an App".
@@ -32,9 +52,11 @@ function withArticle(label: string) {
 export function notificationTitle(content: NotificationContent): string {
   switch (content.kind) {
     case "kiln.release":
-      return "Your Kiln has an update available"
+      return "Kiln update available"
     case "kiln.updated":
-      return "Your Kiln has been updated"
+      return "Kiln updated"
+    case "kiln.backup-overdue":
+      return "Kiln isn't backed up off its machine"
     case "access.invited": {
       const type = resourceTypeLabels[content.resource.type]
       switch (content.outcome) {
@@ -59,29 +81,31 @@ export function notificationTitle(content: NotificationContent): string {
         ? `Your ${type} was stopped at its disk limit`
         : `Your ${type} is over its disk limit`
     }
-    case "app.image-update":
-      return "Your App has an update available"
-    case "app.deployed":
-      return content.status === "failed"
-        ? "Your App failed to deploy"
-        : content.update
-          ? "Your App has been updated"
-          : "Your App has been deployed"
+    case "instance.image-update":
+      return "Image update available"
+    case "instance.brick-update":
+      return `${content.brickName} Brick update`
+    case "app.deployed": {
+      if (content.status === "failed") return "Deployment failed"
+      const times = (content.count ?? 1) > 1 ? ` ${content.count} times` : ""
+      return content.update ? `App updated${times}` : `App deployed${times}`
+    }
     case "security.report":
       return content.count === 1
         ? "1 new vulnerability found"
         : `${content.count} new vulnerabilities found`
-    case "server.migration": {
+    case "resource.migration": {
       const action = content.mode === "migrate" ? "move" : "copy"
+      const what = migratedTitles[content.source.type]
       switch (content.outcome) {
         case "completed":
           return content.mode === "migrate"
-            ? "Your Game Server was moved"
-            : "Your Game Server was duplicated"
+            ? `Your ${what} was moved`
+            : `Your ${what} was duplicated`
         case "failed":
-          return `Your Game Server couldn't ${action}`
+          return `Your ${what} couldn't ${action}`
         case "cancelled":
-          return `Your Game Server ${action} was cancelled`
+          return `Your ${what} ${action} was cancelled`
       }
     }
   }
@@ -94,7 +118,11 @@ export function notificationDetail(
     case "kiln.release":
       return releaseName(content.name, content.version)
     case "kiln.updated":
-      return `to ${releaseName(content.name, content.version)}`
+      return `${releaseName(content.previousName, content.previousVersion)} to ${releaseName(content.name, content.version)} · ${updatedParts(content)}`
+    case "kiln.backup-overdue":
+      return content.lastAt === null
+        ? "No backup could restore it on a new machine"
+        : "Its last one is more than 3 days old"
     case "access.invited":
       return `${content.resource.name} - ${
         content.outcome === undefined ? "by" : "from"
@@ -103,12 +131,16 @@ export function notificationDetail(
       return `${content.resource.name} - by ${content.actorName}`
     case "resource.disk-limit":
       return `${content.resource.name} - ${formatBytes(content.usedBytes)} of ${formatBytes(content.limitBytes)}`
-    case "app.image-update":
-      return `Image - ${content.image}`
-    case "app.deployed":
-      return content.status === "failed"
-        ? `${content.resource.name} couldn't deploy`
-        : `${content.resource.name} has deployed successfully`
+    case "instance.image-update":
+      return `${content.resource.name} - ${content.image}`
+    case "instance.brick-update":
+      return `${content.resource.name} · Revision ${content.revision}`
+    case "app.deployed": {
+      const { count = 1, failures, resource } = content
+      if (failures && count > 1)
+        return `${resource.name} - ${failures} of ${count} failed`
+      return resource.name
+    }
     case "security.report": {
       // "Up to critical in Survival and 2 more, 1 exploited".
       const { count, knownExploited, resources, severity } = content
@@ -122,11 +154,11 @@ export function notificationDetail(
           : `, ${knownExploited} exploited`
       return `${count === 1 ? label : `Up to ${label.toLowerCase()}`} in ${where}${exploited}`
     }
-    case "server.migration":
+    case "resource.migration":
       return content.outcome === "failed"
         ? `${content.source.name} - ${content.error ?? "The copy stopped"}`
         : content.sourceDeleting && !content.sourceDeleted
-          ? `${content.source.name} to ${content.destination.name} - the old server is deleted after its final backup`
+          ? `${content.source.name} to ${content.destination.name} - the old one is deleted after its final backup`
           : `${content.source.name} to ${content.destination.name}`
   }
 }

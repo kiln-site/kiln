@@ -13,6 +13,7 @@ export const platformPermissions = [
   "platform.bricks.add-catalog",
   "platform.bricks.add-custom",
   "platform.network.override-public-port-range",
+  "platform.tunnels.create",
 ] as const
 export type PlatformPermission = (typeof platformPermissions)[number]
 
@@ -24,18 +25,9 @@ const platformRolePermissions: Record<
   relay_creator: new Set([
     "platform.bricks.add-catalog",
     "platform.bricks.add-custom",
+    "platform.tunnels.create",
   ]),
   user: new Set(),
-}
-
-export function instancePortsWritePermission(
-  ports: ReadonlyArray<{ externalPort?: number; id?: string }>
-): AccessPermission {
-  return ports.some(
-    (port) => port.id !== undefined && port.externalPort !== undefined
-  )
-    ? "instance.network.public-port.write"
-    : "instance.network.write"
 }
 
 /** Resolved grants carry their expanded permissions; an empty list grants nothing. */

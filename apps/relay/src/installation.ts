@@ -20,6 +20,7 @@ const decodeProvenHearth = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       cache: Schema.NullOr(ProvenContainerSchema),
+      clientId: Schema.optionalKey(Schema.String),
       containerId: Schema.String,
       database: Schema.NullOr(ProvenContainerSchema),
       databaseName: Schema.NullOr(Schema.String),
@@ -87,6 +88,21 @@ export const adoptProvenHearth = Effect.fn("Relay.installation.hearth")(
   (effect) => adoption.withPermit(effect)
 )
 
+/**
+ * Forgets the Hearth that proved its container, once Kiln runs under this
+ * Relay instead: its containers are no longer Kiln's services.
+ */
+export const forgetProvenHearth = Effect.fn("Relay.installation.forgetHearth")(
+  function* (
+    config: Pick<RelayConfig, "provenHearth">,
+    state: Pick<RelayStateStore["Service"], "setMetadata">
+  ) {
+    yield* state.setMetadata(PROVEN_HEARTH_METADATA_KEY, "")
+    config.provenHearth = null
+  },
+  (effect) => adoption.withPermit(effect)
+)
+
 function provenHearthRecord(hearth: ProvenHearth): string {
   const container = (recorded: ProvenContainer | null) =>
     recorded && {
@@ -98,6 +114,7 @@ function provenHearthRecord(hearth: ProvenHearth): string {
     }
   return JSON.stringify({
     cache: container(hearth.cache),
+    clientId: hearth.clientId,
     containerId: hearth.containerId,
     database: container(hearth.database),
     databaseName: hearth.databaseName,
@@ -121,7 +138,7 @@ export const adoptInstallationId = Effect.fn("Relay.installation.adopt")(
     if (installationId === config.installationId) return
     if (config.installationId !== null) {
       yield* Effect.logWarning(
-        `Hearth's installation ID ${installationId} differs from this Relay's; keeping ${config.installationId}`
+        "Hearth's installation ID differs from this Relay's; keeping this Relay's"
       )
       return
     }
@@ -133,7 +150,7 @@ export const adoptInstallationId = Effect.fn("Relay.installation.adopt")(
     }
     yield* state.setMetadata(INSTALLATION_ID_METADATA_KEY, installationId)
     config.installationId = installationId
-    yield* Effect.logInfo(`Saved installation ID ${installationId} from Hearth`)
+    yield* Effect.logInfo("Saved the installation ID from Hearth")
   },
   (effect) => adoption.withPermit(effect)
 )
@@ -212,8 +229,8 @@ export const replaceInstallationId = Effect.fn("Relay.installation.replace")(
     config.installationId = input.installationId
     yield* Effect.logInfo(
       previous
-        ? `Hearth replaced this Relay's installation ID ${previous} with ${input.installationId}`
-        : `Saved installation ID ${input.installationId} from Hearth`
+        ? "Hearth replaced this Relay's installation ID"
+        : "Saved the installation ID from Hearth"
     )
     return { installationId: input.installationId }
   },

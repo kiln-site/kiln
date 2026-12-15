@@ -8,7 +8,12 @@
  *   signal is exported only when its variable includes `otlp`. Traces and
  *   logs default to `otlp`; metrics default to off. `none` turns one off.
  * - `OTEL_TRACES_SAMPLER_ARG`: share of traces kept (default 0.05)
- * - `OTEL_RESOURCE_ATTRIBUTES`, e.g. `deployment.environment.name=production`
+ * - `OTEL_RESOURCE_ATTRIBUTES`, e.g. `deployment.environment.name=staging`.
+ *   Without a `deployment.environment.name`, signals report `production`
+ *   from a release build, `test` under Vitest and `development` otherwise.
+ *
+ * `DO_NOT_TRACK`, the variable many tools share, turns all of it off like
+ * `OTEL_SDK_DISABLED=true`.
  *
  * Header values are URI-decoded, so `=` inside a value is written `%3D`.
  * Builds can bake defaults for these variables; the environment overrides
@@ -37,6 +42,10 @@ import { Otlp, OtlpSerialization } from "effect/observability"
 export interface TelemetryResource {
   readonly serviceName: string
   readonly serviceVersion?: string | undefined
+  /** Built for a release, such as a published image's build. */
+  readonly releaseBuild: boolean
+  /** Reported as `kiln.installation_id`, through `telemetryInstallationId`. */
+  readonly installationId?: string | null | undefined
   readonly attributes?: Record<string, unknown> | undefined
 }
 
@@ -81,15 +90,41 @@ const spanStorage = () =>
  */
 export const layer = (
   resource: TelemetryResource,
-  defaults: TelemetryDefaults = {}
+  defaults: TelemetryDefaults = {},
+  environment: TelemetryEnvironment = process.env
 ): Layer.Layer<never> =>
-  Layer.effect(Tracer.Tracer, sampledTracer).pipe(
-    Layer.provideMerge(
-      Otlp.layerFromConfig({ resource, loggerMergeWithExisting: true })
-    ),
-    Layer.provide(OtlpSerialization.layerProtobuf),
-    Layer.provide(FetchHttpClient.layer),
-    Layer.provide(configDefaults(defaults)),
+  Layer.unwrap(
+    Effect.map(environmentName(resource.releaseBuild), (environmentName) =>
+      Layer.effect(Tracer.Tracer, sampledTracer).pipe(
+        Layer.provideMerge(
+          Otlp.layerFromConfig({
+            resource: {
+              serviceName: resource.serviceName,
+              serviceVersion: resource.serviceVersion,
+              // Effect puts these over OTEL_RESOURCE_ATTRIBUTES, so the
+              // environment is already the one that variable names, if any.
+              attributes: {
+                ...runtimeAttributes(),
+                "deployment.environment.name": environmentName,
+                ...resource.attributes,
+                ...(resource.installationId
+                  ? {
+                      "kiln.installation_id": telemetryInstallationId(
+                        resource.installationId
+                      ),
+                    }
+                  : {}),
+              },
+            },
+            loggerMergeWithExisting: true,
+          })
+        ),
+        Layer.provide(OtlpSerialization.layerProtobuf),
+        Layer.provide(FetchHttpClient.layer)
+      )
+    )
+  ).pipe(
+    Layer.provide(configuration(defaults, environment)),
     Layer.catchCause((cause) => {
       console.error(
         "Telemetry is disabled because its OTEL_* configuration is invalid",
@@ -99,16 +134,91 @@ export const layer = (
     })
   )
 
+// What Hearth's `randomUUID()` and a platform Relay's generate.
+const generatedInstallationId = Schema.is(Schema.String.check(Schema.isUUID(4)))
+
+/**
+ * The installation ID telemetry reports: one Kiln generated as it is, and
+ * one an operator chose with KILN_INSTALLATION_ID, which may name them or
+ * their host, as a one-way pseudonym that still links one installation's
+ * signals. `node:crypto` is loaded on first use so browsers can import this
+ * module.
+ */
+export function telemetryInstallationId(installationId: string): string {
+  if (generatedInstallationId(installationId)) return installationId
+  const digest = process
+    .getBuiltinModule("node:crypto")
+    .createHash("sha256")
+    .update(installationId)
+    .digest("hex")
+  return `sha256:${digest.slice(0, 32)}`
+}
+
+/**
+ * The `deployment.environment.name` signals report, for those forwarded from
+ * elsewhere such as a browser. It is the one OTEL_RESOURCE_ATTRIBUTES names,
+ * else `production` for a release build, `test` under Vitest and
+ * `development` for anything else, such as `pnpm dev:docker`.
+ */
+export const deploymentEnvironment = (
+  releaseBuild: boolean,
+  defaults: TelemetryDefaults = {},
+  environment: TelemetryEnvironment = process.env
+): Effect.Effect<string> =>
+  environmentName(releaseBuild).pipe(
+    Effect.provide(configuration(defaults, environment)),
+    Effect.orElseSucceed(() => defaultEnvironmentName(releaseBuild))
+  )
+
+const environmentName = (releaseBuild: boolean) =>
+  Config.Record(
+    Schema.StringFromUriComponent,
+    Schema.StringFromUriComponent,
+    "OTEL_RESOURCE_ATTRIBUTES",
+    { trim: true, keepEmptyValues: true }
+  ).pipe(
+    Config.withDefault<Readonly<Record<string, string>>>({}),
+    Config.map(
+      (attributes) =>
+        attributes["deployment.environment.name"]?.trim() ||
+        defaultEnvironmentName(releaseBuild)
+    )
+  )
+
+const defaultEnvironmentName = (releaseBuild: boolean) =>
+  process.env.VITEST ? "test" : releaseBuild ? "production" : "development"
+
+// Which runtime runs the process, by OpenTelemetry's names, so a Relay
+// compiled by Bun can be told from one on Node.
+const runtimeAttributes = () =>
+  process.versions.bun === undefined
+    ? {
+        "process.runtime.name": "nodejs",
+        "process.runtime.version": process.versions.node,
+      }
+    : {
+        "process.runtime.name": "bun",
+        "process.runtime.version": process.versions.bun,
+      }
+
 export type TelemetryDefaults = Readonly<Record<string, string | undefined>>
 
 /**
- * Where to forward a signal received from elsewhere, such as a browser, using
- * the same OTEL_* configuration as `layer`. None when the signal is disabled
- * or the configuration is invalid.
+ * Where the OTEL_* variables are read from: the process environment, or that
+ * with the installation's saved settings in it.
+ */
+export type TelemetryEnvironment = Readonly<Record<string, string | undefined>>
+
+/**
+ * Where a signal goes, using the same OTEL_* configuration as `layer`: for
+ * forwarding one received from elsewhere, such as a browser, or for skipping
+ * work whose only use is a signal that isn't exported. None when the signal
+ * is disabled or the configuration is invalid.
  */
 export const otlpTarget = (
-  signal: "logs" | "traces",
-  defaults: TelemetryDefaults = {}
+  signal: "logs" | "metrics" | "traces",
+  defaults: TelemetryDefaults = {},
+  environment: TelemetryEnvironment = process.env
 ): Effect.Effect<Option.Option<OtlpTarget>> => {
   const name = signal.toUpperCase()
   return Effect.gen(function* () {
@@ -145,7 +255,7 @@ export const otlpTarget = (
     )
     return Option.some({ url, headers, sampleRatio: yield* sampleRatio })
   }).pipe(
-    Effect.provide(configDefaults(defaults)),
+    Effect.provide(configuration(defaults, environment)),
     Effect.orElseSucceed(() => Option.none())
   )
 }
@@ -169,15 +279,32 @@ const signalDefaults: TelemetryDefaults = {
   OTEL_LOGS_EXPORTER: "otlp",
 }
 
-const configDefaults = (defaults: TelemetryDefaults) =>
-  ConfigProvider.layerAdd(
-    ConfigProvider.fromUnknown({
-      ...signalDefaults,
-      ...Object.fromEntries(
-        Object.entries(defaults).filter(([, value]) => value?.trim())
+// The environment, then the defaults a build baked in.
+const configuration = (
+  defaults: TelemetryDefaults,
+  environment: TelemetryEnvironment
+) =>
+  ConfigProvider.layer(
+    ConfigProvider.orElse(
+      ConfigProvider.fromEnvRecord(
+        doNotTrack(environment)
+          ? { ...environment, OTEL_SDK_DISABLED: "true" }
+          : { ...environment }
       ),
-    })
+      ConfigProvider.fromUnknown({
+        ...signalDefaults,
+        ...Object.fromEntries(
+          Object.entries(defaults).filter(([, value]) => value?.trim())
+        ),
+      })
+    )
   )
+
+// https://consoledonottrack.com: set to anything but 0 or false.
+function doNotTrack(environment: TelemetryEnvironment): boolean {
+  const value = environment.DO_NOT_TRACK?.trim().toLowerCase()
+  return Boolean(value) && value !== "0" && value !== "false"
+}
 
 const sampledTracer = Effect.gen(function* () {
   const tracer = yield* Tracer.Tracer
@@ -187,8 +314,10 @@ const sampledTracer = Effect.gen(function* () {
   return Tracer.make({
     span(options) {
       // Decide once per trace; child spans inherit `sampled` from the root.
+      // A span without a parent starts a trace even when not marked `root`.
+      const root = options.root || Option.isNone(options.parent)
       return tracer.span(
-        options.root && options.sampled
+        root && options.sampled
           ? { ...options, sampled: Math.random() < ratio }
           : options
       )
@@ -330,4 +459,29 @@ function fnv1a(value: string): string {
     hash = Math.imul(hash, 0x01000193)
   }
   return (hash >>> 0).toString(16).padStart(8, "0")
+}
+
+// A Cloudflare ray ID: the request's ID, then the data centre that took it,
+// such as `8f2b3c4d5e6f7a8b-SJC`.
+const cloudflareRay = /^[0-9a-f]{1,32}-([A-Z]{3,4})$/i
+
+/**
+ * Names the Cloudflare request a Relay control connection came through, from
+ * the `cf-ray` header of its upgrade, so Hearth's and the Relay's logs of
+ * one session name the same request and data centre. Both are null without
+ * Cloudflare, and for anything that isn't a ray ID: the header comes from
+ * whoever connected.
+ */
+export function cloudflareRayAttributes(
+  header: string | ReadonlyArray<string> | undefined
+): {
+  readonly "kiln.relay.control.cf_colo": string | null
+  readonly "kiln.relay.control.cf_ray": string | null
+} {
+  const ray = typeof header === "string" ? header.trim() : ""
+  const colo = cloudflareRay.exec(ray)?.[1]
+  return {
+    "kiln.relay.control.cf_colo": colo?.toUpperCase() ?? null,
+    "kiln.relay.control.cf_ray": colo ? ray : null,
+  }
 }

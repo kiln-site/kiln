@@ -10,7 +10,10 @@ import { hydrateStart } from "@tanstack/react-start/client"
 import { hydrateRoot } from "react-dom/client"
 
 import { AppRouterApplication } from "@/components/app-router-application"
-import { startBrowserTelemetry } from "@/lib/browser-telemetry"
+import {
+  startBrowserTelemetry,
+  trackBrowserRoute,
+} from "@/lib/browser-telemetry"
 import { createRenderAudit } from "@/lib/render-audit"
 
 startBrowserTelemetry()
@@ -32,7 +35,10 @@ if (
 let hydrationPromise: Promise<AnyRouter> | undefined
 
 function HearthStartClient() {
-  hydrationPromise ??= hydrateStart()
+  hydrationPromise ??= hydrateStart().then((router) => {
+    trackBrowserRoute(router)
+    return router
+  })
 
   return (
     <Await promise={hydrationPromise}>

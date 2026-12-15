@@ -1,25 +1,26 @@
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link, useNavigate } from "@tanstack/react-router"
 import { sortFn_basic } from "@tanstack/react-table"
-import type { RelayVolume, RelayVolumeMount } from "@workspace/contracts"
+import type { RelayVolume } from "@workspace/contracts"
 import {
-  Container,
+  Archive,
+  ArrowRightLeft,
   EllipsisVertical,
-  FolderOpen,
   HardDrive,
+  LoaderCircle,
   Lock,
   Pencil,
   Plus,
-  Trash2,
+  SlidersHorizontal,
 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
 import {
@@ -27,7 +28,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
-import { cn } from "@workspace/ui/lib/utils"
 
 import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item"
 import {
@@ -39,20 +39,27 @@ import {
   DataTableToolbar,
   DataTableWorkspace,
 } from "@/components/data-table-workspace"
-import { IdentityName } from "@/components/identity-name"
-import { InfoCopyValue } from "@/components/info-page"
-import { InfraSyncButton } from "@/components/infra-sync-button"
 import {
   DrawerPopover,
   DrawerPopoverContent,
   DrawerPopoverTrigger,
 } from "@/components/drawer-popover"
-import { InstancePickerContent } from "@/components/instance-picker"
-import { AppKindIcon, RelayKindIcon } from "@/components/instance-kind-icon"
-import { relayHostAccessQueryOptions } from "@/components/relay/relay-host-access"
+import { InfoCopyValue } from "@/components/info-page"
+import { InfraSyncButton } from "@/components/infra-sync-button"
 import { useRelayPermission } from "@/components/relay/relay-settings"
 import { useRelayWorkspace } from "@/components/relay/relay-workspace-context"
-import { formatBytes } from "@/lib/format-bytes"
+import { ResourceDeletionAlert } from "@/components/resource-deletion-alert"
+import { VolumeCard } from "@/components/volumes/volume-card"
+import {
+  VOLUME_ACTIONS_WIDTH,
+  VolumeAction,
+  VolumeActionGap,
+  VolumeDeleteAction,
+  VolumeFilesButton,
+  VolumeSize,
+  VolumeTag,
+} from "@/components/volumes/volume-parts"
+import { VolumeUsedBy } from "@/components/volumes/volume-used-by"
 import {
   createDataTableColumnHelper,
   dataTableColumnMeta,
@@ -63,15 +70,18 @@ import {
   type DataTableSearchStore,
 } from "@/lib/data-table-search"
 import type { DataTableSource } from "@/lib/data-table-source"
-import type { InstancePickerItem } from "@/lib/instance-picker-filters"
+import { grantsAllowBackup } from "@/lib/backup-target-permissions"
 import {
+  accessCapabilitiesQueryOptions,
   appDirectoryQueryOptions,
   queryKeys,
   relayVolumesQueryOptions,
 } from "@/lib/query-options"
+import { volumeDeletionsQueryOptions } from "@/lib/resource-deletion-queries"
 
 type VolumeDialog =
-  | { kind: "create" }
+  | { kind: "back-up"; volume: RelayVolume }
+  | { kind: "copy"; volume: RelayVolume }
   | { kind: "delete"; volume: RelayVolume }
   | { kind: "rename"; volume: RelayVolume }
   | null
@@ -79,9 +89,9 @@ type VolumeDialog =
 // The dialogs load on first use.
 const loadVolumeDialogs = () =>
   import("@/components/relay/relay-volume-dialogs")
-const CreateVolumeDialog = React.lazy(() =>
+const CreateVolumeForm = React.lazy(() =>
   loadVolumeDialogs().then((module) => ({
-    default: module.CreateVolumeDialog,
+    default: module.CreateVolumeForm,
   }))
 )
 const RenameVolumeDialog = React.lazy(() =>
@@ -95,6 +105,21 @@ const DeleteVolumeDialog = React.lazy(() =>
   }))
 )
 
+const ResourceBackupDialog = React.lazy(() =>
+  import("@/components/backups/resource-backup-dialogs").then((module) => ({
+    default: module.ResourceBackupDialog,
+  }))
+)
+
+const loadMigrationDialog = () =>
+  import("@/components/resource-migration-dialog")
+const warmMigrationDialog = () => void loadMigrationDialog()
+const ResourceMigrationDialog = React.lazy(() =>
+  loadMigrationDialog().then((module) => ({
+    default: module.ResourceMigrationDialog,
+  }))
+)
+
 const volumeColumnHelper = createDataTableColumnHelper<RelayVolume>()
 
 const volumeSearchFields = [
@@ -102,42 +127,44 @@ const volumeSearchFields = [
   (volume: RelayVolume) => volume.dockerName,
 ] as const
 
-// The Relay's Docker named volumes: those Kiln made for apps to share, and
-// the Relay's own data volume, which can't be renamed or deleted.
+// The Relay's Docker named volumes: those Kiln made for Apps to share,
+// those Apps' Compose files declare, and the Relay's own data volume. Only
+// those Kiln made can be renamed or deleted here.
 export function RelayVolumesPage() {
-  const { relay, routeId } = useRelayWorkspace()
+  const { relay } = useRelayWorkspace()
   const canManage = useRelayPermission(relay.id, "relay.configure")
+  // A stopped backup stops and starts the Apps that use the volume.
+  const canStopApps = useRelayPermission(relay.id, "instance.power.stop")
   const [searchStore] = React.useState(() => createDataTableSearchStore())
   const [dialog, setDialog] = React.useState<VolumeDialog>(null)
+  // The App whose volumes are shown, those it owns or uses, or null for all.
+  const [appFilter, setAppFilter] = React.useState<string | null>(null)
   const closeDialog = React.useCallback(() => setDialog(null), [])
-  const openCreate = React.useCallback(() => setDialog({ kind: "create" }), [])
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col p-3 sm:p-4">
+      <VolumeDeletionAlerts canManage={canManage} relayId={relay.id} />
       <DataTableWorkspace
         toolbar={
           <VolumesToolbar
+            appFilter={appFilter}
             canManage={canManage}
             relayId={relay.id}
             searchStore={searchStore}
-            onCreate={openCreate}
+            onAppFilterChange={setAppFilter}
           />
         }
       >
         <VolumesTable
+          appFilter={appFilter}
           canManage={canManage}
           relayId={relay.id}
           relayName={relay.name}
-          routeId={routeId}
           searchStore={searchStore}
-          onCreate={openCreate}
           onDialog={setDialog}
         />
       </DataTableWorkspace>
       <React.Suspense fallback={null}>
-        {dialog?.kind === "create" ? (
-          <CreateVolumeDialog relayId={relay.id} onClose={closeDialog} />
-        ) : null}
         {dialog?.kind === "rename" ? (
           <RenameVolumeDialog
             relayId={relay.id}
@@ -152,37 +179,155 @@ export function RelayVolumesPage() {
             onClose={closeDialog}
           />
         ) : null}
+        {dialog?.kind === "copy" && dialog.volume.id ? (
+          <ResourceMigrationDialog
+            open
+            initialMode="duplicate"
+            resource={{
+              id: dialog.volume.id,
+              kind: "volume",
+              name: dialog.volume.name,
+              relayId: relay.id,
+            }}
+            onOpenChange={(open) => {
+              if (!open) closeDialog()
+            }}
+          />
+        ) : null}
+        {dialog?.kind === "back-up" && dialog.volume.id ? (
+          <ResourceBackupDialog
+            description="Everything in the volume, with each file’s owner and mode."
+            open
+            relayId={relay.id}
+            stoppedUnavailable={
+              canStopApps
+                ? null
+                : "Stopping it takes permission to stop the Apps that use it"
+            }
+            target={{ id: dialog.volume.id, kind: "volume" }}
+            title={`Back up ${dialog.volume.name}`}
+            onOpenChange={(open) => {
+              if (!open) closeDialog()
+            }}
+          />
+        ) : null}
       </React.Suspense>
     </div>
   )
 }
 
-const VolumesToolbar = React.memo(function VolumesToolbar({
+// Volumes have no page of their own, so a deletion running, or stopped for
+// someone to try again or keep the volume, shows above the list.
+const VolumeDeletionAlerts = React.memo(function VolumeDeletionAlerts({
   canManage,
   relayId,
-  searchStore,
-  onCreate,
 }: {
   canManage: boolean
   relayId: string
+}) {
+  const { data: deletions = [] } = useQuery(
+    volumeDeletionsQueryOptions(relayId)
+  )
+  const { data: names } = useQuery({
+    ...relayVolumesQueryOptions(relayId),
+    enabled: deletions.length > 0,
+    select: selectVolumeNames,
+  })
+  if (deletions.length === 0) return null
+  return (
+    <div className="mb-3 grid gap-2">
+      {deletions.map(({ volumeId }) => (
+        <ResourceDeletionAlert
+          key={volumeId}
+          canDelete={canManage}
+          kind="volume"
+          name={names?.get(volumeId) ?? "This volume"}
+          relayId={relayId}
+          resourceId={volumeId}
+        />
+      ))}
+    </div>
+  )
+})
+
+function selectVolumeNames(data: {
+  volumes: ReadonlyArray<{ id: string | null; name: string }>
+}): ReadonlyMap<string, string> {
+  return new Map(
+    data.volumes.flatMap((volume) =>
+      volume.id === null ? [] : [[volume.id, volume.name] as const]
+    )
+  )
+}
+
+const warmVolumeDialogs = () => void loadVolumeDialogs()
+
+// Opens where it's pressed: a name is all a new volume needs.
+function NewVolumeButton({
+  align = "end",
+  children,
+  relayId,
+}: {
+  align?: "center" | "end"
+  children: React.ReactElement
+  relayId: string
+}) {
+  const [open, setOpen] = React.useState(false)
+  const close = React.useCallback(() => setOpen(false), [])
+  return (
+    <DrawerPopover open={open} onOpenChange={setOpen}>
+      <DrawerPopoverTrigger asChild>{children}</DrawerPopoverTrigger>
+      <DrawerPopoverContent
+        title="New volume"
+        align={align}
+        className="w-80 max-w-[calc(100vw-1rem)] p-0"
+      >
+        <React.Suspense
+          fallback={
+            <div className="grid h-24 place-items-center">
+              <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
+            </div>
+          }
+        >
+          <CreateVolumeForm relayId={relayId} onDone={close} />
+        </React.Suspense>
+      </DrawerPopoverContent>
+    </DrawerPopover>
+  )
+}
+
+const VolumesToolbar = React.memo(function VolumesToolbar({
+  appFilter,
+  canManage,
+  relayId,
+  searchStore,
+  onAppFilterChange,
+}: {
+  appFilter: string | null
+  canManage: boolean
+  relayId: string
   searchStore: DataTableSearchStore
-  onCreate: () => void
+  onAppFilterChange: (appId: string | null) => void
 }) {
   const queryClient = useQueryClient()
-  // Older Relays can't make volumes; the table says to update them.
-  const { data: supported = true } = useQuery({
-    ...relayVolumesQueryOptions(relayId),
-    select: selectSupported,
-  })
   return (
     <DataTableToolbar
       actions={
-        canManage && supported ? (
-          <Button aria-label="New volume" onClick={onCreate}>
-            <Plus />
-            <span className="hidden sm:inline">New volume</span>
-          </Button>
+        canManage ? (
+          <NewVolumeButton relayId={relayId}>
+            <Button aria-label="New volume" onPointerEnter={warmVolumeDialogs}>
+              <Plus />
+              <span className="hidden sm:inline">New volume</span>
+            </Button>
+          </NewVolumeButton>
         ) : null
+      }
+      controls={
+        <VolumeAppFilter
+          relayId={relayId}
+          value={appFilter}
+          onChange={onAppFilterChange}
+        />
       }
       leading={
         <InfraSyncButton
@@ -205,29 +350,120 @@ const VolumesToolbar = React.memo(function VolumesToolbar({
   )
 })
 
-function selectSupported(data: { supported: boolean }): boolean {
-  return data.supported
+const noApps: ReadonlyArray<string> = []
+
+// The Apps that use any volume, to filter the table by.
+function selectVolumeApps(data: {
+  volumes: ReadonlyArray<RelayVolume>
+}): ReadonlyArray<string> {
+  const apps = new Set<string>()
+  for (const volume of data.volumes) {
+    for (const user of volume.users) apps.add(user.appId)
+  }
+  return apps.size ? [...apps].sort() : noApps
+}
+
+function volumeBelongsTo(volume: RelayVolume, appId: string): boolean {
+  return volume.users.some((user) => user.appId === appId)
+}
+
+const VolumeAppFilter = React.memo(function VolumeAppFilter({
+  relayId,
+  value,
+  onChange,
+}: {
+  relayId: string
+  value: string | null
+  onChange: (appId: string | null) => void
+}) {
+  const { data: apps = noApps } = useQuery({
+    ...relayVolumesQueryOptions(relayId),
+    select: selectVolumeApps,
+  })
+  const { data: appNames } = useQuery({
+    ...appDirectoryQueryOptions(),
+    select: selectAppNames,
+  })
+  if (apps.length === 0 && value === null) return null
+  const filtered = value !== null
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button
+              aria-label="Filter volumes by App"
+              className="relative shrink-0"
+              type="button"
+              variant={filtered ? "secondary" : "outline"}
+            >
+              <SlidersHorizontal />
+              {filtered ? (
+                <span
+                  aria-hidden
+                  className="absolute top-1 right-1 size-1.5 rounded-full bg-primary"
+                />
+              ) : null}
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">Filter</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="end" className="max-w-72">
+        <DropdownMenuLabel>Show</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={value ?? ""}
+          onValueChange={(appId) => onChange(appId || null)}
+        >
+          <DropdownMenuRadioItem value="">All volumes</DropdownMenuRadioItem>
+          {apps.map((appId) => (
+            <DropdownMenuRadioItem key={appId} value={appId}>
+              <span className="truncate">{appName(appNames, appId)}</span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+})
+
+function selectAppNames(apps: ReadonlyArray<{ id: string; name: string }>) {
+  return new Map(apps.map((app) => [app.id, app.name]))
+}
+
+function appName(
+  appNames: ReadonlyMap<string, string> | undefined,
+  appId: string
+): string {
+  return appNames?.get(appId) ?? `App ${appId}`
 }
 
 function VolumesTable({
+  appFilter,
   canManage,
   relayId,
   relayName,
-  routeId,
   searchStore,
-  onCreate,
   onDialog,
 }: {
+  appFilter: string | null
   canManage: boolean
   relayId: string
   relayName: string
-  routeId: string
   searchStore: DataTableSearchStore
-  onCreate: () => void
   onDialog: (dialog: VolumeDialog) => void
 }) {
   const volumes = useQuery(relayVolumesQueryOptions(relayId))
-  const canBrowse = useVolumeBrowsing(relayId)
+  const canReadFiles = useRelayPermission(relayId, "relay.files.read")
+  const canBrowse = canReadFiles && volumes.data?.filesAvailable === true
+  const canBackUp = useVolumeBackups(relayId)
+  // Why the Relay can't tell yet which Apps' configurations use a volume.
+  const protectionPending =
+    volumes.data?.protection.ready === false
+      ? volumes.data.protection.retrying
+        ? "protection pending: retrying"
+        : (volumes.data.protection.reason ?? "")
+      : null
   const source = React.useMemo<DataTableSource<RelayVolume>>(
     () =>
       volumes.isError
@@ -244,14 +480,19 @@ function VolumesTable({
           ? {
               body: { kind: "ready" },
               refreshing: volumes.isFetching,
-              rows: volumes.data.volumes,
+              rows:
+                appFilter === null
+                  ? volumes.data.volumes
+                  : volumes.data.volumes.filter((volume) =>
+                      volumeBelongsTo(volume, appFilter)
+                    ),
             }
           : {
               body: { kind: "loading", rowCount: 2 },
               refreshing: false,
               rows: [],
             },
-    [volumes]
+    [appFilter, volumes]
   )
   const definition = React.useMemo(() => {
     const columns = volumeColumnHelper.columns([
@@ -262,25 +503,28 @@ function VolumesTable({
         cell: ({ row }) => <VolumeIdentity volume={row.original} />,
         meta: dataTableColumnMeta({ width: "minmax(0,1fr)" }),
       }),
-      volumeColumnHelper.accessor((volume) => volume.sizeBytes ?? -1, {
-        id: "size",
-        header: "Size",
-        sortFn: sortFn_basic,
-        cell: ({ row }) => <VolumeSize volume={row.original} />,
-        meta: dataTableColumnMeta({ hideBelow: "sm", width: "7rem" }),
-      }),
-      volumeColumnHelper.accessor((volume) => volume.mounts.length, {
+      volumeColumnHelper.accessor((volume) => volume.users.length, {
         id: "mounts",
-        header: "Mounts",
+        header: "Used by",
         sortFn: sortFn_basic,
         cell: ({ row }) => (
-          <VolumeMounts
+          <VolumeUsedBy
             relayId={relayId}
             relayName={relayName}
             volume={row.original}
           />
         ),
-        meta: dataTableColumnMeta({ hideBelow: "md", width: "9rem" }),
+        meta: dataTableColumnMeta(
+          { hideBelow: "md", width: "9rem" },
+          { cellClassName: "justify-end", headerClassName: "justify-end" }
+        ),
+      }),
+      volumeColumnHelper.accessor((volume) => volume.sizeBytes ?? -1, {
+        id: "size",
+        header: "Size",
+        sortFn: sortFn_basic,
+        cell: ({ row }) => <VolumeSize sizeBytes={row.original.sizeBytes} />,
+        meta: dataTableColumnMeta({ hideBelow: "sm", width: "7rem" }),
       }),
       volumeColumnHelper.display({
         id: "actions",
@@ -288,17 +532,31 @@ function VolumesTable({
         enableSorting: false,
         cell: ({ row }) => (
           <VolumeActions
+            canBackUp={canBackUp(row.original)}
             canBrowse={canBrowse}
             canManage={canManage}
+            protectionPending={protectionPending}
             relayId={relayId}
-            routeId={routeId}
             volume={row.original}
             onDialog={onDialog}
           />
         ),
         meta: dataTableColumnMeta(
-          { width: "6.5rem" },
+          { width: VOLUME_ACTIONS_WIDTH },
           { cellClassName: "px-1 sm:px-2", headerClassName: "px-1 sm:px-2" }
+        ),
+      }),
+      // Not on phones, where every action is an icon and nothing's tucked away.
+      volumeColumnHelper.display({
+        id: "identifiers",
+        header: () => <span className="sr-only">Identifiers</span>,
+        enableSorting: false,
+        cell: ({ row }) => (
+          <VolumeIdentifiers relayId={relayId} volume={row.original} />
+        ),
+        meta: dataTableColumnMeta(
+          { hideBelow: "md", width: "2.25rem" },
+          { cellClassName: "px-0 pr-1", headerClassName: "px-0" }
         ),
       }),
     ])
@@ -308,39 +566,51 @@ function VolumesTable({
       getRowId: (volume) => volume.dockerName,
       search: { fields: volumeSearchFields },
     })
-  }, [canBrowse, canManage, onDialog, relayId, relayName, routeId])
+  }, [
+    canBackUp,
+    canBrowse,
+    canManage,
+    onDialog,
+    protectionPending,
+    relayId,
+    relayName,
+  ])
 
-  const supported = volumes.data?.supported !== false
   const emptyState = React.useCallback(
-    ({ searchActive }: { searchActive: boolean }) => (
-      <DataTableEmptyState
-        action={
-          searchActive || !canManage || !supported ? undefined : (
-            <Button size="sm" onClick={onCreate}>
-              <Plus /> New volume
-            </Button>
-          )
-        }
-        description={
-          searchActive
-            ? "Try a different name."
-            : supported
-              ? "Volumes keep data across deployments, and apps on this Relay can share them."
-              : "Update this Relay to manage its volumes from Hearth."
-        }
-        icon={
-          <HardDrive className="size-6 text-muted-foreground/45 light:text-muted-foreground/72" />
-        }
-        title={
-          searchActive
-            ? "No volumes match your search"
-            : supported
-              ? "No volumes yet"
-              : "Volumes need a newer Relay"
-        }
-      />
-    ),
-    [canManage, onCreate, supported]
+    ({ searchActive: searching }: { searchActive: boolean }) => {
+      const searchActive = searching || appFilter !== null
+      return (
+        <DataTableEmptyState
+          action={
+            searchActive || !canManage ? undefined : (
+              <NewVolumeButton align="center" relayId={relayId}>
+                <Button size="sm" onPointerEnter={warmVolumeDialogs}>
+                  <Plus /> New volume
+                </Button>
+              </NewVolumeButton>
+            )
+          }
+          description={
+            searchActive
+              ? searching
+                ? "Try a different name."
+                : "This App neither owns nor uses any volume."
+              : "Volumes keep data across deployments, and Apps on this Relay can share them."
+          }
+          icon={
+            <HardDrive className="size-6 text-muted-foreground/45 light:text-muted-foreground/72" />
+          }
+          title={
+            searchActive
+              ? searching
+                ? "No volumes match your search"
+                : "No volumes for this App"
+              : "No volumes yet"
+          }
+        />
+      )
+    },
+    [appFilter, canManage, relayId]
   )
 
   return (
@@ -353,16 +623,25 @@ function VolumesTable({
   )
 }
 
-// Whether the volume's folder opens in the Relay's Files: with host files
-// mounted and permission to read them.
-function useVolumeBrowsing(relayId: string): boolean {
-  const canReadFiles = useRelayPermission(relayId, "relay.files.read")
-  const { data: ready = false } = useQuery({
-    ...relayHostAccessQueryOptions(relayId),
-    enabled: canReadFiles,
-    select: (access) => access.files.status === "ready",
-  })
-  return canReadFiles && ready
+// Who may back up which volume: a Kiln volume takes the Relay's backup
+// permission, an App's own volume the App's file permission.
+function useVolumeBackups(relayId: string) {
+  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
+  return React.useCallback(
+    (volume: RelayVolume) =>
+      volume.id !== null &&
+      volume.kind !== "relay" &&
+      Boolean(
+        capabilities &&
+        (capabilities.isPlatformAdmin ||
+          grantsAllowBackup(
+            capabilities.grants,
+            { id: volume.id, kind: "volume", relayId },
+            "backup.create"
+          ))
+      ),
+    [capabilities, relayId]
+  )
 }
 
 const VolumeIdentity = React.memo(function VolumeIdentity({
@@ -372,14 +651,8 @@ const VolumeIdentity = React.memo(function VolumeIdentity({
 }) {
   const own = volume.kind === "relay"
   return (
-    <IdentityName
-      icon={
-        own ? (
-          <RelayKindIcon className="size-4" aria-hidden="true" />
-        ) : (
-          <HardDrive className="size-4" aria-hidden="true" />
-        )
-      }
+    <VolumeCard
+      kind={volume.kind}
       meta={
         <InfoCopyValue
           className="max-w-full text-[length:inherit] hover:text-foreground"
@@ -393,10 +666,10 @@ const VolumeIdentity = React.memo(function VolumeIdentity({
         own ? (
           <Tooltip>
             <TooltipTrigger asChild>
-              <span className="flex shrink-0 items-center gap-1 border bg-muted/30 px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                <Lock className="size-3" aria-hidden="true" />
+              <VolumeTag className="shrink-0">
+                <Lock aria-hidden="true" />
                 Relay
-              </span>
+              </VolumeTag>
             </TooltipTrigger>
             <TooltipContent side="bottom">
               The Relay keeps its data here, so it can't be renamed or deleted
@@ -408,360 +681,136 @@ const VolumeIdentity = React.memo(function VolumeIdentity({
   )
 })
 
-function VolumeSize({ volume }: { volume: RelayVolume }) {
-  return volume.sizeBytes === null ? (
-    <span
-      className="type-meta text-muted-foreground"
-      title="Docker hasn't measured it yet"
-    >
-      —
-    </span>
-  ) : (
-    <span className="type-meta tabular-nums">
-      {formatBytes(volume.sizeBytes)}
-    </span>
-  )
-}
-
-// The apps whose containers mount a volume, and how many containers that
-// is; the list groups them by app.
-const VolumeMounts = React.memo(function VolumeMounts({
-  relayId,
-  relayName,
-  volume,
-}: {
-  relayId: string
-  relayName: string
-  volume: RelayVolume
-}) {
-  const [open, setOpen] = React.useState(false)
-  const close = React.useCallback(() => setOpen(false), [])
-  const apps = new Set(
-    volume.mounts.flatMap((mount) =>
-      mount.kind === "app" && mount.resourceId ? [mount.resourceId] : []
-    )
-  ).size
-  const containers = volume.mounts.length
-  return (
-    <DrawerPopover open={open} onOpenChange={setOpen}>
-      <DrawerPopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label={`${apps} ${apps === 1 ? "app" : "apps"}, ${containers} ${containers === 1 ? "container" : "containers"} mount ${volume.name}`}
-          className="type-meta relative z-10 -mx-1.5 flex h-8 min-w-0 items-center gap-3 rounded-md px-1.5 text-muted-foreground transition-colors outline-none hover:bg-muted/55 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-muted/55"
-        >
-          <MountCount count={apps} icon={AppKindIcon} one="app" other="apps" />
-          <MountCount
-            count={containers}
-            icon={Container}
-            one="container"
-            other="containers"
-          />
-        </button>
-      </DrawerPopoverTrigger>
-      <DrawerPopoverContent
-        title="Mounts"
-        aria-label="Mounts"
-        align="start"
-        sideOffset={6}
-        className="w-72 max-w-[calc(100vw-1rem)] overflow-hidden p-0"
-      >
-        <VolumeMountPicker
-          relayId={relayId}
-          relayName={relayName}
-          volume={volume}
-          onNavigate={close}
-        />
-      </DrawerPopoverContent>
-    </DrawerPopover>
-  )
-})
-
-function MountCount({
-  count,
-  icon: Icon,
-  one,
-  other,
-}: {
-  count: number
-  icon: React.ComponentType<{ className?: string; "aria-hidden"?: boolean }>
-  one: string
-  other: string
-}) {
-  return (
-    <span
-      title={`${count} ${count === 1 ? one : other}`}
-      className={cn(
-        "pointer-events-none flex items-center gap-1 tabular-nums",
-        count ? "text-foreground" : "opacity-40"
-      )}
-    >
-      <Icon className="size-3.5" aria-hidden />
-      {count}
-    </span>
-  )
-}
-
-const noSelectedMounts: ReadonlySet<string> = new Set()
-
-// What mounts a volume, as the Automations targets list shows its targets:
-// one row per app, however many of its containers mount it.
-const VolumeMountPicker = React.memo(function VolumeMountPicker({
-  relayId,
-  relayName,
-  volume,
-  onNavigate,
-}: {
-  relayId: string
-  relayName: string
-  volume: RelayVolume
-  onNavigate: () => void
-}) {
-  const navigate = useNavigate()
-  const { data: appNames } = useQuery({
-    ...appDirectoryQueryOptions(),
-    select: selectAppNames,
-  })
-  const items = React.useMemo(
-    () => volumeMountItems(volume, relayId, relayName, appNames),
-    [appNames, relayId, relayName, volume]
-  )
-  const select = React.useCallback(
-    (item: InstancePickerItem) => {
-      onNavigate()
-      void navigate({ href: mountHref(item.identity) })
-    },
-    [navigate, onNavigate]
-  )
-  return (
-    <InstancePickerContent
-      ariaLabel="Mounts"
-      emptyMessage="Nothing mounts this volume"
-      favoritesFilter={false}
-      includeKindGroups={false}
-      items={items}
-      selectedKeys={noSelectedMounts}
-      onSelect={select}
-    />
-  )
-})
-
-function selectAppNames(apps: ReadonlyArray<{ id: string; name: string }>) {
-  return new Map(apps.map((app) => [app.id, app.name]))
-}
-
-function volumeMountItems(
-  volume: RelayVolume,
-  relayId: string,
-  relayName: string,
-  appNames: ReadonlyMap<string, string> | undefined
-): Array<InstancePickerItem> {
-  const groups = new Map<
-    string,
-    {
-      identity: InstancePickerItem["identity"]
-      mounts: Array<RelayVolumeMount>
-      name: string
-    }
-  >()
-  for (const mount of volume.mounts) {
-    const id = mount.resourceId
-    const target =
-      mount.kind === "relay"
-        ? {
-            identity: {
-              id: relayId,
-              kind: "relay",
-              relayId,
-              source: "fleet",
-            } as const,
-            key: "relay",
-            name: relayName,
-          }
-        : mount.kind === "app" && id
-          ? {
-              identity: { id, kind: "app", relayId } as const,
-              key: `app:${id}`,
-              name: appNames?.get(id) ?? `App ${id.slice(0, 8)}`,
-            }
-          : mount.kind === "database" && id
-            ? {
-                identity: { id, kind: "database", relayId } as const,
-                key: `database:${id}`,
-                name: `Database ${id.slice(0, 8)}`,
-              }
-            : mount.kind === "instance" && id
-              ? {
-                  identity: { id, kind: "server", relayId } as const,
-                  key: `server:${id}`,
-                  name: `Game server ${id.slice(0, 8)}`,
-                }
-              : null
-    // Containers Kiln doesn't run only count toward the total.
-    if (!target) continue
-    const group = groups.get(target.key)
-    if (group) group.mounts.push(mount)
-    else groups.set(target.key, { ...target, mounts: [mount] })
-  }
-  return [...groups].map(([key, group]) => {
-    const containers = group.mounts.length
-    const paths = [...new Set(group.mounts.map((mount) => mount.destination))]
-    return {
-      identity: group.identity,
-      key,
-      meta: `${containers} ${containers === 1 ? "container" : "containers"} · ${paths.join(", ")}`,
-      name: group.name,
-      searchText: [
-        ...group.mounts.map((mount) => mount.container),
-        ...paths,
-      ].join(" "),
-    }
-  })
-}
-
-// Each workspace route takes a full ID and redirects to its short form.
-function mountHref(identity: InstancePickerItem["identity"]): string {
-  if (identity.kind === "server") {
-    return `/server/${encodeURIComponent(`${identity.relayId}-${identity.id}`)}`
-  }
-  if (identity.kind === "database") {
-    return `/db/${encodeURIComponent(identity.id)}`
-  }
-  if (identity.kind === "app") return `/app/${encodeURIComponent(identity.id)}`
-  return `/relay/${encodeURIComponent(identity.relayId)}`
-}
-
 const VolumeActions = React.memo(function VolumeActions({
+  canBackUp,
   canBrowse,
   canManage,
+  protectionPending,
   relayId,
-  routeId,
   volume,
   onDialog,
 }: {
+  canBackUp: boolean
   canBrowse: boolean
   canManage: boolean
+  protectionPending: string | null
   relayId: string
-  routeId: string
   volume: RelayVolume
   onDialog: (dialog: VolumeDialog) => void
 }) {
   const own = volume.kind === "relay"
+  const kiln = volume.kind === "kiln"
   const deleteBlocked = own
     ? "The Relay keeps its data here"
-    : volume.mounts.length > 0
-      ? "Remove what mounts it first"
-      : null
+    : protectionPending !== null
+      ? `The Relay doesn't know yet which Apps use it${protectionPending ? `: ${protectionPending}` : ""}`
+      : volume.users.some((user) => user.configured)
+        ? "An App's configuration or Compose file names it; remove it there first"
+        : volume.mounts.length > 0
+          ? "Remove what mounts it first"
+          : null
   return (
     <DataTableActionGroup>
+      {canManage && kiln ? (
+        <VolumeAction
+          label={`Rename ${volume.name}`}
+          tooltip="Rename"
+          onClick={() => onDialog({ kind: "rename", volume })}
+          onWarm={warmVolumeDialogs}
+        >
+          <Pencil />
+        </VolumeAction>
+      ) : (
+        <VolumeActionGap />
+      )}
+      <VolumeFilesButton
+        label={`View files in ${volume.name}`}
+        link={
+          canBrowse && volume.mountpoint
+            ? {
+                params: {
+                  _splat: `${volume.mountpoint.replace(/^\/+/u, "")}/`,
+                  relayId,
+                },
+                to: "/relay/$relayId/files/$",
+              }
+            : null
+        }
+        unavailable="Mount host files to view its files"
+      />
+      {canBackUp ? (
+        <VolumeAction
+          label={`Back up ${volume.name}`}
+          tooltip="Back up"
+          onClick={() => onDialog({ kind: "back-up", volume })}
+        >
+          <Archive />
+        </VolumeAction>
+      ) : (
+        <VolumeActionGap />
+      )}
+      {/* Copying one is backing it up and restoring it into a new one. */}
+      {canBackUp && canManage ? (
+        <VolumeAction
+          label={`Move or duplicate ${volume.name}`}
+          tooltip="Move or duplicate"
+          onClick={() => onDialog({ kind: "copy", volume })}
+          onWarm={warmMigrationDialog}
+        >
+          <ArrowRightLeft />
+        </VolumeAction>
+      ) : (
+        <VolumeActionGap />
+      )}
+      {canManage ? (
+        <VolumeDeleteAction
+          blocked={deleteBlocked}
+          label={`Delete ${volume.name}`}
+          tooltip="Delete"
+          onClick={() => onDialog({ kind: "delete", volume })}
+          onWarm={warmVolumeDialogs}
+        />
+      ) : (
+        <VolumeActionGap />
+      )}
+    </DataTableActionGroup>
+  )
+})
+
+const VolumeIdentifiers = React.memo(function VolumeIdentifiers({
+  relayId,
+  volume,
+}: {
+  relayId: string
+  volume: RelayVolume
+}) {
+  return (
+    <DropdownMenu>
       <Tooltip>
         <TooltipTrigger asChild>
-          {canBrowse && volume.mountpoint ? (
+          <DropdownMenuTrigger asChild>
             <Button
-              asChild
-              className="text-muted-foreground hover:text-primary-ink"
+              aria-label={`Copy identifiers of ${volume.name}`}
               size="icon-sm"
+              type="button"
               variant="ghost"
             >
-              <Link
-                aria-label={`View files in ${volume.name}`}
-                to="/relay/$relayId/files/$"
-                params={{
-                  _splat: `${volume.mountpoint.replace(/^\/+/u, "")}/`,
-                  relayId: routeId,
-                }}
-              >
-                <FolderOpen />
-              </Link>
+              <EllipsisVertical />
             </Button>
-          ) : (
-            // A disabled button gets no pointer events; its wrapper keeps the
-            // tooltip that says why.
-            <span tabIndex={0} className="rounded-md outline-none">
-              <Button
-                aria-label={`View files in ${volume.name}`}
-                disabled
-                size="icon-sm"
-                type="button"
-                variant="ghost"
-              >
-                <FolderOpen />
-              </Button>
-            </span>
-          )}
+          </DropdownMenuTrigger>
         </TooltipTrigger>
-        <TooltipContent side="bottom">
-          {canBrowse ? "View files" : "Mount host files to view its files"}
-        </TooltipContent>
+        <TooltipContent side="bottom">Copy identifiers</TooltipContent>
       </Tooltip>
-      {canManage ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span
-              tabIndex={deleteBlocked ? 0 : -1}
-              className="rounded-md outline-none"
-            >
-              <Button
-                aria-label={`Delete ${volume.name}`}
-                className="text-destructive hover:bg-destructive/10 hover:text-destructive light:hover:bg-destructive/20"
-                disabled={deleteBlocked !== null}
-                size="icon-sm"
-                type="button"
-                variant="ghost"
-                onClick={() => onDialog({ kind: "delete", volume })}
-              >
-                <Trash2 />
-              </Button>
-            </span>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">
-            {deleteBlocked ?? "Delete"}
-          </TooltipContent>
-        </Tooltip>
-      ) : null}
-      <DropdownMenu>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <DropdownMenuTrigger asChild>
-              <Button
-                aria-label={`More actions for ${volume.name}`}
-                size="icon-sm"
-                type="button"
-                variant="ghost"
-              >
-                <EllipsisVertical />
-              </Button>
-            </DropdownMenuTrigger>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">More actions</TooltipContent>
-        </Tooltip>
-        <DropdownMenuContent align="end" className="min-w-44">
-          {canManage && !own ? (
-            <>
-              <DropdownMenuItem
-                onSelect={() => onDialog({ kind: "rename", volume })}
-              >
-                <Pencil /> Rename
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-            </>
-          ) : null}
-          {volume.id ? (
-            <CopyIdentifierMenuItem label="Volume ID" value={volume.id} />
-          ) : null}
-          <CopyIdentifierMenuItem
-            label="Docker name"
-            value={volume.dockerName}
-          />
-          <CopyIdentifierMenuItem label="Relay ID" value={relayId} />
-          {volume.mountpoint ? (
-            <CopyIdentifierMenuItem
-              label="Host path"
-              value={volume.mountpoint}
-            />
-          ) : null}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </DataTableActionGroup>
+      <DropdownMenuContent align="end" className="min-w-44">
+        {volume.id ? (
+          <CopyIdentifierMenuItem label="Volume ID" value={volume.id} />
+        ) : null}
+        <CopyIdentifierMenuItem label="Docker name" value={volume.dockerName} />
+        <CopyIdentifierMenuItem label="Relay ID" value={relayId} />
+        {volume.mountpoint ? (
+          <CopyIdentifierMenuItem label="Host path" value={volume.mountpoint} />
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 })

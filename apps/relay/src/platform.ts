@@ -28,16 +28,38 @@ import { isIP } from "node:net"
 import { join } from "node:path"
 
 import {
+  encodeRecoveryCode,
   hostnameContainerId,
   isKilnInstallationId,
+  KILN_INSTALL_ENVIRONMENT,
   kilnImageRepository,
+  kilnInstallEnvironment,
+  kilnInstallReport,
   type RelayPlatformActionInput,
   type RelayPlatformService,
   type RelayPlatformServiceRole,
   type RelayPlatformTarget,
   type RelayPlatformStatus,
+  type RelayRecoveryCode,
 } from "@workspace/contracts"
-import { Effect, Fiber, Option, Result, Schema, Semaphore } from "effect"
+import {
+  environmentSettings,
+  matching,
+  port,
+  readSetting,
+  secret,
+  text,
+} from "@workspace/contracts/settings"
+import {
+  Config,
+  Effect,
+  Fiber,
+  Option,
+  Redacted,
+  Result,
+  Schema,
+  Semaphore,
+} from "effect"
 
 import type { ProvenContainer, ProvenHearth, RelayConfig } from "./config.js"
 import { createContainer, type ContainerSpec } from "./docker-container-spec.js"
@@ -49,10 +71,14 @@ import {
   isDockerNotFound,
 } from "./docker-engine.js"
 import type { RelayClientRecord, RelayStateStore } from "./effect/state.js"
+import { type HostedKiln, saveHostedKiln } from "./hosted-kiln.js"
 import { adoptProvenHearth } from "./installation.js"
+import {
+  ensurePlatformBackupKey,
+  platformBackupKey,
+} from "./platform-backup-key.js"
 import { relayOwnerLabels, relayResourceNames } from "./relay-resources.js"
 import {
-  decodePlatformRecoveryKit,
   readOptional,
   renewLease,
   PLATFORM_STATE_FORMAT_VERSION,
@@ -60,11 +86,13 @@ import {
   type PlatformNames,
   type PlatformState,
   platformSecret,
+  platformInstall,
   readPlatformState,
   updatePlatformState,
   withPlatformLock,
   writePlatformState,
 } from "./platform-state.js"
+import type { RestoreOutcome } from "./restore-outcome.js"
 import {
   acquireTargetLockEffect,
   releaseTargetLockEffect,
@@ -89,6 +117,8 @@ const resourceLabels: Record<RelayPlatformServiceRole, string> = {
 }
 
 const DEFAULT_DATABASE_IMAGE = "mysql:8.4"
+/** Hearth listens at every address of the machine. */
+export const DEFAULT_BIND_ADDRESS = "0.0.0.0"
 const DEFAULT_CACHE_IMAGE = "valkey/valkey:9.1.2-alpine"
 const HEARTH_CONTAINER_PORT = 3000
 const DATABASE_NAME = "hearth"
@@ -106,6 +136,7 @@ const PULL_TIMEOUT_MS = 15 * 60_000
 const HEARTH_PASSTHROUGH_ENVIRONMENT = [
   "BETTER_AUTH_TRUSTED_ORIGINS",
   "BETTER_AUTH_URL",
+  "DO_NOT_TRACK",
   "KILN_ENABLE_SIGNUPS",
   "KILN_MARKETING_URL",
   "KILN_SUPER_USER_EMAIL",
@@ -124,10 +155,47 @@ const HEARTH_PASSTHROUGH_ENVIRONMENT = [
   "TZ",
 ] as const
 
+/** The pass-through settings `value` reads, leaving out unset and empty. */
+function hearthPassthrough(
+  value: (name: string) => string | null | undefined
+): Record<string, string> {
+  return Object.fromEntries(
+    HEARTH_PASSTHROUGH_ENVIRONMENT.flatMap((name) => {
+      const found = value(name)
+      return found === undefined || found === null || found === ""
+        ? []
+        : [[name, found]]
+    })
+  )
+}
+
+/**
+ * The record's settings for Hearth, for the Relay's container to be started
+ * with, since the running Relay passes on its own environment in their place.
+ * A value with a line break can't go in an environment file, so it's left
+ * out and named in `unwritable`.
+ */
+export function platformHearthSettings(state: PlatformState): {
+  readonly lines: ReadonlyArray<string>
+  readonly unwritable: ReadonlyArray<string>
+} {
+  const settings = Object.entries(
+    hearthPassthrough((name) => state.hearth.environment[name])
+  )
+  const writable = ([, value]: readonly [string, string]) =>
+    !/[\r\n]/u.test(value)
+  return {
+    lines: settings.filter(writable).map(([name, value]) => `${name}=${value}`),
+    unwritable: settings
+      .filter((setting) => !writable(setting))
+      .map(([name]) => name),
+  }
+}
+
 /** What the operator chose, from the Relay's environment. */
 export interface PlatformInputs {
   /** First start only: an existing installation's, when moving it here. */
-  readonly authSecrets: string | null
+  readonly authSecrets: Redacted.Redacted<string> | null
   readonly bindAddress: string | null
   readonly cacheImage: string | null | undefined
   readonly databaseImage: string | null
@@ -141,39 +209,28 @@ export interface PlatformInputs {
 export function platformInputs(
   environment: NodeJS.ProcessEnv = process.env
 ): PlatformInputs {
-  const url = environment.KILN_URL?.trim() || null
+  const settings = environmentSettings(environment)
+  const read = <A>(config: Config.Config<A>) =>
+    Option.getOrNull(readSetting(Config.option(config), settings))
+  const url = read(text("KILN_URL"))
   if (url) platformUrl(url)
-  const port = environment.KILN_PLATFORM_HEARTH_PORT?.trim()
-  const parsedPort = port ? Number(port) : null
-  if (
-    parsedPort !== null &&
-    (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65_535)
-  ) {
-    throw new Error("KILN_PLATFORM_HEARTH_PORT must be a valid TCP port")
-  }
-  const cacheImage = environment.KILN_PLATFORM_CACHE_IMAGE?.trim()
-  const installationId = environment.KILN_INSTALLATION_ID?.trim() || null
-  if (installationId && !isKilnInstallationId(installationId)) {
-    throw new Error(
-      "KILN_INSTALLATION_ID must use 1-120 letters, numbers, dots, underscores, or hyphens"
-    )
-  }
+  const cacheImage = read(text("KILN_PLATFORM_CACHE_IMAGE"))
   return {
-    authSecrets: environment.BETTER_AUTH_SECRETS?.trim() || null,
-    bindAddress: environment.KILN_PLATFORM_HEARTH_BIND?.trim() || null,
+    authSecrets: read(secret("BETTER_AUTH_SECRETS", { trim: true })),
+    bindAddress: read(text("KILN_PLATFORM_HEARTH_BIND")),
     // `none` runs Hearth without a cache; unset means the default.
-    cacheImage:
-      cacheImage === "none" ? null : cacheImage ? cacheImage : undefined,
-    databaseImage: environment.KILN_PLATFORM_DATABASE_IMAGE?.trim() || null,
-    environment: Object.fromEntries(
-      HEARTH_PASSTHROUGH_ENVIRONMENT.flatMap((name) => {
-        const value = environment[name]
-        return value === undefined || value === "" ? [] : [[name, value]]
-      })
+    cacheImage: cacheImage === "none" ? null : (cacheImage ?? undefined),
+    databaseImage: read(text("KILN_PLATFORM_DATABASE_IMAGE")),
+    environment: hearthPassthrough((name) => environment[name]),
+    hearthImage: read(text("KILN_PLATFORM_HEARTH_IMAGE")),
+    installationId: read(
+      matching(
+        "KILN_INSTALLATION_ID",
+        isKilnInstallationId,
+        "KILN_INSTALLATION_ID must use 1-120 letters, numbers, dots, underscores, or hyphens"
+      )
     ),
-    hearthImage: environment.KILN_PLATFORM_HEARTH_IMAGE?.trim() || null,
-    installationId,
-    port: parsedPort,
+    port: read(port("KILN_PLATFORM_HEARTH_PORT")),
     url,
   }
 }
@@ -259,7 +316,7 @@ export function newPlatformState(
     databaseInitializedAt: null,
     formatVersion: PLATFORM_STATE_FORMAT_VERSION,
     hearth: {
-      bindAddress: inputs.bindAddress ?? "0.0.0.0",
+      bindAddress: inputs.bindAddress ?? DEFAULT_BIND_ADDRESS,
       environment: inputs.environment,
       image: inputs.hearthImage ?? hearthImage,
       port: inputs.port ?? HEARTH_CONTAINER_PORT,
@@ -271,11 +328,16 @@ export function newPlatformState(
     phase: "installing",
     relay: { host: config.advertisedHost, port: config.port },
     secrets: {
-      authSecrets: inputs.authSecrets ?? `1:${platformSecret()}`,
+      authSecrets:
+        inputs.authSecrets !== null
+          ? Redacted.value(inputs.authSecrets)
+          : `1:${platformSecret()}`,
       bootstrapToken: platformSecret(),
       databasePassword: platformSecret(),
       databaseRootPassword: platformSecret(),
-      platformBackupKey: config.platformBackupKey ?? platformSecret(),
+      platformBackupKey: config.platformBackupKey
+        ? Redacted.value(config.platformBackupKey)
+        : platformSecret(),
       setupToken: platformSecret(),
     },
   }
@@ -311,14 +373,45 @@ export function platformSetupUrl(state: PlatformState): string {
   return url.href
 }
 
-/** A copy of the record to keep offline; see `importPlatformKit`. */
-export function platformRecoveryKit(state: PlatformState) {
-  return {
-    exportedAt: new Date().toISOString(),
-    formatVersion: 1 as const,
-    kind: "kiln-platform-recovery-kit" as const,
-    state,
+/**
+ * Kiln's recovery code, for Hearth to show its platform administrators: the
+ * platform backup key of the Kiln this Relay installed, or else of the one
+ * it runs beside. Its backups carry the rest.
+ */
+export const platformRecoveryCode = Effect.fn("Relay.platform.recovery.read")(
+  function* (
+    config: Pick<RelayConfig, "dataDirectory" | "installationId" | "mode">,
+    store: RelayStateStore["Service"]
+  ) {
+    const state =
+      config.mode === "platform"
+        ? yield* readPlatformState(config.dataDirectory)
+        : null
+    if (state) {
+      return {
+        code: encodeRecoveryCode(state.secrets.platformBackupKey),
+        installationId: state.installationId,
+      } satisfies RelayRecoveryCode
+    }
+    const key = yield* platformBackupKey(config, store)
+    if (config.installationId && key) {
+      return {
+        code: encodeRecoveryCode(key),
+        installationId: config.installationId,
+      } satisfies RelayRecoveryCode
+    }
+    return yield* new PlatformError({
+      reason: "This Relay has no recovery code: Kiln doesn't run beside it",
+    })
   }
+)
+
+// A Hearth that proved itself with its database beside it has a key.
+function hasRecoveryCode(
+  config: Pick<RelayConfig, "installationId" | "provenHearth">,
+  state: PlatformState | null
+): boolean {
+  return state !== null || Boolean(provenHearth(config)?.database)
 }
 
 interface ServiceSpec {
@@ -394,11 +487,15 @@ function serviceSpecs(
       DB_NAME: state.database.name,
       DB_USERNAME: state.database.user,
       DB_PASSWORD: state.secrets.databasePassword,
+      ...(state.database.tablePrefix && {
+        DB_TABLE_PREFIX: state.database.tablePrefix,
+      }),
       ...(state.cache && { CACHE_HOST: names.cache, CACHE_PORT: "6379" }),
       BETTER_AUTH_SECRETS: state.secrets.authSecrets,
       KILN_RELAY_BOOTSTRAP_TOKEN: state.secrets.bootstrapToken,
       KILN_RELAY_HOST: state.relay.host,
       KILN_RELAY_PORT: String(state.relay.port),
+      ...hearthInstallEnvironment(state, config),
       ...Object.fromEntries(
         Object.entries(state.hearth.environment).sort(([left], [right]) =>
           left.localeCompare(right)
@@ -495,14 +592,35 @@ const attachCoolifyProxy = Effect.fnUntraced(function* (
   yield* engine.connectNetwork(state.names.network, proxy.Id)
 })
 
+/** The `KILN_INSTALL_*` variables Kiln's Hearth gets, for its telemetry. */
+function hearthInstallEnvironment(
+  state: PlatformState,
+  config: Pick<RelayConfig, "platformProxy">
+): Record<string, string> {
+  return kilnInstallEnvironment(
+    kilnInstallReport(state.install, config.platformProxy)
+  )
+}
+
+const INSTALL_VARIABLES: ReadonlySet<string> = new Set(
+  Object.values(KILN_INSTALL_ENVIRONMENT)
+)
+
 function withSpecLabel(spec: ContainerSpec): ContainerSpec {
   const { image: _image, ...configuration } = spec
+  // KILN_INSTALL_* only feed Hearth's telemetry, so they don't restart a
+  // running Hearth: Hearth gets them the next time its container is created.
+  const env =
+    spec.env &&
+    Object.fromEntries(
+      Object.entries(spec.env).filter(([name]) => !INSTALL_VARIABLES.has(name))
+    )
   return {
     ...spec,
     labels: {
       ...spec.labels,
       [PLATFORM_SPEC_LABEL]: createHash("sha256")
-        .update(JSON.stringify(configuration))
+        .update(JSON.stringify({ ...configuration, env }))
         .digest("hex")
         .slice(0, 32),
     },
@@ -802,7 +920,9 @@ const ensureService = Effect.fnUntraced(function* (
           ...service,
           image: existing.Config.Image,
         })
-        yield* Effect.logInfo(`Recreated ${service.name} with its new settings`)
+        yield* Effect.logInfo(
+          `Recreated ${serviceRole(service)} with its new settings`
+        )
         return null
       }
       if (!existing.State.Running && !existing.State.Restarting) {
@@ -820,9 +940,14 @@ function createAndStart(engine: DockerEngine, spec: ContainerSpec) {
     Effect.tap((created) =>
       engine.startContainer(created.Id, { timeout: 120_000 })
     ),
-    Effect.tap(() => Effect.logInfo(`Started ${spec.name}`))
+    Effect.tap(() => Effect.logInfo(`Started ${serviceRole(spec)}`))
   )
 }
+
+// The service's fixed role, for logs: its container name carries the
+// operator's resource namespace.
+const serviceRole = (spec: ContainerSpec) =>
+  spec.labels?.[PLATFORM_ROLE_LABEL] ?? "a platform service"
 
 const stopForMaintenance = Effect.fnUntraced(function* (
   engine: DockerEngine,
@@ -1022,9 +1147,47 @@ export function isPlatformOwner(
   )
 }
 
+/**
+ * Whether the Hearth client may read Kiln's recovery code: the Hearth this
+ * Relay installed, or else the one that proved it runs beside the Relay.
+ * Full access alone isn't enough, since several Hearths may have it.
+ */
+export function mayReadRecoveryCode(
+  config: Pick<RelayConfig, "installationId" | "provenHearth">,
+  state: PlatformState | null,
+  client: Pick<RelayClientRecord, "id" | "invitationId" | "role"> | null
+): boolean {
+  if (state) return isPlatformOwner(state, client)
+  return (
+    client?.role === "full_access" &&
+    provenHearth(config)?.clientId === client.id
+  )
+}
+
+/**
+ * Keeps the Hearth this Relay installed able to open terminals and files from
+ * a browser once its address changes, as a restore or `KILN_URL` can do: the
+ * Relay accepts only the address it was paired at.
+ */
+export const followHearthAddress = Effect.fn(
+  "Relay.platform.followHearthAddress"
+)(function* (
+  platform: PlatformState,
+  store: Pick<RelayStateStore["Service"], "listClients" | "setClientOrigins">
+) {
+  const origin = new URL(platform.hearth.url).origin
+  for (const client of yield* store.listClients()) {
+    if (!isPlatformOwner(platform, client) || client.origins.includes(origin)) {
+      continue
+    }
+    yield* store.setClientOrigins(client.id, [origin])
+  }
+})
+
 export const platformStatus = Effect.fn("Relay.platform.status")(function* (
   context: PlatformReadContext,
-  client: Pick<RelayClientRecord, "invitationId" | "role"> | null
+  client: Pick<RelayClientRecord, "invitationId" | "role"> | null,
+  restored: RestoreOutcome | null
 ) {
   const { config, engine } = context
   const state =
@@ -1077,6 +1240,8 @@ export const platformStatus = Effect.fn("Relay.platform.status")(function* (
       actions: canManage && proxy.managedBy === "kiln" ? ["restart"] : [],
       managedBy: proxy.managedBy,
     },
+    recovery: hasRecoveryCode(config, state),
+    restored: restored && { ...restored, undo: restored.undo !== null },
     services,
   } satisfies RelayPlatformStatus
 })
@@ -1086,7 +1251,7 @@ function serviceStatus(
   container: DockerContainerInspect | null,
   updating: boolean,
   canManage: boolean
-): RelayPlatformService {
+): Omit<RelayPlatformService, "shell"> {
   return { ...serviceFields(container, updating, canManage), role }
 }
 
@@ -1094,7 +1259,7 @@ function serviceFields(
   container: DockerContainerInspect | null,
   updating: boolean,
   canManage: boolean
-): Omit<RelayPlatformService, "role"> {
+): Omit<RelayPlatformService, "role" | "shell"> {
   const health = container?.State.Health?.Status
   return {
     actions: canManage && container ? ["restart"] : [],
@@ -1240,10 +1405,33 @@ export const provenHearthContainer = Effect.fn("Relay.platform.proveHearth")(
       containerId: container.Id,
       database: provenContainer(beside.get("database")),
       databaseName: environmentValue(container, "DB_NAME")?.trim() || null,
+      hosted: hostedKilnIn(container, beside.get("database"), secret),
       secretDigests: hearthSecretDigests(secret),
-    } satisfies Omit<ProvenHearth, "installationId">
+    }
   }
 )
+
+// What a new machine would run this Hearth from, read from its container and
+// its database's, with the settings a platform Relay would pass on to it;
+// null without a database of its own beside it.
+function hostedKilnIn(
+  hearth: DockerContainerInspect,
+  database: DockerContainerInspect | undefined,
+  authSecrets: string
+): Omit<HostedKiln, "clientId"> | null {
+  const databaseName = environmentValue(hearth, "DB_NAME")?.trim()
+  const databaseImage = database?.Config.Image
+  const url = environmentValue(hearth, "KILN_URL")?.trim()
+  if (!databaseName || !databaseImage || !url) return null
+  return {
+    authSecrets,
+    databaseImage,
+    databaseName,
+    environment: hearthPassthrough((name) => environmentValue(hearth, name)),
+    tablePrefix: environmentValue(hearth, "DB_TABLE_PREFIX")?.trim() || null,
+    url,
+  }
+}
 
 // Hearths' claims are checked one at a time, in the order they arrived, and
 // one a newer claim arrived behind is dropped, so a slow check of a Hearth
@@ -1253,13 +1441,19 @@ let latestClaim = 0
 
 /**
  * Checks the container a full-access Hearth says it runs in and, once
- * proven, saves what's beside it. Returns whether it saved it.
+ * proven, saves what's beside it, and what Kiln's backups carry of it: the
+ * key they're encrypted with, and what a new machine would run it from.
+ * Returns whether it saved it.
  */
 export function identifyHearth(
   engine: DockerEngine,
-  config: Pick<RelayConfig, "installationId" | "provenHearth">,
+  config: Pick<
+    RelayConfig,
+    "dataDirectory" | "installationId" | "platformBackupKey" | "provenHearth"
+  >,
   state: RelayStateStore["Service"],
   claim: {
+    readonly clientId: string
     readonly containerId: string
     readonly installationId: string
     readonly proof: string
@@ -1273,11 +1467,23 @@ export function identifyHearth(
       if (claimed !== latestClaim) return false
       const proven = yield* provenHearthContainer(engine, claim)
       if (!proven || claimed !== latestClaim) return false
+      const { hosted, ...hearth } = proven
       yield* adoptProvenHearth(config, state, {
-        ...proven,
+        ...hearth,
+        clientId: claim.clientId,
         installationId: claim.installationId,
       })
-      return config.provenHearth?.containerId === proven.containerId
+      if (config.provenHearth?.containerId !== proven.containerId) return false
+      // Kiln's backups are made here. Only now: a key made without a proven
+      // Hearth would have a recovery code nobody could see.
+      if (hosted) {
+        yield* saveHostedKiln(state, claim.installationId, {
+          ...hosted,
+          clientId: claim.clientId,
+        })
+        yield* ensurePlatformBackupKey(config, state)
+      }
+      return true
     })
   )
 }
@@ -1448,14 +1654,63 @@ const sameHearths = Effect.fnUntraced(function* (
   return found
 })
 
+/**
+ * The names of running containers, other than `except`, given a secret of
+ * Kiln's keyring: another Hearth of the same Kiln, wherever it's deployed.
+ * Fails when Docker can't say, so nothing reads that as none.
+ */
+export const hearthsWithSecrets = Effect.fnUntraced(function* (
+  engine: DockerEngine,
+  keyring: string,
+  except: string
+) {
+  const digests = hearthSecretDigests(keyring)
+  return (yield* runningContainers(engine)).flatMap((container) => {
+    const found = environmentValue(container, "BETTER_AUTH_SECRETS")
+    return containerName(container) !== except &&
+      found &&
+      hearthSecretDigests(found).some((digest) => digests.includes(digest))
+      ? [containerName(container)]
+      : []
+  })
+})
+
+// The running containers a Hearth could be among. One from the Relay's image
+// isn't a Hearth, whatever it's given: a Relay may have Kiln's secrets to
+// install it with, as may a recovery container started beside it.
 const runningContainers = Effect.fnUntraced(function* (engine: DockerEngine) {
   const found: Array<DockerContainerInspect> = []
   for (const listed of yield* engine.listContainers()) {
     const container = yield* inspectOptional(engine.inspectContainer(listed.Id))
-    if (container?.State.Running) found.push(container)
+    if (
+      container?.State.Running &&
+      container.Config.Labels?.["io.kiln.component"] !== "relay"
+    ) {
+      found.push(container)
+    }
   }
   return found
 })
+
+/**
+ * Stops the Hearth something else runs here, for a restore, and returns what
+ * starts it again.
+ */
+export const stopProvenHearth = Effect.fn("Relay.platform.stopHearth")(
+  function* (
+    engine: DockerEngine,
+    config: Pick<RelayConfig, "installationId" | "provenHearth">
+  ) {
+    const proven = provenHearth(config)
+    const stopped = proven ? yield* sameHearths(engine, proven) : []
+    for (const { Id } of stopped) {
+      yield* engine.stopContainer(Id, { seconds: 30, timeout: 90_000 })
+    }
+    return Effect.forEach(stopped, ({ Id }) => engine.startContainer(Id), {
+      discard: true,
+    })
+  }
+)
 
 /**
  * Whether a Hearth may be using Kiln's database where only its proof finds
@@ -1653,6 +1908,25 @@ const platformProxy = Effect.fnUntraced(function* (
   return null
 })
 
+/**
+ * Kiln's services on this host, however they were deployed: by this Relay,
+ * with Kiln's labels, or, as under Coolify, beside a Hearth that proved its
+ * container.
+ */
+export const platformServiceContainers = Effect.fnUntraced(function* (
+  engine: DockerEngine,
+  config: Pick<
+    RelayConfig,
+    "dataDirectory" | "installationId" | "mode" | "provenHearth"
+  >
+) {
+  const state =
+    config.mode === "platform"
+      ? yield* readPlatformState(config.dataDirectory)
+      : null
+  return yield* platformContainers(engine, config, state)
+})
+
 /** The container for one of Kiln's services, or the proxy in front of it. */
 export const platformTargetContainer = Effect.fnUntraced(function* (
   context: Pick<PlatformReadContext, "config" | "engine">,
@@ -1662,11 +1936,7 @@ export const platformTargetContainer = Effect.fnUntraced(function* (
   if (target === "proxy") {
     return (yield* platformProxy(engine, config))?.container ?? null
   }
-  const state =
-    config.mode === "platform"
-      ? yield* readPlatformState(config.dataDirectory)
-      : null
-  return (yield* platformContainers(engine, config, state)).get(target) ?? null
+  return (yield* platformServiceContainers(engine, config)).get(target) ?? null
 })
 
 /**
@@ -1714,38 +1984,6 @@ export const externalPlatformPresent = Effect.fn(
   )
 })
 
-const MAX_LOG_LINE_CHARACTERS = 8_192
-
-export const platformLogs = Effect.fn("Relay.platform.logs")(function* (
-  context: PlatformReadContext,
-  role: RelayPlatformTarget,
-  lines: number
-) {
-  const { engine } = context
-  const container = yield* platformTargetContainer(context, role)
-  if (!container) {
-    return yield* new PlatformError({
-      reason:
-        role === "proxy"
-          ? "No Traefik runs in front of Hearth on this Relay's host"
-          : `Kiln's ${role} container isn't on this Relay's host`,
-    })
-  }
-  const collected: Array<string> = []
-  yield* engine.containerLogLines(
-    container.Id,
-    { tail: lines, timeout: 15_000, tty: Boolean(container.Config.Tty) },
-    (line) => {
-      collected.push(
-        line.length > MAX_LOG_LINE_CHARACTERS
-          ? `${line.slice(0, MAX_LOG_LINE_CHARACTERS)}…`
-          : line
-      )
-    }
-  )
-  return { lines: collected.slice(-lines), role }
-})
-
 // ----------------------------------------------------------------- actions
 
 /**
@@ -1754,7 +1992,7 @@ export const platformLogs = Effect.fn("Relay.platform.logs")(function* (
  */
 export const platformAction = Effect.fn("Relay.platform.action")(function* (
   context: PlatformContext,
-  input: RelayPlatformActionInput
+  input: Exclude<RelayPlatformActionInput, { action: "restore" }>
 ) {
   if (input.action === "repair") return yield* reconcilePlatform(context)
   if (input.role === "proxy") return yield* restartPlatformProxy(context)
@@ -1801,11 +2039,6 @@ export const checkHearthRestart = Effect.fn("Relay.platform.checkRestart")(
   }
 )
 
-/**
- * Restarts one of Kiln's services, holding the installation lock and the
- * container's update lock. Hearth isn't restarted while maintenance holds
- * it stopped, which an operator may have started since it was asked for.
- */
 /** Restarts the Traefik this Relay runs in front of Hearth. */
 const restartPlatformProxy = Effect.fnUntraced(function* (
   context: PlatformContext
@@ -1824,6 +2057,11 @@ const restartPlatformProxy = Effect.fnUntraced(function* (
   return passed(yield* readPlatformState(config.dataDirectory))
 })
 
+/**
+ * Restarts one of Kiln's services, holding the installation lock and the
+ * container's update lock. Hearth isn't restarted while maintenance holds
+ * it stopped, which an operator may have started since it was asked for.
+ */
 export const restartPlatformService = Effect.fn("Relay.platform.restart")(
   function* (context: PlatformContext, role: RelayPlatformServiceRole) {
     const { config, engine } = context
@@ -1988,11 +2226,14 @@ export const startPlatform = Effect.fn("Relay.platform.start")(function* (
       Effect.catch(() => Effect.succeed(null))
     )
     const relayImage = own?.Config.Image ?? null
-    const created = newPlatformState(
-      config,
-      inputs,
-      defaultHearthImage(relayImage, config.gitRepository)
-    )
+    const created: PlatformState = {
+      ...newPlatformState(
+        config,
+        inputs,
+        defaultHearthImage(relayImage, config.gitRepository)
+      ),
+      install: platformInstall(input.environment ?? process.env, false),
+    }
     state = yield* withPlatformLock(
       config.dataDirectory,
       Effect.gen(function* () {
@@ -2003,9 +2244,7 @@ export const startPlatform = Effect.fn("Relay.platform.start")(function* (
         return created
       })
     )
-    yield* Effect.logInfo(
-      `Installing Kiln ${state.installationId}: Hearth will be at ${state.hearth.url}`
-    )
+    yield* Effect.logInfo("Installing Kiln")
   } else if (input.saveInputs) {
     const next = withPlatformInputs(state, inputs, config)
     if (next !== state) {
@@ -2027,18 +2266,17 @@ function applyPlatformConfig(config: RelayConfig, state: PlatformState) {
   config.installationId = state.installationId
   config.installationIdConfigured = true
   // Hearth is given the record's token, so the Relay must expect it.
-  config.bootstrapToken = state.secrets.bootstrapToken
-  // The record's key, which recovery kits carry: backups made with another
-  // key couldn't be restored from a kit.
+  config.bootstrapToken = Redacted.make(state.secrets.bootstrapToken)
+  // The record's key, which the recovery code people saved holds.
   if (
     config.platformBackupKey &&
-    config.platformBackupKey !== state.secrets.platformBackupKey
+    Redacted.value(config.platformBackupKey) !== state.secrets.platformBackupKey
   ) {
     console.warn(
-      "KILN_PLATFORM_BACKUP_KEY differs from the installed Kiln's backup key; using the installed key, which its recovery kit holds"
+      "KILN_PLATFORM_BACKUP_KEY differs from the installed Kiln's backup key; using the installed key, which its recovery code holds"
     )
   }
-  config.platformBackupKey = state.secrets.platformBackupKey
+  config.platformBackupKey = Redacted.make(state.secrets.platformBackupKey)
   config.platformEdge = platformEdge(config, state)
   // Players reach game servers at Hearth's host unless told otherwise.
   if (config.gameHostSource === "relay") {
@@ -2091,9 +2329,40 @@ const CLI_USAGE = `Usage: kiln-relay platform <command>
   repair                         Create what's missing and start what stopped, now
   stop-hearth                    Hold Hearth stopped; its database keeps running
   start-hearth                   Let Hearth run again
-  recover --confirm <id>         Start an empty database after its volume was lost
-  export-kit                     Print the recovery kit (secrets) as JSON
-  import-kit <path>              Install from a recovery kit on a new Relay`
+  restore <backup>               Put a platform backup back, here or on a new machine
+  environment                    Print Hearth's settings in the record, as NAME=VALUE lines
+  set <NAME> [<value>]           Change one of Kiln's settings without Hearth's Settings page
+  recover --confirm <id>         Start an empty database after its volume was lost`
+
+/**
+ * `kiln-relay platform environment`: the record's settings for Hearth, one
+ * `NAME=VALUE` line each and nothing else, for the Relay's container to be
+ * started with, as from a volume just restored onto. It reads only the
+ * record, so it runs before the Relay's first start. A setting whose value
+ * has a line break is left out and named on standard error.
+ */
+export const printPlatformHearthSettings = Effect.fn(
+  "Relay.platform.cli.environment"
+)(function* (
+  dataDirectory: string,
+  print: (text: string) => void,
+  warn: (text: string) => void
+) {
+  const state = yield* readPlatformState(dataDirectory)
+  if (!state) {
+    return yield* new PlatformError({
+      reason:
+        "This Relay hasn't installed Kiln, so there are no settings for Hearth here. Restore a platform backup onto its volume first.",
+    })
+  }
+  const { lines, unwritable } = platformHearthSettings(state)
+  for (const line of lines) print(line)
+  for (const name of unwritable) {
+    warn(
+      `Left out ${name}: its value has a line break, which an environment file can't hold. Set it on the Relay's container yourself.`
+    )
+  }
+})
 
 /**
  * `kiln-relay platform …`, for an operator at the Relay's console. These work
@@ -2108,33 +2377,17 @@ export const runPlatformCli = Effect.fn("Relay.platform.cli")(function* (
   const { config } = context
   const command = args[1]
   const state = yield* readPlatformState(config.dataDirectory)
-  if (command === "import-kit") {
-    const path = args[2]
-    if (!path) return yield* new PlatformError({ reason: CLI_USAGE })
-    if (state) {
-      return yield* new PlatformError({
-        reason:
-          "This Relay already has an installation; import a kit on a new Relay",
-      })
-    }
-    const imported = yield* importPlatformKit(config, path)
-    print(
-      `Imported Kiln ${imported.installationId}. Start the Relay with KILN_RELAY_MODE=platform: it creates an empty database and holds Hearth stopped. Then:\n` +
-        `  kiln-relay platform-backup restore <backup> --confirm ${imported.installationId}\n` +
-        `  kiln-relay platform start-hearth`
-    )
-    return
-  }
   if (!state) {
     return yield* new PlatformError({
       reason:
-        "This Relay hasn't installed Kiln. Start it with KILN_RELAY_MODE=platform to install, or import a recovery kit.",
+        "This Relay hasn't installed Kiln. Start it with KILN_RELAY_MODE=platform to install.",
     })
   }
   switch (command) {
     case "status": {
       const status = yield* platformStatus(
         { blocked: false, config, engine: context.engine, issue: null },
+        null,
         null
       )
       print(
@@ -2191,56 +2444,11 @@ export const runPlatformCli = Effect.fn("Relay.platform.cli")(function* (
       if (result.issue)
         return yield* new PlatformError({ reason: result.issue })
       print(
-        `Hearth's database is empty and Hearth is held stopped. Restore a platform backup with \`kiln-relay platform-backup restore <backup> --confirm ${state.installationId}\`, then run \`kiln-relay platform start-hearth\`.`
+        `Hearth's database is empty and Hearth is held stopped. Restore a platform backup with \`kiln-relay platform restore <backup>\`, or start afresh with \`kiln-relay platform start-hearth\`.`
       )
       return
     }
-    case "export-kit":
-      print(JSON.stringify(platformRecoveryKit(state), null, 2))
-      return
     default:
       return yield* new PlatformError({ reason: CLI_USAGE })
   }
-})
-
-const importPlatformKit = Effect.fnUntraced(function* (
-  config: RelayConfig,
-  path: string
-) {
-  const text = yield* Effect.tryPromise({
-    try: () => readFile(path, "utf8"),
-    catch: (cause) =>
-      new PlatformError({ reason: `Can't read ${path}`, cause }),
-  })
-  const kit = yield* decodePlatformRecoveryKit(text).pipe(
-    Effect.mapError(
-      (cause) =>
-        new PlatformError({
-          reason: "That file isn't a Kiln recovery kit",
-          cause,
-        })
-    )
-  )
-  const state: PlatformState = {
-    ...kit.state,
-    // A new host has none of the old services; the database starts empty
-    // for a platform backup to be restored into.
-    databaseInitializedAt: null,
-    names: platformNames(config),
-    // The new Relay pairs with Hearth through its own invitation.
-    ownerInvitationIds: [],
-    phase: "maintenance",
-  }
-  yield* withPlatformLock(
-    config.dataDirectory,
-    Effect.gen(function* () {
-      if (yield* readPlatformState(config.dataDirectory)) {
-        return yield* new PlatformError({
-          reason: "This Relay already has an installation",
-        })
-      }
-      yield* writePlatformState(config.dataDirectory, state)
-    })
-  )
-  return state
 })

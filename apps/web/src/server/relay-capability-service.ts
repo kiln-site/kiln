@@ -1,22 +1,15 @@
 import { createHash, randomUUID, sign } from "node:crypto"
 
 import {
-  relayBrowserCapabilityV2Feature,
-  relayBrowserLeaseRenewalV1Feature,
+  relayBrowserPreviewLeaseMs,
   relayConsoleReadActions,
-  relayConsoleResourcesV1Feature,
-  relayAppsV1Feature,
-  relayLogsV1Feature,
-  relayPlatformV2Feature,
   appIdFromFileRoot,
+  cliLoginSessionId,
   databaseIdFromFileRoot,
-  isRelayFileRoot,
-  relayDatabaseDumpFilesV1Feature,
-  relayHostFilesV1Feature,
-  relayFileRequestReplayV1Feature,
+  fileRootOwner,
+  fileTransferAction,
+  relayFileRootId,
   relayProxyBrowserMetadataSchema,
-  relayProxyDiagnosticsSchema,
-  relayProxySettingsSchema,
 } from "@workspace/contracts"
 import type {
   RelayBrowserOperationKind,
@@ -35,10 +28,7 @@ import type {
   AuthenticatedRealtimeIdentity,
   AuthenticatedUser,
 } from "@/lib/auth-session"
-import {
-  browserCapabilityMinimumVersion,
-  kilnPublicUrl,
-} from "@/lib/environment"
+import { kilnPublicUrl } from "@/lib/environment"
 import { readAuthorizationRevisionEffect } from "@/lib/authorization-revision"
 import { relayBrowserAuthorizationReady } from "@/lib/relay-connection"
 import {
@@ -50,6 +40,7 @@ import { CredentialError } from "@/effect/errors"
 import { recoverPromise } from "@/effect/promise"
 import { runAppEffect, traceAppPromise } from "@/effect/runtime"
 import type { AccessPermission } from "@/lib/permissions"
+import { requireGatewayPermission } from "@/server/tunnel-access.server"
 
 type BrowserPublicKey = {
   crv: "P-256"
@@ -59,16 +50,15 @@ type BrowserPublicKey = {
 }
 
 type BrowserAction =
-  | "app.files.download"
-  | "app.files.upload"
-  | "app.logs.read"
+  | "app.read"
   | "database.dump.export"
   | "database.dump.import"
-  | "database.logs.read"
+  | "database.read"
   | "instance.console.read"
   | "instance.console.write"
   | "instance.files.download"
   | "instance.files.upload"
+  | "instance.logs.read"
   | "instance.read"
   | "relay.logs.read"
   | "relay.files.download"
@@ -80,7 +70,6 @@ interface IssuedBrowserCapability {
   expiresAt: number
   proxyMode: RelayProxyMode
   relayId: string
-  version: 1 | 2
 }
 
 export function issueBrowserCapabilitiesForRequest(input: {
@@ -88,8 +77,7 @@ export function issueBrowserCapabilitiesForRequest(input: {
   publicKeyJwk: BrowserPublicKey
   relayId: string
   requests: ReadonlyArray<
-    | { kind: "console"; optInV2: boolean; write: boolean }
-    | { kind: "resources"; optInV2: boolean }
+    { kind: "console"; write: boolean } | { kind: "resources" }
   >
   resource: RelayConsoleResource
 }): Promise<{
@@ -143,31 +131,14 @@ export function issueBrowserCapabilitiesForRequest(input: {
         identity,
       }
       yield* authorizeBrowserCapabilityEffect(authorizationInput)
-      const features = yield* Effect.promise(async () => {
-        const { relayConnectionFeatures } =
-          await import("@/lib/relay-connection")
-        return relayConnectionFeatures(material.relay.id)
-      })
-      const versions = new Map(
-        input.requests.map((request) => [
-          request.kind,
-          resourceVersion(
-            input.resource,
-            negotiatedVersion(request.kind, request.optInV2, features),
-            features
-          ),
-        ])
-      )
       const [credentials, proxy, issuerGeneration] = yield* Effect.all(
         [
           decryptRelayIssuanceCredentialsEffect(material),
           resolveRelayBrowserMetadataEffect(material.relay),
-          [...versions.values()].includes(2)
-            ? relayBrowserAuthorizationReadyEffect(
-                material.relay.id,
-                material.relay.issuerGeneration
-              )
-            : Effect.succeed(material.relay.issuerGeneration),
+          relayBrowserAuthorizationReadyEffect(
+            material.relay.id,
+            material.relay.issuerGeneration
+          ),
         ] as const,
         { concurrency: 3 }
       )
@@ -181,11 +152,10 @@ export function issueBrowserCapabilitiesForRequest(input: {
       const authorization =
         yield* authorizeBrowserCapabilityEffect(authorizationInput)
       const capabilities = yield* Effect.all(
-        input.requests.map((request) => {
-          const version = versions.get(request.kind) ?? 1
-          return createBrowserCapabilityEffect({
+        input.requests.map((request) =>
+          createBrowserCapabilityEffect({
             actions: actionsByRequest.get(request.kind) ?? [],
-            authorizationRevision: version === 2 ? authorization.revision : 0,
+            authorizationRevision: authorization.revision,
             credentials,
             loginSessionId: identity.sessionId,
             operation: request.kind,
@@ -195,11 +165,10 @@ export function issueBrowserCapabilitiesForRequest(input: {
             relay: synchronizedRelay,
             resource: input.resource,
             subject: identity.user.id,
-            version,
           }).pipe(
             Effect.map((capability) => ({ ...capability, kind: request.kind }))
           )
-        }),
+        ),
         { concurrency: "unbounded" }
       )
       return { capabilities }
@@ -217,55 +186,70 @@ interface PreparedBrowserCapability {
   relayCaCertificatePem: string | null
 }
 
-export function issueConsoleCapabilityForRequest(input: {
-  authenticate: () => Promise<AuthenticatedUser>
-  instanceId: string
-  publicKeyJwk: BrowserPublicKey
-  relayId: string
-  write: boolean
-}): Promise<IssuedBrowserCapability> {
-  return runAppEffect(
-    "console.capability.issue",
-    prepareBrowserCapabilityEffect({
-      actions: input.write
-        ? ["instance.console.read", "instance.console.write"]
-        : ["instance.console.read"],
-      path: null,
-      publicKeyJwk: input.publicKeyJwk,
-      relayId: input.relayId,
-      resolveBrowserMetadata: true,
-      user: authenticatedUserEffect(input.authenticate),
-      resource: { id: input.instanceId, kind: "instance" },
-    }).pipe(Effect.map((prepared) => prepared.capability))
-  )
-}
-
+/**
+ * A capability to follow a resource's console for a CLI credential: the
+ * same authorization a browser's takes, with the credential as its session.
+ */
 export function prepareConsoleCapabilityForUser(input: {
   credentialId: string
-  instanceId: string
   publicKeyJwk: BrowserPublicKey
   relayId: string
+  resource: RelayConsoleResource
   user: AuthenticatedUser
 }): Promise<PreparedBrowserCapability> {
   return runAppEffect(
     "console.capability.prepareProxy",
     prepareBrowserCapabilityEffect({
-      actions: ["instance.console.read"],
+      actions: [relayConsoleReadActions[input.resource.kind]],
       authorizationSession: {
         id: input.credentialId,
         kind: "cli_credential",
       },
-      optInV2: true,
       path: null,
       publicKeyJwk: input.publicKeyJwk,
       relayId: input.relayId,
       resolveBrowserMetadata: false,
-      resource: { id: input.instanceId, kind: "instance" },
+      resource: input.resource,
       identity: Effect.succeed({
-        sessionId: `cli:${input.credentialId}`,
+        sessionId: cliLoginSessionId(input.credentialId),
         user: input.user,
       }),
     })
+  )
+}
+
+/**
+ * A capability to download or upload one file of a file root for a CLI
+ * credential: the same authorization a browser's transfer takes, with the
+ * credential as its session, so revoking either cuts it off.
+ */
+export function prepareFileTransferCapabilityForUser(input: {
+  credentialId: string
+  direction: "download" | "upload"
+  path: string
+  publicKeyJwk: BrowserPublicKey
+  relayId: string
+  rootId: string
+  user: AuthenticatedUser
+}): Promise<IssuedBrowserCapability> {
+  return runAppEffect(
+    "file.capability.prepareCli",
+    prepareBrowserCapabilityEffect({
+      actions: [fileTransferAction(input.rootId, input.direction)],
+      authorizationSession: {
+        id: input.credentialId,
+        kind: "cli_credential",
+      },
+      path: input.path,
+      publicKeyJwk: input.publicKeyJwk,
+      relayId: input.relayId,
+      resolveBrowserMetadata: false,
+      resource: fileRootResource(input.rootId),
+      identity: Effect.succeed({
+        sessionId: cliLoginSessionId(input.credentialId),
+        user: input.user,
+      }),
+    }).pipe(Effect.map((prepared) => prepared.capability))
   )
 }
 
@@ -280,35 +264,12 @@ export function prepareConsoleCapabilityForIdentity(input: {
     prepareBrowserCapabilityEffect({
       actions: [relayConsoleReadActions[input.resource.kind]],
       identity: Effect.succeed(input.identity),
-      // Prefer renewable v2 whenever Relay supports it. The configured floor
-      // still controls whether a rolling-upgrade fallback to v1 is allowed.
-      optInV2: true,
       path: null,
       publicKeyJwk: input.publicKeyJwk,
       relayId: input.relayId,
       resolveBrowserMetadata: false,
       resource: input.resource,
     })
-  )
-}
-
-export function issueResourceCapabilityForRequest(input: {
-  authenticate: () => Promise<AuthenticatedUser>
-  instanceId: string
-  publicKeyJwk: BrowserPublicKey
-  relayId: string
-}): Promise<IssuedBrowserCapability> {
-  return runAppEffect(
-    "resource.capability.issue",
-    prepareBrowserCapabilityEffect({
-      actions: ["instance.read"],
-      path: null,
-      publicKeyJwk: input.publicKeyJwk,
-      relayId: input.relayId,
-      resolveBrowserMetadata: true,
-      user: authenticatedUserEffect(input.authenticate),
-      resource: { id: input.instanceId, kind: "instance" },
-    }).pipe(Effect.map((prepared) => prepared.capability))
   )
 }
 
@@ -319,45 +280,58 @@ export function issueFileCapabilityForRequest(input: {
   path: string
   publicKeyJwk: BrowserPublicKey
   relayId: string
-  optInV2: boolean
 }): Promise<IssuedBrowserCapability> {
-  // An app's data directory (`app:<appId>`) is transferred with the app's
-  // own file actions, and a database's dumps (`database:<databaseId>`) with
-  // its dump actions.
-  const host = isRelayFileRoot(input.instanceId)
-  const app = appIdFromFileRoot(input.instanceId) !== null
-  const database = databaseIdFromFileRoot(input.instanceId) !== null
-  const upload = input.action === "instance.files.upload"
   return runAppEffect(
     "file.capability.issue",
     prepareBrowserCapabilityEffect({
       actions: [
-        host
-          ? upload
-            ? "relay.files.upload"
-            : "relay.files.download"
-          : app
-            ? upload
-              ? "app.files.upload"
-              : "app.files.download"
-            : database
-              ? upload
-                ? "database.dump.import"
-                : "database.dump.export"
-              : input.action,
+        fileTransferAction(
+          input.instanceId,
+          input.action === "instance.files.upload" ? "upload" : "download"
+        ),
       ],
       path: input.path,
       publicKeyJwk: input.publicKeyJwk,
       relayId: input.relayId,
       resolveBrowserMetadata: true,
-      resource: {
-        id: input.instanceId,
-        kind: host ? "relay" : app ? "app" : database ? "database" : "instance",
-      },
+      resource: fileRootResource(input.instanceId),
       identity: authenticatedIdentityEffect(input.authenticate),
-      optInV2: input.optInV2,
     }).pipe(Effect.map((prepared) => prepared.capability))
   )
+}
+
+/**
+ * A link the browser's own media player can follow to read one file, as
+ * for a video it seeks through. It is a download capability that needs no
+ * request proof, so it is only ever for reading, and it lasts as long as a
+ * file is likely to stay open.
+ */
+export function issueFilePreviewCapabilityForRequest(input: {
+  authenticate: () => Promise<AuthenticatedRealtimeIdentity>
+  instanceId: string
+  path: string
+  publicKeyJwk: BrowserPublicKey
+  relayId: string
+}): Promise<IssuedBrowserCapability> {
+  return runAppEffect(
+    "file.preview.capability.issue",
+    prepareBrowserCapabilityEffect({
+      actions: [fileTransferAction(input.instanceId, "download")],
+      operation: "preview",
+      path: input.path,
+      publicKeyJwk: input.publicKeyJwk,
+      relayId: input.relayId,
+      resolveBrowserMetadata: true,
+      resource: fileRootResource(input.instanceId),
+      identity: authenticatedIdentityEffect(input.authenticate),
+    }).pipe(Effect.map((prepared) => prepared.capability))
+  )
+}
+
+// A file root as the resource a capability names: the root's ID, under the
+// kind of thing its files belong to.
+function fileRootResource(rootId: string): RelayConsoleResource {
+  return { id: rootId, kind: fileRootOwner(rootId).kind }
 }
 
 const prepareBrowserCapabilityEffect = Effect.fn("relay.capability.prepare")(
@@ -371,18 +345,13 @@ const prepareBrowserCapabilityEffect = Effect.fn("relay.capability.prepare")(
     relayId: string
     resolveBrowserMetadata: boolean
     resource: RelayConsoleResource
-    identity?: Effect.Effect<AuthenticatedRealtimeIdentity, unknown>
-    optInV2?: boolean
-    user?: Effect.Effect<AuthenticatedUser, unknown>
+    identity: Effect.Effect<AuthenticatedRealtimeIdentity, unknown>
+    /** Set for a preview link; other operations follow from the actions. */
+    operation?: "preview"
   }) {
-    const identityEffect = input.identity
-      ? input.identity
-      : (input.user ?? Effect.fail(new Error("Authentication required"))).pipe(
-          Effect.map((user) => ({ sessionId: "", user }))
-        )
     const [userResult, materialResult] = yield* Effect.all(
       [
-        Effect.result(identityEffect),
+        Effect.result(input.identity),
         Effect.result(loadEnabledRelayForIssuanceEffect(input.relayId)),
       ] as const,
       { concurrency: 2 }
@@ -400,30 +369,22 @@ const prepareBrowserCapabilityEffect = Effect.fn("relay.capability.prepare")(
     }
     const material = materialResult.success
 
-    const operation: RelayBrowserOperationKind = input.actions.some(
-      (action) =>
-        action.startsWith("instance.files.") ||
-        action.startsWith("app.files.") ||
-        action.startsWith("relay.files.") ||
-        action.startsWith("database.dump.")
-    )
-      ? "file"
-      : input.actions.includes("instance.read")
-        ? "resources"
-        : "console"
-    const features = yield* Effect.promise(async () => {
-      const { relayConnectionFeatures } = await import("@/lib/relay-connection")
-      return relayConnectionFeatures(material.relay.id)
-    })
-    const version = resourceVersion(
-      input.resource,
-      negotiatedVersion(operation, input.optInV2 ?? false, features),
-      features,
-      operation
-    )
-    if (version === 2 && identity.sessionId.length === 0) {
+    const operation: RelayBrowserOperationKind =
+      input.operation ??
+      (input.actions.some(
+        (action) =>
+          action.startsWith("instance.files.") ||
+          action.startsWith("app.files.") ||
+          action.startsWith("relay.files.") ||
+          action.startsWith("database.dump.")
+      )
+        ? "file"
+        : input.actions.some((action) => resourceUsageActions.has(action))
+          ? "resources"
+          : "console")
+    if (identity.sessionId.length === 0) {
       return yield* Effect.fail(
-        new Error(`${operation} capability v2 requires a login session`)
+        new Error(`${operation} capability requires a login session`)
       )
     }
     const authorizationInput = {
@@ -447,12 +408,10 @@ const prepareBrowserCapabilityEffect = Effect.fn("relay.capability.prepare")(
         input.resolveBrowserMetadata
           ? resolveRelayBrowserMetadataEffect(material.relay)
           : Effect.succeed(null),
-        version === 2
-          ? relayBrowserAuthorizationReadyEffect(
-              material.relay.id,
-              material.relay.issuerGeneration
-            )
-          : Effect.succeed(material.relay.issuerGeneration),
+        relayBrowserAuthorizationReadyEffect(
+          material.relay.id,
+          material.relay.issuerGeneration
+        ),
       ] as const,
       { concurrency: 3 }
     )
@@ -464,7 +423,7 @@ const prepareBrowserCapabilityEffect = Effect.fn("relay.capability.prepare")(
       yield* authorizeBrowserCapabilityEffect(authorizationInput)
     const capability = yield* createBrowserCapabilityEffect({
       actions: input.actions,
-      authorizationRevision: version === 2 ? authorization.revision : 0,
+      authorizationRevision: authorization.revision,
       credentials,
       loginSessionId: identity.sessionId,
       operation,
@@ -474,7 +433,6 @@ const prepareBrowserCapabilityEffect = Effect.fn("relay.capability.prepare")(
       relay: synchronizedRelay,
       resource: input.resource,
       subject: user.id,
-      version,
     })
     return {
       capability,
@@ -498,11 +456,14 @@ const authorizeBrowserCapabilityEffect = Effect.fn(
   relayId: string
   resource: RelayConsoleResource
 }) {
-  // A Relay's own output, and Kiln's services on its host, are only ever
-  // the Relay the capability is for.
+  // A Relay's own output and host files (`relay:<relayId>`), and Kiln's
+  // services on its host, are only ever the Relay the capability is for.
   if (
-    (input.resource.kind === "relay" || input.resource.kind === "platform") &&
-    input.resource.id !== input.relayId
+    (input.resource.kind === "platform" &&
+      input.resource.id !== input.relayId) ||
+    (input.resource.kind === "relay" &&
+      input.resource.id !== input.relayId &&
+      input.resource.id !== relayFileRootId(input.relayId))
   ) {
     return yield* Effect.fail(new Error("Relay not found"))
   }
@@ -521,12 +482,25 @@ const authorizeBrowserCapabilityEffect = Effect.fn(
         new Error("Only platform administrators can read Kiln's logs")
       )
     }
-    yield* requireRelayPermissionsEffect({
-      ...resourceScope(input.resource),
-      permissions: input.permissions,
-      relayId: input.relayId,
-      user: snapshot.user,
-    })
+    // A gateway is its owner's, or anyone's who may on its Relay.
+    if (input.resource.kind === "tunnel") {
+      const gatewayId = input.resource.id
+      for (const permission of input.permissions) {
+        const gateway = yield* Effect.tryPromise(() =>
+          requireGatewayPermission(snapshot.user, gatewayId, permission)
+        )
+        if (gateway.relayId !== input.relayId) {
+          return yield* Effect.fail(new Error("Tunnel not found"))
+        }
+      }
+    } else {
+      yield* requireRelayPermissionsEffect({
+        ...resourceScope(input.resource),
+        permissions: input.permissions,
+        relayId: input.relayId,
+        user: snapshot.user,
+      })
+    }
     const after = yield* readAuthorizationRevisionEffect(input.identity.user.id)
     if (snapshot.revision === after) {
       return { revision: after, user: snapshot.user }
@@ -557,28 +531,13 @@ const resolveRelayBrowserMetadataEffect = Effect.fn(
             { includeDiagnostics: false },
             5_000
           )
-          if (!value || typeof value !== "object") {
+          const metadata = relayProxyBrowserMetadataSchema.safeParse(value)
+          if (!metadata.success) {
             span.attribute("kiln.console.metadata_shape", "registry_fallback")
             return null
           }
-          const response = Object.fromEntries(Object.entries(value))
-          const metadata = relayProxyBrowserMetadataSchema.safeParse(response)
-          if (metadata.success) {
-            span.attribute("kiln.console.metadata_shape", "lightweight")
-            return metadata.data
-          }
-          // Relays predating the lightweight metadata hint ignore its payload
-          // and return full diagnostics. Keep rolling upgrades compatible
-          // without adding a second RPC.
-          const diagnostics = relayProxyDiagnosticsSchema.parse(
-            response.diagnostics
-          )
-          const settings = relayProxySettingsSchema.parse(response.settings)
-          span.attribute("kiln.console.metadata_shape", "legacy_diagnostics")
-          return {
-            browserOrigin: diagnostics.browserOrigin,
-            mode: settings.mode,
-          } satisfies RelayProxyBrowserMetadata
+          span.attribute("kiln.console.metadata_shape", "lightweight")
+          return metadata.data
         },
         () => {
           span.attribute("kiln.console.metadata_shape", "registry_fallback")
@@ -592,27 +551,24 @@ const resolveRelayBrowserMetadataEffect = Effect.fn(
 const createBrowserCapabilityEffect = Effect.fn("relay.capability.sign")(
   function* (input: {
     actions: ReadonlyArray<BrowserAction>
-    authorizationRevision?: number
+    authorizationRevision: number
     credentials: RelayCredentials
-    loginSessionId?: string
-    operation?: RelayBrowserOperationKind
+    loginSessionId: string
+    operation: RelayBrowserOperationKind
     path: string | null
     proxy: RelayProxyBrowserMetadata | null
     publicKeyJwk: BrowserPublicKey
     relay: PersistedRelay
     resource: RelayConsoleResource
     subject: string
-    version?: 1 | 2
   }) {
     const now = yield* Clock.currentTimeMillis
     return yield* Effect.try({
       try: () => {
-        const version = input.version ?? 1
         const mutation = input.actions.some(
           (action) =>
             action === "instance.console.write" ||
             action === "instance.files.upload" ||
-            action === "app.files.upload" ||
             action === "relay.files.upload" ||
             action === "database.dump.import"
         )
@@ -620,7 +576,13 @@ const createBrowserCapabilityEffect = Effect.fn("relay.capability.sign")(
           actions: input.actions,
           audience: input.relay.id,
           capabilityId: randomUUID(),
-          expiresAt: now + (version === 2 && mutation ? 30_000 : 60_000),
+          expiresAt:
+            now +
+            (input.operation === "preview"
+              ? relayBrowserPreviewLeaseMs
+              : mutation
+                ? 30_000
+                : 60_000),
           instanceId: input.resource.id,
           issuedAt: now,
           issuer: input.credentials.clientId,
@@ -628,22 +590,15 @@ const createBrowserCapabilityEffect = Effect.fn("relay.capability.sign")(
           origin: kilnPublicUrl().origin,
           path: input.path,
           subject: input.subject,
-          ...(version === 2
-            ? {
-                authorizationRevision: input.authorizationRevision ?? 0,
-                issuerGeneration: input.relay.issuerGeneration,
-                loginSessionId: requiredV2Field(
-                  input.loginSessionId,
-                  "login session"
-                ),
-                operation: requiredV2Field(input.operation, "operation"),
-                // Servers leave it out, for Relays that predate other kinds.
-                ...(input.resource.kind === "instance"
-                  ? {}
-                  : { resourceKind: input.resource.kind }),
-              }
-            : {}),
-          version,
+          authorizationRevision: input.authorizationRevision,
+          issuerGeneration: input.relay.issuerGeneration,
+          loginSessionId: input.loginSessionId,
+          operation: input.operation,
+          // Game servers leave it out.
+          ...(input.resource.kind === "instance"
+            ? {}
+            : { resourceKind: input.resource.kind }),
+          version: 2,
         }
         const encoded = Buffer.from(JSON.stringify(payload)).toString(
           "base64url"
@@ -660,83 +615,40 @@ const createBrowserCapabilityEffect = Effect.fn("relay.capability.sign")(
           expiresAt: payload.expiresAt,
           proxyMode: input.proxy?.mode ?? "none",
           relayId: input.relay.id,
-          version,
         } satisfies IssuedBrowserCapability
       },
       catch: (cause) =>
         CredentialError.make({ operation: "sign_relay_capability", cause }),
     }).pipe(
       Effect.withSpan("hearth.browser.capability.sign", {
-        attributes: {
-          "capability.operation": input.operation ?? "legacy",
-          "capability.version": input.version ?? 1,
-        },
+        attributes: { "capability.operation": input.operation },
       })
     )
   }
 )
 
-function negotiatedVersion(
-  kind: RelayBrowserOperationKind,
-  optInV2: boolean,
-  features: ReadonlySet<string>
-): 1 | 2 {
-  const minimum = browserCapabilityMinimumVersion(kind)
-  if (minimum === 2 && !optInV2) {
-    throw new Error(`${kind} requires browser capability v2`)
-  }
-  const supported =
-    features.has(relayBrowserCapabilityV2Feature) &&
-    (kind === "file"
-      ? features.has(relayFileRequestReplayV1Feature)
-      : features.has(relayBrowserLeaseRenewalV1Feature))
-  if (optInV2 && supported) return 2
-  if (minimum === 2) {
-    throw new Error(
-      `Relay does not support the required ${kind} capability v2 features`
-    )
-  }
-  return 1
-}
-
-// Only v2 capabilities say what kind of resource they are for, so others need
-// v2 and a Relay that knows the kind.
-function resourceVersion(
-  resource: RelayConsoleResource,
-  version: 1 | 2,
-  features: ReadonlySet<string>,
-  operation: RelayBrowserOperationKind = "console"
-): 1 | 2 {
-  if (operation === "file" && resource.kind === "relay") {
-    if (version !== 2 || !features.has(relayHostFilesV1Feature))
-      throw new Error("Update this Relay to access host files.")
-    return version
-  }
-  if (operation === "file" && resource.kind === "database") {
-    if (version !== 2 || !features.has(relayDatabaseDumpFilesV1Feature))
-      throw new Error("Update this Relay to import or export data.")
-    return version
-  }
-
-  if (
-    resource.kind !== "instance" &&
-    (version !== 2 ||
-      !features.has(relayConsoleResourcesV1Feature) ||
-      (resource.kind === "app" && !features.has(relayAppsV1Feature)) ||
-      (resource.kind === "relay" && !features.has(relayLogsV1Feature)) ||
-      (resource.kind === "platform" && !features.has(relayPlatformV2Feature)))
-  ) {
-    throw new Error("Update this Relay to view these logs.")
-  }
-  return version
-}
+// The action that reads each kind's live usage.
+const resourceUsageReadActions = {
+  app: "app.read",
+  database: "database.read",
+  instance: "instance.read",
+} as const
+const resourceUsageActions: ReadonlySet<string> = new Set(
+  Object.values(resourceUsageReadActions)
+)
 
 // What a browser asks for: console output, with input for servers, or a
-// server's resource usage.
+// game server's, App's, or database's usage.
 function browserActions(
   resource: RelayConsoleResource,
   request: { kind: "console"; write: boolean } | { kind: "resources" }
 ): ReadonlyArray<BrowserAction> {
+  if (
+    request.kind === "resources" &&
+    (resource.kind === "app" || resource.kind === "database")
+  ) {
+    return [resourceUsageReadActions[resource.kind]]
+  }
   if (resource.kind !== "instance") {
     if (request.kind !== "console" || request.write) {
       throw new Error(`A ${resource.kind} only has console output to read`)
@@ -763,6 +675,7 @@ function resourceScope(resource: RelayConsoleResource) {
       return { appId: appIdFromFileRoot(resource.id) ?? resource.id }
     case "relay":
     case "platform":
+    case "tunnel":
       return {}
     default:
       return resource.kind satisfies never
@@ -777,19 +690,6 @@ function relayBrowserAuthorizationReadyEffect(
     try: () => relayBrowserAuthorizationReady(relayId, minimumIssuerGeneration),
     catch: (cause) => cause,
   }).pipe(Effect.withSpan("hearth.browser.authorization.ready"))
-}
-
-function requiredV2Field<T>(value: T | undefined, name: string): T {
-  if (value === undefined) {
-    throw new Error(`Capability v2 ${name} is required`)
-  }
-  return value
-}
-
-function authenticatedUserEffect(
-  authenticate: () => Promise<AuthenticatedUser>
-): Effect.Effect<AuthenticatedUser, unknown> {
-  return Effect.tryPromise({ try: authenticate, catch: (cause) => cause })
 }
 
 function authenticatedIdentityEffect(
@@ -808,10 +708,6 @@ function permissionForBrowserAction(action: BrowserAction): AccessPermission {
       return "relay.files.read"
     case "relay.files.upload":
       return "relay.files.write"
-    case "app.files.download":
-      return "app.files.read"
-    case "app.files.upload":
-      return "app.files.write"
     default:
       return action
   }

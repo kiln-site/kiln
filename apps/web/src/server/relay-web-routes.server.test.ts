@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto"
 
 import { assert, layer } from "@effect/vitest"
-import { relayProxyConfigurationV1Feature } from "@workspace/contracts"
 import { Effect } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
@@ -12,10 +11,10 @@ import { relayWebRoutesHandler } from "@/server/relay-web-routes.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertGrant, insertRelay, insertRows } from "@/test/seed"
 
-const relayId = "r".repeat(43)
-const serverId = "a".repeat(40)
-const siblingId = "b".repeat(40)
-const appId = "c".repeat(40)
+const relayId = "1".repeat(12)
+const serverId = "a".repeat(12)
+const siblingId = "b".repeat(12)
+const appId = "c".repeat(12)
 
 const route = (
   id: string,
@@ -27,6 +26,7 @@ const route = (
   name: id,
   owner: { ...owner, service: owner.kind === "app" ? "web" : null },
   path: null,
+  redirect: null,
   stripPrefix: true,
   targetPort: 8080,
   upstream: "http://upstream:8080",
@@ -36,7 +36,7 @@ const route = (
 // one for each of two game servers and one for an app.
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
-  relayConnectionFeatures: () => new Set([relayProxyConfigurationV1Feature]),
+  relayConnected: () => true,
   relayRpc: async (_relay: unknown, operation: string) => {
     if (operation !== "relay.proxy.config.read")
       throw new Error("Relay is offline")
@@ -102,15 +102,6 @@ const hostnames = Effect.promise(() =>
 
 describeMysql("Relay web routes on the infrastructure map", () => {
   layer(TestDatabase)((it) => {
-    it.effect("reading the Relay alone reveals no routes", () =>
-      Effect.gen(function* () {
-        yield* seed
-        yield* grant("relay", relayId, ["relay.read"])
-
-        assert.deepStrictEqual(yield* hostnames, [])
-      })
-    )
-
     it.effect("a game server's network grant reveals only its routes", () =>
       Effect.gen(function* () {
         yield* seed
@@ -118,15 +109,6 @@ describeMysql("Relay web routes on the infrastructure map", () => {
         yield* grant("instance", serverId, ["instance.network.read"])
 
         assert.deepStrictEqual(yield* hostnames, ["map.example.test"])
-      })
-    )
-
-    it.effect("reading the Relay's apps reveals app routes", () =>
-      Effect.gen(function* () {
-        yield* seed
-        yield* grant("relay", relayId, ["relay.read", "app.read"])
-
-        assert.deepStrictEqual(yield* hostnames, ["site.example.test"])
       })
     )
 

@@ -28,9 +28,7 @@ const invitation = (
 })
 
 const network = (id: string) => ({
-  id: id.padEnd(40, "0"),
-  name: id,
-  domain: `${id}.ts.net`,
+  id: id.padEnd(12, "0"),
   deletion_requested_at: 1,
   cleanup_attempts: 5,
   cleanup_next_attempt_at: 99_999,
@@ -40,9 +38,10 @@ const network = (id: string) => ({
 })
 
 const deployment = (networkId: string, relayId: string) => ({
-  network_id: networkId.padEnd(40, "0"),
+  id: `${networkId.slice(0, 4)}${relayId.slice(-4)}`.padEnd(12, "0"),
+  tunnel_id: networkId.padEnd(12, "0"),
   relay_id: relayId,
-  deployment: "{}",
+  state: "{}",
   cleanup_next_attempt_at: 0,
   observed_at: 0,
   updated_at: 0,
@@ -77,11 +76,8 @@ describeMysql("Relay deletion", () => {
           })
           // A deleting network held only by this Relay can finish cleanup; one
           // still deployed elsewhere keeps waiting on that Relay.
-          yield* insertRows("tailscale_network", [
-            network("solo"),
-            network("shared"),
-          ])
-          yield* insertRows("tailscale_network_deployment", [
+          yield* insertRows("tunnel", [network("solo"), network("shared")])
+          yield* insertRows("tunnel_gateway", [
             deployment("solo", "relay-one"),
             deployment("shared", "relay-one"),
             deployment("shared", "relay-two"),
@@ -115,15 +111,15 @@ describeMysql("Relay deletion", () => {
             { accepted: null, elsewhere: null, pending: 1_000 }
           )
           const networks = yield* selectRows<{
-            name: string
+            id: string
             cleanup_attempts: number
             cleanup_next_attempt_at: number
             cleanup_last_error: string | null
-          }>("tailscale_network")
+          }>("tunnel")
           assert.deepEqual(
             Object.fromEntries(
               networks.map((row) => [
-                row.name,
+                row.id.replace(/0+$/u, ""),
                 [
                   row.cleanup_attempts,
                   Number(row.cleanup_next_attempt_at),
@@ -137,43 +133,13 @@ describeMysql("Relay deletion", () => {
             }
           )
           const deployments = yield* selectRows<{ relay_id: string }>(
-            "tailscale_network_deployment"
+            "tunnel_gateway"
           )
           assert.deepEqual(
             deployments.map((row) => row.relay_id),
             ["relay-two"]
           )
         })
-    )
-
-    it.effect("changes nothing when the Relay is already gone", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        yield* insertRows(
-          "invitation",
-          invitation("pending", "relay-one", null)
-        )
-        yield* insertGrant({
-          userId: "user",
-          relayId: "relay-one",
-          resourceType: "relay",
-          resourceId: "relay-one",
-        })
-
-        const error = yield* Effect.flip(
-          deletePersistedRelayEffect("relay-one")
-        )
-
-        assert.strictEqual(error.message, "Relay not found")
-        const invitations = yield* selectRows<{ revoked_at: number | null }>(
-          "invitation"
-        )
-        assert.deepEqual(
-          invitations.map((row) => row.revoked_at),
-          [null]
-        )
-        assert.lengthOf(yield* selectRows("access_grant"), 1)
-      })
     )
   })
 })

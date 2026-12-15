@@ -37,8 +37,8 @@ export interface ContainerMount {
 }
 
 export interface ContainerHealthcheck {
-  /** Run with the image's shell. */
-  readonly command: string
+  /** A string uses the image’s shell. An array runs the executable directly. */
+  readonly command: string | readonly string[]
   readonly intervalMs: number
   readonly timeoutMs: number
   readonly startPeriodMs: number
@@ -82,6 +82,12 @@ export interface ContainerSpec {
   readonly devices?: ReadonlyArray<string>
   readonly sysctls?: Readonly<Record<string, string>>
   readonly pidsLimit?: number
+  /** The cgroup to run under, such as a systemd slice. */
+  readonly cgroupParent?: string
+  /** Who the kernel kills first when the whole node runs out of memory. */
+  readonly oomScoreAdj?: number
+  readonly pidMode?: "host"
+  readonly privileged?: boolean
   /** Sizes in Docker's notation, such as `64m`, which recipes use. */
   readonly memory?: string
   readonly memoryReservation?: string
@@ -96,7 +102,19 @@ export interface ContainerSpec {
   readonly volumesFrom?: ReadonlyArray<string>
   /** Docker removes the container once it exits. */
   readonly autoRemove?: boolean
+  /** How Docker keeps its output, such as `json-file` with `max-size`. */
+  readonly logConfig?: {
+    readonly type: string
+    readonly config?: Readonly<Record<string, string>>
+  }
 }
+
+/**
+ * Labels a container placed in a cgroup parent, naming it. Set with the
+ * parent here, so one is never without the other: the Relay trusts it to find
+ * everything that could start in the node's workload slice.
+ */
+export const WORKLOAD_SLICE_LABEL = "kiln.relay.workload-slice"
 
 function containerCreateBody(spec: ContainerSpec): unknown {
   const network = spec.network
@@ -116,7 +134,10 @@ function containerCreateBody(spec: ContainerSpec): unknown {
   const healthcheck = spec.healthcheck
   return {
     Image: spec.image,
-    Labels: { ...spec.labels },
+    Labels: {
+      ...spec.labels,
+      ...(spec.cgroupParent && { [WORKLOAD_SLICE_LABEL]: spec.cgroupParent }),
+    },
     ...(spec.command?.length && { Cmd: [...spec.command] }),
     ...(spec.entrypoint !== undefined && { Entrypoint: [spec.entrypoint] }),
     ...(spec.env && {
@@ -134,7 +155,10 @@ function containerCreateBody(spec: ContainerSpec): unknown {
               ...(healthcheck.startIntervalMs !== undefined && {
                 StartInterval: healthcheck.startIntervalMs * 1e6,
               }),
-              Test: ["CMD-SHELL", healthcheck.command],
+              Test:
+                typeof healthcheck.command === "string"
+                  ? ["CMD-SHELL", healthcheck.command]
+                  : ["CMD", ...healthcheck.command],
               Timeout: healthcheck.timeoutMs * 1e6,
             },
     }),
@@ -152,6 +176,7 @@ function containerCreateBody(spec: ContainerSpec): unknown {
       ...(spec.autoRemove && { AutoRemove: true }),
       ...(spec.binds?.length && { Binds: [...spec.binds] }),
       ...(spec.capAdd?.length && { CapAdd: [...spec.capAdd] }),
+      ...(spec.cgroupParent && { CgroupParent: spec.cgroupParent }),
       ...(spec.capDrop?.length && { CapDrop: [...spec.capDrop] }),
       ...(spec.devices?.length && {
         Devices: spec.devices.map((path) => ({
@@ -159,6 +184,12 @@ function containerCreateBody(spec: ContainerSpec): unknown {
           PathInContainer: path,
           PathOnHost: path,
         })),
+      }),
+      ...(spec.logConfig && {
+        LogConfig: {
+          Config: { ...spec.logConfig.config },
+          Type: spec.logConfig.type,
+        },
       }),
       ...(spec.memory && { Memory: ramInBytes(spec.memory) }),
       ...(spec.memoryReservation && {
@@ -178,8 +209,11 @@ function containerCreateBody(spec: ContainerSpec): unknown {
         NetworkMode: typeof network === "string" ? network : network.name,
       }),
       ...(spec.nanoCpus && { NanoCpus: spec.nanoCpus }),
+      ...(spec.oomScoreAdj && { OomScoreAdj: spec.oomScoreAdj }),
+      ...(spec.pidMode && { PidMode: spec.pidMode }),
       ...(spec.pidsLimit && { PidsLimit: spec.pidsLimit }),
       ...(spec.ports?.length && { PortBindings: bindings }),
+      ...(spec.privileged && { Privileged: true }),
       ...(spec.readOnly && { ReadonlyRootfs: true }),
       ...(spec.restart && { RestartPolicy: { Name: spec.restart } }),
       ...(spec.securityOpt?.length && { SecurityOpt: [...spec.securityOpt] }),

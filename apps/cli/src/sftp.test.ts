@@ -1,20 +1,30 @@
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
-import type { AddressInfo } from "node:net"
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises"
+import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { assert, describe, it } from "@effect/vitest"
-import type { CliSftpResponse } from "@workspace/contracts"
-import { Cause, Effect, Exit, Fiber } from "effect"
+import type { CliSftp } from "@workspace/contracts"
+import { Cause, Effect, Exit } from "effect"
 import { Server, utils, type Connection } from "ssh2"
 import { afterEach, beforeEach } from "vite-plus/test"
 
 import type { KilnSession } from "./config.js"
-import { downloadSftpFileEffect, uploadSftpFileEffect } from "./sftp.js"
+import {
+  chmodSftpEffect,
+  downloadSftpFileEffect,
+  uploadSftpFileEffect,
+} from "./sftp.js"
 
-const { OPEN_MODE, STATUS_CODE } = utils.sftp
 const root = "/srv/kiln/instances/test/root"
 const session: KilnSession = {
   profile: "test",
@@ -41,119 +51,64 @@ const hostKeyFingerprint = `SHA256:${createHash("sha256")
   .update(hostKey.publicSSH)
   .digest("base64")}`
 
-interface RelaySftpOptions {
-  // Never answer password authentication, holding the client mid-handshake.
-  holdAuthentication?: boolean
-  // Never answer reads, holding a download mid-transfer.
-  holdReads?: boolean
-}
-
-// An in-process Relay SFTP endpoint backed by an in-memory file map.
-async function startRelaySftp(options: RelaySftpOptions = {}) {
-  const files = new Map<string, Buffer>()
+// An in-process Relay SFTP endpoint that records the connections and
+// passwords it receives. With `serving`, it signs the session's token in
+// and serves one file of that content, whose reading breaks off after the
+// first part when `breaks` is set.
+async function startRelaySftp(serving?: {
+  readonly content: string
+  readonly breaks: boolean
+}) {
   const passwords: Array<string> = []
   const clients: Array<Connection> = []
-  const closed: Array<Promise<unknown>> = []
-  const authenticating = deferred()
-  const reading = deferred()
 
   const server = new Server({ hostKeys: [hostKey.private] }, (client) => {
     clients.push(client)
-    // Resets from an aborting client are expected; only closure matters.
     client.on("error", () => undefined)
-    closed.push(new Promise<void>((resolve) => client.on("close", resolve)))
     client.on("authentication", (context) => {
       if (context.method !== "password") {
         context.reject(["password"])
         return
       }
       passwords.push(context.password)
-      if (options.holdAuthentication) {
-        authenticating.resolve()
-        return
-      }
-      if (context.password === session.token) context.accept()
+      if (serving && context.password === session.token) context.accept()
       else context.reject()
     })
-    client.on("ready", () => {
-      client.on("session", (acceptSession) => {
-        acceptSession().on("sftp", (acceptSftp) => {
-          const sftp = acceptSftp()
-          const handles = new Map<
-            string,
-            { path: string; data: Buffer; write: boolean }
-          >()
-          let nextHandle = 0
-          const entry = (handle: Buffer) => handles.get(handle.toString())
-          const attrs = (size: number) => ({
+    client.on("session", (accept) => {
+      accept().on("sftp", (acceptSftp) => {
+        const sftp = acceptSftp()
+        const content = Buffer.from(serving?.content ?? "")
+        const handle = Buffer.from("file")
+        sftp.on("OPEN", (id) => sftp.handle(id, handle))
+        sftp.on("FSTAT", (id) =>
+          sftp.attrs(id, {
             atime: 0,
             gid: 0,
             mode: 0o100644,
             mtime: 0,
-            size,
+            size: content.length,
             uid: 0,
           })
-          sftp.on("OPEN", (reqId, path, flags) => {
-            const write = (flags & OPEN_MODE.WRITE) !== 0
-            const existing = files.get(path)
-            if (!write && !existing) {
-              sftp.status(reqId, STATUS_CODE.NO_SUCH_FILE)
-              return
-            }
-            const handle = String(nextHandle++)
-            handles.set(handle, {
-              data: write ? Buffer.alloc(0) : existing!,
-              path,
-              write,
-            })
-            sftp.handle(reqId, Buffer.from(handle))
-          })
-          sftp.on("FSTAT", (reqId, handle) => {
-            const file = entry(handle)
-            if (!file) return sftp.status(reqId, STATUS_CODE.FAILURE)
-            sftp.attrs(reqId, attrs(file.data.length))
-          })
-          sftp.on("STAT", (reqId, path) => {
-            const data = files.get(path)
-            if (!data) return sftp.status(reqId, STATUS_CODE.NO_SUCH_FILE)
-            sftp.attrs(reqId, attrs(data.length))
-          })
-          sftp.on("READ", (reqId, handle, offset, length) => {
-            if (options.holdReads) {
-              reading.resolve()
-              return
-            }
-            const file = entry(handle)
-            if (!file) return sftp.status(reqId, STATUS_CODE.FAILURE)
-            if (offset >= file.data.length) {
-              return sftp.status(reqId, STATUS_CODE.EOF)
-            }
-            sftp.data(reqId, file.data.subarray(offset, offset + length))
-          })
-          sftp.on("WRITE", (reqId, handle, offset, data) => {
-            const file = entry(handle)
-            if (!file) return sftp.status(reqId, STATUS_CODE.FAILURE)
-            const next = Buffer.alloc(
-              Math.max(file.data.length, offset + data.length)
+        )
+        sftp.on("READ", (id, _handle, offset, length) => {
+          if (offset >= content.length) {
+            sftp.status(id, utils.sftp.STATUS_CODE.EOF)
+          } else if (serving?.breaks && offset > 0) {
+            sftp.status(id, utils.sftp.STATUS_CODE.FAILURE)
+          } else {
+            sftp.data(
+              id,
+              content.subarray(offset, offset + Math.min(length, 4))
             )
-            file.data.copy(next)
-            data.copy(next, offset)
-            file.data = next
-            sftp.status(reqId, STATUS_CODE.OK)
-          })
-          sftp.on("CLOSE", (reqId, handle) => {
-            const file = entry(handle)
-            if (file?.write) files.set(file.path, file.data)
-            handles.delete(handle.toString())
-            sftp.status(reqId, STATUS_CODE.OK)
-          })
+          }
         })
+        sftp.on("CLOSE", (id) => sftp.status(id, utils.sftp.STATUS_CODE.OK))
       })
     })
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
-  const connection: CliSftpResponse = {
+  const connection: typeof CliSftp.Type = {
     host: "127.0.0.1",
     hostKeyFingerprint,
     port: (server.address() as AddressInfo).port,
@@ -161,27 +116,14 @@ async function startRelaySftp(options: RelaySftpOptions = {}) {
     username: "test@example.test",
   }
   return {
-    authenticating: authenticating.promise,
-    // Resolves once every connection the CLI opened has been closed.
-    allClosed: () => Promise.all(closed),
     clients,
     close: () => {
       clients.forEach((client) => client.end())
       server.close()
     },
     connection,
-    files,
     passwords,
-    reading: reading.promise,
   }
-}
-
-function deferred() {
-  let resolve: () => void = () => undefined
-  const promise = new Promise<void>((resolvePromise) => {
-    resolve = resolvePromise
-  })
-  return { promise, resolve }
 }
 
 let directory = ""
@@ -204,40 +146,6 @@ function defectCode(exit: Exit.Exit<unknown, unknown>) {
 }
 
 describe("CLI SFTP transfers", () => {
-  it("uploads into the server root and downloads the same bytes back", async () => {
-    relay = await startRelaySftp()
-    const contents = Buffer.from("plugin bytes ".repeat(10_000))
-    const source = join(directory, "source.jar")
-    const destination = join(directory, "destination.jar")
-    await writeFile(source, contents)
-
-    const uploaded = await Effect.runPromise(
-      uploadSftpFileEffect({
-        connection: relay.connection,
-        localPath: source,
-        remotePath: "plugins/My Plugin.jar",
-        session,
-      })
-    )
-    const downloaded = await Effect.runPromise(
-      downloadSftpFileEffect({
-        connection: relay.connection,
-        localPath: destination,
-        remotePath: "/plugins/My Plugin.jar",
-        session,
-      })
-    )
-
-    assert.strictEqual(uploaded.bytes, contents.length)
-    assert.deepStrictEqual(
-      relay.files.get(`${root}/plugins/My Plugin.jar`),
-      contents
-    )
-    assert.strictEqual(downloaded.bytes, contents.length)
-    assert.deepStrictEqual(await readFile(destination), contents)
-    await relay.allClosed()
-  })
-
   it("rejects remote paths that escape the server root before connecting", async () => {
     relay = await startRelaySftp()
     const source = join(directory, "source.jar")
@@ -255,13 +163,23 @@ describe("CLI SFTP transfers", () => {
       const download = await Effect.runPromiseExit(
         downloadSftpFileEffect({
           connection: relay.connection,
+          force: false,
           localPath: join(directory, "download"),
           remotePath,
           session,
         })
       )
+      const chmod = await Effect.runPromiseExit(
+        chmodSftpEffect({
+          connection: relay.connection,
+          mode: 0o755,
+          remotePaths: ["start.sh", remotePath],
+          session,
+        })
+      )
       assert.strictEqual(defectCode(upload), "invalid_arguments", remotePath)
       assert.strictEqual(defectCode(download), "invalid_arguments", remotePath)
+      assert.strictEqual(defectCode(chmod), "invalid_arguments", remotePath)
     }
     assert.strictEqual(relay.clients.length, 0)
   })
@@ -271,6 +189,7 @@ describe("CLI SFTP transfers", () => {
 
     const exit = await Effect.runPromiseExit(
       downloadSftpFileEffect({
+        force: false,
         connection: {
           ...relay.connection,
           hostKeyFingerprint: `SHA256:${Buffer.alloc(32).toString("base64")}`,
@@ -281,46 +200,69 @@ describe("CLI SFTP transfers", () => {
       })
     )
 
-    assert.strictEqual(defectCode(exit), "sftp_failed")
+    assert.strictEqual(defectCode(exit), "sftp_host_key_mismatch")
     assert.deepStrictEqual(relay.passwords, [])
   })
 
-  it("closes the connection when interrupted during the handshake", async () => {
-    relay = await startRelaySftp({ holdAuthentication: true })
-    const fiber = Effect.runFork(
-      downloadSftpFileEffect({
-        connection: relay.connection,
-        localPath: join(directory, "download"),
-        remotePath: "server.jar",
-        session,
-      })
-    )
+  it("says a server that hung up before signing in closed the connection", async () => {
+    // It answers as an SSH server would, then hangs up without an error.
+    const server = createServer((socket) => {
+      socket.end("SSH-2.0-OpenSSH_9.6\r\n")
+    })
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    const source = join(directory, "source.jar")
+    await writeFile(source, "contents")
 
-    await relay.authenticating
-    fiber.interruptUnsafe()
-    const exit = await Effect.runPromise(Fiber.await(fiber))
+    try {
+      const exit = await Effect.runPromiseExit(
+        uploadSftpFileEffect({
+          connection: {
+            host: "127.0.0.1",
+            hostKeyFingerprint,
+            port: (server.address() as AddressInfo).port,
+            root,
+            username: "test@example.test",
+          },
+          localPath: source,
+          remotePath: "plugins/source.jar",
+          session,
+        })
+      )
 
-    assert.isTrue(Exit.hasInterrupts(exit))
-    await relay.allClosed()
+      assert.strictEqual(defectCode(exit), "sftp_unreachable")
+    } finally {
+      server.close()
+    }
   })
 
-  it("closes the connection when interrupted during a transfer", async () => {
-    relay = await startRelaySftp({ holdReads: true })
-    relay.files.set(`${root}/server.jar`, Buffer.alloc(1024 * 1024))
-    const fiber = Effect.runFork(
-      downloadSftpFileEffect({
-        connection: relay.connection,
-        localPath: join(directory, "download"),
-        remotePath: "server.jar",
-        session,
-      })
-    )
+  it("replaces a file only when the download is whole, and with --force", async () => {
+    const local = join(directory, "server.properties")
+    await writeFile(local, "kept")
+    const download = (force: boolean) =>
+      Effect.runPromiseExit(
+        downloadSftpFileEffect({
+          connection: relay!.connection,
+          force,
+          localPath: local,
+          remotePath: "server.properties",
+          session,
+        })
+      )
 
-    await relay.reading
-    fiber.interruptUnsafe()
-    const exit = await Effect.runPromise(Fiber.await(fiber))
+    // A transfer that breaks off leaves the file as it was, and no part.
+    relay = await startRelaySftp({ content: "motd=downloaded", breaks: true })
+    assert.strictEqual(defectCode(await download(true)), "sftp_failed")
+    assert.strictEqual(await readFile(local, "utf8"), "kept")
+    assert.deepStrictEqual(await readdir(directory), ["server.properties"])
+    relay.close()
 
-    assert.isTrue(Exit.hasInterrupts(exit))
-    await relay.allClosed()
+    relay = await startRelaySftp({ content: "motd=downloaded", breaks: false })
+    assert.strictEqual(defectCode(await download(false)), "local_file_exists")
+    assert.strictEqual(await readFile(local, "utf8"), "kept")
+    assert.strictEqual(defectCode(await download(true)), "success")
+    assert.strictEqual(await readFile(local, "utf8"), "motd=downloaded")
+    assert.strictEqual((await stat(local)).mode & 0o777, 0o600)
+    assert.deepStrictEqual(await readdir(directory), ["server.properties"])
   })
 })

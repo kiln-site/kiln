@@ -13,15 +13,16 @@ import { request as httpsRequest } from "node:https"
 import type { LookupFunction } from "node:net"
 import { TLSSocket } from "node:tls"
 import type { RowDataPacket } from "mysql2/promise"
-import { Clock, Effect, Result } from "effect"
+import { Clock, Effect, Option, Redacted, Result } from "effect"
 import { z } from "zod"
 
 import {
   relayPairingRequestTranscript,
-  relayBrowserCapabilityV2Feature,
   relayPairingResponseTranscript,
   relayBootstrapDiscoveryTranscript,
   relayBootstrapEnrollmentTranscript,
+  relayFingerprintSchema,
+  relayIdSchema,
   relaySnapshotSchema,
 } from "@workspace/contracts"
 import type {
@@ -31,6 +32,8 @@ import type {
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { loadedKilnInstallationId } from "@/effect/installation"
+import { requireEmptyVariableScope } from "@/effect/value-links"
+import { removeRelayFromInstanceGroups } from "@/effect/instance-groups"
 import {
   mapPairingHttpResponse,
   mapPairingTransportError,
@@ -50,11 +53,11 @@ import {
   backfillInstanceSourceNames,
   syncInstanceRegistry,
 } from "@/lib/instance-registry"
-import { wakePollingWorker } from "@/lib/polling-worker"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
 import { relayPausedError } from "@/lib/relay-availability"
+import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
 const RELAY_PRIVATE_KEY_PURPOSE = "kiln-relay-client-private-key"
 
@@ -68,6 +71,8 @@ export interface PersistedRelay {
   createdAt: string
   createdBy: string | null
   enabled: boolean
+  /** Its public-key fingerprint, which authenticates it; not its ID. */
+  fingerprint: string | null
   hostname: string
   id: string
   issuerGeneration: number
@@ -154,6 +159,7 @@ export interface RelayRow extends RowDataPacket {
   created_at: number
   created_by: string | null
   enabled: number
+  fingerprint: string | null
   hostname: string
   id: string
   issuer_generation: string | number
@@ -185,7 +191,7 @@ const pairingEnvelopeSchema = z.object({
     })
     .optional(),
   invitationId: z.uuid(),
-  relayFingerprint: z.string().regex(/^[A-Za-z\d_-]{43}$/u),
+  relayFingerprint: relayFingerprintSchema,
   relayName: z.string().trim().min(1).max(120),
   relayPublicKeyPem: z.string().min(80).max(2_048),
   token: z.string().min(32).max(512),
@@ -194,10 +200,11 @@ const pairingEnvelopeSchema = z.object({
 
 export const pairingResponseSchema = z.object({
   actions: z.array(z.string().min(1).max(120)).max(128),
-  clientId: z.string().regex(/^[A-Za-z\d_-]{43}$/u),
+  clientId: relayFingerprintSchema,
   expiresAt: z.number().int().positive(),
   nonce: z.string().min(16).max(128),
-  relayFingerprint: z.string().regex(/^[A-Za-z\d_-]{43}$/u),
+  relayFingerprint: relayFingerprintSchema,
+  relayId: relayIdSchema,
   relayName: z.string().trim().min(1).max(120),
   relayPublicKeyPem: z.string().min(80).max(2_048),
   role: z.enum(["custom", "full_access", "read_only"]),
@@ -259,7 +266,7 @@ export async function findPersistedRelayRow(
   id: string
 ): Promise<RelayRow | null> {
   const [rows] = await databasePool.query<Array<RelayRow>>(
-    `SELECT id, name, hostname, port, use_tls, browser_origin,
+    `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
             node_arch, node_platform, node_version, control_dial,
@@ -273,11 +280,37 @@ export async function findPersistedRelayRow(
   return rows[0] ?? null
 }
 
+/** The saved Relay a public-key fingerprint authenticates, if any. */
+export async function loadPersistedRelayByFingerprint(
+  fingerprint: string
+): Promise<PersistedRelay | null> {
+  const row = await findPersistedRelayRowByFingerprint(fingerprint)
+  return row ? toPersistedRelay(row) : null
+}
+
+export async function findPersistedRelayRowByFingerprint(
+  fingerprint: string
+): Promise<RelayRow | null> {
+  const [rows] = await databasePool.query<Array<RelayRow>>(
+    `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
+            client_id, client_role, client_actions, issuer_generation, enabled,
+            last_connected_at, last_error, managed_ember_count,
+            node_arch, node_platform, node_version, control_dial,
+            relay_public_key, relay_ca_certificate,
+            client_public_key, client_private_key_ciphertext, created_by, created_at
+       FROM ${databaseTable("relay")}
+      WHERE fingerprint = ?
+      LIMIT 1`,
+    [fingerprint]
+  )
+  return rows[0] ?? null
+}
+
 export const listPersistedRelaysEffect = Effect.fn("relays.list")(function* () {
   const database = yield* Database
   const rows = yield* database.queryRows<RelayRow>(
     "relays_list",
-    `SELECT id, name, hostname, port, use_tls, browser_origin,
+    `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
             node_arch, node_platform, node_version, control_dial,
@@ -295,7 +328,7 @@ export const loadEnabledRelayForIssuanceEffect = Effect.fn(
   const database = yield* Database
   const rows = yield* database.queryRows<RelayRow>(
     "relay_issuance",
-    `SELECT id, name, hostname, port, use_tls, browser_origin,
+    `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
             node_arch, node_platform, node_version, control_dial,
@@ -360,7 +393,8 @@ export async function pairPersistedRelay(
   ) {
     return { installationWarning: null, relay }
   }
-  const { relayRpc } = await import("@/lib/relay-connection")
+  const { reconnectRelayConnection, relayRpc } =
+    await import("@/lib/relay-connection")
   return Effect.runPromise(
     Effect.tryPromise(() =>
       relayRpc(
@@ -374,6 +408,8 @@ export async function pairPersistedRelay(
         actor.userId
       )
     ).pipe(
+      // The Relay takes what Hearth proves about itself only as it connects.
+      Effect.tap(() => Effect.sync(() => reconnectRelayConnection(relay.id))),
       Effect.as({ installationWarning: null, relay }),
       Effect.catch((cause) =>
         Effect.succeed({
@@ -387,7 +423,9 @@ export async function pairPersistedRelay(
 
 export async function previewPairingUri(pairingUri: string) {
   const envelope = decodePairingUri(pairingUri)
-  const existing = await findPersistedRelayRow(envelope.relayFingerprint)
+  const existing = await findPersistedRelayRowByFingerprint(
+    envelope.relayFingerprint
+  )
   return {
     browserOrigin: envelope.browserOrigin,
     controlEndpoint: envelope.controlEndpoint,
@@ -580,32 +618,20 @@ export async function renamePersistedRelay(
 
 export async function initializeRelayFromEnvironment(): Promise<PersistedRelay | null> {
   if ((await listPersistedRelays()).length > 0) return null
-  const token = process.env.KILN_RELAY_BOOTSTRAP_TOKEN?.trim()
-  const hostname = process.env.KILN_RELAY_HOST?.trim()
-  if (!token || !hostname) return null
-  if (Buffer.byteLength(token) < 32) {
-    throw new Error("KILN_RELAY_BOOTSTRAP_TOKEN must contain at least 32 bytes")
+  const configuredToken = readHearthSetting(hearthSettings.relayBootstrapToken)
+  const configuredHost = readHearthSetting(hearthSettings.relayHost)
+  if (Option.isNone(configuredToken) || Option.isNone(configuredHost)) {
+    return null
   }
-  const port = Number(process.env.KILN_RELAY_PORT?.trim() || 4100)
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-    throw new Error("KILN_RELAY_PORT must be a valid TCP port")
-  }
+  const token = Redacted.value(configuredToken.value)
+  const port = readHearthSetting(hearthSettings.relayPort)
   const clientNonce = randomBytes(32).toString("base64url")
-  const publicUrl = process.env.KILN_RELAY_PUBLIC_URL?.trim()
-    ? new URL(process.env.KILN_RELAY_PUBLIC_URL.trim())
-    : new URL(`https://${formatHost(hostname)}:${port}`)
-  if (
-    publicUrl.protocol !== "https:" ||
-    publicUrl.pathname !== "/" ||
-    publicUrl.search ||
-    publicUrl.hash ||
-    publicUrl.username ||
-    publicUrl.password
-  ) {
-    throw new Error(
-      "KILN_RELAY_PUBLIC_URL must be an HTTPS origin without credentials, a path, query, or fragment"
+  const publicUrl = new URL(
+    Option.getOrElse(
+      readHearthSetting(hearthSettings.relayPublicUrl),
+      () => `https://${formatHost(configuredHost.value)}:${port}`
     )
-  }
+  )
   const discovered = await getBootstrapDiscovery(
     new URL(`/v1/bootstrap?nonce=${encodeURIComponent(clientNonce)}`, publicUrl)
   )
@@ -737,7 +763,9 @@ async function pairWithEnvelope(
     throw new Error("Development Relay endpoints must use matching protocols")
   }
 
-  const existing = await findPersistedRelayRow(envelope.relayFingerprint)
+  const existing = await findPersistedRelayRowByFingerprint(
+    envelope.relayFingerprint
+  )
   if (existing && existing.relay_public_key !== envelope.relayPublicKeyPem) {
     throw new Error(
       "The saved Relay identity does not match this pairing invitation"
@@ -750,7 +778,8 @@ async function pairWithEnvelope(
   // still has its old one here.
   const [holders] = await databasePool.query<Array<RelayRow>>(
     `SELECT name FROM ${databaseTable("relay")}
-      WHERE hostname = ? AND port = ? AND id <> ?
+      WHERE hostname = ? AND port = ?
+        AND (fingerprint IS NULL OR fingerprint <> ?)
       LIMIT 1`,
     [
       controlEndpoint.hostname,
@@ -763,7 +792,7 @@ async function pairWithEnvelope(
       `${holders[0].name} is already at this Relay's address; remove it first`
     )
   }
-  // A Relay keeps this fingerprint when its SQLite state is rebuilt. Reuse
+  // A Relay keeps its identity when its SQLite state is rebuilt. Reuse
   // Hearth's client identity so Relay can enroll it again without replacing
   // Hearth's Relay row and cascading away instance activity or pins.
   const keys = existing
@@ -829,6 +858,11 @@ async function pairWithEnvelope(
   if (existing && response.clientId !== existing.client_id) {
     throw new Error("Relay repair returned a different Hearth client identity")
   }
+  // Its ID, which it signed with its key.
+  const relayId = response.relayId
+  if (existing && existing.id !== relayId) {
+    throw new Error("The Relay answered with a different ID than Hearth saved")
+  }
 
   const initialName = existing
     ? response.relayName
@@ -849,8 +883,9 @@ async function pairWithEnvelope(
       createdBy: subject ?? null,
       creatorUserId,
       expectedExisting: existing !== null,
+      fingerprint: envelope.relayFingerprint,
       hostname: controlEndpoint.hostname,
-      id: envelope.relayFingerprint,
+      id: relayId,
       name: initialName,
       port: effectivePort(controlEndpoint),
       relayCaCertificate: envelope.caCertificatePem,
@@ -861,7 +896,7 @@ async function pairWithEnvelope(
   )
   if (existing) {
     const { closeRelayConnection } = await import("@/lib/relay-connection")
-    closeRelayConnection(envelope.relayFingerprint)
+    closeRelayConnection(relayId)
   }
   return Effect.runPromise(
     registryOperation(async () => {
@@ -869,12 +904,12 @@ async function pairWithEnvelope(
         await renamePersistedRelay(
           {
             name: initialName,
-            relayId: envelope.relayFingerprint,
+            relayId,
           },
           subject
         )
       }
-      const checked = await inspectPersistedRelay(envelope.relayFingerprint)
+      const checked = await inspectPersistedRelay(relayId)
       publishRelayCollectionChange(
         checked.id,
         creatorUserId ? [creatorUserId] : []
@@ -884,9 +919,9 @@ async function pairWithEnvelope(
       Effect.catch((cause) =>
         (existing
           ? Effect.void
-          : registryOperation(() =>
-              deletePersistedRelay(envelope.relayFingerprint)
-            ).pipe(Effect.asVoid)
+          : registryOperation(() => deletePersistedRelay(relayId)).pipe(
+              Effect.asVoid
+            )
         ).pipe(Effect.flatMap(() => Effect.fail(cause)))
       )
     )
@@ -912,7 +947,10 @@ export function persistPairedRelayEffect(input: {
   createdBy: string | null
   creatorUserId: string | null
   expectedExisting: boolean
+  /** Its public-key fingerprint, which authenticates it. */
+  fingerprint: string
   hostname: string
+  /** Its instance ID, which it chose and signed. */
   id: string
   name: string
   port: number
@@ -957,10 +995,34 @@ export function persistPairedRelayEffect(input: {
           )
         }
 
+        // Its ID is reserved like any instance's; one another instance
+        // holds refuses the pairing. A Relay is where it is, so the
+        // directory finds it as it finds what runs on it.
+        yield* transaction.execute(
+          `INSERT IGNORE INTO ${databaseTable("instance_id")}
+             (id, kind, relay_id, request_key, created_at)
+           VALUES (?, 'relay', ?, NULL, ?)`,
+          [input.id, input.id, now]
+        )
+        yield* transaction.execute(
+          `UPDATE ${databaseTable("instance_id")} SET relay_id = id
+            WHERE id = ? AND kind = 'relay' AND relay_id IS NULL`,
+          [input.id]
+        )
+        const holders = yield* transaction.queryRows<
+          RowDataPacket & { kind: string }
+        >(`SELECT kind FROM ${databaseTable("instance_id")} WHERE id = ?`, [
+          input.id,
+        ])
+        if (holders[0]?.kind !== "relay") {
+          return yield* Effect.fail(
+            new Error("Another instance already has this Relay's ID")
+          )
+        }
         if (persisted) {
           yield* transaction.execute(
             `UPDATE ${databaseTable("relay")}
-                  SET name = ?, hostname = ?, port = ?, use_tls = ?,
+                  SET fingerprint = ?, name = ?, hostname = ?, port = ?, use_tls = ?,
                       browser_origin = ?, relay_public_key = ?,
                       relay_ca_certificate = ?, client_id = ?,
                       client_public_key = ?, client_private_key_ciphertext = ?,
@@ -971,6 +1033,7 @@ export function persistPairedRelayEffect(input: {
                       last_error = NULL, updated_at = ?
                 WHERE id = ?`,
             [
+              input.fingerprint,
               input.name,
               input.hostname,
               input.port,
@@ -992,14 +1055,15 @@ export function persistPairedRelayEffect(input: {
         } else {
           yield* transaction.execute(
             `INSERT INTO ${databaseTable("relay")} (
-                id, name, hostname, port, use_tls, browser_origin,
+                id, fingerprint, name, hostname, port, use_tls, browser_origin,
                 relay_public_key, relay_ca_certificate,
                 client_id, client_public_key, client_private_key_ciphertext,
                 client_role, client_actions, enabled, created_by,
                 send_installation_id, control_dial, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?, ?, ?, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?, ?, ?, ?, ?)`,
             [
               input.id,
+              input.fingerprint,
               input.name,
               input.hostname,
               input.port,
@@ -1028,26 +1092,29 @@ export function persistPairedRelayEffect(input: {
   })
 }
 
+// Each setting not given is left as it was, in the same statement, so two
+// changes to different settings both stand.
 export async function updatePersistedRelay(input: {
-  // Which side opens the control connection; left as it was when not given.
-  controlDial?: RelayControlDirection
-  hostname: string
+  // Which side opens the control connection.
+  controlDial?: RelayControlDirection | undefined
+  hostname?: string | undefined
   id: string
-  port: number
-  useTls: boolean
+  port?: number | undefined
+  useTls?: boolean | undefined
 }): Promise<PersistedRelay> {
   const before = await loadPersistedRelay(input.id)
   const [result] = await databasePool.execute<
     import("mysql2/promise").ResultSetHeader
   >(
     `UPDATE ${databaseTable("relay")}
-        SET hostname = ?, port = ?, use_tls = ?,
+        SET hostname = COALESCE(?, hostname), port = COALESCE(?, port),
+            use_tls = COALESCE(?, use_tls),
             control_dial = COALESCE(?, control_dial), updated_at = ?
       WHERE id = ?`,
     [
-      input.hostname,
-      input.port,
-      input.useTls,
+      input.hostname ?? null,
+      input.port ?? null,
+      input.useTls ?? null,
       input.controlDial ?? null,
       Date.now(),
       input.id,
@@ -1062,6 +1129,23 @@ export async function updatePersistedRelay(input: {
   const relay = await inspectPersistedRelay(input.id)
   publishRelayCollectionChange(relay.id)
   return relay
+}
+
+// Keeps what a connected Relay reports as where browsers reach it, so it
+// follows a Relay that moved even if Hearth was away when it did.
+export async function rememberRelayBrowserOrigin(
+  id: string,
+  browserOrigin: string
+): Promise<void> {
+  const [result] = await databasePool.execute<
+    import("mysql2/promise").ResultSetHeader
+  >(
+    `UPDATE ${databaseTable("relay")}
+        SET browser_origin = ?, updated_at = ?
+      WHERE id = ? AND browser_origin <> ?`,
+    [browserOrigin, Date.now(), id, browserOrigin]
+  )
+  if (result.affectedRows > 0) publishRelayCollectionChange(id)
 }
 
 export async function setPersistedRelayEnabled(
@@ -1081,6 +1165,11 @@ export async function setPersistedRelayEnabled(
   // until it has the pause or resume, even if it's away now.
   const { setRelayPause } = await import("@/lib/relay-connection")
   await setRelayPause(relay, !enabled)
+  if (enabled) {
+    // It took no settings while paused.
+    const { offerKilnSettings } = await import("@/server/kiln-settings.server")
+    offerKilnSettings(id)
+  }
   publishRelayCollectionChange(id)
   return relay
 }
@@ -1125,9 +1214,6 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
   function* (id: string) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
-    // Whether a network being deleted had this as its last Relay, so is
-    // ready to finish deleting.
-    let finalizesNetwork = false
     yield* database.transaction("relay.deletePersisted", (transaction) =>
       Effect.gen(function* () {
         yield* transaction.execute(
@@ -1142,6 +1228,13 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
           `DELETE FROM ${databaseTable("access_grant")} WHERE relay_id = ?`,
           [id]
         )
+        // Deployments name their instance and Relay without a foreign key,
+        // so they don't go with the Relay's Apps and game servers on their
+        // own.
+        yield* transaction.execute(
+          `DELETE FROM ${databaseTable("deployment")} WHERE relay_id = ?`,
+          [id]
+        )
         // A join still adding this Relay can't finish without it: it ends,
         // its worker stops at its next write, and the Relay may join again.
         yield* transaction.execute(
@@ -1149,34 +1242,39 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
               SET state = 'revoked', claimed_fingerprint = NULL,
                   lease_until = NULL, claim_generation = claim_generation + 1,
                   client_private_key_ciphertext = NULL, updated_at = ?
-            WHERE claimed_fingerprint = ?
+            WHERE claimed_fingerprint IN (
+                    SELECT fingerprint FROM ${databaseTable("relay")} WHERE id = ?
+                  )
               AND state IN ('confirming', 'needs_review')`,
           [now, id]
         )
-        const finalizable = yield* transaction.execute(
-          `UPDATE ${databaseTable("tailscale_network")} network
-             JOIN ${databaseTable("tailscale_network_deployment")} target
-               ON target.network_id = network.id
+        // A tunnel being deleted that had its last gateway here is ready to
+        // finish deleting, at its operation's next round.
+        yield* transaction.execute(
+          `UPDATE ${databaseTable("tunnel")} tunnel
+             JOIN ${databaseTable("tunnel_gateway")} target
+               ON target.tunnel_id = tunnel.id
               AND target.relay_id = ?
-              SET network.cleanup_attempts = 0,
-                  network.cleanup_next_attempt_at = ?,
-                  network.cleanup_last_error = NULL,
-                  network.updated_at = ?
-            WHERE network.deletion_requested_at IS NOT NULL
+              SET tunnel.cleanup_attempts = 0,
+                  tunnel.cleanup_next_attempt_at = ?,
+                  tunnel.cleanup_last_error = NULL,
+                  tunnel.updated_at = ?
+            WHERE tunnel.deletion_requested_at IS NOT NULL
               AND NOT EXISTS (
                 SELECT 1
-                  FROM ${databaseTable("tailscale_network_deployment")} remaining
-                 WHERE remaining.network_id = network.id
+                  FROM ${databaseTable("tunnel_gateway")} remaining
+                 WHERE remaining.tunnel_id = tunnel.id
                    AND remaining.relay_id <> ?
               )`,
           [id, now, now, id]
         )
-        finalizesNetwork = finalizable.affectedRows > 0
+        // Its gateways went with it.
         yield* transaction.execute(
-          `DELETE FROM ${databaseTable("tailscale_network_deployment")}
-            WHERE relay_id = ?`,
+          `DELETE FROM ${databaseTable("tunnel_gateway")} WHERE relay_id = ?`,
           [id]
         )
+        // Its instances leave their groups with it.
+        yield* removeRelayFromInstanceGroups(transaction, id)
         const result = yield* transaction.execute(
           `DELETE FROM ${databaseTable("relay")} WHERE id = ?`,
           [id]
@@ -1186,17 +1284,17 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
         }
       })
     )
-    if (finalizesNetwork) {
-      yield* Effect.sync(() => wakePollingWorker("TailscaleCleanup"))
-    }
   }
 )
 
 export async function deletePersistedRelay(id: string): Promise<void> {
-  const { relayConnectionFeatures } = await import("@/lib/relay-connection")
-  const supportsRevisionDelivery = relayConnectionFeatures(id).has(
-    relayBrowserCapabilityV2Feature
+  await runAppEffect(
+    "relay.checkVariables",
+    requireEmptyVariableScope("relay", id)
   )
+  const { relayBrowserAuthorizationConnected } =
+    await import("@/lib/relay-connection")
+  const supportsRevisionDelivery = relayBrowserAuthorizationConnected(id)
   const [retireResult] = await databasePool.execute<
     import("mysql2/promise").ResultSetHeader
   >(
@@ -1262,7 +1360,7 @@ export async function inspectPersistedRelay(
         `UPDATE ${databaseTable("relay")}
           SET last_connected_at = ?, last_error = NULL,
               managed_ember_count = ?, node_arch = ?,
-              node_platform = ?, node_version = ?, updated_at = ?
+              node_platform = ?, updated_at = ?
         WHERE id = ?`,
         [
           now,
@@ -1270,7 +1368,6 @@ export async function inspectPersistedRelay(
             .length,
           snapshot.node.arch,
           snapshot.node.platform,
-          snapshot.node.version,
           now,
           id,
         ]
@@ -1333,11 +1430,17 @@ export function loadRelayCredentials(
 }
 
 /**
- * What Hearth connects to a Relay with: its credentials, and whether it
- * sends its installation ID (`send_installation_id`), which a Relay with
- * none saves as its own.
+ * What Hearth connects to a Relay with: its credentials, its name for the
+ * Relay, and whether it sends its installation ID (`send_installation_id`),
+ * which a Relay with none saves as its own.
  */
 export type RelayConnectionCredentials = RelayCredentials & {
+  /**
+   * Its public-key fingerprint. A Relay not yet updated to instance IDs
+   * still names itself by it; Hearth accepts that only so it can update it.
+   */
+  relayFingerprint: string | null
+  relayName: string
   sendInstallationId: boolean
 }
 
@@ -1346,7 +1449,7 @@ export const loadRelayCredentialsEffect = Effect.fn("relays.credentials")(
     const database = yield* Database
     const rows = yield* database.queryRows<RelayRow>(
       "relay_credentials",
-      `SELECT id, name, hostname, port, use_tls, browser_origin,
+      `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
               client_id, client_role, client_actions, issuer_generation, enabled,
               last_connected_at, last_error, managed_ember_count,
               node_arch, node_platform, node_version, control_dial,
@@ -1367,6 +1470,8 @@ export const loadRelayCredentialsEffect = Effect.fn("relays.credentials")(
     }
     return {
       ...(yield* decryptRelayCredentialsEffect(encryptedRelayCredentials(row))),
+      relayFingerprint: row.fingerprint,
+      relayName: row.name,
       sendInstallationId: Boolean(row.send_installation_id),
     } satisfies RelayConnectionCredentials
   }
@@ -1618,6 +1723,7 @@ function toPersistedRelay(row: RelayRow): PersistedRelay {
     createdAt: new Date(row.created_at).toISOString(),
     createdBy: row.created_by,
     enabled: Boolean(row.enabled),
+    fingerprint: row.fingerprint,
     hostname: row.hostname,
     id: row.id,
     issuerGeneration: Number(row.issuer_generation),

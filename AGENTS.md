@@ -16,8 +16,16 @@ User-facing name, then what the code calls it:
   `/server/$serverId`, the picker kind `"server"`), and `instance` in the Relay
   protocol, contracts, permissions (`instance.*`), and storage. CLI commands
   keep `server` (`kiln servers list`, `kiln server info`).
+  Both spellings and the conversion between them are defined once, in
+  `packages/contracts/src/instance-kind.ts`: take a kind's type from there
+  and convert with `scopeType` or `instanceKind`, never by comparing strings.
 - **App**: `app`. **Database**: `database`.
 - **Relay**: `relay`, the host node that runs the containers.
+- **Tunnel**: `tunnel` (`kiln_tunnel`), one instance. Hearth calls its
+  part on one Relay a **gateway** (`gateway`, `kiln_tunnel_gateway`); the
+  Relay still calls a gateway a `tunnel`, in its `tunnel.*` requests, the
+  shared requests' `kind: "tunnel"`, and its labels, folders and state,
+  where `tailnetId` names its tunnel.
 - **Hearth**: the web panel (`apps/web`).
 
 - Write "game server" in user-facing copy wherever a server sits beside Apps,
@@ -27,6 +35,13 @@ User-facing name, then what the code calls it:
 - Never call a Relay or its host a "server" in copy; say "Relay" or "node".
 - "Instance" in copy means any managed resource (game server, database, app),
   as in "All instances".
+- Every instance, Relays included, has one 12-character ID, reserved in
+  Hearth's instance directory and never shortened. A Relay's fingerprint only
+  authenticates it. See [Instance IDs](docs/instance-ids.md).
+- Every kind of instance is moving onto one foundation. Build what every
+  kind has once, as an instance feature, and never add another per-kind copy
+  of it. See [Instances](docs/instances.md) for the target, where each part
+  stands, and the order of the work.
 
 <!-- intent-skills:start -->
 
@@ -45,7 +60,8 @@ Before editing files for a substantial task:
 ## Work
 
 - Use Vite+ (`vp`) and existing Effect patterns.
-- Keep `.agents/skills/kiln-cli/SKILL.md` in sync with CLI changes.
+- Keep `.agents/skills/kiln-cli/SKILL.md` and its topic guides in `references/`
+  in sync with CLI changes. Include new guides in `apps/cli/src/skill-bundle.ts`.
 - Follow the Testing rules below; prefer browser validation during
   development.
 - Hearth, Relays, and the browser export OpenTelemetry traces, logs, and
@@ -54,17 +70,45 @@ Before editing files for a substantial task:
   `error.fingerprint` that groups occurrences. They go to whichever OTLP
   backend `OTEL_EXPORTER_OTLP_ENDPOINT` names; Kiln's maintainers read traces
   in Tempo and logs in Loki through Grafana.
+- For live telemetry queries, first check the local shell environment for
+  `KILN_GRAFANA_URL` and `KILN_GRAFANA_TOKEN`. Use that URL's Grafana HTTP API
+  with the token as a Bearer credential; `/api/datasources` lists available
+  sources, and `/api/datasources/proxy/uid/<uid>/...` proxies their APIs.
+  Prefer this access before SSH or asking the user for connection details.
+  Check variable presence without printing the token, and never commit it.
 - Name spans with `Effect.fn("Area.operation")` or `Effect.withSpan`, keep
   names stable and put IDs in attributes. Give long-lived loops and workers no
   span of their own, span each unit of work instead, and use metrics, not
   spans, for hot paths.
+- `vp run typecheck` also reports Effect's diagnostics (`@effect/tsgo`,
+  configured in the root `tsconfig.json`). Fix what it reports; silence a
+  justified exception with `// @effect-diagnostics-next-line <rule>:off` and
+  a comment saying why.
 - Avoid patching framework/library internals unless explicitly given permission.
 - Use Sonner for transient feedback and shared tooltips
-- Every change the Relay makes to a game server, App, or database runs in its
-  operation lanes. A new control operation declares the locks it takes in
-  `apps/relay/src/operation-plans.ts`, and Relay-initiated work admits itself
-  the same way, rather than adding a lock of its own. See
+- Every change the Relay makes to a game server, App, database, or shared
+  infrastructure runs in its operation lanes, naming the lane keys it
+  changes, never a lock, queue or busy flag of its own. Hearth's control
+  requests declare their locks in `apps/relay/src/operation-plans.ts`; the
+  Relay's own timers and workers use `operation()` and `runOperation`
+  (`apps/relay/src/operations/operation.ts`) where several share admission,
+  tracing and metrics. A Semaphore is only for throughput, persistence order
+  or admission pressure, listed with its reason in
+  `apps/relay/src/operations/coverage.test.ts`. See
   [Relay operations](docs/relay-operations.md).
+- Every change Hearth makes is an operation: define it with `operation()`,
+  naming the lane keys it changes, and run it from the server function's
+  handler, rather than taking locks, tracing or auditing by hand. One that
+  must survive a restart is a durable operation.
+  `apps/web/src/server/auth-coverage.test.ts` checks every one does. See
+  [Hearth operations](docs/hearth-operations.md).
+- Hearth and every Relay run the same Kiln version. Don't build for mixed
+  versions: no capability negotiation, feature flags for older peers,
+  optional protocol fields kept for compatibility, or fallbacks for a peer
+  that lacks something. The one exception is updating: an outdated Relay
+  must still be able to connect far enough for Hearth to update it. Some
+  older compatibility code remains; don't add to it, and remove it when you
+  touch it.
 - The Relay drives Docker through its Engine API client
   (`apps/relay/src/docker-engine.ts`). Use the API for what the daemon does,
   run Docker's standalone binaries only for client-side work like Compose and
@@ -79,8 +123,9 @@ Add or keep a test only when it protects one of:
 - Security boundaries: authentication, permissions, credentials and secrets,
   path traversal, SSRF, parsing untrusted input.
 - Data loss: backups, restores, file writes, migrations, deletion ordering.
-- Formats other versions depend on: the Relay protocol, Docker labels, on-disk
-  and backup formats, CLI config, release manifests.
+- Formats that outlive a release: Docker labels, on-disk and backup formats,
+  stored data, CLI config, release manifests, and the update path an outdated
+  Relay uses.
 - Non-trivial state machines and concurrency: power state, crash recovery,
   reconnects, races, cancellation.
 - A regression you just fixed.
@@ -107,11 +152,20 @@ How to write them:
   it, or fake it at that single boundary.
 - Web code that touches MySQL runs against a real database with
   `apps/web/src/test/database.ts`; assert rows and results. CI runs these
-  suites; locally run `pnpm dev:docker:test` against the dev stack's MySQL.
+  suites on MySQL, and on MariaDB too: those under `src/effect` for a pull
+  request, all of them on `main`. Locally run `pnpm dev:docker:test` on the
+  box's shared MySQL. Hearth's SQL must work on both, so write
+  `LOCK IN SHARE MODE`, `JSON_UNQUOTE(JSON_EXTRACT(...))` and
+  `JSON_EXTRACT(?, '$')`, not `FOR SHARE`, `->>` or `CAST(? AS JSON)`.
 - Relay code that drives Docker uses the stateful fake in
   `apps/relay/src/test/docker.ts`; assert the resulting container state.
 - Control time with Effect's `TestClock` or `vi.useFakeTimers`, never real
   sleeps. Keep tests independent of each other and of run order.
+- A durable operation's row says it ended just before its lanes are free. To
+  start something after one, wait with `operationsAtRest`
+  (`apps/web/src/operations/test/at-rest.ts`), not on the row alone.
+- Timeouts only catch hangs, so leave room for a busy box: don't set one below
+  the defaults in each app's `vite.config.ts`.
 - Every server function must authenticate and every mutating CLI endpoint
   must refuse read-only links; `apps/web/src/server/auth-coverage.test.ts`
   enforces both. Intentional exceptions go in its allowlists with a reason.
@@ -129,15 +183,20 @@ guide doesn't cover, search through the source code in `node_modules/effect/src`
 ## Development and pull requests
 
 - Follow [Development](docs/development.md) for prerequisites, commands,
-  worktree naming, optional OrbStack access, and cleanup.
+  worktree naming, local dev access, and cleanup.
 - Before changing core components, start `pnpm dev:docker` and confirm Hearth
   loads at the printed URL. Validate user-visible changes in the browser.
   Docs-only work does not need a stack.
-- Validate the changed behavior. Before pushing, run `pnpm verify`, the same
-  checks as CI including real-MySQL tests, builds, and generated routes. Use
-  individual verification stages or targeted tests while iterating. Follow
+- Validate the changed behavior with checks proportionate to the change.
+  For simple changes, run only relevant checks; use `pnpm verify` when the
+  scope or risk warrants the full suite. Follow
   [Contributing](CONTRIBUTING.md) for PR conventions. When asked to deliver a PR,
   commit, push, and open it ready for review. Never merge it yourself.
+- CI tests each PR merged with the latest `main`, so a branch built on an
+  older `main` can pass locally and fail in CI. Rebase onto `origin/main`
+  before `pnpm verify` and before each push; for a stack, sync the whole
+  stack. After each push, review amendments included, check CI before
+  pushing again.
 - After merge, follow the cleanup instructions in the development guide.
 
 ## References

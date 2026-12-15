@@ -1,21 +1,38 @@
 import { createHash, randomBytes } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
-import { mkdir, open, rename, rm, stat, statfs } from "node:fs/promises"
+import {
+  mkdir,
+  open,
+  readdir,
+  rename,
+  rm,
+  stat,
+  statfs,
+} from "node:fs/promises"
 import { join } from "node:path"
 import { pipeline } from "node:stream/promises"
 
 import type {
+  BrickRecipe,
+  RelayInstanceImageCheckResult,
+} from "@workspace/contracts"
+import { checkContainerImages, installedRevision } from "./image-checks.js"
+import type {
+  BrickVariableValue,
   DatabaseEngine,
   RelayCreateDatabase,
-  RelayDatabaseAction,
   RelayDatabaseExport,
   RelayDatabaseImport,
   RelayDatabaseLimits,
+  RelayDatabasePublicStatus,
   RelayDatabaseNetwork,
   RelayDatabaseContainer,
   RelayDatabaseWipe,
   RelayDeleteDatabase,
+  RelayPowerAction,
   RelayManagedDatabase,
+  RelayDatabaseMember,
+  DatabaseConnectionMemberKind,
   RelayRotateDatabaseCredentials,
   InstanceObservedState,
   ProvisioningWorkPhase,
@@ -24,8 +41,13 @@ import type {
   ResourceLimits,
 } from "@workspace/contracts"
 import {
+  brickInputSensitive,
+  brickInputs,
+  brickRevision,
+  databaseEngineRuntimes,
   databaseEngineSupportsLogicalBackups,
   databaseEngineSchema,
+  databaseVersionChangeProblem,
   databaseFileRootId,
   relayDatabaseDumpExportFile,
   NO_RESOURCE_LIMITS,
@@ -34,17 +56,23 @@ import {
 } from "@workspace/contracts"
 import { Effect, Option, Result } from "effect"
 
-import { ensuringPromise } from "./effect/promise.js"
+import { resolveDatabaseBrick, type ResolvedDatabaseBrick } from "./bricks.js"
+import { RelayRefusalError } from "./effect/errors.js"
+import { ensuringPromise, recoverPromise } from "./effect/promise.js"
 import { traceRelayEffect, traceRelayPromise } from "./effect/runtime.js"
 import { collectProcessErrors } from "./database-backups.js"
 import type { FileRoot } from "./files.js"
-import type { DatabaseConnections } from "./database-connections.js"
+import {
+  databaseMemberAliases,
+  type DatabaseConnections,
+} from "./database-connections.js"
 import type { RelayConfig } from "./config.js"
 import type { DockerDriver } from "./docker.js"
 import {
   type ContainerHealthcheck,
   createContainer,
   runWithInput,
+  WORKLOAD_SLICE_LABEL,
 } from "./docker-container-spec.js"
 import {
   DockerEngine,
@@ -54,8 +82,15 @@ import {
   type DockerExecProcess,
   streamIntoProcess,
 } from "./docker-engine.js"
+import { instanceIdFrom, physicalKey } from "./instance-keys.js"
 import { provisioningStatus } from "./provisioning.js"
-import { relayOwnerLabel, relayOwnsLabels } from "./relay-resources.js"
+import {
+  relayOwnerLabel,
+  relayOwnsLabels,
+  relayResourceNames,
+} from "./relay-resources.js"
+import { containerExitedCleanly } from "./power-state.js"
+import { containerPower } from "./resource-power.js"
 import {
   assertResourceLimitsFit,
   containerLimitSpec,
@@ -69,7 +104,12 @@ function databaseObservedState(
     if (container.State.Health?.Status === "starting") return "starting"
     return container.State.Health?.Status === "unhealthy" ? "failed" : "running"
   }
-  return container.State.ExitCode === 0 ? "stopped" : "failed"
+  return containerExitedCleanly(
+    container.State.ExitCode,
+    container.State.OOMKilled ?? false
+  )
+    ? "stopped"
+    : "failed"
 }
 
 const DATABASE_KIND_LABEL = "kiln.resource.kind"
@@ -96,6 +136,11 @@ interface DatabaseEngineSpec {
   internalPort: number
 }
 
+// What each engine's database ran with before databases ran Bricks. A
+// container from then says only its engine, so this stands for the Brick
+// it would have had. One made from a Brick records these on its labels.
+// Frozen: it describes containers that already exist, so it never follows
+// what the official Bricks come to say.
 const engineSpecs: Record<DatabaseEngine, DatabaseEngineSpec> = {
   mysql: {
     dataMount: "/var/lib/mysql",
@@ -149,30 +194,51 @@ interface DatabaseContainerInspect {
     NanoCpus?: number
   } | null
   Id: string
+  /** The image it runs, by ID. */
+  Image?: string
   Name: string
   State: {
     Error?: string
     ExitCode: number
     Health?: { Status: string }
+    OOMKilled?: boolean
     Running: boolean
+    StartedAt?: string
     Status: string
   }
 }
 
 function databaseRecoveryLabels(
   config: Pick<RelayConfig, "resourceNamespace">,
-  input: Pick<RelayCreateDatabase, "databaseName" | "engine" | "id" | "name">,
+  input: Pick<RelayCreateDatabase, "databaseName" | "id" | "name" | "recipe">,
+  brick: ResolvedDatabaseBrick,
   createdAt: string
 ): Record<string, string> {
-  const spec = engineSpecs[input.engine]
   const labels: Record<string, string> = {
+    // The Brick it runs, and its answers that aren't secret. The login and
+    // any secret Kiln made stay in the container's environment.
+    "kiln.brick.format": brick.recipe.format,
+    "kiln.brick.revision": String(brickRevision(brick.recipe)),
+    "kiln.brick.id": brick.recipe.metadata.id,
+    "kiln.brick.kind": "database",
+    "kiln.brick.source": input.recipe,
+    "kiln.brick.type": brick.engine,
+    "kiln.brick.variables": JSON.stringify(publicAnswers(brick)),
+    ...(brick.command.length === 0
+      ? {}
+      : { "kiln.database.command": JSON.stringify(brick.command) }),
     "kiln.database.created-at": createdAt,
+    // What its Brick said of its container, which a replacement is made
+    // from without reading the Brick again.
+    "kiln.database.data-mount": brick.dataMount,
     "kiln.database.database-name": input.databaseName,
-    "kiln.database.engine": input.engine,
+    "kiln.database.engine": brick.engine,
     "kiln.database.hostname": databaseHostname(input.id),
-    "kiln.database.id": input.id,
-    "kiln.database.image": spec.image,
+    "kiln.database.id": physicalKey(input.id),
+    "kiln.database.image": brick.image,
     "kiln.database.name": input.name,
+    "kiln.database.port": String(brick.internalPort),
+    ...(brick.ready === null ? {} : { "kiln.database.ready": brick.ready }),
     "kiln.database.network": databaseResourceName(config, input.id, "network"),
     "kiln.database.volume": databaseResourceName(config, input.id, "data"),
     "kiln.relay.managed": "true",
@@ -213,6 +279,61 @@ export class DatabaseDriver {
     docker.allocations.register(DATABASE_KIND, async () =>
       (await this.#existing()).map(({ id, limits }) => ({ id, limits }))
     )
+    // A database connected to another joins that one's network with its
+    // own container.
+    connections.useMembers("database", async (id) => {
+      const [container] = await this.#discover([id])
+      return container ? [{ container: container.Id }] : null
+    })
+  }
+
+  /** The database's container, or null when there's no such database. */
+  async containerOf(databaseId: string): Promise<string | null> {
+    const [container] = await this.#discover([databaseId])
+    return container?.Id ?? null
+  }
+
+  // What a public MySQL or MariaDB database's container needs for TLS: the
+  // volume its certificate is kept in, and filling it before the container
+  // starts. Null while it's private, and for other engines.
+  #publicTls: (databaseId: string) => Promise<DatabaseTls | null> = async () =>
+    null
+
+  usePublicTls(take: (databaseId: string) => Promise<DatabaseTls | null>) {
+    this.#publicTls = take
+  }
+
+  // Where opening a public database stands, which its listing carries.
+  #publicStatus: (
+    database: Pick<RelayManagedDatabase, "id">
+  ) => RelayDatabasePublicStatus | null = () => null
+
+  usePublicStatus(
+    status: (
+      database: Pick<RelayManagedDatabase, "id">
+    ) => RelayDatabasePublicStatus | null
+  ) {
+    this.#publicStatus = status
+  }
+
+  // Puts a database's container at its addresses on its tailnets:
+  // once a replacement's old container is gone, and before it starts, so an
+  // attempt that failed is tried again. What it does is beside the
+  // replacement or start, which go ahead either way.
+  #tailscaleAddresses: (databaseId: string) => Promise<void> = async () => {}
+
+  useTailscaleAddresses(take: (databaseId: string) => Promise<void>) {
+    this.#tailscaleAddresses = take
+  }
+
+  async #takeTailscaleAddresses(databaseId: string): Promise<void> {
+    const done = await promiseResult(() => this.#tailscaleAddresses(databaseId))
+    if (Result.isFailure(done)) {
+      console.warn(
+        `Database ${databaseId} couldn't take its place on its tailnets:`,
+        done.failure
+      )
+    }
   }
 
   /** Every database, with the placeholders of those still provisioning. */
@@ -252,25 +373,26 @@ export class DatabaseDriver {
 
   /** What a database shows from its create request until it exists. */
   placeholder(input: RelayCreateDatabase): RelayManagedDatabase {
-    const spec = engineSpecs[input.engine]
+    const brick = resolvedBrick(input)
     return relayManagedDatabaseSchema.parse({
-      connectedInstanceIds: [],
+      brickId: brick.recipe.metadata.id,
       containerId: null,
       createdAt: new Date().toISOString(),
       databaseName: input.databaseName,
       diskUsedBytes: null,
-      engine: input.engine,
+      engine: brick.engine,
       hostname: databaseHostname(input.id),
       id: input.id,
-      image: spec.image,
-      internalPort: spec.internalPort,
+      image: brick.image,
+      internalPort: brick.internalPort,
+      members: [],
       limits: NO_RESOURCE_LIMITS,
       name: input.name,
       observedState: "provisioning",
       provisioning: { attempt: 0, error: null, phase: "awaiting_claim" },
-      shortId: input.id.slice(0, 8),
       status: provisioningStatus("awaiting_claim", "database"),
-      supportsImportExport: databaseEngineSupportsLogicalBackups(input.engine),
+      supportsImportExport: databaseEngineSupportsLogicalBackups(brick.engine),
+      variables: publicAnswers(brick),
     })
   }
 
@@ -288,7 +410,7 @@ export class DatabaseDriver {
         )
         const byId = new Map(
           containers.map((container) => [
-            requiredLabel(container.Config.Labels ?? {}, "kiln.database.id"),
+            databaseIdOf(container.Config.Labels ?? {}),
             container,
           ])
         )
@@ -376,7 +498,10 @@ export class DatabaseDriver {
   async wipe(input: RelayDatabaseWipe): Promise<RelayManagedDatabase> {
     const database = await this.#required(input.databaseId)
     if (!database.observedState.match(/^(?:running|starting)$/u)) {
-      throw new Error("Start the database before wiping it")
+      throw RelayRefusalError.make({
+        code: "state_conflict",
+        message: "Start the database before wiping it",
+      })
     }
     const container = requiredContainerId(database)
     const wipe = databaseWipeClient(database, input.username, input.password)
@@ -419,9 +544,11 @@ export class DatabaseDriver {
     if ((await this.#discover([input.id])).length > 0) {
       throw new Error("Database already exists")
     }
-    const spec = engineSpecs[input.engine]
+    // Worked out before anything is made: a Brick this Relay can't run, or
+    // an answer it refuses, leaves nothing behind.
+    const brick = resolvedBrick(input)
     const createdAt = new Date().toISOString()
-    const labels = databaseRecoveryLabels(this.#config, input, createdAt)
+    const labels = databaseRecoveryLabels(this.#config, input, brick, createdAt)
     const container = databaseResourceName(this.#config, input.id, "database")
     const network = labels["kiln.database.network"]
     const volume = labels["kiln.database.volume"]
@@ -431,7 +558,7 @@ export class DatabaseDriver {
 
     const created = await promiseResult(async () => {
       await onPhase("pulling_image")
-      await Effect.runPromise(ensureImage(this.#engine, spec.image))
+      await Effect.runPromise(ensureImage(this.#engine, brick.image))
       await onPhase("creating_container")
       await Effect.runPromise(
         this.#engine.createVolume({ labels, name: volume })
@@ -441,10 +568,10 @@ export class DatabaseDriver {
         this.#engine.createNetwork({ internal: true, labels, name: network })
       )
       networkCreated = true
-      if (input.engine === "redis" || input.engine === "valkey") {
+      if (brick.engine === "redis" || brick.engine === "valkey") {
         await writeAclFile(
           this.#engine,
-          spec.image,
+          brick.image,
           volume,
           input.username,
           input.password
@@ -452,16 +579,17 @@ export class DatabaseDriver {
       }
       await Effect.runPromise(
         createContainer(this.#engine, {
-          command: spec.command ?? [],
-          env: databaseEnvironment(input),
-          healthcheck: databaseHealthcheck(input.engine),
+          command: [...brick.command],
+          env: brick.environment,
+          healthcheck: databaseHealthcheck(brick.engine, brick.ready),
           hostname: databaseHostname(input.id),
-          image: spec.image,
+          image: brick.image,
           labels,
-          mounts: [{ source: volume, target: spec.dataMount, type: "volume" }],
+          mounts: [{ source: volume, target: brick.dataMount, type: "volume" }],
           name: container,
-          network: { aliases: [databaseHostname(input.id)], name: network },
+          network: { aliases: databaseHostnames(input.id), name: network },
           restart: "unless-stopped",
+          ...this.#docker.allocations.workloadSpec(),
         })
       )
       containerCreated = true
@@ -511,7 +639,9 @@ export class DatabaseDriver {
       this.#docker.allocations.others(DATABASE_KIND, id),
     ])
     assertResourceLimitsFit({
+      assignableMemoryBytes: this.#docker.allocations.assignableMemoryBytes,
       currentDiskBytes: current.diskBytes,
+      currentMemoryBytes: current.memoryBytes,
       limits: next,
       nodeDiskBytes: filesystem.blocks * filesystem.bsize,
       others,
@@ -545,21 +675,161 @@ export class DatabaseDriver {
     return this.#required(id)
   }
 
+  /**
+   * Deploys the database again as it is: its image pulled anew, and a new
+   * container over the same data. It is away while one stops and the other
+   * gets ready. Its image is the tag it was made from, so this runs
+   * whatever release that tag names now.
+   *
+   * The old container is started again if the new one never gets ready.
+   * That recovers the container, not the data: the new release opens the
+   * same volume, and what it changed there before failing stays changed.
+   * Only a backup undoes that.
+   */
+  async redeploy(
+    databaseId: string,
+    onPhase: (phase: ProvisioningWorkPhase) => Promise<void> = async () => {},
+    /** Says what it found, for the deployment's log. */
+    note: (text: string) => Promise<void> = async () => {},
+    /**
+     * A newer revision of its Brick to install, in place of what it has,
+     * and answers it takes in place of its own, such as another version.
+     */
+    brick?: {
+      recipe: string
+      recipeDefinition: BrickRecipe
+      variables?: Readonly<Record<string, BrickVariableValue>> | undefined
+    }
+  ): Promise<RelayManagedDatabase> {
+    const container = await this.#container(databaseId)
+    const { limits } = await this.#toManagedDatabase(
+      container,
+      await this.#diskLimits()
+    )
+    // Worked out before anything is pulled or stopped, so a recipe its
+    // answers no longer fit leaves the database as it is.
+    const revision = brick ? newRevision(container, brick) : undefined
+    if (revision) {
+      await note(
+        `Installing revision ${revision.labels["kiln.brick.revision"]} of its Brick`
+      )
+    }
+    const image = revision?.image ?? databaseImage(container)
+    // Pulled before anything stops, so a registry that can't be reached
+    // leaves the database running.
+    await onPhase("pulling_image")
+    await Effect.runPromise(this.#engine.pullImage(image, { timeout: 300_000 }))
+    // Which image it ran and which it will, to tell an update from a
+    // redeploy of the same release, and to find the old one again.
+    const pulled = await Effect.runPromise(
+      this.#engine
+        .inspectImage<{ Id?: string }>(image)
+        .pipe(Effect.map(({ Id }) => Id ?? null))
+    )
+    const ran = container.Image ?? null
+    await note(
+      pulled !== null && pulled === ran
+        ? `${image} is unchanged (${shortImageId(pulled)})`
+        : `${image} is now ${shortImageId(pulled)}; it ran ${shortImageId(ran)}`
+    )
+    await onPhase("creating_container")
+    await traceRelayPromise(
+      "relay.databases.replaceContainer",
+      () => this.#replaceContainer(container, limits, revision),
+      { "relay.database_id": databaseId }
+    )
+    return this.#required(databaseId)
+  }
+
+  /**
+   * Deploys a MySQL or MariaDB database again with TLS for its gate, or
+   * without it once it's private: one restart. The caller holds its lane.
+   */
+  async redeployForPublic(databaseId: string): Promise<void> {
+    const container = await this.#container(databaseId)
+    const { limits } = await this.#toManagedDatabase(
+      container,
+      await this.#diskLimits()
+    )
+    await traceRelayPromise(
+      "relay.databases.replaceContainer",
+      () => this.#replaceContainer(container, limits),
+      { "relay.database_id": databaseId }
+    )
+  }
+
+  /** Whether the database's container is there, for work kept beside it. */
+  async exists(databaseId: string): Promise<boolean> {
+    return (await this.#discover([databaseId])).length > 0
+  }
+
+  /**
+   * The private network its clients join, as its container names it: the
+   * oldest databases' have shorter names than databaseNetworkName gives.
+   */
+  async network(databaseId: string): Promise<string> {
+    return requiredLabel(
+      await this.#labels(databaseId),
+      "kiln.database.network"
+    )
+  }
+
+  /**
+   * The TLS the database's container runs with: `gate` for its gate's, or
+   * another value, as a public database's before its gate ended TLS itself
+   * had; null without.
+   */
+  async tls(databaseId: string): Promise<string | null> {
+    return (await this.#labels(databaseId))[TLS_LABEL] ?? null
+  }
+
+  /**
+   * Keeps MySQL's and MariaDB's root login to their own container, as Kiln
+   * uses it, before the database is open to the internet. Answers whether
+   * that's so: false while the database isn't running to be asked.
+   */
+  async keepRootLocal(databaseId: string): Promise<boolean> {
+    const database = await this.#required(databaseId)
+    const statement = rootLocalStatement(database.engine)
+    if (statement === null) return true
+    if (database.observedState !== "running") return false
+    await Effect.runPromise(
+      this.#engine.execWithInput(
+        requiredContainerId(database),
+        ["sh", "-ec", statement.client],
+        {
+          input: statement.input,
+          maxOutputBytes: MAX_CLIENT_OUTPUT_BYTES,
+          overflow: "The database client printed more than expected",
+          timeout: 60_000,
+        }
+      )
+    )
+    return true
+  }
+
   // A new container over the old one's volume and network, with the same
   // environment. The old one is set aside until the new one is ready, and
   // put back if it never is.
   async #replaceContainer(
     container: DatabaseContainerInspect,
-    limits: ResourceLimits
+    limits: ResourceLimits,
+    /** What a newer revision of its Brick runs, in place of what it has. */
+    revision?: DatabaseRevision
   ): Promise<void> {
-    const labels = container.Config.Labels ?? {}
-    const id = requiredLabel(labels, "kiln.database.id")
+    const recorded = container.Config.Labels ?? {}
+    // The old container's labels, or those its new revision gives it.
+    const labels = revision?.labels ?? recorded
+    const id = databaseIdOf(labels)
     const engine = databaseEngineSchema.parse(
       requiredLabel(labels, "kiln.database.engine")
     )
-    const spec = engineSpecs[engine]
+    const spec = recordedSpec(labels, engine)
     const name = container.Name.replace(/^\//u, "")
     const running = container.State.Running
+    // A public MySQL or MariaDB database runs with TLS, which only its
+    // gate uses.
+    const tls = await this.#publicTls(id)
     // The name says whether it was running, for recovery after a restart.
     const aside = `${name}${REPLACED_MARKER}${running ? RUNNING_MARKER : STOPPED_MARKER}${randomBytes(4).toString("hex")}`
     const docker = this.#engine
@@ -576,27 +846,46 @@ export class DatabaseDriver {
       }
       await Effect.runPromise(
         createContainer(docker, {
-          command: spec.command ?? [],
-          env: Object.fromEntries(
-            (container.Config.Env ?? []).map((entry) => {
-              const separator = entry.indexOf("=")
-              return [entry.slice(0, separator), entry.slice(separator + 1)]
-            })
+          command: tls
+            ? withTls(engine, spec.command)
+            : [...(spec.command ?? [])],
+          env: revision?.environment ?? containerEnvironment(container),
+          healthcheck: databaseHealthcheck(
+            engine,
+            labels["kiln.database.ready"] ?? null
           ),
-          healthcheck: databaseHealthcheck(engine),
           hostname: databaseHostname(id),
-          image: labels["kiln.database.image"] ?? container.Config.Image,
-          labels: stringLabels(labels),
+          image: revision?.image ?? databaseImage(container),
+          // What the old container's label said of it, not this one.
+          labels: {
+            ...Object.fromEntries(
+              Object.entries(stringLabels(labels)).filter(
+                ([label]) =>
+                  label !== WORKLOAD_SLICE_LABEL && label !== TLS_LABEL
+              )
+            ),
+            ...(tls && { [TLS_LABEL]: GATE_TLS }),
+          },
+          ...this.#docker.allocations.workloadSpec(),
           mounts: [
             {
               source: requiredLabel(labels, "kiln.database.volume"),
               target: spec.dataMount,
               type: "volume",
             },
+            ...(tls
+              ? [
+                  {
+                    source: tls.volume,
+                    target: TLS_FOLDER,
+                    type: "volume" as const,
+                  },
+                ]
+              : []),
           ],
           name,
           network: {
-            aliases: [databaseHostname(id)],
+            aliases: databaseHostnames(id),
             name: requiredLabel(labels, "kiln.database.network"),
           },
           restart: "unless-stopped",
@@ -604,6 +893,12 @@ export class DatabaseDriver {
         })
       )
       created = true
+      // Its certificate is in place before it starts, which Redis needs.
+      await tls?.fill(name)
+      // The databases it's connected to, which it reached on the old one.
+      await this.connections.reconcile({ id, kind: "database" }, [
+        { container: name },
+      ])
       if (running) {
         await Effect.runPromise(
           docker.startContainer(name, { timeout: 120_000 })
@@ -628,10 +923,15 @@ export class DatabaseDriver {
       )
       throw replaced.failure
     }
-    // A container left behind is skipped, and removed when the Relay starts.
+    // A container Docker won't remove now is tried again later; one left
+    // behind is skipped, and removed when the Relay starts.
     await Effect.runPromise(
-      docker.removeContainer(container.Id, { force: true }).pipe(Effect.ignore)
+      this.#docker.cleanup.removeContainer(container.Id, {
+        owner: { id, kind: "database" },
+        reason: "replaced by a change to the database",
+      })
     )
+    await this.#takeTailscaleAddresses(id)
   }
 
   /**
@@ -644,6 +944,16 @@ export class DatabaseDriver {
   async recoverReplacements(): Promise<void> {
     const engine = this.#engine
     const config = this.#config
+    // A restart can come between creating the replacement and joining it to
+    // the databases this one is connected to.
+    const replaced = (databaseId: string) =>
+      Effect.promise(() => this.#takeTailscaleAddresses(databaseId))
+    const reconnect = (databaseId: string, container: string) =>
+      Effect.promise(() =>
+        this.connections.reconcile({ id: databaseId, kind: "database" }, [
+          { container },
+        ])
+      )
     const ready = (reference: string) =>
       Effect.tryPromise({
         try: () => waitUntilReady(engine, reference),
@@ -679,6 +989,10 @@ export class DatabaseDriver {
             yield* restore
             continue
           }
+          const databaseId = instanceIdFrom(
+            replacement.Labels?.["kiln.database.id"]
+          )
+          if (databaseId) yield* reconnect(databaseId, replacement.Id)
           // As an uninterrupted change would: the replacement of a running
           // database must be ready, started if the restart caught it first.
           if (wasRunning) {
@@ -699,6 +1013,7 @@ export class DatabaseDriver {
           yield* engine
             .removeContainer(container.Id, { force: true })
             .pipe(Effect.ignore)
+          if (databaseId) yield* replaced(databaseId)
         }
       }).pipe(
         Effect.catch((cause) =>
@@ -710,25 +1025,40 @@ export class DatabaseDriver {
     )
   }
 
-  async action(input: RelayDatabaseAction): Promise<RelayManagedDatabase> {
+  async action(input: {
+    action: RelayPowerAction
+    databaseId: string
+  }): Promise<RelayManagedDatabase> {
     const database = await this.#required(input.databaseId)
     const container = requiredContainerId(database)
-    if (input.action === "stop") {
-      await Effect.runPromise(
-        this.#engine.stopContainer(container, { seconds: 30, timeout: 45_000 })
+    // The databases it's connected to, joined before it starts. Only while
+    // it's stopped does an attachment without its name there join again
+    // with it: a running database keeps its connections until it stops.
+    const connect = (repairNames: boolean) =>
+      this.connections.reconcile(
+        { id: database.id, kind: "database" },
+        [{ container }],
+        { repairNames }
       )
-    } else if (input.action === "start") {
+    // A restart is a stop and a start, with its names put right while it's
+    // down.
+    if (input.action !== "start") {
       await Effect.runPromise(
-        this.#engine.startContainer(container, { timeout: 120_000 })
+        containerPower(
+          this.#engine,
+          container,
+          input.action === "restart" ? "stop" : input.action
+        )
       )
-      await waitUntilReady(this.#engine, container)
-    } else {
-      await Effect.runPromise(
-        this.#engine.restartContainer(container, {
-          seconds: 30,
-          timeout: 150_000,
-        })
+    }
+    if (input.action === "start" || input.action === "restart") {
+      await connect(
+        input.action === "restart" ||
+          !database.observedState.match(/^(?:running|starting)$/u)
       )
+      await this.#takeTailscaleAddresses(database.id)
+      await Effect.runPromise(containerPower(this.#engine, container, "start"))
+      // Started once its engine answers, not when Docker starts the process.
       await waitUntilReady(this.#engine, container)
     }
     return this.#required(input.databaseId)
@@ -796,7 +1126,7 @@ export class DatabaseDriver {
     if (input.deleteData && volume) {
       await Effect.runPromise(engine.removeVolume(volume))
     }
-    await rm(join(this.dumpDirectory, input.databaseId), {
+    await rm(join(this.dumpDirectory, physicalKey(input.databaseId)), {
       force: true,
       recursive: true,
     })
@@ -809,7 +1139,10 @@ export class DatabaseDriver {
     const database = await this.#required(input.databaseId)
     const container = requiredContainerId(database)
     if (!database.observedState.match(/^(?:running|starting)$/u)) {
-      throw new Error("Start the database before rotating its password")
+      throw RelayRefusalError.make({
+        code: "state_conflict",
+        message: "Start the database before rotating its password",
+      })
     }
     if (database.engine === "redis" || database.engine === "valkey") {
       const engine = database.engine
@@ -853,36 +1186,27 @@ export class DatabaseDriver {
     return this.#required(input.databaseId)
   }
 
-  // The caller holds the database's lock across lookup, saving intent, and
-  // attachment, so a queued connect can't recreate a row after deletion has
-  // cleared it.
-  updateNetwork(input: RelayDatabaseNetwork): Promise<RelayManagedDatabase> {
-    return this.#updateNetwork(input)
-  }
-
-  async #updateNetwork(
+  // The caller holds the database's lock and the member's across lookup,
+  // saving intent, and attachment, so a queued connect can't recreate a row
+  // after deletion has cleared it. A member without containers, as an App
+  // before its first deploy, joins once it has them.
+  async updateNetwork(
     input: RelayDatabaseNetwork
   ): Promise<RelayManagedDatabase> {
     const database = await this.#required(input.databaseId)
-    const instance = await this.#docker.findInstance(input.instanceId)
-    if (!instance) throw new Error("Server not found on this Relay")
-    await this.connections.set(instance.id, database.id, input.connected)
-    const issues = await this.connections.reconcile(
-      instance.id,
-      instance.service
-    )
-    const updated = await this.#required(input.databaseId)
-    if (
-      updated.connectedInstanceIds.includes(instance.id) !== input.connected
-    ) {
-      const failure =
-        issues.find((issue) => issue.databaseId === database.id) ??
-        issues.find((issue) => issue.databaseId === null)
+    const targets = await this.connections.resolve(input.member)
+    if (!targets) throw new Error(memberNotFound[input.member.kind])
+    await this.connections.set(input.member, database.id, input.connected)
+    const issues = await this.connections.reconcile(input.member, targets)
+    const failure =
+      issues.find((issue) => issue.databaseId === database.id) ??
+      issues.find((issue) => issue.databaseId === null)
+    if (failure) {
       throw new Error(
-        `${failure?.message ?? "Database connection could not be updated"}. Your server was not stopped. Retry the connection from the database page.`
+        `${failure.message}. ${memberStillRunning[input.member.kind]} Retry the connection from the database page.`
       )
     }
-    return updated
+    return this.#required(input.databaseId)
   }
 
   // Where databases' dump files live, a folder per database, for browsers to
@@ -894,13 +1218,16 @@ export class DatabaseDriver {
   /** A database's dump folder, relative to `dumpDirectory`. */
   async dumpFileRoot(databaseId: string): Promise<FileRoot> {
     await this.#dumpable(databaseId)
-    await this.#dumpFolder(databaseId)
-    return { directory: databaseId, id: databaseFileRootId(databaseId) }
+    await removeAbandonedDumps(await this.#dumpFolder(databaseId))
+    return {
+      directory: physicalKey(databaseId),
+      id: databaseFileRootId(databaseId),
+    }
   }
 
   // Dumps hold all of a database's data, so only the Relay may read them.
   async #dumpFolder(databaseId: string): Promise<string> {
-    const folder = join(this.dumpDirectory, databaseId)
+    const folder = join(this.dumpDirectory, physicalKey(databaseId))
     await mkdir(folder, { mode: 0o700, recursive: true })
     return folder
   }
@@ -964,16 +1291,22 @@ export class DatabaseDriver {
    */
   async importDump(input: RelayDatabaseImport) {
     const database = await this.#dumpable(input.databaseId)
-    const dump = join(this.dumpDirectory, database.id, input.fileName)
+    const dump = join(
+      this.dumpDirectory,
+      physicalKey(database.id),
+      input.fileName
+    )
     // Each upload is run once, so it goes however its import ends.
     await removingAfter(dump, async () => {
       const custom = (await readDumpHead(dump)).equals(
         POSTGRES_CUSTOM_DUMP_MAGIC
       )
       if (custom && database.engine !== "postgres") {
-        throw new Error(
-          "PostgreSQL custom-format dumps can only be imported into PostgreSQL"
-        )
+        throw RelayRefusalError.make({
+          code: "invalid_input",
+          message:
+            "PostgreSQL custom-format dumps can only be imported into PostgreSQL",
+        })
       }
       const child = await this.#start(
         database,
@@ -1060,9 +1393,45 @@ export class DatabaseDriver {
     return (await this.#container(id)).Config.Labels ?? {}
   }
 
+  /**
+   * What each database's image tag names now, against what its container
+   * runs. A deploy pulls that tag again, which is how one takes an update.
+   */
+  async checkImages(
+    ids: ReadonlyArray<string>,
+    signal?: AbortSignal
+  ): Promise<Array<RelayInstanceImageCheckResult>> {
+    const containers = await this.#discover(ids, signal)
+    return checkContainerImages(
+      this.#engine,
+      ids.map((id) => {
+        const container = containers.find(
+          (candidate) =>
+            instanceIdFrom(candidate.Config.Labels?.["kiln.database.id"]) === id
+        )
+        const labels = container?.Config.Labels ?? {}
+        const source = labels["kiln.brick.source"]
+        return {
+          ...(source && {
+            brick: { revision: installedRevision(labels), source },
+          }),
+          container: container
+            ? {
+                image: databaseImage(container),
+                imageId: container.Image ?? null,
+              }
+            : null,
+          id,
+        }
+      }),
+      signal
+    )
+  }
+
   async #container(id: string): Promise<DatabaseContainerInspect> {
     const container = (await this.#discover()).find(
-      (candidate) => candidate.Config.Labels?.["kiln.database.id"] === id
+      (candidate) =>
+        instanceIdFrom(candidate.Config.Labels?.["kiln.database.id"]) === id
     )
     if (!container) throw new Error("Database not found")
     return container
@@ -1084,7 +1453,10 @@ export class DatabaseDriver {
           listed.flatMap((container) =>
             relayOwnsLabels(config, container.Labels) &&
             !container.Names.some((name) => name.includes(REPLACED_MARKER)) &&
-            (!ids || ids.includes(container.Labels?.["kiln.database.id"] ?? ""))
+            (!ids ||
+              ids.includes(
+                instanceIdFrom(container.Labels?.["kiln.database.id"]) ?? ""
+              ))
               ? [container.Id]
               : []
           )
@@ -1150,18 +1522,17 @@ export class DatabaseDriver {
     signal?: AbortSignal
   ): Promise<RelayManagedDatabase> {
     const labels = container.Config.Labels ?? {}
-    const id = requiredLabel(labels, "kiln.database.id")
+    const id = databaseIdOf(labels)
     const engine = databaseEngineSchema.parse(
       requiredLabel(labels, "kiln.database.engine")
     )
     const network = requiredLabel(labels, "kiln.database.network")
-    const attached = await this.#attachedContainers(network, signal)
-    const connectedInstanceIds = attached.flatMap((candidate) => {
-      const instanceId = candidate.Labels?.[this.#config.serverIdLabel]
-      return instanceId?.match(/^[a-f0-9]{40}$/iu)
-        ? [instanceId.toLowerCase()]
-        : []
-    })
+    const members = await this.#members(
+      id,
+      container.Id,
+      network,
+      await this.#attachedContainers(network, signal)
+    )
     const observedState = databaseObservedState(container)
     const status = container.State.Running
       ? container.State.Health?.Status === "starting"
@@ -1174,15 +1545,20 @@ export class DatabaseDriver {
           ? "Stopped"
           : `Exited with code ${container.State.ExitCode}`)
     return relayManagedDatabaseSchema.parse({
-      connectedInstanceIds,
       containerId: container.Id,
       createdAt: requiredLabel(labels, "kiln.database.created-at"),
       databaseName: requiredLabel(labels, "kiln.database.database-name"),
       engine,
-      hostname: requiredLabel(labels, "kiln.database.hostname"),
+      // Its name by its ID; one from before 12-character IDs answers to the
+      // name its label recorded too.
+      hostname: databaseHostname(id),
       id,
+      // One made before databases ran Bricks runs its engine's.
+      brickId: labels["kiln.brick.id"] ?? engine,
+      brickRevision: installedRevision(labels),
       image: labels["kiln.database.image"] ?? container.Config.Image,
-      internalPort: engineSpecs[engine].internalPort,
+      internalPort: recordedSpec(labels, engine).internalPort,
+      members,
       limits: {
         ...containerResourceLimits(container),
         diskBytes: diskLimits.get(id) ?? null,
@@ -1192,11 +1568,116 @@ export class DatabaseDriver {
           requiredLabel(labels, "kiln.database.volume")
         ) ?? null,
       name: requiredLabel(labels, "kiln.database.name"),
+      public: this.#publicStatus({ id }),
       observedState,
-      shortId: id.slice(0, 8),
+      startedAt:
+        container.State.Running && container.State.StartedAt
+          ? new Date(container.State.StartedAt).toISOString()
+          : null,
       status,
       supportsImportExport: databaseEngineSupportsLogicalBackups(engine),
+      variables: savedAnswers(labels),
     })
+  }
+
+  // What the Relay keeps connected to the database, and what its network
+  // holds now: game servers, App services, and other databases, with the
+  // names each answers to there. A container that joined before members had
+  // names takes its name when it next starts, restarts, or deploys, so the
+  // names come from its attachment, and a name it lacks is reported as
+  // pending.
+  async #members(
+    databaseId: string,
+    ownContainer: string,
+    network: string,
+    attached: ReadonlyArray<DockerContainerSummary>
+  ): Promise<Array<RelayDatabaseMember>> {
+    const members = new Map<string, RelayDatabaseMember>()
+    const member = (kind: DatabaseConnectionMemberKind, id: string) => {
+      const key = `${kind}:${id}`
+      let found = members.get(key)
+      if (!found) {
+        found = {
+          attached: false,
+          hostnames: [],
+          id,
+          kind,
+          pendingHostnames: [],
+          saved: false,
+        }
+        members.set(key, found)
+      }
+      return found
+    }
+    for (const saved of this.connections.members(databaseId)) {
+      member(saved.kind, saved.id).saved = true
+    }
+    const resources = relayResourceNames(this.#config)
+    // Each attached member container, with the names it should have there.
+    const named: Array<{
+      container: string
+      names: ReadonlyArray<string>
+      to: RelayDatabaseMember
+    }> = []
+    for (const candidate of attached) {
+      if (candidate.Id === ownContainer) continue
+      const labels = candidate.Labels ?? {}
+      const instanceId = instanceIdFrom(labels[this.#config.serverIdLabel])
+      const appId = instanceIdFrom(labels["kiln.app.id"])
+      const otherDatabase = instanceIdFrom(labels["kiln.database.id"])
+      let to: RelayDatabaseMember | null = null
+      let names: ReadonlyArray<string> = []
+      if (instanceId) {
+        to = member("instance", instanceId)
+        names = databaseMemberAliases(to)
+      } else if (labels[DATABASE_KIND_LABEL] === "app" && appId) {
+        to = member("app", appId)
+        const service = labels["kiln.app.service"]
+        names = service ? resources.appAliases(appId, service) : []
+      } else if (
+        labels[DATABASE_KIND_LABEL] === DATABASE_KIND &&
+        otherDatabase &&
+        otherDatabase !== databaseId
+      ) {
+        to = member("database", otherDatabase)
+        names = databaseMemberAliases(to)
+      }
+      if (!to) continue
+      to.attached = true
+      named.push({ container: candidate.Id, names, to })
+    }
+    const inspected = new Map(
+      named.length === 0
+        ? []
+        : (
+            await Effect.runPromise(
+              this.#engine.inspectContainers(
+                named.map(({ container }) => container)
+              )
+            )
+          ).map((container) => [
+            container.Id,
+            container.NetworkSettings?.Networks?.[network]?.Aliases ?? [],
+          ])
+    )
+    for (const { container, names, to } of named) {
+      for (const name of names) {
+        if (inspected.get(container)?.includes(name)) {
+          if (!to.hostnames.includes(name)) to.hostnames.push(name)
+        } else if (!to.pendingHostnames.includes(name)) {
+          to.pendingHostnames.push(name)
+        }
+      }
+    }
+    for (const found of members.values()) {
+      // Not on the network now, it joins under its names.
+      if (!found.attached)
+        found.pendingHostnames.push(...databaseMemberAliases(found))
+      found.pendingHostnames = found.pendingHostnames.filter(
+        (name) => !found.hostnames.includes(name)
+      )
+    }
+    return [...members.values()]
   }
 
   // Listed containers carry their labels, so none is inspected.
@@ -1219,12 +1700,13 @@ export class DatabaseDriver {
     suffix: "data" | "network",
     preferredName?: string
   ): Promise<string | null> {
-    const fullName = databaseResourceName(this.#config, databaseId, suffix)
-    const legacyName = databaseResourceName(
-      this.#config,
-      databaseId.slice(0, 8),
-      suffix
-    )
+    const key = physicalKey(databaseId)
+    const fullName = databaseResourceName(this.#config, key, suffix)
+    // The oldest databases' were named after an old ID's first 8.
+    const legacyName =
+      key === databaseId
+        ? null
+        : databaseResourceName(this.#config, key.slice(0, 8), suffix)
     const candidates = [preferredName, fullName, legacyName].flatMap(
       (name, index, names) =>
         name && names.indexOf(name) === index ? [name] : []
@@ -1247,7 +1729,7 @@ export class DatabaseDriver {
       const labels = stringLabels(inspected.success.Labels)
       if (
         labels[DATABASE_KIND_LABEL] === DATABASE_KIND &&
-        labels["kiln.database.id"] === databaseId &&
+        instanceIdFrom(labels["kiln.database.id"]) === databaseId &&
         labels[`kiln.database.${kind}`] === name &&
         relayOwnsLabels(this.#config, labels)
       ) {
@@ -1272,11 +1754,79 @@ export function databaseNetworkName(
   config: Pick<RelayConfig, "resourceNamespace">,
   id: string
 ): string {
-  return databaseResourceName(config, id, "network")
+  return databaseResourceName(config, physicalKey(id), "network")
+}
+
+// What a public MySQL or MariaDB database's container is given for TLS:
+// its gate's login passes a password only on a connection MySQL sees as
+// secure. The certificate is the Relay's own, made for the database; the
+// gate reaches it on its private network and checks no name.
+export interface DatabaseTls {
+  /** The volume its certificate and key are kept in. */
+  readonly volume: string
+  /** Writes them into the container, made but not yet started. */
+  readonly fill: (container: string) => Promise<void>
+}
+
+/** Where a public database's certificate is, in its container. */
+export const TLS_FOLDER = "/kiln-tls"
+// A container made to run with it, and the value that says it's for its
+// gate.
+const TLS_LABEL = "kiln.database.tls"
+export const GATE_TLS = "gate"
+
+// Its command with TLS turned on, from the files in TLS_FOLDER. Clients
+// choose TLS or not; only its gate uses it.
+function withTls(
+  engine: DatabaseEngine,
+  command: ReadonlyArray<string> | undefined
+): Array<string> {
+  // The images' entrypoints run the server with arguments that start with
+  // a dash.
+  if (engine === "mysql" || engine === "mariadb") {
+    return [
+      ...(command ?? []),
+      `--ssl-cert=${TLS_FOLDER}/server.crt`,
+      `--ssl-key=${TLS_FOLDER}/server.key`,
+    ]
+  }
+  return [...(command ?? [])]
+}
+
+// The images let root in from anywhere; Kiln only uses it on the local
+// socket. Null for engines without such a login.
+function rootLocalStatement(
+  engine: DatabaseEngine
+): { readonly client: string; readonly input: string } | null {
+  if (engine !== "mysql" && engine !== "mariadb") return null
+  const password =
+    engine === "mysql" ? "MYSQL_ROOT_PASSWORD" : "MARIADB_ROOT_PASSWORD"
+  return {
+    client: `MYSQL_PWD="$${password}" exec ${engine} --user=root`,
+    input: "DROP USER IF EXISTS 'root'@'%';\n",
+  }
 }
 
 function databaseHostname(id: string): string {
   return `database-${id}`
+}
+
+// Every name it answers to on its network: by its ID, and for a database
+// from before 12-character IDs, by its old one, which Apps' configurations
+// saved then may still use.
+function databaseHostnames(id: string): Array<string> {
+  return databaseMemberAliases({ id, kind: "database" })
+}
+
+// Its ID, from its labels: one from before 12-character IDs carries its old
+// ID, which is its new one's physical key.
+function databaseIdOf(
+  labels: Readonly<Record<string, string | undefined>>
+): string {
+  const id = instanceIdFrom(requiredLabel(labels, "kiln.database.id"))
+  if (!id)
+    throw new Error("Database recovery label kiln.database.id is invalid")
+  return id
 }
 
 function requiredContainerId(
@@ -1284,33 +1834,6 @@ function requiredContainerId(
 ): string {
   if (!database.containerId) throw new Error("Database container ID is missing")
   return database.containerId
-}
-
-function databaseEnvironment(
-  input: RelayCreateDatabase
-): Record<string, string> {
-  const rootPassword = randomBytes(36).toString("base64url")
-  return input.engine === "mysql"
-    ? {
-        MYSQL_DATABASE: input.databaseName,
-        MYSQL_PASSWORD: input.password,
-        MYSQL_ROOT_PASSWORD: rootPassword,
-        MYSQL_USER: input.username,
-      }
-    : input.engine === "mariadb"
-      ? {
-          MARIADB_DATABASE: input.databaseName,
-          MARIADB_PASSWORD: input.password,
-          MARIADB_ROOT_PASSWORD: rootPassword,
-          MARIADB_USER: input.username,
-        }
-      : input.engine === "postgres"
-        ? {
-            POSTGRES_DB: input.databaseName,
-            POSTGRES_PASSWORD: input.password,
-            POSTGRES_USER: input.username,
-          }
-        : {}
 }
 
 // Each check passes only once the database serves its network port. The
@@ -1321,16 +1844,22 @@ function databaseEnvironment(
 //
 // Databases are checked twice a second while they start, so they're ready as
 // soon as they serve, and every five seconds after the first check passes.
-function databaseHealthcheck(engine: DatabaseEngine): ContainerHealthcheck {
+function databaseHealthcheck(
+  engine: DatabaseEngine,
+  // Its Brick's `ready` command. One made before databases ran Bricks has
+  // none recorded, and is checked as its engine always was.
+  ready: string | null
+): ContainerHealthcheck {
   return {
     command:
-      engine === "mysql"
+      ready ??
+      (engine === "mysql"
         ? "mysqladmin ping -h 127.0.0.1 --silent"
         : engine === "mariadb"
           ? "healthcheck.sh --connect --innodb_initialized"
           : engine === "postgres"
             ? 'pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-            : `${engine === "redis" ? "redis-cli" : "valkey-cli"} ping | grep -qE '^(PONG|NOAUTH)'`,
+            : `${engine === "redis" ? "redis-cli" : "valkey-cli"} ping | grep -qE '^(PONG|NOAUTH)'`),
     intervalMs: 5_000,
     retries: 24,
     startIntervalMs: 500,
@@ -1501,6 +2030,11 @@ function rotationSql(
   if (engine === "postgres") {
     return `ALTER USER "${username}" WITH PASSWORD '${escapedPassword}';\n`
   }
+  // MariaDB keeps ALTER USER for logins with CREATE USER, which this hasn't,
+  // and lets any login set its own password.
+  if (engine === "mariadb") {
+    return `SET PASSWORD = PASSWORD('${escapedPassword}');\n`
+  }
   return `ALTER USER '${username}'@'%' IDENTIFIED BY '${escapedPassword}';\n`
 }
 
@@ -1537,6 +2071,248 @@ async function writeAclFile(
 // Half the start interval of the health check, so a passing check is seen
 // soon after it lands. Inspecting a container is a cheap local request.
 const READY_POLL_MS = 250
+
+// A create's Brick with its answers and the login Kiln gives it.
+function resolvedBrick(input: RelayCreateDatabase): ResolvedDatabaseBrick {
+  return resolveDatabaseBrick(
+    input.recipeDefinition,
+    input.variables,
+    {
+      host: databaseHostname(input.id),
+      name: input.databaseName,
+      password: input.password,
+      username: input.username,
+    },
+    input.recipe
+  )
+}
+
+/** A container's environment, by name. */
+function containerEnvironment(
+  container: DatabaseContainerInspect
+): Record<string, string> {
+  return Object.fromEntries(
+    (container.Config.Env ?? []).map((entry) => {
+      const separator = entry.indexOf("=")
+      return [entry.slice(0, separator), entry.slice(separator + 1)]
+    })
+  )
+}
+
+/** What a database's container is made with under a newer Brick revision. */
+interface DatabaseRevision {
+  environment: Record<string, string>
+  image: string
+  labels: Record<string, string | undefined>
+}
+
+/**
+ * A database's container under a newer revision of its Brick: the recipe
+ * resolved with the answers it already has. Its login stays exactly as it
+ * is, since the engine made it once from those variables and Kiln's own
+ * commands read them back; so does its data, which must be where the new
+ * recipe looks for it. Throws, changing nothing, when the recipe can't run
+ * that way.
+ */
+function newRevision(
+  container: DatabaseContainerInspect,
+  brick: {
+    recipe: string
+    recipeDefinition: BrickRecipe
+    variables?: Readonly<Record<string, BrickVariableValue>> | undefined
+  }
+): DatabaseRevision {
+  const labels = container.Config.Labels ?? {}
+  const id = databaseIdOf(labels)
+  const engine = databaseEngineSchema.parse(
+    requiredLabel(labels, "kiln.database.engine")
+  )
+  const spec = recordedSpec(labels, engine)
+  const environment = containerEnvironment(container)
+  const login = databaseEngineRuntimes[engine].env
+  const variable = (supplied: string) =>
+    Object.entries(login).find(([, value]) => value === supplied)?.[0]
+  const kept = (supplied: string) => {
+    const name = variable(supplied)
+    return (name === undefined ? undefined : environment[name]) ?? ""
+  }
+  const inputs = brickInputs(brick.recipeDefinition)
+  // The answers it has that the recipe still asks, and each secret Kiln
+  // made, read back from the variable the recipe gives it to.
+  const saved = savedAnswers(labels)
+  const answers: Record<string, BrickVariableValue> = Object.fromEntries(
+    Object.entries(saved).filter(([key]) =>
+      inputs.some((input) => input.key === key)
+    )
+  )
+  const refused = (reason: string) =>
+    new Error(`This revision of its Brick can't be installed: ${reason}`)
+  // Answers it takes in place of its own: never a secret, which Kiln made
+  // and its data was first given, and never a version its data can't move
+  // to in place.
+  for (const [key, value] of Object.entries(brick.variables ?? {})) {
+    const input = inputs.find((candidate) => candidate.key === key)
+    if (!input || input.type === "secret") {
+      throw refused(`it doesn't take ${key} as a new answer`)
+    }
+    const was = saved[key]
+    if (key === "version" && was !== undefined) {
+      const problem = databaseVersionChangeProblem(
+        engine,
+        String(was),
+        String(value)
+      )
+      if (problem !== null) throw refused(problem)
+    }
+    answers[key] = value
+  }
+  const deploy = brick.recipeDefinition.deploy
+  for (const [name, supplied] of Object.entries(login)) {
+    if (supplied !== "generated") continue
+    const key = /^\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}$/u.exec(
+      (deploy?.type === "image" ? deploy.env?.[name] : undefined) ?? ""
+    )?.[1]
+    if (key !== undefined && environment[name] !== undefined) {
+      answers[key] = environment[name]
+    }
+  }
+  const resolved = resolveDatabaseBrick(
+    brick.recipeDefinition,
+    answers,
+    {
+      host: databaseHostname(id),
+      name:
+        kept("self.database") || (labels["kiln.database.database-name"] ?? ""),
+      password: kept("self.password"),
+      username: kept("self.username"),
+    },
+    brick.recipe
+  )
+  if (resolved.engine !== engine) {
+    throw refused(`it is a ${resolved.engine} database, not ${engine}`)
+  }
+  // Its data would be left where the old recipe kept it.
+  if (resolved.dataMount !== spec.dataMount) {
+    throw refused(
+      `it keeps its data in ${resolved.dataMount}, and this database's is in ${spec.dataMount}`
+    )
+  }
+  if (resolved.internalPort !== spec.internalPort) {
+    throw refused(`it listens on port ${resolved.internalPort}`)
+  }
+  const {
+    "kiln.database.command": _command,
+    "kiln.database.ready": _ready,
+    ...rest
+  } = labels
+  return {
+    environment: {
+      ...resolved.environment,
+      // Its login as the engine was first given it.
+      ...Object.fromEntries(
+        Object.keys(login).flatMap((name) =>
+          environment[name] === undefined ? [] : [[name, environment[name]]]
+        )
+      ),
+    },
+    image: resolved.image,
+    labels: {
+      ...rest,
+      "kiln.brick.format": resolved.recipe.format,
+      "kiln.brick.id": resolved.recipe.metadata.id,
+      "kiln.brick.kind": "database",
+      "kiln.brick.revision": String(brickRevision(resolved.recipe)),
+      "kiln.brick.source": brick.recipe,
+      "kiln.brick.type": resolved.engine,
+      "kiln.brick.variables": JSON.stringify(publicAnswers(resolved)),
+      ...(resolved.command.length === 0
+        ? {}
+        : { "kiln.database.command": JSON.stringify(resolved.command) }),
+      "kiln.database.image": resolved.image,
+      ...(resolved.ready === null
+        ? {}
+        : { "kiln.database.ready": resolved.ready }),
+    },
+  }
+}
+
+// A Brick's answers a label can keep: none of its secrets.
+// Its Brick's answers that aren't secret, as its container's label keeps
+// them; none for one made before databases ran Bricks.
+function savedAnswers(
+  labels: Record<string, string | undefined>
+): Record<string, BrickVariableValue> {
+  return Result.getOrElse(
+    Result.try(
+      () =>
+        JSON.parse(labels["kiln.brick.variables"] ?? "{}") as Record<
+          string,
+          BrickVariableValue
+        >
+    ),
+    () => ({})
+  )
+}
+
+function publicAnswers(
+  brick: ResolvedDatabaseBrick
+): Record<string, BrickVariableValue> {
+  const sensitive = new Set(
+    brickInputs(brick.recipe).flatMap((input) =>
+      brickInputSensitive(input) ? [input.key] : []
+    )
+  )
+  return Object.fromEntries(
+    Object.entries(brick.values).filter(([key]) => !sensitive.has(key))
+  )
+}
+
+// What a database's container is made with: what its Brick recorded on its
+// labels, or for one from before then, what its engine ran with.
+function recordedSpec(
+  labels: Record<string, string | undefined>,
+  engine: DatabaseEngine
+): Omit<DatabaseEngineSpec, "image"> {
+  const fallback = engineSpecs[engine]
+  const dataMount = labels["kiln.database.data-mount"]
+  const port = Number(labels["kiln.database.port"])
+  if (!dataMount || !Number.isInteger(port) || port <= 0) return fallback
+  return {
+    command: recordedCommand(labels) ?? fallback.command,
+    dataMount,
+    internalPort: port,
+  }
+}
+
+function recordedCommand(
+  labels: Record<string, string | undefined>
+): ReadonlyArray<string> | undefined {
+  const recorded = labels["kiln.database.command"]
+  if (recorded === undefined) return undefined
+  const parsed = Result.getOrElse(
+    Result.try(() => JSON.parse(recorded) as unknown),
+    () => null
+  )
+  return Array.isArray(parsed) &&
+    parsed.every((part): part is string => typeof part === "string")
+    ? parsed
+    : undefined
+}
+
+// The image a database's containers are made from: the tag it was created
+// with, whatever release of it a container runs.
+function databaseImage(container: DatabaseContainerInspect): string {
+  return (
+    container.Config.Labels?.["kiln.database.image"] ?? container.Config.Image
+  )
+}
+
+// An image's ID as people compare them: its first 12 hex digits.
+function shortImageId(id: string | null): string {
+  return id === null
+    ? "an unknown image"
+    : id.replace(/^sha256:/u, "").slice(0, 12)
+}
 
 async function waitUntilReady(
   engine: DockerEngine,
@@ -1604,6 +2380,28 @@ async function readDumpHead(path: string): Promise<Buffer> {
 }
 
 // Runs `run`, then removes `path` however it went.
+// An upload no import ran, such as one Hearth refused to import as busy
+// after it arrived, would keep a copy of the database's data. Nothing writes
+// or waits on a dump for hours: an import runs just after its upload, and a
+// client gets an hour. So whatever but the last export sat that long is
+// left over, and the database's next transfer clears it.
+const ABANDONED_DUMP_MS = 2 * 60 * 60_000
+
+async function removeAbandonedDumps(folder: string): Promise<void> {
+  const before = Date.now() - ABANDONED_DUMP_MS
+  for (const name of await readdir(folder)) {
+    if (name === relayDatabaseDumpExportFile) continue
+    const file = join(folder, name)
+    const found = await recoverPromise(
+      () => stat(file),
+      () => null
+    )
+    if (found?.isFile() && found.mtimeMs < before) {
+      await rm(file, { force: true })
+    }
+  }
+}
+
 function removingAfter<A>(path: string, run: () => Promise<A>): Promise<A> {
   return Effect.runPromise(
     Effect.tryPromise({ try: run, catch: (cause) => cause }).pipe(
@@ -1655,3 +2453,15 @@ function withProvisioning(
   })
   return [...listed, ...pending.values()]
 }
+
+const memberNotFound = {
+  app: "App not found on this Relay",
+  database: "Database not found on this Relay",
+  instance: "Server not found on this Relay",
+} as const
+
+const memberStillRunning = {
+  app: "Your app was not stopped.",
+  database: "Your database was not stopped.",
+  instance: "Your server was not stopped.",
+} as const

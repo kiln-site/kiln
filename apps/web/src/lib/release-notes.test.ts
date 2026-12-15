@@ -1,67 +1,58 @@
 import { describe, expect, it } from "vite-plus/test"
 
-import { parseReleaseNotes } from "@/lib/release-notes"
-
-const pull = (number: number) =>
-  `https://github.com/kiln-site/kiln/pull/${number}`
+import { parseReleaseNotes } from "./release-notes"
 
 describe("parseReleaseNotes", () => {
-  it("reads GitHub generated notes and counts maintenance work", () => {
-    const parsed = parseReleaseNotes(
-      [
-        "## What's Changed",
-        `* feat(web): in-app notifications by @QarthO in ${pull(348)}`,
-        `* fix(relay): keep SFTP sessions alive by @QarthO in ${pull(345)}`,
-        `* fix(relay): keep SFTP sessions alive by @QarthO in ${pull(345)}`,
-        `* ci(repo): update agent skills by @QarthO in ${pull(346)}`,
-        `* @someone made their first contribution in ${pull(340)}`,
-        "* Upgraded the base image",
-        "",
-        "**Full Changelog**: https://github.com/kiln-site/kiln/compare/a...b",
-      ].join("\r\n")
+  it("strips the attribution from conventional titles", () => {
+    const { changes } = parseReleaseNotes(
+      "* feat(bricks): run a database at any tag by @QarthO in https://github.com/acme/kiln/pull/1204",
     )
+    expect(changes).toEqual([
+      {
+        group: "new",
+        key: "pr:1204",
+        pullRequest: 1204,
+        scope: "bricks",
+        title: "Run a database at any tag",
+      },
+    ])
+  })
 
-    expect(parsed).toEqual({
-      changes: [
-        {
-          group: "new",
-          key: "pr:348",
-          pullRequest: 348,
-          scope: "web",
-          title: "In-app notifications",
-        },
-        {
-          group: "fixed",
-          key: "pr:345",
-          pullRequest: 345,
-          scope: "relay",
-          title: "Keep SFTP sessions alive",
-        },
-        {
-          group: "other",
-          key: "text:Upgraded the base image",
-          pullRequest: null,
-          scope: null,
-          title: "Upgraded the base image",
-        },
-      ],
-      hiddenCount: 1,
+  it("strips the attribution from titles without a type", () => {
+    const { changes } = parseReleaseNotes(
+      "* Make dev networking portable by @QarthO in https://github.com/acme/kiln/pull/1206",
+    )
+    expect(changes).toEqual([
+      {
+        group: "other",
+        key: "pr:1206",
+        pullRequest: 1206,
+        scope: null,
+        title: "Make dev networking portable",
+      },
+    ])
+  })
+
+  it("accepts a short pull reference and a bot author", () => {
+    const { changes } = parseReleaseNotes(
+      "- Bump deps by @renovate[bot] in #12",
+    )
+    expect(changes[0]).toMatchObject({
+      group: "other",
+      pullRequest: 12,
+      title: "Bump deps",
     })
   })
 
-  it("only takes pull request numbers from GitHub pull request links", () => {
-    const parsed = parseReleaseNotes(
-      "* fix(web): escape titles by @QarthO in javascript:alert(1)"
+  it("keeps lines without attribution as written", () => {
+    const { changes, hiddenCount } = parseReleaseNotes(
+      "* ci: speed up builds\n* Something by hand",
     )
-
-    expect(parsed.changes).toEqual([
-      {
-        group: "fixed",
-        key: "text:fix(web): escape titles by @QarthO in javascript:alert(1)",
-        pullRequest: null,
-        scope: "web",
-        title: "Escape titles by @QarthO in javascript:alert(1)",
-      },
-    ])
+    expect(hiddenCount).toBe(1)
+    expect(changes[0]).toMatchObject({
+      group: "other",
+      pullRequest: null,
+      title: "Something by hand",
+    })
   })
 })

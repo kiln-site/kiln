@@ -1,7 +1,14 @@
 # Development
 
 Use the Node version in `.node-version`, pnpm/Vite+, Git, and a local Docker
-engine with Compose v2.24.4+ and Linux containers. OrbStack is optional.
+engine with Compose v2.24.4+ and Linux containers. By default the Relay’s Files page shows the engine host
+through `/:/host:rw,rslave`. For a Mac engine that shares individual folders,
+put `KILN_DEV_HOST_FILES_OVERLAY=compose.dev.mac-files.yaml` in the primary
+checkout’s `.env` before starting the stack. Files then exposes the Mac’s
+`/Users`, `/Volumes`, and `/private` with write access. Other files created at
+the top level of that view live in a per-stack Docker volume. A fork can
+supply its own Compose overlay path relative to the worktree. Keep the base
+layout for Linux hosts.
 
 ```sh
 vp install --frozen-lockfile
@@ -13,29 +20,38 @@ Run `dev:setup` once per clone. It creates `.env` in the primary checkout and
 fills missing secrets; linked worktrees share that file. Open the Hearth URL
 printed at startup.
 
+A stack is a Hearth and a Relay. They use the box's shared MySQL and Valkey,
+which start with the first stack and stay up (see
+[Shared services](#shared-services)).
+
 React Scan is opt-in so its instrumentation and toolbar don't delay fresh
 dev loads, especially on mobile. Start with `VITE_REACT_SCAN=true pnpm dev:docker`
 to enable the toolbar and `window.__hearthRenderAudit` for profiling. Restart
 with ordinary `pnpm dev:docker` to disable it again. For a local web process,
 use `VITE_REACT_SCAN=true pnpm --filter web dev`.
 
+Development stacks don't ask you to save their recovery code, which is still on
+Kiln → Info → Security. To work on the reminder itself, start with
+`VITE_RECOVERY_CODE_REMINDER=true pnpm dev:docker`.
+
 ## Access and worktrees
 
-Standard Docker uses `http://localhost:3000`, with MySQL on port 3306 and SFTP
-on port 2022. All published ports bind to loopback. OrbStack is detected
-automatically and uses HTTPS container domains instead of fixed host ports.
-Override detection with `KILN_DEV_NETWORK=localhost` or `orbstack`.
+Every engine uses loopback ports by default: Hearth at `http://localhost:3000`,
+shared MySQL on 3307, and SFTP on 2022. To share Hearth through your own
+HTTPS reverse proxy, point it at the published web port and set `KILN_URL`
+in the shell to its external origin when starting the stack. The Relay stays
+on the Compose network. Existing OrbStack domain stacks can keep their original
+endpoints with `KILN_DEV_NETWORK=orbstack`.
 
 The primary checkout uses project `kiln`. Linked worktrees use the branch name:
-`chore/repo-cleanup` becomes `kiln-repo-cleanup`, with the OrbStack URL
-`https://kiln-repo-cleanup.orb.local`. The name is saved on first start so
-branch switches keep the same stack and data. Set `KILN_DEV_PROJECT` before
-first start to choose a different name; keep names unique across checkouts.
+`chore/repo-cleanup` becomes `kiln-repo-cleanup`. The name is saved on first
+start so branch switches keep the same stack and data. Set `KILN_DEV_PROJECT`
+before first start to choose a different name.
 
-For concurrent stacks without OrbStack, choose free host ports:
+For concurrent loopback stacks, choose free host ports:
 
 ```sh
-KILN_DEV_WEB_PORT=3001 KILN_DEV_MYSQL_PORT=3307 KILN_DEV_SFTP_PORT=2023 pnpm dev:docker:up
+KILN_DEV_WEB_PORT=3001 KILN_DEV_SFTP_PORT=2023 pnpm dev:docker:up
 ```
 
 Set overrides in your shell, not the shared `.env`, and keep them set for
@@ -45,47 +61,184 @@ to be unique across running stacks.
 
 ## Commands
 
-| Command | Purpose |
-| --- | --- |
-| `pnpm dev:docker` | Start and follow Hearth logs |
-| `pnpm dev:docker:up` | Start in the background and wait until healthy |
-| `pnpm dev:docker:logs` | Follow Hearth and Relay logs |
-| `pnpm dev:docker:refresh` | Restart Relay and Hearth |
-| `pnpm dev:docker:down` | Stop, preserving data |
-| `pnpm dev:docker:destroy` | Delete a worktree's stack, data, and Relay resources |
-| `pnpm dev:docker:test` | Run web tests against the stack's MySQL |
+| Command                   | Purpose                                          |
+| ------------------------- | ------------------------------------------------ |
+| `pnpm dev:docker`         | Start and follow Hearth logs                     |
+| `pnpm dev:docker:up`      | Start in the background and wait until healthy   |
+| `pnpm dev:docker:logs`    | Follow Hearth and Relay logs                     |
+| `pnpm dev:docker:refresh` | Restart Relay and Hearth                         |
+| `pnpm dev:docker:down`    | Stop, preserving data                            |
+| `pnpm dev:docker:destroy` | Delete a worktree's stack and everything it owns |
+| `pnpm dev:docker:test`    | Run Hearth's MySQL suites on the box's MySQL     |
+| `pnpm dev:docker:shared`  | Manage the box's shared MySQL and Valkey         |
+| `pnpm dev:docker:s3`      | Manage the tailnet's S3 endpoint                 |
+
+## Shared services
+
+Each Docker engine runs one MySQL (`kiln-dev-mysql`) and one Valkey
+(`kiln-dev-cache`), from `compose.dev.shared.yaml`. A stack gets:
+
+- its own database and user, named from a hash of the stack: `s_<hash>` and
+  `u_<hash>`. Its tables keep the `kiln_` prefix production uses. A database
+  rather than a table prefix per stack, because platform backups dump and
+  restore a whole database, and teardown is one `DROP DATABASE`.
+- test databases `t_<hash>_test_*`, which its user can create. That user can
+  reach nothing else.
+- a cache namespace, which Hearth derives from its database, so stacks can't
+  read each other's keys.
+
+`pnpm dev:docker:shared status` lists the services, the slice each runs in,
+every registered stack with its database and checkout, and any database no
+stack owns. The registry is the `kiln_dev.stacks` table on the same MySQL.
+
+| Command                                 | Purpose                                      |
+| --------------------------------------- | -------------------------------------------- |
+| `pnpm dev:docker:shared status`         | Show services, stacks, and strays            |
+| `pnpm dev:docker:shared up`             | Start them; a stack does this itself         |
+| `pnpm dev:docker:shared up --recreate`  | Recreate them after a version change         |
+| `pnpm dev:docker:shared down`           | Stop them, refusing while stacks run         |
+| `pnpm dev:docker:shared remove <stack>` | Clear a stack whose checkout is gone         |
+| `pnpm dev:docker:shared destroy`        | Delete them, refusing while stacks have data |
+
+A stack never recreates healthy services, which every other stack on the box
+depends on. If it reports another version, `compose.dev.shared.yaml` changed:
+run `shared up --recreate` once nothing is busy. Data stays in the
+`kiln-dev-mysql` volume.
+
+### Connecting
+
+`pnpm dev:docker:shared status` prints each stack's database. Its user has the
+same hash with a `u_` prefix, and its password is `DB_PASSWORD` in `.env`. A
+client on the host connects to `127.0.0.1:3307` as that user, or as `root` with
+password `kiln-root`. For a shell:
+
+```sh
+docker exec -it -e MYSQL_PWD=kiln-root kiln-dev-mysql mysql -uroot
+docker exec -it kiln-dev-cache valkey-cli
+```
+
+Valkey isn't published to the host and keeps nothing across restarts. It holds
+up to 256 MiB and evicts the least recently used keys, which Hearth treats as
+misses. A stack's keys start with `kiln:hearth:v1:<digest>:`; list a namespace
+with `valkey-cli --scan --pattern 'kiln:hearth:v1:*'`.
+
+### Slices
+
+Development containers belong in the box's memory budget. Docker's own
+`cgroup-parent` setting is the way to get them there, because it also covers
+the containers a Relay creates:
+
+```ini
+# /etc/systemd/system/dockerbudget.slice
+[Unit]
+Description=Shared Docker daemon and container memory budget
+
+[Slice]
+MemoryAccounting=yes
+MemoryHigh=7G
+MemoryMax=8G
+MemorySwapMax=1G
+```
+
+```json
+{ "cgroup-parent": "dockerbudget.slice" }
+```
+
+Put the second in `/etc/docker/daemon.json`, then restart Docker, which stops
+every container on the box. Without that restart, set
+`KILN_DEV_CGROUP_PARENT=dockerbudget.slice` in your shell to place the shared
+services, Hearth and the Relay, but not what the Relay creates.
+
+`dev:docker:up` warns when a container lands outside the slice, and `shared
+status` shows where each service runs.
+
+## Tailnet S3
+
+One [RustFS](https://rustfs.com) serves development backups for every box, with
+a real certificate through Tailscale Serve. It runs on S02, at
+`https://s02.tail3e4733.ts.net:8480`, keeping its data on `/archive`. Tailnet
+peers reach it directly. Containers on S02 can't reach Serve, so they go through
+a small forwarder on Docker's gateway address, and `dev:docker` picks that route
+for itself. Any container on S02 can reach the forwarder, so the endpoint's
+credentials are what protect it there.
+
+To use it from a box, add the settings to the primary checkout's `.env`, then
+run `pnpm dev:docker:down` and `pnpm dev:docker:up` in each stack, since
+`refresh` doesn't change a container's hosts. Get them on S02 with `pnpm dev:docker:s3 env`, and add the
+box's name as a prefix, since stack names repeat between boxes:
+
+```sh
+KILN_DEV_S3_ENDPOINT=https://s02.tail3e4733.ts.net:8480
+KILN_DEV_S3_BUCKET=kiln-dev
+KILN_DEV_S3_ACCESS_KEY=...
+KILN_DEV_S3_SECRET_KEY=...
+KILN_DEV_S3_PREFIX=s01
+```
+
+Then, as a platform administrator, add a destination in Hearth with the same
+values and these settings:
+
+| Field                | Value                             |
+| -------------------- | --------------------------------- |
+| Endpoint             | `KILN_DEV_S3_ENDPOINT`            |
+| Region               | `us-east-1`                       |
+| Bucket               | `kiln-dev`                        |
+| Object prefix        | `KILN_DEV_S3_PREFIX`              |
+| Path-style URLs      | On                                |
+| Private network      | On: tailnet addresses are private |
+| Platform destination | On: Kiln's own backups need it    |
+
+Backups land under `<prefix>/kiln/<stack>/`, which `dev:docker:destroy` deletes.
+
+To run the endpoint on a box, or move it:
+
+```sh
+KILN_DEV_S3_DATA=/archive/kiln-dev-s3 pnpm dev:docker:s3 up
+```
+
+This needs Tailscale with HTTPS on, and the account as a Tailscale operator. It
+generates credentials on first run and keeps them, with the data location, in
+`~/.config/kiln-dev/s3.env`. `KILN_DEV_S3_DATA` defaults to a Docker volume.
+`dev:docker:s3 status` and `dev:docker:s3 down` report and stop it; its data
+stays.
 
 ## Verification
 
 Before pushing, run the same checks as CI:
 
 ```sh
-pnpm dev:docker:up
 pnpm verify
 ```
 
 `pnpm verify` runs the four **Code checks** stages in order and stops on the
 first failure. CI runs those same stages in separate jobs. The command uses
-the running dev stack's MySQL for Hearth tests; it does not start the stack
-or silently skip database tests. Keep any port or network overrides from
-stack startup set in your shell when verifying.
+the box's shared MySQL for Hearth tests, starting it if needed, and never
+silently skips database tests. Tests run as the stack's own user, in databases
+only it can reach, so stacks' runs can't touch each other's data. Two full runs
+at once can still time out on a small box, for lack of CPU.
 
-| Command              | Checks                                                |
-| -------------------- | ----------------------------------------------------- |
-| `pnpm verify static` | All package typechecks and `vp check`                 |
-| `pnpm verify tests`  | Non-Hearth package tests and repository tooling tests |
-| `pnpm verify hearth` | Hearth tests, including the real-MySQL suites         |
-| `pnpm verify build`  | All package builds and the generated route tree diff  |
+| Command              | Checks                                               |
+| -------------------- | ---------------------------------------------------- |
+| `pnpm verify static` | All package typechecks and `vp check`                |
+| `pnpm verify tests`  | Every test that needs no database, Hearth's included |
+| `pnpm verify hearth` | Hearth's real-MySQL suites                           |
+| `pnpm verify build`  | All package builds and the generated route tree diff |
 
 Use individual stages and targeted tests while iterating. For example,
 `pnpm dev:docker:test src/server/auth-coverage.test.ts` and
 `pnpm verify hearth src/server/auth-coverage.test.ts` both use the shared
-Hearth stage. Validate user-visible changes in the browser.
+Hearth stage, which runs whichever tests it is given. A Hearth test file with
+a `describeMysql` suite is one of the real-MySQL suites; any other needs no
+database. Validate user-visible changes in the browser.
 
 To use a disposable MySQL outside the dev stack, set `KILN_TEST_MYSQL=1`
 and `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USERNAME`, and `DB_PASSWORD`.
 `DB_NAME` must end in `_test`; the test runner creates per-worker databases.
-CI supplies these variables for its MySQL container.
+CI supplies these variables for its MySQL container, and shares the suites
+between four jobs. Some installations run Hearth on MariaDB, so CI runs the
+suites there too: those under `src/effect`, Hearth's migrations and queries,
+for a pull request, and all of them once it is on `main`. Point these
+variables at a `mariadb:11.8` container to check a query there.
 
 The build stage writes to `artifacts/verify/build.log`, then prints the log
 and returns the build's exit status. This avoids Vite+ output-forwarding
@@ -100,11 +253,18 @@ and checks packages one at a time to leave resources for parallel work. Package
 tasks remain cached by Vite+; use `vp run --filter web typecheck` for Hearth-only
 work. tsrs is experimental and follows TypeScript 7; keep its exact version
 pinned and validate upgrades against the package checks. TypeScript remains
-installed for editor support and declaration builds. If tsrs cannot start (for
-example on Windows or Intel macOS), the task falls back to Vite+'s built-in
-typechecker, without formatting or linting. A type error from an available tsrs
-compiler fails the task directly; it never triggers the fallback. Ordinary
-`vp check` still runs type-aware lint rules without a second compiler check.
+installed for editor support and declaration builds. Ordinary `vp check` still
+runs type-aware lint rules without a second compiler check.
+
+The typecheck runs tsrs through `@effect/tsgo`, which adds Effect's diagnostics,
+such as an Effect that is built but never run. They are configured once, in the
+root `tsconfig.json` that every package using Effect extends; errors and
+warnings fail the task, suggestions stay out of its output. The task asks
+`@effect/tsgo` for its patched build of the installed tsrs version and fails
+when that version has none, so move tsrs only to a version `@effect/tsgo`
+supports, updating `@effect/tsgo` first when needed. The patched
+builds don't run on Linux musl. Silence a justified exception with
+`// @effect-diagnostics-next-line <rule>:off` and a comment saying why.
 
 ## Marketing site
 
@@ -116,12 +276,30 @@ pnpm --filter marketing dev
 ```
 
 It serves `http://localhost:3100`. `KILN_HEARTH_URL` (default
-`https://panel.kiln.site`) is where Log in, Sign up, and plan buttons point, and
-`KILN_DOCS_URL` (default `https://kiln.site/docs`) is where docs links point,
-and `KILN_SITE_URL` (default `https://kiln.site`) is the site's own address for
-canonical links and link previews. All three are read when the site serves a
-request, not at build time. `robots.txt`, `sitemap.xml`, and `llms.txt` in
-`apps/marketing/public` name `https://kiln.site` directly.
+`https://panel.kiln.site`) is where Log in, Sign up, and plan buttons point.
+The site serves its own guides at `/docs`. `KILN_SITE_URL` (default
+`https://kiln.site`) sets the canonical origin for pages and Markdown links.
+Both settings are read at request time. Static files in `apps/marketing/public`
+use `https://kiln.site`.
+
+### Writing guides
+
+Add a flat `apps/marketing/content/<slug>.md` file and list it in
+`apps/marketing/src/content/navigation.ts`. Begin with an H1, a blank line,
+a one-line summary and a blank line. Link within the guides as
+`[Add a Relay](/relays)`. The build checks pages and heading fragments,
+highlights code, and indexes sections for search. Keep commands consistent
+with the CLI skill. Use only example values and explain the expected result.
+
+A fenced `walkthrough` block containing the scene name on its own line
+loads a player from `src/components/walkthroughs`. Keep the instructions
+in the article too. Scenes use local values and never need a running Hearth.
+The server strips scene markers from Markdown. Use `/docs.md`,
+`/docs/<slug>.md` or send `Accept: text/markdown`. Plain curl requests
+also get Markdown. `/docs/llms.txt` indexes the guides and `/llms-full.txt`
+combines them.
+
+### Site analytics
 
 Optional Umami tracking uses two runtime environment variables on the marketing
 app (see `.env.marketing.example`):
@@ -145,6 +323,27 @@ It's bundled when the site builds, so kiln.site serves the script from the
 commit it deployed. Edit it there; the Marketing image workflow already runs for
 changes under `apps/marketing`.
 
+The site counts `/install` downloads by kind of client (curl, wget, browser,
+or other, from the User-Agent, which isn't kept) as
+`marketing.install.downloads`, and takes the installer's events at
+`POST /api/telemetry/install`, validated against a fixed schema, as the
+`marketing.install.events` counter and one log per event. The copy buttons
+send a `Copy install command` event to Umami when it's loaded. The counters
+and logs are exported over OTLP like Hearth's (`packages/telemetry`),
+configured by `OTEL_*` variables on the marketing app at runtime; without
+`OTEL_EXPORTER_OTLP_ENDPOINT` nothing is exported. The served script carries
+the site's commit (`SOURCE_COMMIT` at build) as its version, and sends its
+events to the serving site's own `/api/telemetry/install`, only when
+`KILN_SITE_URL` is set to an http(s) address. Unlike canonical links, this
+doesn't fall back to `https://kiln.site`: a deployment without `KILN_SITE_URL`,
+or with one that isn't a URL, serves a script that sends nothing, so
+kiln.site's own deployment must set `KILN_SITE_URL=https://kiln.site` to get
+its installs' events. Without it, the install command the site shows uses
+the address the page was requested at, so a fork's site shows its own. The
+copy in the repository names no destination and sends nothing. To try the installer's events locally, run the script the dev site
+serves with `KILN_SITE_URL=http://localhost:3100`, or any copy with
+`KILN_TELEMETRY_URL=http://localhost:3100/api/telemetry/install`.
+
 The site serves the Terms of Use and Privacy Policy at `/terms` and `/privacy`.
 Hearth's footer links to them, and Hearth's own `/terms` and `/privacy`
 redirect there, on any panel running Kiln's official images, since those send
@@ -163,9 +362,9 @@ Its console and editor demos render Hearth's own components from
 
 The **Marketing image** workflow builds `ghcr.io/kiln-site/marketing` on PRs
 that touch the site or the Hearth code it renders, and publishes `latest` and
-`sha-<commit>` from `main`. It isn't part of a Kiln release, so self-hosted
-installs never pull it. The image listens on port 3000 and takes the same two
-URLs:
+`sha-<commit>` from `main` when the `PUBLISH_IMAGES` variable is `true`. It
+isn't part of a Kiln release, so self-hosted installs never pull it. The image
+listens on port 3000 and takes the same three URLs:
 
 ```sh
 docker run -p 3000:3000 -e KILN_HEARTH_URL=https://panel.kiln.site \
@@ -176,66 +375,47 @@ The first publish creates the GHCR package as private. Make it public in the
 package's settings, as with the other images (see [Forking](forking.md)). Run
 the workflow by hand to publish without a change.
 
-## Docs site
+## Pull requests
 
-`apps/docs` is Kiln's documentation at kiln.site/docs, another TanStack Start
-app with no database or Relay. Pages are Markdown in `apps/docs/content`; read
-[Writing Kiln's docs](../apps/docs/CONTENT.md) before adding one.
+See [Contributing](../CONTRIBUTING.md) for branch names, PR titles and
+descriptions.
 
-```sh
-pnpm --filter docs dev
-```
-
-It serves `http://localhost:3200/docs`. Every route and asset lives under
-`/docs`, the base path the app is built for; set `KILN_DOCS_BASE_PATH` when
-building to serve it somewhere else. `content-plugin.ts` compiles the Markdown
-at build time, with syntax highlighting, into one module per page, and builds
-the search index, which loads the first time someone opens search
-(<kbd>⌘K</kbd>, <kbd>Ctrl</kbd> <kbd>K</kbd>, or <kbd>/</kbd>). The sidebar's
-order is `src/content/navigation.ts`. `/docs/llms.txt`, `/docs/llms-full.txt`,
-`/docs/sitemap.xml`, and each page's Markdown at `/docs/markdown/<page>` come
-from the same files. `KILN_SITE_URL` and the Umami variables work as they do on
-the marketing site.
-
-To see both together locally, run the docs and start the marketing site with
-`KILN_DOCS_ORIGIN=http://localhost:3200`; it then passes `/docs` through, as
-kiln.site does. In production the marketing image does the same when
-`KILN_DOCS_ORIGIN` names the docs container, or whatever is in front of both
-can route `/docs` to the docs image instead.
-
-Walkthroughs (`src/components/walkthroughs`) draw Hearth with its own
-components from `apps/web/src`, through the `@/` alias as the marketing site's
-demos do, with made-up values and nothing fetched. They render in a desktop-
-sized iframe so Hearth's breakpoints see a laptop on any screen, and load only
-on the pages that use them. A component they import has to be listed with
-`@source` in `apps/docs/src/styles.css`.
-
-The **Docs image** workflow builds `ghcr.io/kiln-site/docs` on PRs that touch
-the docs or the shared UI, and publishes `latest` and `sha-<commit>` from
-`main`, like the marketing image. It listens on port 3000 and serves `/docs`:
-
-```sh
-docker run -p 3001:3000 ghcr.io/kiln-site/docs:latest
-docker run -p 3000:3000 -e KILN_DOCS_ORIGIN=http://host.docker.internal:3001 \
-  ghcr.io/kiln-site/marketing:latest
-```
-
-## PR titles
-
-Use `<type>(<scope>): <short human title>`. Examples:
-
-- fix(relay): prevent player disconnects when updating relays
-- ci(repo): update agent skills
-- ui(cli): improve help menu visual
-
-See [Contributing](../CONTRIBUTING.md) for the other PR conventions.
-
-## Existing stacks and cleanup
-
-The new `kiln-*` names create fresh stacks; old `hearth*` data is preserved.
-Before updating an existing checkout, stop its stack with the old script's
-`dev:docker:down`, or use `dev:docker:destroy` for a disposable worktree.
+## Cleanup
 
 After merge, run `pnpm dev:docker:destroy` before removing the worktree and
-merged branches, then update `main` with `git pull --ff-only`. Destroy refuses
-to remove the primary checkout's unscoped Relay resources; use `down` there.
+merged branches, then update `main` with `git pull --ff-only`.
+
+| Layer                  | Removed by `dev:docker:destroy`               |
+| ---------------------- | --------------------------------------------- |
+| Hearth and Relay       | Containers, Compose networks and volumes      |
+| What the Relay created | Containers, networks and volumes it owns      |
+| Shared MySQL           | The stack's database, test databases and user |
+| Shared Valkey          | The stack's keys                              |
+| S3 endpoint            | Backups under `<prefix>/kiln/<stack>/`        |
+| Registry               | The stack's row, last                         |
+
+Destroy stops the stack's writers first and clears its registry row last. If a
+step fails it says so and exits non-zero; run it again to finish. A stack being
+destroyed can't start. Destroy stops before deleting anything when it can't read
+the registry, and it deletes only names the registry records and Docker
+resources carrying the stack's labels.
+
+| Situation                  | What to do                                |
+| -------------------------- | ----------------------------------------- |
+| Finished worktree          | `pnpm dev:docker:destroy`, then remove it |
+| Keep data, free memory     | `pnpm dev:docker:down`                    |
+| Worktree already removed   | `pnpm dev:docker:shared remove <stack>`   |
+| Primary checkout           | `pnpm dev:docker:down`                    |
+| Reset the primary checkout | `pnpm dev:docker:destroy --primary`       |
+| No stacks left on the box  | `pnpm dev:docker:shared destroy`          |
+
+`shared remove` refuses while the checkout exists or the stack's containers do.
+Destroy refuses the primary checkout's unscoped Relay resources. `--primary`
+deletes its data but not those resources, and refuses while any unscoped
+workload exists, since it might need that Relay to manage it or belong to
+another Relay on the box.
+
+A stack from before shared services has its own MySQL, which this revision
+can't run. Starting one stops with a message: `pnpm dev:docker:destroy` deletes
+it and its data, including that MySQL. To keep the data, stay on an older
+revision. Stacks on older revisions keep running as they are.

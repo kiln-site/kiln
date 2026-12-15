@@ -1,0 +1,331 @@
+# Access control
+
+Every person in Kiln is one user record, created the first time someone
+invites their address. Whether the account is verified, whether it is
+enabled, which resources it can reach, and what it may do there are separate
+facts. The permission catalog, its collections, the Kiln presets, and the
+implications between permissions live in
+[`packages/contracts/src/access-permissions.ts`](../packages/contracts/src/access-permissions.ts);
+Hearth, the CLI, and Relays all read that one list.
+
+## Accounts
+
+Addresses are trimmed and lowercased, and each belongs to one account.
+Inviting an address that has no account creates one, enabled and unverified,
+with no way to sign in yet. Inviting it again, or to more resources, reuses
+the same account and never changes its status, verification, credentials, or
+platform role.
+
+**Verification** follows only from recorded evidence (`account-policy.ts`):
+
+- **Email**: `emailVerifiedAt`, set by Better Auth's email verification or by
+  redeeming an emailed claim.
+- **Manual**: `manuallyVerifiedAt` and `manuallyVerifiedBy`, set when a
+  platform administrator verifies the account, when someone redeems a claim
+  an administrator issued, or, with no actor, when public sign-up is on and
+  email delivery is not, since nobody can prove a mailbox then.
+- **Legacy**: `legacyVerificationRecordedAt`, for accounts verified before
+  Kiln recorded how.
+
+Better Auth's `emailVerified` flag alone proves nothing. Changing an
+account's email clears all three.
+
+**Status** is `enabled` or `disabled`, with who changed it, when, and why.
+Only platform administrators change it. A disable with an expiry lapses on
+its own; setting status from the Users page clears any expiry. Kiln keeps at
+least one enabled, verified platform administrator: it refuses to disable,
+demote, or remove the last one.
+
+An **unverified** account can only sign in, sign out, verify, reset its
+password, switch to another signed-in account, and read its own status.
+Better Auth refuses every other endpoint for it.
+
+A **disabled** account keeps its sessions and CLI credentials and can still
+sign in. If it is verified, it can still manage its own profile, security,
+sessions, linked CLIs (except approving a new link), and appearance. It can't
+reach resources, invite people, or use any administrator authority. Every
+resource and administration server function first requires an enabled,
+verified account (`requireEligibleResourceUser`), and this check comes before
+the platform administrator bypass. Enabling the account restores its access
+on the sessions it already has.
+
+### Setting up an invited account
+
+An invited person sets up their account from the invitation link itself.
+Opening it while signed out shows the invitation with a name and password
+form, and **Create account & join** sets the password, signs them in, and
+accepts the invitation. Either link works:
+
+- The emailed link carries a key derived from the invitation's ID and
+  `BETTER_AUTH_SECRETS` (`invitation-link-key.ts`). Only that email has it,
+  so setting up from it records email verification.
+- A link the inviter shares records manual verification by the inviter, who
+  vouched for whoever they gave it to. That's the token link returned when
+  the invitation is made, or the access table's **Invitation Link**, which
+  carries a separate share key for viewers with `access.invite` there.
+  Whoever opens a shared link first sets up that email's Kiln account, with
+  any other invitations waiting for it, so it's as sensitive as a password
+  setup link.
+
+The link sets up the account once. Afterwards the account has a password and
+the link only leads to sign-in. A person whose account already has a password
+or passkey signs in, and returns to the invitation.
+
+An account with no password or passkey can also be set up with a **claim**: a
+single-use link that expires after 30 minutes. The person can request one by
+email while email delivery is configured, at most once a minute, from **Claim
+an invited account** on the sign-in page. A platform administrator can also
+issue one and share it by hand. Redeeming a claim sets the password and
+records email or manual verification, depending on which kind it was. Issuing
+a claim invalidates the account's earlier ones. Setting up the account either
+way spends any open claim. Redeeming a claim doesn't accept any invitation.
+With public sign-up off, Better Auth's sign-up endpoint refuses new accounts,
+so invited people use their invitation or a claim instead.
+
+## Invitations
+
+People are invited to a Relay, a game server, or a database. An App can't be
+shared directly: people reach it through its Relay or by owning it. One
+invitation can name up to 25 distinct resources, each with its own
+permissions and presets. Kiln checks each one against the inviter's authority
+and commits them all in one transaction. Each resource gets its own access
+grant (`access_grant`, state `pending`, `active`, or `revoked`) and its own
+invitation attempt (`invitation`), which expires after seven days. A resource
+where the person already has active access, or which they own, is reported as
+existing and left unchanged.
+
+| Action       | Who                                       | Effect                                                                                                       |
+| ------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Accept       | The invited account, enabled and verified | Grant becomes `active`. Acceptance never verifies the account.                                               |
+| Admin accept | A platform administrator                  | Same, recorded as `acceptance_method = 'admin'`. The recipient needs an enabled, verified account to use it. |
+| Decline      | The invited account                       | Attempt declined; the grant grants nothing.                                                                  |
+| Cancel       | Anyone with `access.manage` there         | Attempt cancelled; the grant grants nothing.                                                                 |
+| Revoke       | Anyone with `access.manage` there         | Grant becomes `revoked` and its open attempts are cancelled.                                                 |
+| Re-invite    | Anyone with `access.invite` there         | Replaces the pending grant's permissions and cancels the old attempt. Revoked access becomes pending again.  |
+
+Each decision is bound to the account the invitation was made for, never to
+an email address. Expiry is checked against the clock whenever an invitation
+is read or used, so no cleanup job is needed. Repeating an accept or a
+decline that already happened succeeds; any other decision on a finished
+attempt fails. A pending grant with no live attempt grants nothing.
+
+Email goes out after the transaction commits, as a durable operation
+(`access-invitation-delivery.ts`). It retries after 2, 10, and 30 minutes,
+then 2 hours, then every 6 hours, and stops once the invitation is answered,
+revoked, or expired. The emailed link names the invitation by ID with its
+key, so sending it again needs no stored secret. A signed-in recipient answers
+it as the invited account. The inviter gets a token link they can share
+themselves. A failed email never undoes the account or the invitation.
+
+Platform administrators give platform roles. An account picked on the Users
+page, or any account that can already sign in, gets the role at once. Any
+other address gets a platform invitation instead. It expires after seven
+days and is accepted by token from the invited account. Kiln emails it once
+when it's made, with no retries.
+
+## Permissions
+
+An account's authority on a resource is the union of everything that applies
+to it. Nothing subtracts from it: there are no deny rules.
+
+- **Platform administrator**: everything, everywhere. Showing Kiln's
+  recovery code again, after its first showing, also takes a fresh
+  two-factor code; see [Recovery](self-hosting.md#saving-it-from-hearth).
+- **Ownership**: see [Ownership](#ownership).
+- **Relay grant**: applies to the Relay and to every game server, database,
+  and App on it, including ones added later. Kiln never writes per-child rows
+  for it.
+- **Direct grant**: applies to one game server or database.
+
+Each grant holds direct selections and preset assignments. A selection names
+either a permission or a collection. Collections are generated from the
+catalog: one `<block>.all` per editor block, one `<scope>.all` per resource
+kind, and `all`. Kiln stores the collection key, not its members, so
+selecting a collection includes permissions Kiln adds to it later. Selecting
+every current member one by one does not. Stored permissions that the catalog
+or a database's engine no longer supports grant nothing; they don't cause
+errors. New input that names them is rejected.
+
+Implications are transitive and listed in the contract, for example: file
+write includes file read, kill includes restart, stop, and start, and
+`access.invite` includes `access.read` and `preset.create`. Every Relay, game
+server, database, or App permission also includes its kind's `.read`. Shared
+permissions (people, presets, backups, schedules) reveal only the resource
+they're granted on. At Relay scope, backup and schedule permissions also
+reveal that Relay's game servers and databases, but people and preset
+permissions don't. Any Relay grant reveals the Relay.
+
+What every kind of instance has takes one `instance.*` permission, which
+reaches each instance its grant covers. On one game server or database it is
+that instance's alone; on a Relay it is every instance's that has it, and it
+reveals those kinds there.
+
+- **Files**: `instance.files.*` is a game server's files and an App's. An
+  App's files can reach the Relay's host, so a file permission on a Relay is
+  that much authority. A Relay's own host files keep `relay.files.*`, and a
+  database's dumps keep `database.dump.*`.
+- **Power**: `instance.power.*` starts, stops, restarts and kills a game
+  server, a database or an App. Configuring an App (`app.manage`) doesn't
+  include its power.
+- **Deploying**: `instance.deploy` deploys a game server, a database or an
+  App again as it is set up, and restarts it without taking power over it. Configuring
+  an App (`app.manage`) or a game server (`instance.configuration.write`)
+  doesn't include it, so saving an App's source and deploying it at once
+  takes both.
+- **Resource limits**: `instance.limits.write` changes the memory, CPU and
+  disk limits of a game server, a database or an App. It doesn't read a
+  game server's configuration, and configuring an App (`app.manage`)
+  doesn't include it.
+- **Terminal**: `instance.terminal` opens a shell in a game server's, a
+  database's, or an App's container. A database's shell reaches its data
+  files and its engine's login. An App's can reach the Relay's host, so on
+  a Relay it is that much authority. A Relay's own host shell keeps
+  `relay.terminal`.
+- **Logs**: `instance.logs.read` reads a game server's, a database's or an
+  App's deployment logs, and a database's or an App's containers' output.
+  A game server's own output is its console (`instance.console.read`), and
+  sharing a game server's log stays its own (`instance.logs.share`). A
+  Relay's and Kiln's own containers keep `relay.logs.read`.
+- **Changing the network**: `instance.network.write` changes a game
+  server's ports and web routes, and an App's web routes, with the DNS
+  records and certificates that go with them. Configuring an App
+  (`app.manage`) doesn't include it. Reading them isn't shared: a game
+  server's are read with its network (`instance.network.read`), and where
+  an App is served is read with the App (`app.read`), since its pages show
+  it. A database has no web routes, and its connections keep
+  `database.network.*`. Opening a database to the internet, or closing it,
+  takes `database.network.public-port.write`, which includes changing its
+  connections.
+
+Only what one kind alone has keeps that kind's name. `database.all` covers a
+database's power, since power can be granted on one database; selected on a
+Relay, that power reaches every instance there. `app.all` covers what Apps
+alone have, not their files, power, deploying, limits or web routes.
+
+**Presets** come in two kinds:
+
+- Kiln's built-in Observer, Operator, and Administrator presets, which can't
+  be edited and are assigned by key.
+- Custom presets that belong to one Relay, game server, or database. They can
+  be assigned only on that resource. To reuse one elsewhere, copy it.
+
+Assignments are live: editing a custom preset changes everyone it's assigned
+to. A preset that's still assigned can't be deleted. Creating a preset takes
+`preset.create`; editing or deleting one takes `preset.manage`. Edits are
+checked against the preset's revision.
+
+**Delegation**: adding access, editing it, or saving a preset expands the
+proposed selections, implications included. Every permission that change adds
+must be one the actor holds on that resource right now, checked again inside
+the transaction (`assertDelegation`). Removing permissions needs no such
+check. A Relay-wide grant takes authority from Relay grants only, never from
+access to its game servers. Who invited whom confers nothing: revoking an
+inviter leaves the people they invited alone.
+
+**Ceilings** limit credentials further but never add authority. A read-only
+CLI link refuses every mutation, and a link with no expiry must be read-only.
+SFTP gives each game server only the file actions its effective permissions
+allow, minus the writes a read-only CLI token can't make, and its password is
+that token: the Relay refuses any other without asking Hearth, and counts it in
+`relay.sftp.logins.failed`. To create a Relay
+machine client, a person must hold, on that Relay, every permission the
+client's role or actions map to (`permissionsForRelayClientPolicy`). The
+Relay enforces the read-only action list itself.
+
+## Ownership
+
+Each resource has exactly one owner. A Relay's owner is the person who paired
+it (`relay.created_by`). A game server's, database's, or App's owner is its
+creator (`owner_id`). A game server whose creator is unknown is owned
+provisionally by its Relay's owner, until the Relay's audit log names who
+created it. Owners of a Relay or a database hold `all` there; on a Relay,
+that covers everything on it. A game server's owner holds `all` but its
+terminal (`instance.terminal`): whoever may create game servers gets no
+shell in the ones they create unless it's granted, on the Relay, since an
+owner's own access can't be edited. An App's owner holds only `app.read`,
+`instance.logs.read`, and `app.delete`.
+Configuring an App, opening its shell, and using its files can reach the
+Relay's host, so those still take permissions on the Relay: `app.manage`,
+`instance.terminal`, and file permissions. Its power takes
+`instance.power.*` and deploying it `instance.deploy`, on the Relay too.
+A tunnel's owner is the owner of the network it came from, or whoever made
+it: they may do everything to it. Anyone else needs the `instance.*`
+permission on the tunnel's Relay, as for an App: a tunnel can't be shared on
+its own yet (`requireTunnelPermission`). Reading it takes `instance.read`
+there, which lists it on Infrastructure → Tunnels with what else they may
+do with it; changing its tailnet stays a platform administrator's.
+
+Only the owner or a platform administrator can transfer ownership, to an
+enabled, verified account that already has access there: an active grant on
+the Relay or the resource, ownership of the Relay, or the platform
+administrator role. Transfers other than an App's also take `access.manage`
+on the resource. The owner's own grant on a resource can't be edited until
+ownership moves. The Users page won't remove someone who still owns
+something. Removing a person revokes their grants, cancels their platform
+invitations, and drops their platform role; the account itself stays.
+
+## Platform roles
+
+Platform authority comes from the role, `admin` or `relay_creator`, shown as
+Kiln Admin and Relay Creator. No grant, collection, or preset carries it,
+and a resource's `all` never does. Relay creators can pair Relays and add
+Brick catalogs and custom Bricks. Only platform administrators can manage
+accounts (status, verification, claims, platform roles, platform
+invitations), accept invitations for others, update Hearth, reach Kiln's own
+services, schedule Kiln's backups, and use the remaining platform permissions
+in `apps/web/src/lib/permissions.ts`: backup storage and limits, the default
+appearance, and overriding the public-port range.
+
+Accounts are managed from Kiln → Info → Users, which lists everyone. Opening
+a person shows their account, sign-in methods, what they own or can reach,
+and links to their activity. The server decides which account actions the
+dialog offers (`getUserProfile`): it blocks, with the reason, what the
+account operations would refuse, such as removing yourself or someone who
+still owns something, or disabling the last enabled, verified Kiln Admin.
+
+## Enforcement
+
+Checks run on the server, in Hearth's server functions and the CLI API, and
+in the Relay for its actions. Resolving a scope loads the account's grants
+for that resource and its Relay once per request, then checks permissions
+against that local set. Resource lists, the Access page directory, and
+schedule targets show only what those grants reach; the Access directory
+filters in SQL before paginating. A resource the account can't reach looks
+the same as one that doesn't exist.
+
+Files open under a file root: a game server's ID, `app:<id>` for an App's
+folder or one of its volumes, `database:<id>` for a database's dumps, and
+`relay:<id>` for a Relay's host files. Which permission a root's files take
+is decided in one place on each side. Hearth resolves it with
+`fileRootPermission` (`apps/web/src/lib/file-root-permissions.ts`) and checks
+it with `requireFileRootPermission`; the Relay resolves its action with
+`fileRootAction` (`apps/relay/src/permissions.ts`) and, for moving files in
+or out, `fileTransferAction` in the contracts. Code that takes a file root
+calls these and never reads the root's prefix to pick a permission.
+
+Browser capabilities for consoles, files, and usage are issued only after
+Hearth reads the account, session, and authorization revision again. If the
+revision keeps changing during issuance, the capability is refused. Relays
+bound each capability with a lease of at most 60 seconds for reads and 30
+seconds for writes; see [Relay browser sessions](relay-browser-sessions.md).
+
+Any change to someone's authority advances that person's revision
+(`authorization_subject`) and records a delivery intent for the affected
+Relays, both in the change's own transaction. This covers status,
+verification, platform roles, grants, accepted invitations, presets,
+ownership, deleting a resource, and revoking a session or CLI link. After
+commit, Hearth pushes the new revision to those Relays, which drop what they
+cached for that person. Open tabs refresh through the `access` realtime topic. Deleting a
+game server or database removes its grants, presets, and open invitations.
+
+## Known limits
+
+- Schedules have no owner with authority over their targets. Seeing a
+  schedule takes `schedule.read` on every target; editing or running it takes
+  the matching schedule permission and each action's permission on every
+  target, so a schedule with any target someone can't reach is hidden from
+  them. Schedules keep running in the background whatever their creator's
+  current access, and nothing defines who controls a schedule whose targets
+  only some people can reach.
+- Apps can't be shared on their own; App permissions are Relay-wide.
+- Custom presets can't be shared across resources, only copied.

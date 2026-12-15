@@ -4,9 +4,11 @@ import type { RelayStateStore } from "./effect/state.js"
 import type { LifecycleDriver } from "./lifecycle.js"
 import { instanceReplaceLocks } from "./operation-plans.js"
 import { type ProvisioningAdapter, provisioningStatus } from "./provisioning.js"
+import type { DeploymentLogs } from "./deployment-logs.js"
 
 /** How a game server provisions: its container, from its Brick. */
 export function serverProvisioning(options: {
+  deploymentLogs: DeploymentLogs
   lifecycle: LifecycleDriver
   /** Sends Hearth the Relay's snapshot, where game servers' placeholders are. */
   refreshSnapshot: () => Promise<unknown>
@@ -16,28 +18,33 @@ export function serverProvisioning(options: {
     kind: "server",
     announce: options.refreshSnapshot,
     label: "instance.provision",
-    locks: instanceReplaceLocks,
-    // Creating a game server changes what they all share: the game network,
-    // the Relay's DNS records, and their private hostnames.
-    oneAtATime: true,
+    // The create takes the routes itself, once its image is downloaded, for
+    // what every game server shares: the game network, the Relay's CoreDNS,
+    // and their private hostnames.
+    locks: (job) => instanceReplaceLocks(job.instanceId),
     withState: (placeholder, state) => ({
       ...placeholder,
       observedState: state.phase === "failed" ? "failed" : "provisioning",
       provisioning: state,
       status: provisioningStatus(state.phase, "server"),
     }),
-    provision: async (job, onPhase) => {
-      const instance = await options.lifecycle.createInstanceWithId(
-        job.instanceId,
-        job.input,
-        onPhase
-      )
-      await Effect.runPromise(
-        options.state.setInstanceName(
+    // Hearth records the install as a deployment, which this logs.
+    provision: (job, onPhase) =>
+      options.deploymentLogs.install(job.instanceId, async (logPhase) => {
+        const instance = await options.lifecycle.createInstanceWithId(
           job.instanceId,
-          job.input.name ?? instance.name
+          job.input,
+          async (phase) => {
+            await onPhase(phase)
+            await logPhase(phase)
+          }
         )
-      )
-    },
+        await Effect.runPromise(
+          options.state.setInstanceName(
+            job.instanceId,
+            job.input.name ?? instance.name
+          )
+        )
+      }),
   }
 }

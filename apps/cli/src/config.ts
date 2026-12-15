@@ -10,7 +10,14 @@ import {
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
-import { Context, Effect } from "effect"
+import { couldBeCliAccessToken } from "@workspace/contracts"
+import {
+  environmentSettings,
+  readSetting,
+  secret,
+  text,
+} from "@workspace/contracts/settings"
+import { Config, Context, Effect, Option, Redacted } from "effect"
 import { z } from "zod"
 
 import {
@@ -41,7 +48,18 @@ const legacyFileCredentialSchema = z.object({
   token: tokenSchema,
 })
 
+// A profile's name as people write one: short, and plain enough to say back.
+const profileNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/u
+
+// Whom a profile signed in as, as Hearth said when it linked the CLI. Only
+// shown: the credential decides who the CLI acts as.
+const accountSchema = z.object({
+  email: z.string().min(1).max(320),
+  name: z.string().min(1).max(320),
+})
+
 const profileSchema = z.object({
+  account: accountSchema.optional(),
   credential: z.union([
     externalCredentialSchema,
     fileCredentialSchema,
@@ -68,6 +86,7 @@ const legacyConfigSchema = z.object({
 })
 
 type KilnConfig = z.infer<typeof configSchema>
+export type KilnAccount = z.infer<typeof accountSchema>
 type KilnCredential = z.infer<typeof profileSchema>["credential"]
 type LegacyKilnConfig = z.infer<typeof legacyConfigSchema>
 type StoredKilnConfig = KilnConfig | LegacyKilnConfig
@@ -100,6 +119,20 @@ export type SavedSession =
       protected: false
     }
 
+// What the CLI reads from its environment, which a flag overrides.
+const settings = {
+  url: Config.option(text("KILN_URL")),
+  token: Config.option(secret("KILN_TOKEN", { trim: true })),
+  configFile: Config.option(text("KILN_CONFIG")),
+  configHome: Config.option(text("XDG_CONFIG_HOME")),
+}
+
+const environment = environmentSettings(process.env)
+
+function setting<A>(config: Config.Config<Option.Option<A>>): A | undefined {
+  return Option.getOrUndefined(readSetting(config, environment))
+}
+
 const emptyConfig: KilnConfig = {
   activeProfile: "default",
   profiles: {},
@@ -124,12 +157,14 @@ const loadConfigEffect = Effect.fn("cli.config.load")(function* () {
     })
   )
   if (encoded === null) return emptyConfig
+  // Neither the parser's words nor the schema's are shown: they quote what
+  // the file holds, which can be a credential.
   const parsed = yield* Effect.try({
     try: () => JSON.parse(encoded) as unknown,
-    catch: (cause) =>
+    catch: () =>
       commandError({
-        cause,
         code: "invalid_config",
+        detail: "It isn't valid JSON.",
         exitCode: 2,
         message: `Kiln config at ${path} is invalid.`,
       }),
@@ -139,8 +174,8 @@ const loadConfigEffect = Effect.fn("cli.config.load")(function* () {
   const legacy = legacyConfigSchema.safeParse(parsed)
   if (!legacy.success) {
     return yield* commandError({
-      cause: current.error,
       code: "invalid_config",
+      detail: "It isn't a Kiln config this version of the CLI reads.",
       exitCode: 2,
       message: `Kiln config at ${path} is invalid.`,
     })
@@ -148,15 +183,36 @@ const loadConfigEffect = Effect.fn("cli.config.load")(function* () {
   return legacy.data
 })
 
+/** Whether a profile's name is one people can write, and say back. */
+export function isProfileName(value: string): boolean {
+  return profileNamePattern.test(value) && !couldBeCliAccessToken(value)
+}
+
+/**
+ * Where signing a profile in goes: the Hearth given, or the one the profile
+ * is saved for, or, for a new profile, the active profile's, so another
+ * account on the same Hearth needs no URL.
+ */
 export const resolveLoginTargetEffect = Effect.fn(
   "cli.config.resolveLoginTarget"
 )(function* (input: { profile?: string; url?: string }) {
   const config = yield* loadConfigEffect()
   const profile = input.profile || config.activeProfile || "default"
+  const saved = config.profiles[profile]
+  // A new profile's name must be one that can be said back and typed again.
+  if (!saved && !isProfileName(profile)) {
+    return yield* commandError({
+      code: "invalid_arguments",
+      exitCode: 2,
+      message:
+        "A profile's name is 1 to 32 letters, digits, dots, dashes or underscores, starting with a letter or digit.",
+    })
+  }
   const url =
     input.url ||
-    process.env.KILN_URL?.trim() ||
-    config.profiles[profile]?.url ||
+    setting(settings.url) ||
+    saved?.url ||
+    config.profiles[config.activeProfile]?.url ||
     DEFAULT_KILN_URL
   if (!url)
     return yield* commandError({
@@ -164,29 +220,110 @@ export const resolveLoginTargetEffect = Effect.fn(
       exitCode: 2,
       message: "Provide your panel URL: kiln login https://hearth.example.com",
     })
-  return { profile, url: normalizeKilnUrl(url) }
+  return { existing: saved !== undefined, profile, url: normalizeKilnUrl(url) }
 })
+
+export interface SavedProfile {
+  account: KilnAccount | null
+  active: boolean
+  name: string
+  url: string
+}
+
+/** The saved profiles, by name, and which one commands use. */
+export const listProfilesEffect = Effect.fn("cli.config.listProfiles")(
+  function* () {
+    const config = toCurrentConfig(yield* loadConfigEffect())
+    const profiles = Object.entries(config.profiles)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([name, profile]): SavedProfile => ({
+        account: profile.account ?? null,
+        active: name === config.activeProfile,
+        name,
+        url: profile.url,
+      }))
+    return { activeProfile: config.activeProfile, profiles }
+  }
+)
+
+/** Makes a saved profile the one commands use. */
+export const useProfileEffect = Effect.fn("cli.config.useProfile")(function* (
+  name: string
+) {
+  const storedConfig = yield* loadConfigEffect()
+  const profile = storedConfig.profiles[name]
+  if (!profile) return yield* missingProfile(name, storedConfig)
+  if (storedConfig.activeProfile !== name) {
+    yield* writeConfigEffect({ ...storedConfig, activeProfile: name })
+  }
+  return {
+    account: "account" in profile ? (profile.account ?? null) : null,
+    active: true,
+    name,
+    url: profile.url,
+  } satisfies SavedProfile
+})
+
+// A profile named that isn't saved. What was typed is said back only when
+// it reads as a profile's name: a token pasted there must not land in a
+// terminal or a log.
+function missingProfile(profile: string, config: StoredKilnConfig) {
+  const saved = Object.keys(config.profiles).sort()
+  const named = isProfileName(profile)
+  const missing = named
+    ? `No profile named "${profile}" is saved.`
+    : "No profile by that name is saved."
+  const signIn = `kiln profile add ${named ? profile : "<name>"}`
+  return commandError({
+    code: "authentication_required",
+    exitCode: 3,
+    message:
+      saved.length > 0
+        ? `${missing} Saved profiles: ${saved.join(", ")}. Choose one with \`kiln profile use <name>\`, or add it with \`${signIn}\`.`
+        : `${missing} Add it with \`${signIn}\`, or provide KILN_TOKEN.`,
+  })
+}
 
 export const resolveSessionEffect = Effect.fn("cli.config.resolveSession")(
   function* (input: {
     migrateStoredCredential?: boolean
     profile?: string
+    /** Only the profile's own saved URL and credential: none from KILN_*. */
+    savedOnly?: boolean
     token?: string
     url?: string
   }) {
     const config = yield* loadConfigEffect()
     const profile = input.profile || config.activeProfile || "default"
     const stored = config.profiles[profile]
-    const environment = process.env
     const url = normalizeKilnUrl(
       input.url ||
-        environment.KILN_URL?.trim() ||
+        (input.savedOnly ? undefined : setting(settings.url)) ||
         stored?.url ||
         DEFAULT_KILN_URL
     )
-    const explicitToken = input.token || environment.KILN_TOKEN?.trim()
+    const environmentToken = input.savedOnly
+      ? undefined
+      : setting(settings.token)
+    const explicitToken =
+      input.token ||
+      (environmentToken ? Redacted.value(environmentToken) : undefined)
     if (explicitToken) {
       return { profile, token: explicitToken, url } satisfies KilnSession
+    }
+    // Signing in again is the answer only once nothing is saved: a profile
+    // named wrongly, or one signed out of, isn't the one they're signed in as.
+    if (!stored && (Object.keys(config.profiles).length > 0 || input.profile)) {
+      return yield* missingProfile(profile, config)
+    }
+    // A saved credential is the Hearth's it was saved for: another address
+    // given with --url or KILN_URL gets no token unless one is given too.
+    if (stored && new URL(stored.url).origin !== new URL(url).origin) {
+      return yield* commandError({
+        code: "authentication_required",
+        exitCode: 3,
+        message: `Profile "${profile}" is signed in to ${new URL(stored.url).origin}, not ${new URL(url).origin}. Provide --token or KILN_TOKEN for it, or run \`kiln login ${new URL(url).origin}\`.`,
+      })
     }
     let token: string | null = null
     if (config.version === 1) {
@@ -217,6 +354,7 @@ export const resolveSessionEffect = Effect.fn("cli.config.resolveSession")(
         code: "authentication_required",
         exitCode: 3,
         message: "Run `kiln login` or provide KILN_TOKEN.",
+        hint: "For offline help, run `kiln about` or `kiln skill show`.",
       })
     }
     return { profile, token, url } satisfies KilnSession
@@ -224,21 +362,27 @@ export const resolveSessionEffect = Effect.fn("cli.config.resolveSession")(
 )
 
 export const saveSessionEffect = Effect.fn("cli.config.saveSession")(function* (
-  session: KilnSession
+  session: KilnSession & { account?: KilnAccount }
 ) {
   const storedConfig = yield* loadConfigEffect()
   const config = toCurrentConfig(storedConfig)
   const existing = config.profiles[session.profile]?.credential
-  const account =
-    existing && existing.kind === "external"
-      ? existing.account
-      : credentialAccount(configPath(), session.profile)
+  // A credential is stored under its own Hearth's name, so one for another
+  // Hearth never takes the place of the one the profile names: the config
+  // names the new credential with its URL in one write, and only then is
+  // the old one retired. Whenever this stops, the profile's URL and
+  // credential belong together.
   const saved = yield* saveCredentialEffect(
-    account,
+    credentialAccount(configPath(), session.profile, session.url),
     session.token,
     "allow-on-failure"
   )
-  if (storedConfig.version === 1 && saved.credential.kind === "file") {
+  // Version 1 has nowhere to keep the account.
+  if (
+    storedConfig.version === 1 &&
+    saved.credential.kind === "file" &&
+    !session.account
+  ) {
     yield* writeConfigEffect({
       activeProfile: session.profile,
       profiles: {
@@ -252,7 +396,11 @@ export const saveSessionEffect = Effect.fn("cli.config.saveSession")(function* (
       activeProfile: session.profile,
       profiles: {
         ...config.profiles,
-        [session.profile]: { credential: saved.credential, url: session.url },
+        [session.profile]: {
+          ...(session.account ? { account: session.account } : {}),
+          credential: saved.credential,
+          url: session.url,
+        },
       },
       version: 2,
     })
@@ -261,7 +409,8 @@ export const saveSessionEffect = Effect.fn("cli.config.saveSession")(function* (
     existing &&
     existing.kind === "external" &&
     (saved.credential.kind === "file" ||
-      existing.manager !== saved.credential.manager)
+      existing.manager !== saved.credential.manager ||
+      existing.account !== saved.credential.account)
   ) {
     yield* deleteExternalCredentialEffect(existing).pipe(Effect.ignore)
   }
@@ -279,11 +428,11 @@ export const removeSessionEffect = Effect.fn("cli.config.removeSession")(
     const profiles = Object.fromEntries(
       Object.entries(storedConfig.profiles).filter(([name]) => name !== profile)
     )
+    // Signing out of the active profile leaves its name active, saved
+    // nowhere now, so a later command says so rather than going to another
+    // profile's Hearth.
     yield* writeConfigEffect({
-      activeProfile:
-        storedConfig.activeProfile === profile
-          ? "default"
-          : storedConfig.activeProfile,
+      activeProfile: storedConfig.activeProfile,
       profiles,
       version: storedConfig.version,
     })
@@ -329,22 +478,34 @@ function migrateCredentialForUseEffect(
   profile: string
 ) {
   return Effect.gen(function* () {
-    const config = toCurrentConfig(storedConfig)
-    const stored = config.profiles[profile]
+    const stored = toCurrentConfig(storedConfig).profiles[profile]
     if (!stored || stored.credential.kind !== "legacy-file") return
+    const token = stored.credential.token
+    const url = stored.url
     const saved = yield* saveCredentialEffect(
-      credentialAccount(configPath(), profile),
-      stored.credential.token,
+      credentialAccount(configPath(), profile, url),
+      token,
       "unavailable-only"
     )
-    const migrated: KilnConfig = {
+    // Another kiln may have signed the profile in, or changed another,
+    // since this one read the config: the migration changes only the
+    // profile it read, and only if it is still as it was.
+    const config = toCurrentConfig(yield* loadConfigEffect())
+    const current = config.profiles[profile]
+    if (
+      current?.credential.kind !== "legacy-file" ||
+      current.credential.token !== token ||
+      current.url !== url
+    ) {
+      return
+    }
+    yield* writeConfigEffect({
       ...config,
       profiles: {
         ...config.profiles,
-        [profile]: { credential: saved.credential, url: stored.url },
+        [profile]: { ...current, credential: saved.credential },
       },
-    }
-    yield* writeConfigEffect(migrated)
+    })
   })
 }
 
@@ -472,19 +633,24 @@ const deleteExternalCredentialEffect = Effect.fnUntraced(function* (
   )
 })
 
-function credentialAccount(path: string, profile: string): string {
+// Where a profile's credential for one Hearth is stored: by the config file,
+// the profile and the Hearth's origin. A profile saved before carries the
+// account it was stored under (without the origin), which still reads.
+function credentialAccount(path: string, profile: string, url: string): string {
   const digest = createHash("sha256")
     .update(resolve(path))
     .update("\0")
     .update(profile)
+    .update("\0")
+    .update(new URL(url).origin)
     .digest("hex")
   return `profile-${digest}`
 }
 
 function configPath(): string {
-  const configured = process.env.KILN_CONFIG?.trim()
+  const configured = setting(settings.configFile)
   if (configured) return configured
-  const base = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config")
+  const base = setting(settings.configHome) || join(homedir(), ".config")
   return join(base, "kiln", "config.json")
 }
 

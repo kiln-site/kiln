@@ -28,6 +28,10 @@ on:
         required: false
         type: string
         default: '["amd64", "arm64"]'
+      github_hosted:
+        description: Use GitHub-hosted runners instead of configured build runners
+        type: boolean
+        default: false
       build_args:
         description: Newline-delimited Docker build arguments
         required: false
@@ -41,6 +45,16 @@ on:
           type=sha,prefix=sha-
       source_label:
         description: Explicit org.opencontainers.image.source override
+        required: false
+        type: string
+        default: ""
+      license_label:
+        description: Explicit org.opencontainers.image.licenses override
+        required: false
+        type: string
+        default: ""
+      target:
+        description: Dockerfile stage to build, when not the last
         required: false
         type: string
         default: ""
@@ -74,11 +88,11 @@ permissions:
 jobs:
   build:
     name: ${{ inputs.name }}${{ matrix.architecture == 'arm64' && ' · arm64' || '' }}
-    # Repository variables opt push builds into a preferred runner provider.
+    # Callers can use GitHub runners instead of the preferred push-build provider.
     runs-on: >-
       ${{ matrix.architecture == 'arm64'
-          && (github.event_name == 'push' && vars.BUILD_RUNNER_ARM64 || 'ubuntu-24.04-arm')
-          || (github.event_name == 'push' && vars.BUILD_RUNNER_AMD64 || 'ubuntu-24.04') }}
+          && (!inputs.github_hosted && github.event_name == 'push' && vars.BUILD_RUNNER_ARM64 || 'ubuntu-24.04-arm')
+          || (!inputs.github_hosted && github.event_name == 'push' && vars.BUILD_RUNNER_AMD64 || 'ubuntu-24.04') }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -124,6 +138,7 @@ jobs:
             ${{ inputs.tags }}
           labels: |
             ${{ inputs.source_label && format('org.opencontainers.image.source={0}', inputs.source_label) || '' }}
+            ${{ inputs.license_label && format('org.opencontainers.image.licenses={0}', inputs.license_label) || '' }}
             ${{ inputs.version && format('org.opencontainers.image.version={0}', inputs.version) || '' }}
 
       - name: Verify release version label
@@ -144,6 +159,7 @@ jobs:
         with:
           context: .
           file: ${{ inputs.dockerfile }}
+          target: ${{ inputs.target }}
           build-args: |
             ${{ inputs.build_args }}
             KILN_VERSION=${{ inputs.version }}

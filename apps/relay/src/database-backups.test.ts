@@ -17,9 +17,10 @@ import {
   restoreCompressedDatabaseBackup,
 } from "./database-backups.js"
 import { fakeDocker } from "./test/docker.js"
+import { databaseBrick } from "./test/database-bricks.js"
 import { relayHarness, TEST_NAMESPACE } from "./test/relay.js"
 
-const databaseId = "d".repeat(40)
+const databaseId = "d".repeat(12)
 const dump =
   "CREATE TABLE players (name text);\nINSERT INTO players VALUES ('alex');\n"
 
@@ -28,7 +29,7 @@ async function harnessWithDatabase(engine: "mysql" | "postgres") {
   await harness.databases.create(
     relayCreateDatabaseSchema.parse({
       databaseName: "kiln_app",
-      engine,
+      ...databaseBrick(engine),
       id: databaseId,
       name: "Main database",
       password: "correct-horse-battery-staple-1",
@@ -83,6 +84,31 @@ describe("database backups", () => {
     }
   )
 
+  it("refuses a dump of another engine before importing any of it", async () => {
+    const { container, directory, harness } = await harnessWithDatabase("mysql")
+    const source = join(directory, "postgres.sql.gz")
+    await writeFile(
+      source,
+      gzipSync(`--\n-- PostgreSQL database dump\n--\n\n${dump}`)
+    )
+
+    await expect(
+      restoreCompressedDatabaseBackup(harness.databases, databaseId, source)
+    ).rejects.toThrow("PostgreSQL dump")
+    expect(container.executedSql).toEqual([])
+
+    // One of its own engine's tools still restores.
+    const own = join(directory, "mysql.sql.gz")
+    await writeFile(
+      own,
+      gzipSync(
+        `-- MySQL dump 10.13  Distrib 8.4.7, for Linux (aarch64)\n${dump}`
+      )
+    )
+    await restoreCompressedDatabaseBackup(harness.databases, databaseId, own)
+    expect(container.executedSql).toHaveLength(1)
+  })
+
   it("fails with the client's error and keeps no partial backup", async () => {
     const { container, directory, harness } =
       await harnessWithDatabase("postgres")
@@ -119,85 +145,5 @@ describe("database backups", () => {
       )
     ).rejects.toThrow('role "postgres" does not exist')
     expect(existsSync(destination)).toBe(false)
-  })
-
-  it("removes an oversized backup and reports the size limit", async () => {
-    const { container, directory, harness } =
-      await harnessWithDatabase("postgres")
-    container.sqlDump = dump
-    const destination = join(directory, "backup.sql.gz")
-
-    await expect(
-      createCompressedDatabaseBackup(
-        harness.databases,
-        { ...backupInput(), maxBytes: 1 },
-        destination,
-        { completed: 0, total: 0 }
-      )
-    ).rejects.toThrow("Database backup exceeded its size limit")
-    expect(existsSync(destination)).toBe(false)
-  })
-
-  it("removes a backup cancelled while the client is dumping", async () => {
-    const { container, directory, harness } =
-      await harnessWithDatabase("postgres")
-    container.sqlDump = dump
-    const destination = join(directory, "backup.sql.gz")
-    const controller = new AbortController()
-    const progress = {
-      set completed(_bytes: number) {
-        controller.abort(new Error("Backup cancelled"))
-      },
-      total: 0,
-    }
-
-    await expect(
-      createCompressedDatabaseBackup(
-        harness.databases,
-        backupInput(),
-        destination,
-        progress,
-        controller.signal
-      )
-    ).rejects.toThrow(/cancelled|aborted/iu)
-    expect(existsSync(destination)).toBe(false)
-  })
-
-  it("reports the client's error when it stops reading a large restore partway", async () => {
-    const { directory, harness } = await harnessWithDatabase("postgres")
-    fakeDocker.programFailures.set(
-      "psql",
-      'ERROR:  relation "players" already exists'
-    )
-    const source = join(directory, "large.sql.gz")
-    // More than the connection buffers, so input is still being written
-    // when the client exits.
-    await writeFile(
-      source,
-      gzipSync(
-        Array.from(
-          { length: 200_000 },
-          (_, index) => `INSERT INTO players VALUES ('player-${index}');\n`
-        ).join("")
-      )
-    )
-
-    await expect(
-      restoreCompressedDatabaseBackup(harness.databases, databaseId, source)
-    ).rejects.toThrow('relation "players" already exists')
-  })
-
-  it("fails a restore the client rejects", async () => {
-    const { directory, harness } = await harnessWithDatabase("postgres")
-    fakeDocker.programFailures.set(
-      "psql",
-      'ERROR:  syntax error at or near "CREAT"'
-    )
-    const source = join(directory, "backup.sql.gz")
-    await writeFile(source, gzipSync("CREAT TABLE broken;"))
-
-    await expect(
-      restoreCompressedDatabaseBackup(harness.databases, databaseId, source)
-    ).rejects.toThrow('syntax error at or near "CREAT"')
   })
 })

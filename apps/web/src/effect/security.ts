@@ -5,7 +5,7 @@ import type {
   RelaySecurityContainer,
   RelaySecurityTargets,
 } from "@workspace/contracts"
-import { Clock, Effect } from "effect"
+import { Clock, Effect, Predicate } from "effect"
 
 import { Database } from "@/effect/database"
 import type { GrypeFinding } from "@/effect/grype"
@@ -15,11 +15,10 @@ import {
   emptySeverityCounts,
   securityScopeKey,
   severityAt,
-  type ResourceSecuritySummary,
   type SecurityFindingSummary,
-  type SecuritySummary,
   type SecurityTarget,
 } from "@/lib/security"
+import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
 // What Hearth keeps of each Relay's inventories and what Grype found in
 // them. See migration 0027 for the tables.
@@ -177,10 +176,31 @@ export const syncSecurityTargetsEffect = Effect.fn("security.syncTargets")(
   }
 )
 
+/**
+ * Has the host inventoried again after its packages changed, unless that's
+ * already been done. Asked each sync, so someone who closed Kiln during the
+ * update still sees what it fixed.
+ */
+export const requestHostInventoryEffect = Effect.fn(
+  "security.requestHostInventory"
+)(function* (relayId: string, updatedAt: number) {
+  const database = yield* Database
+  yield* database.execute(
+    "security.requestHostInventory",
+    `UPDATE ${databaseTable("security_sbom")}
+        SET requested_at = ?
+      WHERE relay_id = ? AND sbom_key = ?
+        AND collected_at < ?
+        AND (requested_at IS NULL OR requested_at < ?)`,
+    [updatedAt, relayId, HOST_SBOM, updatedAt, updatedAt]
+  )
+})
+
 export interface DueInventory {
   readonly collectedAt: number | null
   readonly image: string | null
-  readonly requested: boolean
+  /** When someone or something asked for this one, if that's still wanted. */
+  readonly requestedAt: number | null
   readonly sbomKey: string
 }
 
@@ -197,21 +217,21 @@ export const dueInventoriesEffect = Effect.fn("security.dueInventories")(
       RowDataPacket & {
         collected_at: number | string | null
         image: string | null
-        requested: number
+        requested_at: number | string | null
         sbom_key: string
       }
     >(
       "security.dueInventories",
       `SELECT sbom_key, image, collected_at,
-              (requested_at IS NOT NULL
-                AND (collected_at IS NULL OR requested_at > collected_at))
-                AS requested
+              IF(collected_at IS NULL OR requested_at > collected_at,
+                requested_at, NULL) AS requested_at
          FROM ${databaseTable("security_sbom")}
         WHERE relay_id = ?
           AND ((requested_at IS NOT NULL
                  AND (collected_at IS NULL OR requested_at > collected_at)
                  AND (inventory_attempted_at IS NULL
-                   OR inventory_attempted_at < requested_at))
+                   OR inventory_attempted_at < requested_at
+                   OR inventory_attempted_at < ?))
             OR (document IS NULL
                  AND (inventory_attempted_at IS NULL
                    OR inventory_attempted_at < ?))
@@ -222,6 +242,7 @@ export const dueInventoriesEffect = Effect.fn("security.dueInventories")(
       [
         relayId,
         now - INVENTORY_RETRY_MS,
+        now - INVENTORY_RETRY_MS,
         HOST_SBOM,
         now - HOST_INVENTORY_MAX_AGE_MS,
         now - INVENTORY_RETRY_MS,
@@ -231,7 +252,7 @@ export const dueInventoriesEffect = Effect.fn("security.dueInventories")(
     return rows.map((row): DueInventory => ({
       collectedAt: row.collected_at === null ? null : Number(row.collected_at),
       image: row.image,
-      requested: Boolean(row.requested),
+      requestedAt: row.requested_at === null ? null : Number(row.requested_at),
       sbomKey: row.sbom_key,
     }))
   }
@@ -311,6 +332,49 @@ export const pendingMatchesEffect = Effect.fn("security.pendingMatches")(
     return rows.map((row) => ({ relayId: row.relay_id, sbomKey: row.sbom_key }))
   }
 )
+
+// Whether someone paused every scan, across every Relay: one Hearth-wide
+// setting, read each sweep, so every Hearth stops. Until someone changes it,
+// KILN_SECURITY_SCANS_PAUSED decides.
+const scansSettingId = "00000000-0000-4000-8000-000000000005"
+const scansSettingKey = "security.scans"
+
+/** Whether security scans are paused everywhere. */
+export const securityScansPausedEffect = Effect.fn("security.scansPaused")(
+  function* () {
+    const database = yield* Database
+    const rows = yield* database.queryRows<
+      RowDataPacket & { setting_value: unknown }
+    >(
+      "security.scansPaused",
+      `SELECT setting_value FROM ${databaseTable("setting")}
+        WHERE id = ? AND user_id IS NULL AND setting_key = ?
+        LIMIT 1`,
+      [scansSettingId, scansSettingKey]
+    )
+    const row = rows[0]
+    if (!row) return readHearthSetting(hearthSettings.securityScansPaused)
+    const raw = row.setting_value
+    const value: unknown = typeof raw === "string" ? JSON.parse(raw) : raw
+    return Predicate.hasProperty(value, "paused") && value.paused === true
+  }
+)
+
+export const saveSecurityScansPausedEffect = Effect.fn(
+  "security.saveScansPaused"
+)(function* (paused: boolean) {
+  const database = yield* Database
+  const now = yield* Clock.currentTimeMillis
+  yield* database.execute(
+    "security.saveScansPaused",
+    `INSERT INTO ${databaseTable("setting")}
+       (id, user_id, setting_key, setting_value, created_at, updated_at)
+     VALUES (?, NULL, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value),
+                             updated_at = VALUES(updated_at)`,
+    [scansSettingId, scansSettingKey, JSON.stringify({ paused }), now, now]
+  )
+})
 
 /** Whether Hearth holds any inventory, so it needs Grype's database. */
 export const hasInventoriesEffect = Effect.fn("security.hasInventories")(
@@ -540,8 +604,6 @@ interface FindingRow extends RowDataPacket {
   package_name: string
   package_type: string
   package_version: string
-  relay_id: string
-  sbom_key: string
   severity: number
   url: string | null
   vulnerability_id: string
@@ -587,17 +649,24 @@ export const loadSecurityTargetsEffect = Effect.fn("security.loadTargets")(
     ])
     const summaries = new Map<
       string,
-      Pick<SecurityTarget, "counts" | "fixable" | "knownExploited">
+      Pick<
+        SecurityTarget,
+        "counts" | "fixable" | "fixableCritical" | "knownExploited"
+      >
     >()
     for (const row of counts) {
       const key = `${row.relay_id}/${row.sbom_key}`
       const summary = summaries.get(key) ?? {
         counts: emptySeverityCounts(),
         fixable: 0,
+        fixableCritical: 0,
         knownExploited: 0,
       }
-      summary.counts[severityAt(row.severity)] += Number(row.findings)
+      const severity = severityAt(row.severity)
+      summary.counts[severity] += Number(row.findings)
       summary.fixable += Number(row.fixable)
+      if (severity === "critical")
+        summary.fixableCritical += Number(row.fixable)
       summary.knownExploited += Number(row.known_exploited)
       summaries.set(key, summary)
     }
@@ -614,6 +683,7 @@ export const loadSecurityTargetsEffect = Effect.fn("security.loadTargets")(
           distro: row.distro,
           error: row.inventory_error ?? row.match_error,
           fixable: summary?.fixable ?? 0,
+          fixableCritical: summary?.fixableCritical ?? 0,
           image: row.image,
           knownExploited: summary?.knownExploited ?? 0,
           packages: row.package_count,
@@ -639,29 +709,17 @@ export const loadSecurityTargetsEffect = Effect.fn("security.loadTargets")(
   }
 )
 
-/**
- * The findings in these inventories, one per vulnerability and package in
- * each inventory, most urgent first: known exploited, then by severity, then by risk.
- */
-export const loadSecurityFindingsEffect = Effect.fn("security.loadFindings")(
+/** Counts every finding in these inventories once per vulnerability and package. */
+export const loadSecuritySummaryEffect = Effect.fn("security.loadSummary")(
   function* (
     inventories: ReadonlyArray<{
       readonly relayId: string
       readonly sbomKey: string
-      readonly targetKeys: ReadonlyArray<string>
-    }>,
-    // Only the most urgent, as a resource's page shows; all without one.
-    limit?: number
+    }>
   ) {
-    if (!inventories.length) {
-      return { findings: [], summary: emptySecuritySummary() }
-    }
+    const summary = emptySecuritySummary()
+    if (!inventories.length) return summary
     const database = yield* Database
-    const pairs = inventories.flatMap((inventory) => [
-      inventory.relayId,
-      inventory.sbomKey,
-    ])
-    const inPairs = `(f.relay_id, f.sbom_key) IN (${inventories.map(() => "(?, ?)").join(", ")})`
     const totals = yield* database.queryRows<
       RowDataPacket & {
         findings: number
@@ -670,7 +728,7 @@ export const loadSecurityFindingsEffect = Effect.fn("security.loadFindings")(
         severity: number
       }
     >(
-      "security.loadFindings.summary",
+      "security.loadSummary",
       `SELECT f.severity,
               COUNT(DISTINCT f.vulnerability_id, ${findingPackage}) AS findings,
               COUNT(DISTINCT CASE WHEN f.fix_state = 'fixed'
@@ -682,41 +740,46 @@ export const loadSecurityFindingsEffect = Effect.fn("security.loadFindings")(
          FROM ${databaseTable("security_finding")} f
          LEFT JOIN ${databaseTable("security_vulnerability")} v
            ON v.id = f.vulnerability_id
-        WHERE ${inPairs}
+        WHERE (f.relay_id, f.sbom_key) IN (${inventories.map(() => "(?, ?)").join(", ")})
         GROUP BY f.severity`,
-      pairs
+      inventories.flatMap((inventory) => [inventory.relayId, inventory.sbomKey])
     )
-    const summary = emptySecuritySummary()
     for (const row of totals) {
-      summary.counts[severityAt(row.severity)] += Number(row.findings)
+      const severity = severityAt(row.severity)
+      summary.counts[severity] += Number(row.findings)
       summary.fixable += Number(row.fixable)
+      if (severity === "critical")
+        summary.fixableCritical += Number(row.fixable)
       summary.knownExploited += Number(row.known_exploited)
     }
+    return summary
+  }
+)
+
+/**
+ * One inventory's findings, one per vulnerability and package, most urgent
+ * first: known exploited, then by severity, then by risk.
+ */
+export const loadSecurityFindingsEffect = Effect.fn("security.loadFindings")(
+  function* (relayId: string, sbomKey: string, limit: number) {
+    const database = yield* Database
     const rows = yield* database.queryRows<FindingRow>(
       "security.loadFindings",
-      `SELECT f.relay_id, f.sbom_key, f.vulnerability_id,
-              ${findingPackage} AS package_name, f.package_version, f.package_type, f.severity, f.fix_state,
+      `SELECT f.vulnerability_id, ${findingPackage} AS package_name,
+              f.package_version, f.package_type, f.severity, f.fix_state,
               f.fixed_version, f.first_seen_at, v.url, v.known_exploited
          FROM ${databaseTable("security_finding")} f
          LEFT JOIN ${databaseTable("security_vulnerability")} v
            ON v.id = f.vulnerability_id
-        WHERE (f.relay_id, f.sbom_key) IN (${inventories.map(() => "(?, ?)").join(", ")})
+        WHERE f.relay_id = ? AND f.sbom_key = ?
         ORDER BY COALESCE(v.known_exploited, 0) DESC, f.severity DESC,
-                 f.fix_state = 'fixed' DESC, f.risk DESC, f.vulnerability_id${
-                   limit === undefined ? "" : ` LIMIT ${Math.max(1, limit * 8)}`
-                 }`,
-      inventories.flatMap((inventory) => [inventory.relayId, inventory.sbomKey])
-    )
-    const targets = new Map(
-      inventories.map((inventory) => [
-        `${inventory.relayId}/${inventory.sbomKey}`,
-        inventory.targetKeys,
-      ])
+                 f.fix_state = 'fixed' DESC, f.risk DESC, f.vulnerability_id
+        LIMIT ${Math.max(1, limit * 4)}`,
+      [relayId, sbomKey]
     )
     const findings = new Map<string, SecurityFindingSummary>()
     for (const row of rows) {
-      // Per inventory, so each says what's installed and what fixes it there.
-      const key = `${row.relay_id}/${row.sbom_key}\u0000${row.vulnerability_id}\u0000${row.package_name}`
+      const key = `${row.vulnerability_id}\u0000${row.package_name}`
       const finding = findings.get(key) ?? {
         firstSeenAt: Number(row.first_seen_at),
         fixState: row.fix_state,
@@ -726,16 +789,11 @@ export const loadSecurityFindingsEffect = Effect.fn("security.loadFindings")(
         packageName: row.package_name,
         packageType: row.package_type,
         severity: severityAt(row.severity),
-        targets: [],
         url: row.url,
         vulnerabilityId: row.vulnerability_id,
       }
       if (!finding.installedVersions.includes(row.package_version)) {
         finding.installedVersions.push(row.package_version)
-      }
-      for (const target of targets.get(`${row.relay_id}/${row.sbom_key}`) ??
-        []) {
-        if (!finding.targets.includes(target)) finding.targets.push(target)
       }
       finding.firstSeenAt = Math.min(
         finding.firstSeenAt,
@@ -743,35 +801,9 @@ export const loadSecurityFindingsEffect = Effect.fn("security.loadFindings")(
       )
       findings.set(key, finding)
     }
-    const all = [...findings.values()]
-    return {
-      findings: limit === undefined ? all : all.slice(0, limit),
-      summary,
-    }
+    return [...findings.values()].slice(0, limit)
   }
 )
-
-/** What one resource's page says about its vulnerabilities. */
-export function resourceSecuritySummary(
-  targets: ReadonlyArray<SecurityTarget>,
-  findings: ReadonlyArray<SecurityFindingSummary>,
-  summary: SecuritySummary
-): ResourceSecuritySummary | null {
-  const checked = targets.filter((target) => target.checkedAt !== null)
-  if (!checked.length) return null
-  return {
-    checkedAt: Math.min(...checked.map((target) => target.checkedAt ?? 0)),
-    ...summary,
-    top: findings.slice(0, 3).map((finding) => ({
-      fixedVersion: finding.fixedVersion,
-      installedVersions: finding.installedVersions,
-      knownExploited: finding.knownExploited,
-      packageName: finding.packageName,
-      severity: finding.severity,
-      vulnerabilityId: finding.vulnerabilityId,
-    })),
-  }
-}
 
 // ------------------------------------------------------------- announcing
 

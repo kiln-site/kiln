@@ -19,6 +19,7 @@ export function PermissionDialogContent({
   footer,
   children,
   className,
+  showCloseButton = true,
 }: {
   title: ReactNode
   description: ReactNode
@@ -27,11 +28,14 @@ export function PermissionDialogContent({
   footer?: ReactNode
   children: ReactNode
   className?: string
+  /** False when `header` places its own close button, in line with it. */
+  showCloseButton?: boolean
 }) {
   const headerRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   return (
     <DialogContent
+      showCloseButton={showCloseButton}
       // Opening focuses the field marked for it, not the first button, which
       // could be an email that reveals itself on focus.
       initialFocus={() =>
@@ -44,7 +48,13 @@ export function PermissionDialogContent({
         className
       )}
     >
-      <div ref={headerRef} className="shrink-0 border-b px-5 pt-4 pr-14 pb-3">
+      <div
+        ref={headerRef}
+        className={cn(
+          "shrink-0 border-b",
+          showCloseButton ? "px-5 pt-4 pr-14 pb-3" : "py-3 pr-3 pl-5 sm:py-2"
+        )}
+      >
         <DialogTitle className={header ? "sr-only" : undefined}>
           {title}
         </DialogTitle>
