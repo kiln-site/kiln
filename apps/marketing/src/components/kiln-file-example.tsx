@@ -7,18 +7,26 @@ import { CopyButton } from "~/components/copy-button"
 const lines = kilnFile.trimEnd().split("\n")
 const byteCount = new TextEncoder().encode(kilnFile).length
 const code = lines.map((line, index) => {
-  if (line.startsWith("#")) {
-    return (
-      <span key={index} className="text-muted-foreground italic">
-        {line}
-        {"\n"}
-      </span>
-    )
-  }
   const colon = line.indexOf(":")
   if (colon === -1) return line + "\n"
   const key = line.slice(0, colon)
   const value = line.slice(colon + 1)
+  if (value.startsWith(" #")) {
+    return (
+      <span key={index}>
+        <span className="max-sm:inline-flex max-sm:flex-col-reverse max-sm:align-top">
+          <span className="text-[oklch(0.74_0.08_225)] sm:inline-block sm:w-[14ch]">
+            {key}
+            <span className="text-muted-foreground">:</span>
+          </span>
+          <span className="text-muted-foreground italic max-sm:whitespace-normal">
+            {value}
+          </span>
+        </span>
+        {"\n"}
+      </span>
+    )
+  }
   const color = value.startsWith(' "')
     ? "text-[oklch(0.76_0.09_148)]"
     : value === " true"
@@ -49,7 +57,16 @@ export function KilnFileExample() {
           aria-hidden="true"
           className="border-r border-border bg-[var(--surface-low)] px-2 py-4 text-right text-muted-foreground/70 select-none sm:px-3"
         >
-          {lines.map((_, index) => index + 1).join("\n")}
+          {lines.map((line, index) => (
+            <span
+              key={index}
+              className={
+                line.includes(": #") ? "block max-sm:h-[2lh]" : "block"
+              }
+            >
+              {index + 1}
+            </span>
+          ))}
         </pre>
         <pre className="px-2 py-4 sm:px-4">
           <code>{code}</code>

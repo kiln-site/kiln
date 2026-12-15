@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://kiln.site/#editor">Try the editor</a> ·
+  <a href="https://kiln.site/#kiln-file">Kiln file example</a> ·
   <a href="docs/self-hosting.md">Self-hosting</a> ·
   <a href="apps/cli/README.md">CLI</a> ·
   <a href="https://discord.gg/gu76VAtSK5">Discord</a>
@@ -49,26 +49,22 @@ and connects MySQL and Redis without storing passwords in Git.
 format: kiln.file/v1
 alias: scores
 
-# Build from the repo root
-build:
+build: # Build from the repo root
   type: dockerfile
-  path: Dockerfile
+  path: ./Dockerfile
 
-# Set your domain and app port
-routes:
+routes: # Set your domain and app port
   - hostname: scores.example.com
     targetPort: 3000
     primary: true
 
-# Create MySQL and Redis
-databases:
+databases: # Create MySQL and Redis
   main:
     brick: mysql
   cache:
     brick: redis
 
-# Keep credentials out of Git
-environment:
+environment: # Keep credentials out of Git
   MYSQL_URL: "{{ main.url }}"
   REDIS_URL: "{{ cache.url }}"
 ```
