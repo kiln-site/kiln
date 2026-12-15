@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import type { RelayNode } from "@workspace/contracts"
-import { Server } from "lucide-react"
+import { Info, Server } from "lucide-react"
 
 import { InfoCopyValue, InfoFact, InfoRailCard } from "@/components/info-page"
 import { useRelayLiveStatus } from "@/components/relay/relay-presentation"
@@ -189,6 +189,23 @@ const RelayNodeUsage = React.memo(function RelayNodeUsage({
         total={reading?.storage.totalBytes}
         indicatorClassName="[&_[data-slot=progress-indicator]]:bg-emerald-400/80"
       />
+      {reading?.storage.largerPartitionBytes ? (
+        <p className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+          <Info aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            The filesystem is smaller than its{" "}
+            {formatBytes(reading.storage.largerPartitionBytes)} partition.{" "}
+            <a
+              href="https://kiln.site/docs/troubleshooting#disk-size-after-expansion"
+              target="_blank"
+              rel="noreferrer"
+              className="text-foreground underline underline-offset-2"
+            >
+              How to grow the filesystem
+            </a>
+          </span>
+        </p>
+      ) : null}
     </div>
   )
 })

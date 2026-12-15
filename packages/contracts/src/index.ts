@@ -2713,6 +2713,8 @@ export const relayNodeSchema = z.object({
   storage: z.object({
     totalBytes: z.number().nonnegative(),
     usedBytes: z.number().nonnegative(),
+    /** Present only when the backing partition is much larger than the filesystem. */
+    largerPartitionBytes: z.number().int().positive().optional(),
   }),
   docker: z.object({
     available: z.boolean(),
