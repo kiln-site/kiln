@@ -24,15 +24,17 @@ refuse() { echo "refused $1"; exit 0; }
 id=${id}
 sys=/sys/dev/block/$id
 [ -f "$sys/partition" ] && [ -d "$sys/../device" ] || refuse "A direct disk partition is required."
+command -v mountpoint >/dev/null || refuse "Install mountpoint on the node to verify this filesystem."
 device=$(readlink -f "/dev/block/$id") || refuse "Could not resolve the partition."
-[ -b "$device" ] && [ "$(stat -Lc '%Hr:%Lr' "$device")" = "$id" ] || refuse "The partition changed."
+[ -b "$device" ] && [ "$(mountpoint -x "$device")" = "$id" ] || refuse "The partition changed."
 [ "$(blockdev --getsize64 "$device")" = "${bytes}" ] || refuse "Could not verify the partition size."
 set -- $(findmnt -rn -S "$id" -o ID,FSTYPE,FSROOT,TARGET,VFS-OPTIONS)
-[ "$#" = 5 ] && [ "$2" = "${filesystem}" ] && [ "$3" = / ] || refuse "A single mounted ext4 or XFS filesystem is required."
+[ "$#" = 5 ] && [ "$3" = / ] || refuse "A single mount of the entire filesystem is required."
+[ "$2" = "${filesystem}" ] || refuse "Kiln can only expand ext4 and XFS filesystems."
 mount=$4
 case "$mount" in *[!a-zA-Z0-9_./-]*) refuse "This mount path requires manual expansion." ;; esac
 case ",$5," in *,rw,*) ;; *) refuse "The filesystem is read-only." ;; esac
-[ "$(stat -Lc '%Hd:%Ld' "$mount")" = "$id" ] || refuse "The mount changed."
+[ "$(mountpoint -d "$mount")" = "$id" ] || refuse "The mount changed."
 mountId=$1
 set -- $(stat -fLc '%b %S' "$mount")
 [ "$#" = 2 ] && [ "$(($1 * $2))" = "${totalBytes}" ] || refuse "The filesystem size changed or a quota is active."
