@@ -5,7 +5,7 @@ Check `kiln relay info <relay-id>` for capacity and
 Confirm whether provisioning should start the server.
 
 ```sh
-kiln servers create <relay-id> paper --name survival --memory 4GiB --disk 25GiB
+kiln servers create <relay-id> paper --name survival --alias survival --memory 4GiB --disk 25GiB
 kiln server info <id>
 kiln server startup <id> --memory 6GiB --cpu 2
 kiln server wait <id>
@@ -13,7 +13,8 @@ kiln server wait <id>
 
 - Use positional Brick ID or `--brick` on create. Supplying a custom HTTPS
   recipe can save it to the account. Review its origin and contents first.
-  `--alias` sets the reference name.
+  Choose a stable `--alias` so an [App](apps.md) can reference the game
+  server with `{{ survival.host }}` and `{{ survival.port }}` after approval.
 - `kiln server startup <id>` with flags patches supplied settings.
   `kiln server brick <id> <brick>` or `startup --brick` switches recipes,
   resetting inputs to the new defaults plus supplied variables.
