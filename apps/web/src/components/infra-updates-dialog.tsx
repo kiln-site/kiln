@@ -214,6 +214,7 @@ const updateFailureStorageKey = "kiln.system-update-failures"
 const relaysAfterHearthWaitMs = 3 * 60_000
 const relaysAfterHearthPollMs = 5_000
 const systemUpdateToastId = "system-update"
+const systemUpdateProgressToastId = "system-update-progress"
 const checkNoticeDuration = 5_000
 const minimumUpdateCheckDuration = 750
 const completedUpdateDisplayDuration = 1_500
@@ -312,6 +313,9 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
       inactiveUpdateBatch
     )
   const completedOperations = React.useRef(new Set<string>())
+  const showProgress = React.useRef<ReturnType<
+    typeof createUpdateProgressToast
+  > | null>(null)
   const reconnectingOperations = React.useRef(new Set<string>())
   const mockTimers = React.useRef<Array<number>>([])
   const completedUpdateTimers = React.useRef(new Set<number>())
@@ -412,10 +416,8 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
       const versionName =
         first.versionName ?? friendlyVersionName(first.targetVersion)
       batch.current = beginSystemUpdateBatch(batch.current, versionName)
-      showSystemUpdateProgressToast(
-        batch.current.versionName ?? versionName,
-        reconnectingOperations.current.size > 0
-      )
+      showProgress.current ??= createUpdateProgressToast(versionName)
+      showProgress.current(reconnectingOperations.current.size > 0)
       replaceActive([...activeRef.current, ...unfollowed])
     },
     [activityStore, queryClient, replaceActive]
@@ -527,11 +529,10 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
         batch.current,
         update.latestVersionName
       )
-      dismissToast(systemUpdateToastId)
-      showSystemUpdateProgressToast(
-        batch.current.versionName ?? update.latestVersionName,
-        false
+      showProgress.current ??= createUpdateProgressToast(
+        update.latestVersionName
       )
+      showProgress.current(false)
       await cancelOverviewQuery
     },
     onSuccess: ({ failures }) => {
@@ -555,8 +556,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
       const isReconnecting = reconnectingOperations.current.size > 0
       if (wasReconnecting === isReconnecting) return
       if (!batch.current.active || activeRef.current.length === 0) return
-      showSystemUpdateProgressToast(
-        batch.current.versionName ?? "the latest version",
+      showProgress.current?.(
         isReconnecting,
         open ? undefined : () => onRetryTarget(null)
       )
@@ -667,7 +667,8 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
           publishDisplayedActive()
           // Reload as soon as Hearth is ready: the Relays' updates carry on
           // without this page, and the reloaded one follows them.
-          dismissToast(systemUpdateToastId)
+          dismissToast(systemUpdateProgressToastId)
+          showProgress.current = null
           setHearthCompletion(completion)
         }
       } else {
@@ -692,8 +693,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
   React.useEffect(() => {
     if (!batch.current.active) return
     if (activeRef.current.length > 0 || updateMutation.isPending) {
-      showSystemUpdateProgressToast(
-        batch.current.versionName ?? "the latest version",
+      showProgress.current?.(
         reconnectingOperations.current.size > 0,
         open ? undefined : () => onRetryTarget(null)
       )
@@ -701,6 +701,8 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
     }
 
     const completedBatch = batch.current
+    dismissToast(systemUpdateProgressToastId)
+    showProgress.current = null
     batch.current = inactiveSystemUpdateBatch<
       UpdateFailure,
       HearthUpdateCompletion
@@ -726,12 +728,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
       )
     }
 
-    if (hearth) {
-      if (failures.length === 0 && completedBatch.unconfirmed.length === 0) {
-        dismissToast(systemUpdateToastId)
-      }
-      setHearthCompletion(hearth)
-    }
+    if (hearth) setHearthCompletion(hearth)
   }, [
     active.length,
     githubIssuesUrl,
@@ -831,7 +828,8 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
         queryKeys.updateIndicator,
         "updating"
       )
-      showSystemUpdateProgressToast(latestVersionName, false)
+      const showMockProgress = createUpdateProgressToast(latestVersionName)
+      showMockProgress(false)
       const viewedHearth = updates.find(isViewedHearthUpdate)
       const toastTimelineUpdate = viewedHearth ?? updates[0]
       for (const update of updates) {
@@ -886,10 +884,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
                 (phase === "reconnecting" ||
                   phases[index - 1] === "reconnecting")
               ) {
-                showSystemUpdateProgressToast(
-                  latestVersionName,
-                  phase === "reconnecting"
-                )
+                showMockProgress(phase === "reconnecting")
               }
             },
             phaseDuration * (index + 1)
@@ -933,16 +928,14 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
               null
             )
           }
+          dismissToast(systemUpdateProgressToastId)
           if (viewedHearth) {
-            dismissToast(systemUpdateToastId)
             activityStore.setHearthReloadRequired(true)
             setHearthCompletion({
               version: latestVersion,
               versionName: latestVersionName,
             })
-          } else if (failRelays) {
-            dismissToast(systemUpdateToastId)
-          } else {
+          } else if (!failRelays) {
             showSystemUpdateSuccessToast(latestVersionName)
           }
         },
@@ -4342,21 +4335,26 @@ function registerUpdatePresence(update: ActiveUpdate): void {
   dismissConnectionToasts(update)
 }
 
-function showSystemUpdateProgressToast(
-  versionName: string,
-  reconnecting: boolean,
-  onOpen?: () => void
-): void {
-  showToast({
-    type: "loading",
-    message: `Updating Kiln to ${versionName}`,
-    id: systemUpdateToastId,
-    description: reconnecting ? "Reconnecting…" : undefined,
-    duration: Infinity,
-    closeButton: false,
-    dismissible: false,
-    action: onOpen ? { label: "View updates", onClick: onOpen } : undefined,
-  })
+// A dismissal lasts for this batch, including reconnects and dialog changes.
+function createUpdateProgressToast(versionName: string) {
+  dismissToast(systemUpdateToastId)
+  let dismissed = false
+  return (reconnecting: boolean, onOpen?: () => void) => {
+    if (dismissed) return
+    showToast({
+      // Sonner hides the close button on loading toasts.
+      icon: <LoaderCircle className="size-4 animate-spin text-primary-ink" />,
+      className: "[--kiln-toast-accent:var(--primary-ink)]!",
+      message: `Updating Kiln to ${versionName}`,
+      id: systemUpdateProgressToastId,
+      description: reconnecting ? "Reconnecting…" : undefined,
+      duration: Infinity,
+      onDismiss: () => {
+        dismissed = true
+      },
+      action: onOpen ? { label: "View updates", onClick: onOpen } : undefined,
+    })
+  }
 }
 
 function showSystemUpdateSuccessToast(versionName: string): void {
