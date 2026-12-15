@@ -139,7 +139,7 @@ describe("the official Bricks", () => {
     }
   })
 
-  it("load, and resolve with nothing answered", async () => {
+  it("load and resolve with only required answers", async () => {
     const { bricks } = await catalogAt("bricks.yml").catalog()
     const ids = (kind: string) =>
       bricks
@@ -147,11 +147,19 @@ describe("the official Bricks", () => {
         .map((brick) => brick.metadata.id)
         .sort()
     expect(ids("game-server")).toEqual([
+      "ark",
+      "core-keeper",
       "fabric",
+      "factorio",
       "folia",
       "forge",
+      "hytale",
       "palworld",
       "paper",
+      "rust",
+      "satisfactory",
+      "terraria",
+      "valheim",
       "velocity",
     ])
     expect(ids("database")).toEqual([
@@ -169,7 +177,12 @@ describe("the official Bricks", () => {
       } else if (definition.kind === "tunnel") {
         expect(() => tunnelBrick(definition, source)).not.toThrow()
       } else {
-        expect(() => resolveBrick(definition, {})).not.toThrow()
+        // Valheim requires a join password the owner can give to players.
+        const answers: Record<string, string> =
+          definition.metadata.id === "valheim"
+            ? { password: "test-world-key" }
+            : {}
+        expect(() => resolveBrick(definition, answers)).not.toThrow()
       }
     }
   })
