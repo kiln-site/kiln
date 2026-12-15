@@ -132,7 +132,12 @@ function followKeyboard(content: HTMLDivElement) {
     content.style.bottom = below > 0 ? `${below}px` : ""
     // Safari may scroll the page up to reveal the focused field instead, so
     // always fit the visible height to keep the drawer's top on screen.
-    content.style.maxHeight = `min(75dvh, ${Math.round(viewport.height - 16)}px)`
+    // Drawers with a preferred minimum must fit above the keyboard, too.
+    content.style.setProperty(
+      "--drawer-available-height",
+      `${Math.max(0, Math.round(viewport.height - 16))}px`
+    )
+    content.style.maxHeight = "min(75dvh, var(--drawer-available-height))"
   }
   const schedule = () => {
     request ??= requestAnimationFrame(update)

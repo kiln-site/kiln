@@ -109,10 +109,14 @@ export function DrawerPopoverTrigger({
  */
 export function DrawerPopoverContent({
   children,
+  drawerClassName,
   onCloseAutoFocus,
   title,
   ...props
-}: React.ComponentProps<typeof PopoverContent> & { title: string }) {
+}: React.ComponentProps<typeof PopoverContent> & {
+  title: string
+  drawerClassName?: string
+}) {
   const { closed, drawer } = React.useContext(DrawerPopoverSurfaceContext)
   // Runs once the surface has unmounted, just before focus returns to the
   // trigger unless the caller prevents it.
@@ -131,7 +135,10 @@ export function DrawerPopoverContent({
     )
   }
   return (
-    <DrawerContent onCloseAutoFocus={handleCloseAutoFocus}>
+    <DrawerContent
+      className={drawerClassName}
+      onCloseAutoFocus={handleCloseAutoFocus}
+    >
       <DrawerTitle className="sr-only">{title}</DrawerTitle>
       {children}
     </DrawerContent>

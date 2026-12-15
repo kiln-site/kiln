@@ -7,7 +7,7 @@ import {
   useQueryClient,
   queryOptions,
 } from "@tanstack/react-query"
-import { Tag } from "lucide-react"
+import { Plus, Tag } from "lucide-react"
 import {
   Tooltip,
   TooltipContent,
@@ -15,6 +15,7 @@ import {
 } from "@workspace/ui/components/tooltip"
 import {
   InstancePickerContent,
+  InstancePickerFooterAction,
   type InstancePickerItem,
 } from "@/components/instance-picker"
 import {
@@ -40,6 +41,8 @@ export const tagsQuery = queryOptions({
 })
 type Entry = Awaited<ReturnType<typeof getTags>>["tags"][number]
 const empty: Entry[] = []
+const tagDrawerClassName =
+  "min-h-[min(45dvh,24rem,var(--drawer-available-height,75dvh))]"
 // The same query result feeds the whole table. Build the reverse index once.
 const memberships = new WeakMap<Entry, Set<string>>()
 function contains(tag: Entry, id: string) {
@@ -121,7 +124,7 @@ function TagSettings({
         Number(days) <= 36500)
     : tagName.safeParse(name).success
   return (
-    <div className="grid gap-3 p-4">
+    <div className="grid gap-3 overflow-y-auto p-4">
       {retention ? (
         <>
           <h3 className="truncate font-medium">{tag.name}</h3>
@@ -221,6 +224,80 @@ function TagSettings({
     </div>
   )
 }
+function NewTag({
+  initialName,
+  tags,
+  pending,
+  cancel,
+  create,
+}: {
+  initialName: string
+  tags: Entry[]
+  pending: boolean
+  cancel: () => void
+  create: (name: string) => void
+}) {
+  const [value, setValue] = React.useState(initialName)
+  const name = value.trim()
+  const valid = tagName.safeParse(name)
+  const duplicate = tags.some(
+    (t) => t.name.toLowerCase() === name.toLowerCase()
+  )
+  const error = duplicate
+    ? "That tag already exists."
+    : name && !valid.success
+      ? valid.error.issues[0]?.message
+      : null
+  const disabled = pending || !valid.success || duplicate
+  return (
+    <div className="flex min-h-0 grow flex-col gap-3 overflow-auto p-4">
+      <label className="grid gap-2 text-sm font-medium">
+        New tag
+        <Input
+          autoFocus
+          placeholder="Tag name"
+          maxLength={48}
+          autoCapitalize="none"
+          value={value}
+          disabled={pending}
+          aria-invalid={!!error}
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing) return
+            event.preventDefault()
+            event.stopPropagation()
+            if (!disabled) create(name)
+          }}
+        />
+      </label>
+      {error ? (
+        <p role="alert" className="type-support text-destructive">
+          {error}
+        </p>
+      ) : null}
+      <div className="mt-auto flex justify-end gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={pending}
+          onClick={cancel}
+        >
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          disabled={disabled}
+          onClick={() => create(name)}
+        >
+          Create tag
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 type TagItem = InstancePickerItem<{ kind: "tag"; id: string }>
 function Choices({
   tags,
@@ -238,7 +315,30 @@ function Choices({
   matching?: boolean
 }) {
   const [edit, setEdit] = React.useState<Entry>()
+  const [newName, setNewName] = React.useState<string>()
   const create = useTagChange()
+  function createTag(name: string) {
+    if (create.isPending) return
+    create.mutate(
+      { action: "create", name },
+      {
+        onSuccess: ({ id }) => {
+          setNewName(undefined)
+          toggle?.(id)
+        },
+      }
+    )
+  }
+  if (newName !== undefined)
+    return (
+      <NewTag
+        initialName={newName}
+        tags={tags}
+        pending={create.isPending}
+        cancel={() => setNewName(undefined)}
+        create={createTag}
+      />
+    )
   if (edit && mode)
     return (
       <TagSettings tag={edit} mode={mode} back={() => setEdit(undefined)} />
@@ -281,7 +381,7 @@ function Choices({
     }
   })
   return (
-    <div className="flex min-h-0 flex-col overflow-hidden">
+    <div className="flex min-h-0 grow flex-col overflow-hidden">
       <InstancePickerContent<TagItem>
         items={items}
         filters="none"
@@ -290,11 +390,7 @@ function Choices({
         multiple={!mode}
         ariaLabel="Tags"
         searchPlaceholder="Find or create a tag"
-        emptyMessage={
-          tags.length
-            ? "No matching tags"
-            : "Type a name to create your first tag"
-        }
+        emptyMessage="No tags yet"
         {...(create.isPending ? { pendingKey: "new" } : {})}
         searchItem={(name) =>
           !tagName.safeParse(name).success ||
@@ -308,14 +404,24 @@ function Choices({
         }
         onSelect={(item) => {
           if (item.key === "new") {
-            create.mutate(
-              { action: "create", name: item.name },
-              { onSuccess: ({ id }) => toggle?.(id) }
-            )
+            createTag(item.name)
           } else if (mode) setEdit(tags.find((t) => t.id === item.key))
           else toggle?.(item.key)
         }}
-        footer={footer}
+        footer={(search) => (
+          <>
+            <div className="mt-auto shrink-0">
+              <InstancePickerFooterAction
+                icon={Plus}
+                label="New tag"
+                onClick={() => {
+                  if (!create.isPending) setNewName(search)
+                }}
+              />
+            </div>
+            {footer}
+          </>
+        )}
       />
     </div>
   )
@@ -347,6 +453,7 @@ export function TagManager({ retention = false }: { retention?: boolean }) {
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
       <DrawerPopoverContent
+        drawerClassName={tagDrawerClassName}
         title={label}
         align="end"
         className="w-80 overflow-hidden p-0"
@@ -403,12 +510,13 @@ export function TagButton({
         <TooltipContent>{label || "Tags"}</TooltipContent>
       </Tooltip>
       <DrawerPopoverContent
+        drawerClassName={tagDrawerClassName}
         title="Tags"
         align="end"
         className="w-80 overflow-hidden p-0"
       >
         {!admin ? (
-          <ul className="p-3">
+          <ul className="overflow-auto p-3">
             {selected.map((t) => (
               <li key={t.id}>{t.name}</li>
             ))}
@@ -588,6 +696,7 @@ export function TagField({
           </Button>
         </DrawerPopoverTrigger>
         <DrawerPopoverContent
+          drawerClassName={tagDrawerClassName}
           title="Tags"
           align="start"
           className="w-80 max-w-[95vw] p-0"

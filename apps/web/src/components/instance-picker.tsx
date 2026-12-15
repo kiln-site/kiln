@@ -93,7 +93,7 @@ interface InstancePickerContentProps<Item extends AnyPickerItem> {
   /** Form choices shouldn't inherit filters from navigation or change them. */
   filters?: "shared" | "local" | "none"
   /** Stays below the list, whatever it's searched for or filtered by. */
-  footer?: React.ReactNode
+  footer?: React.ReactNode | ((search: string) => React.ReactNode)
   /** Off when another field above the picker should take focus first. */
   focusSearch?: boolean
   /** Stays above the list, whatever it's searched for or filtered by. */
@@ -565,7 +565,7 @@ function InstancePickerContentView<
           onNavigate={onNavigate}
         />
       ) : null}
-      {footer}
+      {typeof footer === "function" ? footer(typedSearch) : footer}
       {searchAtBottom ? filterBar : null}
       {searchAtBottom ? searchBar : null}
     </>

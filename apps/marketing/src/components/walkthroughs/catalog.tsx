@@ -1,4 +1,5 @@
 import {
+  Plus,
   Tag,
   Check,
   Search,
@@ -551,6 +552,9 @@ const tagScene: Scene<{ step: number }> = {
                 <p className="text-xs text-muted-foreground">0 instances</p>
               </div>
             </div>
+            <Button variant="ghost" size="sm" className="w-full justify-start">
+              <Plus /> New tag
+            </Button>
             {step === 2 ? (
               <div className="grid gap-3 border-t pt-3">
                 <p className="text-sm">Will join Nightly</p>
