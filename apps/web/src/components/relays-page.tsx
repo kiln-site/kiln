@@ -1,3 +1,4 @@
+import { TagButton, useTagSearch } from "@/components/tags"
 import { RelayKindIcon } from "@/components/instance-kind-icon"
 import {
   PendingInvitationCard,
@@ -103,7 +104,7 @@ import {
   DataTableTextCell,
   useRowMenuDialogs,
   dataTableRowLinkClassName,
-  dataTableRowMenuTriggerClassName,
+  dataTableSharedMenuTriggerClassName,
   dataTablePhoneDetailCellClassName,
   dataTablePhoneDetailWidth,
 } from "@/components/data-table"
@@ -501,11 +502,12 @@ function RelayTable({
       ),
     [visibleSource.rows]
   )
+  const tagNames = useTagSearch()
   const [initialTableState] = React.useState(() => ({
     sorting: [{ desc: false, id: "relay" }],
   }))
-  const definition = React.useMemo(() => {
-    const columns = relayTableColumnHelper.columns([
+  const columns = React.useMemo(() => {
+    return relayTableColumnHelper.columns([
       relayTableColumnHelper.accessor((relay) => relay.instanceStatus, {
         id: "status",
         header: () => <span className="sr-only sm:not-sr-only">Status</span>,
@@ -562,7 +564,11 @@ function RelayTable({
                 <InstanceCard
                   state={relay.instanceState}
                   className="min-w-0 flex-1"
-                  instance={{ id: relay.id, kind: "relay", relayId: relay.id }}
+                  instance={{
+                    id: relay.id,
+                    kind: "relay",
+                    relayId: relay.id,
+                  }}
                   meta={
                     <span title={relay.id}>
                       {relay.nodeArch ?? "unknown"} <span aria-hidden>•</span>{" "}
@@ -649,7 +655,7 @@ function RelayTable({
           <RelayActions relay={row.original} onEdit={onEdit} />
         ),
         meta: dataTableColumnMeta(
-          { width: { base: "3rem", md: "10rem" } },
+          { width: { base: "5.5rem", md: "12.25rem" } },
           {
             cellClassName: "relative z-10 px-0 md:px-3",
             headerClassName: "px-1 md:px-3",
@@ -657,15 +663,22 @@ function RelayTable({
         ),
       }),
     ])
+  }, [onEdit])
+  const definition = React.useMemo(() => {
     return defineDataTable({
       ariaLabel: "Relays",
       columns,
       getRowId: relayRowKey,
       model: { initialState: initialTableState },
-      search: { fields: relayTableSearchFields },
+      search: {
+        fields: [
+          ...relayTableSearchFields,
+          (row: RelayTableItem) => tagNames(row.id),
+        ],
+      },
       virtualization: true,
     })
-  }, [initialTableState, onEdit])
+  }, [initialTableState, tagNames, columns])
 
   return (
     <DataTable
@@ -720,6 +733,7 @@ const RelayActions = React.memo(function RelayActions({
 
   return (
     <DataTableActionGroup>
+      <TagButton compact subjects={[{ id: relay.id, kind: "relay" }]} />
       <DataTableInlineActions>
         <RelayEditButton relay={relay} onEdit={onEdit} />
         <RelayPauseButton
@@ -736,7 +750,7 @@ const RelayActions = React.memo(function RelayActions({
             type="button"
             size="icon-sm"
             variant="ghost"
-            className={dataTableRowMenuTriggerClassName}
+            className={dataTableSharedMenuTriggerClassName}
             aria-label={`More actions for ${relay.name}`}
           >
             <EllipsisVertical />

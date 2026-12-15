@@ -1,3 +1,4 @@
+import { TagButton, useTagSearch } from "@/components/tags"
 import { primaryWebRoute } from "@workspace/contracts"
 import type { AppTableInventory, InstanceInventory } from "@workspace/contracts"
 import { AppKindIcon } from "@/components/instance-kind-icon"
@@ -52,7 +53,7 @@ import {
   DataTableTextCell,
   useRowMenuDialogs,
   dataTableRowLinkClassName,
-  dataTableRowMenuTriggerClassName,
+  dataTableSharedMenuTriggerClassName,
   dataTablePhoneDetailCellClassName,
   dataTablePhoneDetailWidth,
 } from "@/components/data-table"
@@ -262,11 +263,12 @@ const AppTable = React.memo(function AppTable({
     appFavorite
   )
   const favoritesFiltered = favoritesOnly && source.rows.length > 0
+  const tagNames = useTagSearch()
   const [initialTableState] = React.useState(() => ({
     sorting: [{ desc: false, id: "app" }],
   }))
-  const definition = React.useMemo(() => {
-    const columns = appTableColumnHelper.columns([
+  const columns = React.useMemo(() => {
+    return appTableColumnHelper.columns([
       appTableColumnHelper.accessor((app) => app.instanceStatus, {
         id: "status",
         header: () => <span className="sr-only sm:not-sr-only">Status</span>,
@@ -395,7 +397,7 @@ const AppTable = React.memo(function AppTable({
           />
         ),
         meta: dataTableColumnMeta(
-          { width: { base: "3rem", md: "7.5rem" } },
+          { width: { base: "5.5rem", md: "9.75rem" } },
           {
             cellClassName: "relative z-10 px-0 md:px-3",
             headerClassName: "px-1 md:px-3",
@@ -403,15 +405,22 @@ const AppTable = React.memo(function AppTable({
         ),
       }),
     ])
+  }, [onDelete])
+  const definition = React.useMemo(() => {
     return defineDataTable({
       ariaLabel: "Apps",
       columns,
       getRowId: appRowKey,
       model: { initialState: initialTableState },
-      search: { fields: appTableSearchFields },
+      search: {
+        fields: [
+          ...appTableSearchFields,
+          (row: AppDirectoryRow) => tagNames(row.id),
+        ],
+      },
       virtualization: true,
     })
-  }, [initialTableState, onDelete])
+  }, [initialTableState, tagNames, columns])
 
   return (
     <DataTable
@@ -501,6 +510,7 @@ const AppActions = React.memo(function AppActions({
 
   return (
     <DataTableActionGroup>
+      <TagButton compact subjects={[{ id: app.id, kind: "app" }]} />
       <DataTableInlineActions>
         {canDeploy ? (
           <Tooltip>
@@ -548,7 +558,7 @@ const AppActions = React.memo(function AppActions({
           <TooltipTrigger asChild>
             <DropdownMenuTrigger asChild>
               <Button
-                className={dataTableRowMenuTriggerClassName}
+                className={dataTableSharedMenuTriggerClassName}
                 aria-label={`More actions for ${app.name}`}
                 disabled={busy}
                 size="icon-sm"

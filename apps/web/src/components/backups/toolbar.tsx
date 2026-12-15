@@ -1,3 +1,4 @@
+import { TagManager } from "@/components/tags"
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Check, Plus, RefreshCw, SlidersHorizontal } from "lucide-react"
@@ -87,6 +88,7 @@ export const BackupToolbar = React.memo(function BackupToolbar({
       controls={
         <>
           {volumeControl}
+          <TagManager retention />
           <BackupStatusFilter statusFilterStore={statusFilterStore} />
         </>
       }

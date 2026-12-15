@@ -34,6 +34,7 @@ export type PickerIdentity =
   | InstancePickerIdentity
   | EndpointPickerIdentity
   | { kind: "variable"; id: string }
+  | { kind: "tag"; id: string }
 
 export interface InstancePickerItem<
   Identity extends PickerIdentity = InstanceNameInstance,

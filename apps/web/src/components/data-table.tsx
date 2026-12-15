@@ -586,6 +586,10 @@ export const dataTableRowLinkClassName =
 export const dataTableRowMenuTriggerClassName =
   "max-md:size-full max-md:rounded-none"
 
+/** Leave space beside the menu for the tag picker on phone rows. */
+export const dataTableSharedMenuTriggerClassName =
+  "max-md:h-full max-md:w-10 max-md:rounded-none"
+
 export function DataTableActionGroup({
   children,
   className,

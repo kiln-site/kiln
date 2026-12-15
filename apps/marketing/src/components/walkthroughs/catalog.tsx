@@ -454,7 +454,7 @@ const tagScene: Scene<{ step: number }> = {
   height,
   label: "Include a game server in Nightly",
   steps: [
-    "Choose Add tag on Survival.",
+    "Tap the tag icon on Survival.",
     "Select production.",
     "Check the schedule and apply the tag.",
     "Check the matching game server in Nightly.",
@@ -518,18 +518,17 @@ const tagScene: Scene<{ step: number }> = {
             <>
               <div className="flex items-center gap-2 border-b p-4 text-sm text-muted-foreground">
                 <span className="flex-1">Name</span>
-                <span className="w-56">Tags</span>
               </div>
               <div className="flex items-center gap-3 p-4">
                 <ServerKindIcon className="size-6" />
                 <span className="flex-1 font-medium">Survival</span>
                 <Button
-                  className="w-56 justify-start"
+                  size="icon-sm"
+                  aria-label="Tags"
                   data-target="add"
                   variant="ghost"
                 >
                   <Tag />
-                  Add tag
                 </Button>
               </div>
             </>
@@ -549,7 +548,7 @@ const tagScene: Scene<{ step: number }> = {
               </span>
               <div>
                 production
-                <p className="text-xs text-muted-foreground">Nightly</p>
+                <p className="text-xs text-muted-foreground">0 instances</p>
               </div>
             </div>
             {step === 2 ? (

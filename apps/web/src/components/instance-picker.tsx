@@ -17,6 +17,7 @@ import {
   Minus,
   Search,
   Star,
+  Tag,
   Variable,
   X,
 } from "lucide-react"
@@ -151,6 +152,7 @@ const kindPresentation: Record<
   tunnel: { Icon: TunnelKindIcon, label: "Tunnel", plural: "tunnels" },
   group: { Icon: GroupKindIcon, label: "Group", plural: "groups" },
   endpoint: { Icon: Cloud, label: "Endpoint", plural: "endpoints" },
+  tag: { Icon: Tag, label: "Tag", plural: "tags" },
   variable: { Icon: Variable, label: "Variable", plural: "variables" },
   volume: { Icon: VolumeKindIcon, label: "Volume", plural: "volumes" },
 }
@@ -610,6 +612,7 @@ function isInstance(identity: PickerIdentity) {
   return (
     identity.kind !== "volume" &&
     identity.kind !== "group" &&
+    identity.kind !== "tag" &&
     identity.kind !== "variable" &&
     identity.kind !== "endpoint"
   )

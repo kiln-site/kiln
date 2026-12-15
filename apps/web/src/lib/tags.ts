@@ -26,6 +26,10 @@ export const tagChange = z.discriminatedUnion("action", [
     action: z.literal("edit"),
     id: z.uuid(),
     name: tagName,
+  }),
+  z.strictObject({
+    action: z.literal("retention"),
+    id: z.uuid(),
     days: z.number().int().min(1).max(36500).nullable(),
   }),
   z.strictObject({ action: z.literal("delete"), id: z.uuid() }),

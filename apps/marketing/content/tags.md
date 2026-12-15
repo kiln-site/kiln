@@ -5,8 +5,8 @@ Give a game server, App or database a tag like `production` to include it in nig
 ## Set up nightly backups
 
 1. Open **Automations → Schedules** and create a schedule named **Nightly**. Pick a daily time.
-2. Select **Target tags**, type `production` and choose **Create “production”**. Kiln adds a full backup step to an empty schedule. Save it, even if nothing matches yet.
-3. In **Infrastructure → Instances**, choose **Add tag** on a game server. Select **production**, check **Will join Nightly** and apply the tag.
+2. Select **Target tags**, type `production` and choose **Create production**. Kiln adds a full backup step to an empty schedule. Save it, even if nothing matches yet.
+3. In **Infrastructure → Instances**, tap the tag icon beside a game server’s row menu. Select **production**, check **Will join Nightly** and apply the tag.
 4. Open the schedule to check the matching instances. After the next run, check **Backups → Runs**.
 
 ```walkthrough
@@ -19,15 +19,19 @@ Tag schedules support live backups on the Relay, start, stop, restart and wait s
 
 ## Find and edit tags
 
+Tap the tag icon in a row or beside the page title. Search for a tag or type a new name and choose **Create**. A dot on the icon shows that tags are attached.
+
 Search **Instances** by tag name or choose a tag in the filter. Select multiple rows and use **Tags** to change them together. You can also add tags while creating an instance. A copied instance starts with its own selection.
 
-Platform administrators manage tags. Choose **Tags** above the table to rename a tag, check where it’s used or set backup protection. Disconnect its schedules and variables before deleting it. Tag names have no special prefixes. A tag never grants a user access.
+On **Infrastructure → Relays**, tag a Relay the same way. Search by tag name to find it. Tagging a Relay leaves the instances it hosts unchanged.
+
+Platform administrators manage tags. Choose **Tags** above the table to rename a tag or see its schedules and variables. Disconnect its schedules and variables and clear any retention before deleting it. Tag names have no special prefixes. A tag never grants a user access.
 
 ## Protect a backup
 
-In [New Backup](/backups), pick **Tag · production** to select current matches for this run. An App selects the volumes it uses. To label the resulting backup, choose **Add tag** on the completed run.
+In [New Backup](/backups), pick **Tag · production** to select current matches for this run. An App selects the volumes it uses. To label the resulting backup, tap the tag icon on the completed run.
 
-To keep backups longer, edit the tag and enter a number of days. This protects tagged backups and the backups of tagged game servers and databases. For shared App volumes, tag the backup itself. The longest protection wins, subject to platform limits. Removing protection can allow older backups to expire at the next cleanup.
+To keep backups longer, open **Backups → Runs → Tag retention**, select the tag and enter a number of days. This protects tagged backups and the backups of tagged game servers and databases. For shared App volumes, tag the backup itself. The longest protection wins, subject to platform limits. Removing protection can allow older backups to expire at the next cleanup.
 
 ## Share a value with tagged Apps
 

@@ -1,4 +1,4 @@
-import { TagButton, tagsQuery, useTags } from "@/components/tags"
+import { TagButton, TagManager, tagsQuery, useTags } from "@/components/tags"
 import * as React from "react"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import {
@@ -65,7 +65,7 @@ import {
   DataTableSelectAllCheckbox,
   DataTableTextCell,
   dataTablePhoneDetailCellClassName,
-  dataTableRowMenuTriggerClassName,
+  dataTableSharedMenuTriggerClassName,
 } from "@/components/data-table"
 import { DataTable } from "@/components/data-table-view"
 import {
@@ -424,7 +424,7 @@ export function InstancesPage({
                   value={filters.kind}
                   onChange={(kind) => changeFilters({ ...filters, kind })}
                 />
-                <TagButton subjects={[]} />
+                <TagManager />
                 <InstanceFilterMenu
                   filters={filters}
                   groups={groups}
@@ -994,7 +994,7 @@ function InstanceTable({
           meta: dataTableColumnMeta(
             {
               hideBelow: "sm",
-              width: { sm: "minmax(0,1fr)", xl: "minmax(9rem,1fr)" },
+              width: { sm: "minmax(0,1fr)", xl: "minmax(0,1fr)" },
             },
             {
               cellClassName: cn(
@@ -1003,19 +1003,6 @@ function InstanceTable({
               ),
               headerClassName: dataTablePhoneDetailCellClassName,
             }
-          ),
-        }
-      ),
-      instanceColumnHelper.accessor(
-        (row) => row.tags.map((t) => t.name).join(", "),
-        {
-          id: "tags",
-          header: "Tags",
-          sortFn: "text",
-          cell: ({ row }) => <TagButton compact subjects={[row.original]} />,
-          meta: dataTableColumnMeta(
-            { hideBelow: "md", width: "minmax(6rem,0.8fr)" },
-            { cellClassName: "relative z-10 px-1" }
           ),
         }
       ),
@@ -1031,7 +1018,7 @@ function InstanceTable({
           ),
         meta: dataTableColumnMeta({
           hideBelow: "lg",
-          width: "minmax(8.5rem,0.8fr)",
+          width: "minmax(5rem,0.8fr)",
         }),
       }),
       instanceColumnHelper.accessor((row) => row.owner?.name ?? "", {
@@ -1041,7 +1028,7 @@ function InstanceTable({
         cell: ({ row }) => <InstanceOwnerCell owner={row.original.owner} />,
         meta: dataTableColumnMeta({
           hideBelow: "lg",
-          width: "minmax(8rem,0.8fr)",
+          width: "minmax(5rem,0.8fr)",
         }),
       }),
       instanceColumnHelper.accessor((row) => row.relayName, {
@@ -1058,7 +1045,7 @@ function InstanceTable({
           </span>
         ),
         meta: dataTableColumnMeta(
-          { hideBelow: "xl", width: "minmax(8.5rem,0.7fr)" },
+          { hideBelow: "xl", width: "minmax(6rem,0.7fr)" },
           { cellClassName: "relative z-10" }
         ),
       }),
@@ -1067,10 +1054,13 @@ function InstanceTable({
         header: () => <span className="sr-only">Actions</span>,
         enableSorting: false,
         cell: ({ row }) => (
-          <InstanceActions inGroup={variant === "group"} row={row.original} />
+          <div className="flex items-center gap-1 max-md:self-stretch">
+            <TagButton compact subjects={[row.original]} />
+            <InstanceActions inGroup={variant === "group"} row={row.original} />
+          </div>
         ),
         meta: dataTableColumnMeta(
-          { width: "3.25rem" },
+          { width: "5.5rem" },
           {
             cellClassName: "relative z-10 justify-end px-0 md:px-2",
             headerClassName: "px-1 md:px-2",
@@ -1364,7 +1354,7 @@ const InstanceActions = React.memo(function InstanceActions({
       <DropdownMenuTrigger asChild>
         <Button
           aria-label={`Actions for ${row.name}`}
-          className={cn("size-8", dataTableRowMenuTriggerClassName)}
+          className={cn("size-8", dataTableSharedMenuTriggerClassName)}
           size="icon"
           type="button"
           variant="ghost"

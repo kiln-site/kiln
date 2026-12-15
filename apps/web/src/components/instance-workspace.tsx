@@ -434,6 +434,7 @@ function InstanceIdentity({
 }) {
   return (
     <WorkspaceIdentity
+      subject={{ id: instance.id, kind: "server" }}
       error={error}
       name={instance.name}
       statusConfirmed={statusConfirmed}

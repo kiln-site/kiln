@@ -228,6 +228,7 @@ const AppWorkspaceHeader = React.memo(function AppWorkspaceHeader({
     <WorkspaceHeader
       identity={
         <WorkspaceIdentity
+          subject={{ id: app.id, kind: "app" }}
           error={error}
           name={app.name}
           statusConfirmed={

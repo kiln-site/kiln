@@ -6,10 +6,14 @@ import { refuseResourcesBeingDeleted } from "@/effect/resource-deletions"
 import { Database } from "@/effect/database"
 import { databaseTable as t } from "@/lib/database-config"
 import { backupKey } from "@/lib/backup-lanes"
-import { isPlatformAdmin } from "@/lib/access-control"
+import {
+  grantsAllowPermission,
+  isPlatformAdmin,
+  listUserGrantsEffect,
+} from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { TagChange } from "@/lib/tags"
-import { exclusive, partKey, resourceKey } from "@/operations/lanes"
+import { exclusive, partKey, relayKey, resourceKey } from "@/operations/lanes"
 import { operation, platformAdministrator } from "@/operations/operation"
 import { memberAccessEffect } from "@/server/instance-group-access.server"
 import { scheduleSettingsKey } from "@/lib/schedule-lanes"
@@ -48,6 +52,16 @@ export const listTags = Effect.fn("Tags.list")(function* (
     "tag_members",
     `SELECT m.tag_id,r.* FROM ${t("tag_member")} m JOIN (${tagTargetsSql()}) r ON m.subject_id=r.id`
   )
+  // A Relay is a tag subject in its own right. Keep it separate from
+  // hosted members so a tag never expands to all of a Relay's workloads.
+  const relays = yield* db.queryRows<
+    RowDataPacket & { tag_id: string; id: string }
+  >(
+    "tag_relays",
+    `SELECT m.tag_id,r.id FROM ${t("tag_member")} m JOIN ${t("relay")} r ON m.subject_id=r.id`
+  )
+  const grants =
+    admin || !relays.length ? [] : yield* listUserGrantsEffect(user.id)
   const uses = admin
     ? yield* db.queryRows<Use>(
         "tag_schedules",
@@ -102,6 +116,7 @@ export const listTags = Effect.fn("Tags.list")(function* (
         id: row.id,
         name: row.name,
         days: admin ? row.retention_days : null,
+        relays: [] as string[],
         hidden: 0,
         members: [] as Array<{
           instanceId: string
@@ -132,6 +147,9 @@ export const listTags = Effect.fn("Tags.list")(function* (
     if (can(member, "read")) tag.members.push(member)
     else tag.hidden++
   }
+  for (const { tag_id, id } of relays)
+    if (admin || grantsAllowPermission(grants, "relay.read", { relayId: id }))
+      byId.get(tag_id)?.relays.push(id)
   for (const use of uses)
     byId.get(use.tag_id)?.schedules.push({
       name: use.name,
@@ -145,7 +163,9 @@ export const listTags = Effect.fn("Tags.list")(function* (
     byId.get(backup.tag_id)?.backups.push(backup.subject_id)
   return {
     admin,
-    tags: [...byId.values()].filter((tag) => admin || tag.members.length > 0),
+    tags: [...byId.values()].filter(
+      (tag) => admin || tag.members.length > 0 || tag.relays.length > 0
+    ),
   }
 })
 
@@ -155,6 +175,7 @@ const affected = Effect.fnUntraced(function* (input: TagChange) {
     return {
       ids: [input.action === "create" ? randomUUID() : input.id],
       targets: [],
+      relayIds: [],
       schedules: [],
     }
   const ids = [...new Set([...input.add, ...input.remove])]
@@ -174,7 +195,10 @@ const affected = Effect.fnUntraced(function* (input: TagChange) {
         backups
       )
     : []
-  if (found.length + targets.length !== subjects.length)
+  const relayIds = subjects.filter(
+    (id) => id.length !== 36 && !targets.some((r) => r.id === id)
+  )
+  if (found.length + targets.length + relayIds.length !== subjects.length)
     return yield* invalidTag(
       "One of these instances or backups is no longer available."
     )
@@ -185,7 +209,12 @@ const affected = Effect.fnUntraced(function* (input: TagChange) {
         ids
       )
     : []
-  return { ids, targets, schedules: schedules.map((s) => s.schedule_id) }
+  return {
+    ids,
+    targets,
+    relayIds,
+    schedules: schedules.map((s) => s.schedule_id),
+  }
 })
 
 export const changeTags = operation<TagChange>()({
@@ -193,10 +222,11 @@ export const changeTags = operation<TagChange>()({
   doing: "Updating tags",
   authorize: ({ user, input }) =>
     platformAdministrator(user).pipe(Effect.flatMap(() => affected(input))),
-  locks: ({ context: { ids, targets, schedules }, input }) => [
+  locks: ({ context: { ids, targets, relayIds, schedules }, input }) => [
     ...(input.action === "create"
       ? []
       : ids.map((id) => exclusive(tagKey(id)))),
+    ...relayIds.map((id) => exclusive(partKey(relayKey(id), "tags"))),
     ...targets.map((r) =>
       exclusive(partKey(resourceKey(r.kind, r.relayId, r.id), "tags"))
     ),
@@ -207,7 +237,7 @@ export const changeTags = operation<TagChange>()({
           .map((id) => exclusive(backupKey(id)))
       : [exclusive("tag-names")]),
   ],
-  run: ({ input, context: { ids, targets, schedules } }) =>
+  run: ({ input, context: { ids, targets, relayIds, schedules } }) =>
     Effect.gen(function* () {
       const db = yield* Database
       const id = ids[0]!
@@ -229,7 +259,7 @@ export const changeTags = operation<TagChange>()({
             }
           }
           const rows = yield* tx.queryRows(
-            `SELECT id FROM ${t("tag")} WHERE id IN (${marks(ids)}) FOR UPDATE`,
+            `SELECT id,retention_days FROM ${t("tag")} WHERE id IN (${marks(ids)}) FOR UPDATE`,
             ids
           )
           if (rows.length !== ids.length)
@@ -237,9 +267,16 @@ export const changeTags = operation<TagChange>()({
               "A tag has been removed. Refresh and try again."
             )
           if (input.action === "edit") {
+            yield* tx.execute(`UPDATE ${t("tag")} SET name=? WHERE id=?`, [
+              input.name,
+              id,
+            ])
+            return []
+          }
+          if (input.action === "retention") {
             yield* tx.execute(
-              `UPDATE ${t("tag")} SET name=?,retention_days=? WHERE id=?`,
-              [input.name, input.days, id]
+              `UPDATE ${t("tag")} SET retention_days=? WHERE id=?`,
+              [input.days, id]
             )
             return []
           }
@@ -248,6 +285,10 @@ export const changeTags = operation<TagChange>()({
               `DELETE st FROM ${t("schedule_tag")} st JOIN ${t("schedule")} s ON s.id=st.schedule_id WHERE st.tag_id=? AND s.deleted_at IS NOT NULL`,
               [id]
             )
+            if (rows[0]?.retention_days != null)
+              return yield* invalidTag(
+                "Clear this tag’s retention in Backups before deleting it."
+              )
             const refs = yield* tx.queryRows(
               `SELECT 1 FROM ${t("schedule_tag")} WHERE tag_id=? UNION ALL SELECT 1 FROM ${t("shared_variable")} WHERE scope_kind='tag' AND scope_id=? LIMIT 1`,
               [id, id]
@@ -258,6 +299,16 @@ export const changeTags = operation<TagChange>()({
               )
             yield* tx.execute(`DELETE FROM ${t("tag")} WHERE id=?`, [id])
             return []
+          }
+          if (relayIds.length) {
+            const available = yield* tx.queryRows(
+              `SELECT id FROM ${t("relay")} WHERE id IN (${marks(relayIds)}) LOCK IN SHARE MODE`,
+              relayIds
+            )
+            if (available.length !== relayIds.length)
+              return yield* invalidTag(
+                "One of these instances is no longer available."
+              )
           }
           if (targets.length) {
             yield* refuseResourcesBeingDeleted(tx, targets)

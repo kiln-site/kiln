@@ -137,6 +137,44 @@ describeMysql("Shared values", () => {
         })
     )
     it.effect(
+      "keeps backup protection across tag renames and refuses deletion until cleared",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const { id } = yield* runOperation(
+            changeTags,
+            { action: "create", name: "Weekly" },
+            { user: alice }
+          )
+          yield* runOperation(
+            changeTags,
+            { action: "retention", id, days: 14 },
+            { user: alice }
+          )
+          yield* runOperation(
+            changeTags,
+            { action: "edit", id, name: "Protected" },
+            { user: alice }
+          )
+          const remove = runOperation(
+            changeTags,
+            { action: "delete", id },
+            { user: alice }
+          )
+          assert.isTrue(yield* Effect.isFailure(remove))
+          const [tag] = (yield* listTags(alice)).tags
+          assert.equal(tag?.days, 14)
+          assert.equal(tag?.name, "Protected")
+          yield* runOperation(
+            changeTags,
+            { action: "retention", id, days: null },
+            { user: alice }
+          )
+          yield* remove
+          assert.deepStrictEqual((yield* listTags(alice)).tags, [])
+        })
+    )
+    it.effect(
       "requires membership even for an already linked tag variable",
       () =>
         Effect.gen(function* () {
@@ -262,6 +300,27 @@ describeMysql("Shared values", () => {
             )
           const live = yield* create(false)
           const explicit = yield* create(true)
+          yield* runOperation(
+            changeTags,
+            { action: "assign", subjects: [relayId], add: [one], remove: [] },
+            { user: alice }
+          )
+          const [tagged] = (yield* listTags(alice)).tags
+          assert.deepStrictEqual(tagged?.relays, [relayId])
+          assert.deepStrictEqual(tagged?.members, [])
+          assert.deepStrictEqual((yield* listTags(bob)).tags, [])
+          // A grant scoped to the Relay includes relay.read.
+          yield* giveBobAppManagement
+          assert.deepStrictEqual(
+            (yield* listTags(bob)).tags.map((t) => t.relays),
+            [[relayId]]
+          )
+          assert.deepStrictEqual(
+            (yield* selectRows<{ schedule_id: string }>("schedule_target")).map(
+              (r) => r.schedule_id
+            ),
+            [explicit]
+          )
           yield* change([one, two], [])
           const ids = selectRows<{ schedule_id: string }>(
             "schedule_target"

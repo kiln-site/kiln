@@ -724,7 +724,7 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
           tags: tags.map((t) => ({
             id: t.id,
             name: t.name,
-            members: t.members.map((m) => m.instanceId),
+            members: [...t.members.map((m) => m.instanceId), ...t.relays],
           })),
         }
       }).pipe(refusals)
@@ -775,7 +775,9 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
         const tag = (yield* listTags(user)).tags.find(
           (t) => t.name.toLowerCase() === name
         )
-        const ids = new Set(tag?.members.map((m) => m.instanceId))
+        const ids = new Set(
+          tag ? [...tag.members.map((m) => m.instanceId), ...tag.relays] : []
+        )
         return { instances: rows.filter((r) => ids.has(r.id)) }
       }).pipe(refusals)
     )
