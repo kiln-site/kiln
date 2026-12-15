@@ -212,7 +212,7 @@ export function BrickSetup({
         </div>
       )}
       <CatalogActions>
-        {options && options.length > 8 && (
+        {options && options.length > 0 && (
           <FindOption fields={options} body={body} />
         )}
         <Button type="button" variant="outline" onClick={onClose}>
@@ -232,8 +232,25 @@ const FindOption = React.memo(function FindOption({
   fields: ReadonlyArray<BrickInput>
   body: React.RefObject<HTMLDivElement | null>
 }) {
+  const [overflowing, setOverflowing] = React.useState(false)
   const [open, setOpen] = React.useState(false)
   const target = React.useRef<HTMLElement | null>(null)
+
+  React.useEffect(() => {
+    const scroller = body.current
+    if (!scroller) return
+    const observer = new ResizeObserver(() => {
+      const overflow = scroller.scrollHeight > scroller.clientHeight
+      setOverflowing(overflow)
+      if (!overflow) setOpen(false)
+    })
+    // Both the available space and the height of the questions can change.
+    observer.observe(scroller)
+    for (const child of scroller.children) observer.observe(child)
+    return () => observer.disconnect()
+  }, [body])
+
+  if (!overflowing) return null
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
