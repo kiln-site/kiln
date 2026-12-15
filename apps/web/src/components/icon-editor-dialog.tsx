@@ -37,6 +37,12 @@ import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { instanceKindIcons } from "@/components/instance-kind-icon"
+import { InstancePickerContent } from "@/components/instance-picker"
+import {
+  InstancePickerField,
+  PickerCard,
+  PickerPlaceholder,
+} from "@/components/instance-picker-field"
 import { IconImage, useIconUrl } from "@/components/icon-image"
 import type { NamedInstanceGroupMember } from "@/effect/instance-groups"
 import { ensuringPromise, recoverPromise } from "@/effect/promise"
@@ -702,45 +708,71 @@ function MemberSource({
   disabled: boolean
   onChoose: (member: NamedInstanceGroupMember) => void
 }) {
+  const items = React.useMemo(
+    () =>
+      members.map((member) => ({
+        member,
+        identity: {
+          id: member.instanceId,
+          kind: member.kind,
+          relayId: member.relayId,
+        },
+        key: member.instanceId,
+        name: member.name ?? member.instanceId,
+        meta: `${nounLabel(instanceNouns[member.kind])} · ${member.instanceId}`,
+        searchText: member.relayId,
+      })),
+    [members]
+  )
+  const current = items.find((item) => item.key === selected)
+  const selectedKeys = React.useMemo(
+    () => new Set(selected ? [selected] : []),
+    [selected]
+  )
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <p className="type-meta text-muted-foreground">
-        The group uses the first App with an icon, in the order Apps joined.
-        Choose a member to follow its icon.
-      </p>
-      <div className="max-h-44 divide-y overflow-y-auto rounded-lg border">
-        {members.map((member) => {
-          const active = selected === member.instanceId
-          return (
-            <button
-              key={member.instanceId}
-              type="button"
-              aria-pressed={active}
-              disabled={disabled}
-              onClick={() => onChoose(member)}
-              className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:opacity-60 aria-pressed:bg-primary/10"
-            >
-              <span className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-md border bg-background/60">
-                <MemberIcon member={member} className="size-4" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="type-control-sm block truncate">
-                  {member.name ?? member.instanceId}
-                </span>
-                <span className="type-meta block truncate text-muted-foreground">
-                  {nounLabel(instanceNouns[member.kind])}
-                  {member.name ? (
-                    <span className="font-mono"> · {member.instanceId}</span>
-                  ) : null}
-                </span>
-              </span>
-              {active ? (
-                <Check className="size-4 shrink-0 text-primary-ink" />
-              ) : null}
-            </button>
+      <InstancePickerField
+        disabled={disabled}
+        label="Follow an instance icon"
+        title="Group members"
+        value={
+          current ? (
+            <PickerCard
+              icon={<MemberIcon member={current.member} className="size-4" />}
+              name={current.name}
+              meta={current.meta}
+            />
+          ) : (
+            <PickerPlaceholder
+              icon={<Layers className="size-4" />}
+              name="Choose an instance"
+              meta={
+                members.length === 1
+                  ? "1 group member"
+                  : `${members.length} group members`
+              }
+            />
           )
-        })}
-      </div>
+        }
+      >
+        {(close) => (
+          <div className="flex max-h-[calc(var(--radix-popover-content-available-height,75dvh)-0.75rem)] min-h-0 flex-col">
+            <InstancePickerContent
+              ariaLabel="Group members"
+              filters="local"
+              items={items}
+              selectedKeys={selectedKeys}
+              onSelect={(item) => {
+                onChoose(item.member)
+                close()
+              }}
+            />
+          </div>
+        )}
+      </InstancePickerField>
+      <p className="type-meta text-muted-foreground">
+        By default, the group uses the first App with an icon in join order.
+      </p>
     </div>
   )
 }

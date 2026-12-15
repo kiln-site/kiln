@@ -1,19 +1,16 @@
-import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 
 import { cn } from "@workspace/ui/lib/utils"
 
-import { EditableIcon } from "@/components/icon-editor-dialog"
 import { SubjectIcon } from "@/components/icon-image"
 import {
   GroupKindIcon,
   instanceKindIcons,
 } from "@/components/instance-kind-icon"
-import type { NamedInstanceGroupMember } from "@/effect/instance-groups"
 import type { IconSubject } from "@/lib/icons"
 import { iconIndexQueryOptions } from "@/lib/query-options"
 
-function GroupFallback({
+export function GroupFallback({
   groupId,
   className,
 }: {
@@ -48,33 +45,5 @@ export function GroupIcon({
       }
       subject={groupIconSubject(groupId)}
     />
-  )
-}
-
-/** A group's icon that opens the icon editor, for those who may change it. */
-export function GroupIconEditor({
-  canEdit,
-  className,
-  groupId,
-  members,
-}: {
-  canEdit: boolean
-  className?: string
-  groupId: string
-  members: ReadonlyArray<NamedInstanceGroupMember>
-}) {
-  const editor = React.useMemo(
-    () => ({
-      fallback: <GroupFallback groupId={groupId} />,
-      members,
-      fit: "contain" as const,
-      noun: "group",
-      subject: groupIconSubject(groupId),
-      title: "Group icon",
-    }),
-    [groupId, members]
-  )
-  return (
-    <EditableIcon canEdit={canEdit} className={className} editor={editor} />
   )
 }

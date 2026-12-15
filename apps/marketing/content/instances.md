@@ -27,7 +27,7 @@ Each instance belongs to at most one group. Adding it moves it out of its old gr
 
 By default, a group shows the icon of the first App to join that has an icon you can see. If no App has one, Kiln shows the group symbol.
 
-Open a group and click its icon. Under **Instances**, choose a member and click **Save** to follow its icon as it changes. You can also upload an image or use a link. Choose **Use automatic icon** to go back to the first App with an icon. Changing the group icon requires permission to rename every member.
+Open a group and click its icon. Under **Instances**, open **Choose an instance**, search by name or ID, and select a group member. Click **Save** to follow its icon as it changes. You can also upload an image or use a link. Choose **Use automatic icon** to go back to the first App with an icon. Changing the group icon requires permission to rename every member.
 
 ## Power and limits
 
