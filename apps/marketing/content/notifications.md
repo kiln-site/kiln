@@ -6,7 +6,7 @@ Choose which events reach you and where they appear.
 
 Open **Settings → Notifications**. Choose channels per event and use **Whose instances** to narrow the scope. To silence one noisy App, use **Info → Notifications** on that App.
 
-For example, keep deployment failures enabled and turn off successful deployment messages. Allow browser notifications on the device if you choose push.
+For example, choose **In Kiln** for **Deployments** and enable **Push** for **Vulnerability reports**. Allow notifications in your browser.
 
 ## Read the inbox
 
@@ -14,4 +14,4 @@ Open the bell for recent events. Expand grouped updates to act on individual ins
 
 ## Review platform alerts
 
-Platform administrators can review **Kiln → Info → Alerts**. Check the affected resource and its latest [operations](/monitoring) before repeating work. Invitations and access changes still reach their recipient.
+Platform administrators can review **Kiln → Info → Alerts**. Check the affected resource and its [activity](/monitoring) before repeating work. Invitations and moves or copies always reach the inbox.

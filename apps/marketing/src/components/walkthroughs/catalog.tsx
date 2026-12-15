@@ -2,7 +2,10 @@ import {
   Check,
   Search,
   ChevronDown,
-  CloudUpload,
+  Cloud,
+  HardDrive,
+  Play,
+  Rocket,
   CircleCheck,
 } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
@@ -21,32 +24,41 @@ import { BrickMark, officialBricks } from "~/components/brick-mark"
 import { HearthFrame } from "./hearth-frame"
 import { Walkthrough, type Scene } from "./walkthrough"
 
-interface Example {
-  kind: AddableKind | "backup"
+type Example = {
   title: string
-  action: string
-  choices: string[]
-  fields: [string, string][]
   steps: string[]
   result: string
-}
+} & (
+  | { kind: "backup" }
+  | {
+      kind: AddableKind
+      action: string
+      choices: string[]
+      fields: [string, string][]
+      focus: string
+    }
+)
+
 const examples = {
   app: {
     kind: "app",
     title: "Add App",
     action: "Deploy",
-    choices: ["Dockerfile", "Docker Image", "Compose", "Observability"],
+    choices: ["Dockerfile", "Docker image", "Docker Compose", "Observability"],
+    focus: "Repository",
     fields: [
       ["Name", "scores"],
-      ["Relay", "K100"],
+      ["Alias", "scores"],
+      ["Web port", "3000"],
+      ["Source", "owner"],
       ["Repository", "owner/scores"],
       ["Branch", "main"],
-      ["Port", "3000"],
+      ["Relay", "K100"],
     ],
     steps: [
       "Select the Dockerfile Brick.",
-      "Choose the repository and branch.",
-      "Set the listening port and deploy.",
+      "Set Web port and choose a repository and branch.",
+      "Select a Relay and deploy.",
       "Check the deployed commit.",
     ],
     result: "scores   ·   main   ·   91ac36b",
@@ -54,19 +66,18 @@ const examples = {
   game: {
     kind: "game-server",
     title: "Add Game Server",
-    action: "Create",
+    action: "Provision",
     choices: ["Paper", "Fabric", "Velocity", "Folia"],
+    focus: "Relay",
     fields: [
-      ["Name", "survival"],
+      ["Server name", "survival"],
+      ["Alias", "survival"],
       ["Relay", "K100"],
-      ["Game version", "Latest"],
-      ["Memory", "4 GiB"],
-      ["Disk", "25 GiB"],
     ],
     steps: [
       "Choose Paper for Minecraft.",
-      "Name your world and pick a Relay.",
-      "Set limits and create the game server.",
+      "Name the server, pick a Relay and choose Provision.",
+      "Review Startup and choose Apply & Start.",
       "Check Console for the ready message.",
     ],
     result: '[Server thread/INFO]: Done (8.4s)! For help, type "help"',
@@ -76,17 +87,19 @@ const examples = {
     title: "Add Database",
     action: "Create",
     choices: ["PostgreSQL", "MySQL", "MariaDB", "Redis", "Valkey"],
+    focus: "Version",
     fields: [
       ["Name", "scores-db"],
-      ["Relay", "K100"],
       ["Alias", "scores-db"],
+      ["Version", "17"],
+      ["Database name", "Generated"],
       ["Username", "Generated"],
-      ["Password", "••••••••••••"],
+      ["Relay", "K100"],
     ],
     steps: [
       "Choose PostgreSQL.",
-      "Use the App’s Relay.",
-      "Review the generated login and create.",
+      "Name the database and check the version.",
+      "Choose the App’s Relay and select Create.",
       "Verify that scores-db is running.",
     ],
     result: "scores-db   ·   PostgreSQL   ·   K100",
@@ -96,12 +109,13 @@ const examples = {
     title: "Add tunnel",
     action: "Create",
     choices: ["Tailscale"],
+    focus: "TLD",
     fields: [
       ["Name", "Studio"],
-      ["Private domain", "lab.internal"],
-      ["Client ID", "••••••••••"],
-      ["Client secret", "••••••••••"],
+      ["TLD", "lab.internal"],
+      ["OAuth client ID", "••••••••••"],
       ["Device tag", "tag:kiln"],
+      ["OAuth client secret", "••••••••••"],
     ],
     steps: [
       "Choose Tailscale.",
@@ -114,17 +128,10 @@ const examples = {
   backup: {
     kind: "backup",
     title: "New Backup",
-    action: "Create backup",
-    choices: ["survival", "scores-db", "uploads", "Kiln"],
-    fields: [
-      ["Target", "survival"],
-      ["Destination", "Offsite S3"],
-      ["Mode", "Full"],
-    ],
     steps: [
       "Choose the survival game server.",
-      "Select offsite storage.",
-      "Create a full backup.",
+      "Choose Full and the offsite S3 destination.",
+      "Choose Create backup.",
       "Confirm completion in Runs.",
     ],
     result: "survival   ·   Full   ·   Offsite S3",
@@ -144,14 +151,19 @@ const height = 640
 // Use the panel's catalog layout and choices with local example values.
 // The real panes would query the user's infrastructure and submit changes.
 function Catalog({ example, step }: { example: Example; step: number }) {
-  const { kind, choices, fields, action } = example
+  const { kind } = example
+  const startup = kind === "game-server" && step === 2
   const Icon = icons[kind]
   const backup = kind === "backup"
   return (
     <div className="flex h-full flex-col bg-background p-4" inert>
       <div className="mb-4 flex items-center gap-3 text-lg font-semibold">
         <Icon className="size-5" />
-        {example.title}
+        {startup
+          ? "survival  /  Startup"
+          : backup && step < 3
+            ? "Create backup"
+            : example.title}
       </div>
       {step === 3 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-5 rounded-xl border bg-card">
@@ -169,26 +181,42 @@ function Catalog({ example, step }: { example: Example; step: number }) {
             {example.result}
           </span>
         </div>
+      ) : backup ? (
+        <BackupForm step={step} />
+      ) : startup ? (
+        <div className="m-auto w-full max-w-lg space-y-5 rounded-xl border bg-card p-6">
+          <div className="flex items-center gap-2 font-semibold">
+            <BrickMark icon={officialBricks.Paper.icon} /> Paper
+          </div>
+          <label className="block space-y-2 text-sm">
+            Minecraft version
+            <Input readOnly value="26.2" />
+          </label>
+          <label className="block space-y-2 text-sm">
+            Java version
+            <Input readOnly value="25" />
+          </label>
+          <Button data-target="submit" className="ml-auto flex">
+            <Play />
+            Apply &amp; Start
+          </Button>
+        </div>
       ) : (
-        <CatalogLayout
-          className={backup ? "lg:grid-cols-[1fr_22rem]" : undefined}
-        >
-          {!backup && (
-            <div className="border-r bg-card/60">
-              <AddKindNavigation
-                kind={kind}
-                kinds={pickableBrickKinds}
-                disabled={false}
-                onKindChange={() => {}}
-              />
-            </div>
-          )}
+        <CatalogLayout>
+          <div className="border-r bg-card/60">
+            <AddKindNavigation
+              kind={kind}
+              kinds={pickableBrickKinds}
+              disabled={false}
+              onKindChange={() => {}}
+            />
+          </div>
           <div className="space-y-3 p-4">
             <div className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2.5 text-sm text-muted-foreground">
               <Search className="size-4" />
-              {backup ? "Search targets" : "Search Bricks"}
+              Search Bricks
             </div>
-            {choices.map((title, i) => {
+            {example.choices.map((title, i) => {
               const brick = Object.hasOwn(officialBricks, title)
                 ? officialBricks[title as keyof typeof officialBricks]
                 : undefined
@@ -199,11 +227,7 @@ function Catalog({ example, step }: { example: Example; step: number }) {
                     selected={i === 0 && step > 0}
                     title={title}
                     detail={
-                      backup
-                        ? "K100"
-                        : kind === "game-server"
-                          ? "Minecraft · Java"
-                          : "Kiln"
+                      kind === "game-server" ? "Minecraft · Java" : "Kiln"
                     }
                     icon={
                       brick ? (
@@ -223,50 +247,114 @@ function Catalog({ example, step }: { example: Example; step: number }) {
               )
             })}
           </div>
-          <div className="flex flex-col gap-3 border-l bg-card/60 p-4">
+          <div className="flex flex-col gap-2 border-l bg-card/60 p-4">
             {step === 0 ? (
               <div className="m-auto text-sm text-muted-foreground">
-                {backup ? "Select a target" : "Select a Brick"}
+                Select a Brick
               </div>
             ) : (
               <>
                 <div className="flex items-center gap-2 font-semibold">
                   <Icon className="size-4" />
-                  {choices[0]}
+                  {example.choices[0]}
                 </div>
-                {fields.map(([label, value], i) => (
+                {example.fields.map(([label, value]) => (
                   <div
                     key={label}
-                    data-target={
-                      i === (kind === "app" ? 2 : 1) ? "field" : undefined
-                    }
+                    data-target={label === example.focus ? "field" : undefined}
                   >
                     <div className="mb-1.5 text-xs font-medium">{label}</div>
                     <div className="relative">
                       <Input
                         readOnly
+                        placeholder={value === "Generated" ? value : undefined}
                         value={
-                          step === 1 && i > (kind === "app" ? 3 : 2)
+                          value === "Generated" ||
+                          (step === 1 &&
+                            kind === "tunnel" &&
+                            label.startsWith("OAuth"))
                             ? ""
                             : value
                         }
-                        className="bg-background"
+                        className="h-8 bg-background"
                       />
-                      {i === 1 ? (
+                      {[
+                        "Relay",
+                        "Source",
+                        "Repository",
+                        "Branch",
+                        "Version",
+                      ].includes(label) ? (
                         <ChevronDown className="absolute top-2 right-2 size-4 text-muted-foreground" />
                       ) : null}
                     </div>
                   </div>
                 ))}
-                <Button data-target="submit" className="mt-auto">
-                  {backup ? <CloudUpload /> : <Check />}
-                  {action}
+                <Button
+                  data-target={kind === "game-server" ? "provision" : "submit"}
+                  className="mt-auto"
+                >
+                  {kind === "game-server" ? <Rocket /> : <Check />}
+                  {example.action}
                 </Button>
               </>
             )}
           </div>
         </CatalogLayout>
       )}
+    </div>
+  )
+}
+
+// The backup dialog has a target picker and storage choices, not a Brick catalog.
+function BackupForm({ step }: { step: number }) {
+  return (
+    <div className="m-auto w-full max-w-lg space-y-5 rounded-xl border bg-card p-6 text-sm">
+      <label className="block space-y-2">
+        Name
+        <Input readOnly value="Before upgrade" />
+      </label>
+      <div className="space-y-2">
+        <span>Targets</span>
+        <div
+          data-target="pick"
+          className="flex items-center gap-2 rounded-md border bg-background p-2"
+        >
+          <ServerKindIcon className="size-4" />
+          survival
+          <ChevronDown className="ml-auto size-4" />
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <span className="col-span-2">Mode</span>
+        <Button variant="outline">Incremental</Button>
+        <Button variant="outline" className="border-primary">
+          <Check />
+          Full
+        </Button>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <span className="col-span-2">Destinations</span>
+        <Button
+          variant="outline"
+          className={step === 0 ? "border-primary" : ""}
+        >
+          <HardDrive />
+          Local
+        </Button>
+        <Button
+          data-target="field"
+          variant="outline"
+          className={step > 0 ? "border-primary" : ""}
+        >
+          <Cloud />
+          S3 · Offsite {step > 0 && <Check />}
+        </Button>
+      </div>
+      <div className="flex justify-end gap-2">
+        <Button variant="ghost">Cancel</Button>
+        <Button data-target="submit">Create backup</Button>
+      </div>
     </div>
   )
 }
@@ -305,15 +393,29 @@ function sceneFor(example: Example): Scene<{ step: number }> {
         step: 1,
         duration: 2700,
         scene: "panel",
-        camera: { scale: 1.85, focus: { target: "field" } },
+        camera: { scale: 1.55, focus: { target: "field" } },
         cursor: { target: "field" },
         state: { step: 1 },
       },
+      ...(example.kind === "game-server"
+        ? [
+            {
+              step: 1,
+              duration: 1000,
+              scene: "panel",
+              camera: { scale: 1.8, focus: { target: "provision" } },
+              cursor: { target: "provision", click: true },
+            },
+          ]
+        : []),
       {
         step: 2,
-        duration: 2200,
+        duration: 2400,
         scene: "panel",
-        camera: { scale: 1.8, focus: { target: "submit" } },
+        camera: {
+          scale: example.kind === "game-server" ? 1.35 : 1.8,
+          focus: { target: "submit" },
+        },
         cursor: { target: "submit" },
         state: { step: 2 },
       },
@@ -321,7 +423,10 @@ function sceneFor(example: Example): Scene<{ step: number }> {
         step: 2,
         duration: 500,
         scene: "panel",
-        camera: { scale: 1.8, focus: { target: "submit" } },
+        camera: {
+          scale: example.kind === "game-server" ? 1.35 : 1.8,
+          focus: { target: "submit" },
+        },
         cursor: { target: "submit", click: true },
       },
       {

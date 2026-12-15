@@ -4,7 +4,7 @@ Deploy an existing image or run several services as one App.
 
 ## Docker image
 
-Choose the Docker Image Brick in **Apps → Add App**. Set the image and container port. This example serves a static site.
+In **Infrastructure → Instances**, choose **+ → App → Docker image**. Set the image and container port. This example serves a static site.
 
 ```sh
 kiln apps create '<relay-id>' docker-image --name welcome \

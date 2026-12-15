@@ -10,6 +10,10 @@ Run `kiln whoami`, `kiln list` and `kiln relays list`. Verify the profile, full 
 
 Check the node can reach `KILN_URL`. For a direct route, verify DNS, TLS and the proxy destination. A redirect to a login page interrupts pairing. For Cloudflare 525 or 526, inspect the origin handshake and certificate. Generate a new command for an expired join.
 
+## Live tools disconnected
+
+Check the Relay address and TLS from your browser. Console and usage can fall back to Hearth if a direct connection fails. With the Hearth proxy, file transfers also go through Hearth. Check permissions separately if access is denied.
+
 ## App unavailable
 
 Check the commit, build and runtime logs. Confirm the service listens on `0.0.0.0` at the route's container port. Verify DNS and TLS separately. An old revision can still answer.

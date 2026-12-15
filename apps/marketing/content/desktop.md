@@ -10,7 +10,7 @@ A Wayland-only session or headless machine has no supported desktop to display. 
 
 ## macOS
 
-Enable **System Settings → General → Sharing → Screen Sharing** on the Mac. Open **Desktop** and sign in with a permitted Mac account. The Relay reaches Screen Sharing through Docker. No public port forward is needed.
+Enable **System Settings → General → Sharing → Screen Sharing** on the Mac. Open **Desktop** and sign in with a permitted Mac account. The Relay reaches Screen Sharing through Docker. Keep macOS current and never forward Screen Sharing port 5900. On OrbStack, Relay terminal access also gives access as the signed-in Mac user.
 
 ## End a session
 

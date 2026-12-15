@@ -1,10 +1,15 @@
-# Move to another Relay
+# Move or duplicate an instance
 
 Copy a workload to a new ID and verify it before retiring the original.
 
 ## Prepare
 
-Check destination capacity, permissions, ports, storage, names and [backups](/backups). Record connected clients and external DNS. A move can leave the original stopped.
+Check destination capacity, permissions, ports, storage, names and [backups](/backups). Record connected clients and external DNS. Open **Info → Move or duplicate** on a game server, App or database.
+
+- **Duplicate** keeps the original and can use the same Relay.
+- **Move** uses another Relay and leaves the original stopped.
+
+Review which permissions, activity, domains and linked backups will carry over.
 
 ## Move a game server or App
 
@@ -24,8 +29,8 @@ kiln database move '<database-id>' '<target-relay-id>' --writers-stopped
 ```
 
 > [!WARNING]
-> Redis and Valkey moves create an empty destination and require explicit consent. The original may be the only copy.
+> Redis and Valkey moves create an empty destination and require `--allow-empty` in the CLI. The original may be the only copy.
 
 ## Switch over
 
-Verify files, domains, permissions, schedules and backups. An App may need another deploy. Update external DNS and clients, then test from outside. Keep the stopped original until the new copy is proven.
+Verify files, domains, permissions, schedules and backups. Schedules you can’t edit can still target the original. Volume schedules stay with the volume. An App may need another deploy. Update external DNS and clients, then test from outside. Keep the stopped original until the new copy is proven.

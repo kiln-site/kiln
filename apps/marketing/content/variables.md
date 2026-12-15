@@ -28,4 +28,6 @@ Select the saved input during setup or add `--shared-variable API_KEY=<variable-
 
 ## Rotate a secret
 
-Review usage, update the saved value, then redeploy consumers. Test before retiring the old credential. **Paste once** in Files writes a literal copy that needs separate rotation.
+Under **Environment → Variables**, choose **Every deploy** for a live reference. Turning off **Update on every deploy** pins an encrypted copy. **Paste once** writes plain text. Rotate both kinds of copies separately.
+
+Review usage, update the saved value and redeploy consumers. Test before retiring the old credential.

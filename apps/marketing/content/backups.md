@@ -4,11 +4,11 @@ Keep a recoverable copy outside the machine that runs the workload.
 
 ## Choose a destination
 
-Open **Backups → Destinations**. Add S3-compatible storage with its endpoint, bucket, region and credentials. Check access. Local storage shares the Relay's failure risk.
+In **Backups → Destinations**, choose **New destination → Backup → S3 compatible**. Configure storage with its endpoint, bucket, region and credentials. Check access. Local storage shares the Relay's failure risk.
 
 ## Run a backup
 
-Open **Backups → New Backup**. Select targets and storage, review exclusions and choose the backup mode. Follow the job under **Runs** until it completes.
+Open **Backups → New Backup**. Name the backup, select targets, choose a mode and destination, then **Create backup**. Follow the job under **Runs** until it completes.
 
 ```walkthrough
 backup
@@ -20,7 +20,7 @@ kiln backups create server '<server-id>' --storage local --mode full
 kiln backups list '<server-id>'
 ```
 
-Use a destination ID instead of `local` for remote storage. Record the completed backup ID.
+This example saves locally. For offsite storage, replace `local` with a destination ID. Record the completed backup UUID. Treat temporary download links like credentials.
 
 ## Check coverage
 
@@ -28,7 +28,7 @@ Use a destination ID instead of `local` for remote storage. Record the completed
 | --- | --- |
 | Game server | Files, with full or incremental snapshots. Flush saves before a live copy. |
 | App | Each volume separately. Save App settings and databases separately. |
-| Database | A supported engine's dump. Check engine support first. |
+| Database | MySQL, MariaDB and PostgreSQL support dumps. Redis and Valkey have no Kiln backup, including on deletion. |
 | Kiln | A full platform bundle. Save the recovery code separately. |
 
 `--stopped` on a volume or App stops every App using that data temporarily. Plan for downtime.

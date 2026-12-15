@@ -4,7 +4,7 @@ Manage one installation across Hearth and its Relays.
 
 ## Change a value
 
-As a platform administrator, open **Kiln → Info → Settings**. For example, set `KILN_CLI_DEFAULT_ACCESS_DAYS` to `30` to change the default lifetime for new CLI links.
+As a platform administrator, open **Kiln → Info → Settings**. For example, set `KILN_CLI_DEFAULT_ACCESS_DAYS` to `7` to change the default lifetime for new CLI links.
 
 Saved values take precedence over initial environment variables. Clear a setting to return to its default. Restart components marked **Restart to apply**, including affected email, sign-in and telemetry services.
 

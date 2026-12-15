@@ -29,7 +29,7 @@ Only `format` and `build` are required. Omit `routes` for a worker. Keep `main` 
 
 ## Follow or initialize
 
-Push to `main`. In **Add App**, select the [source](/apps) and **Follow** to reapply the file on deploy. Choose **Initialize** to import once and edit in Hearth.
+Push to `main`. Under **Instances → + → App → Dockerfile**, select your [GitHub repository and branch](/apps). Choose **Follow** to reapply the file on deploy. Choose **Initialize** to import once and edit in Hearth.
 
 ```sh
 kiln apps create '<relay-id>' --name scores --repo owner/scores \

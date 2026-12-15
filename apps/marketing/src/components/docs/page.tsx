@@ -2,6 +2,7 @@ import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import { ArrowLeft, ArrowRight, Check, Copy, PencilLine } from "lucide-react"
 
+import { DEFAULT_KILN_GIT_REPO } from "@workspace/contracts"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { Article } from "./article"
@@ -88,7 +89,7 @@ export function DocsPage({ page }: { page: CompiledPage }) {
 
           <footer className="mt-14 border-t border-border/70 pt-6">
             <a
-              href={`https://github.com/kiln-site/kiln/edit/main/apps/marketing/content/${page.source}`}
+              href={`${DEFAULT_KILN_GIT_REPO}/edit/main/apps/marketing/content/${page.source}`}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"

@@ -26,7 +26,7 @@ else
 fi
 ```
 
-A previous revision can still be running. Verify the [deployed commit](/deployments) and check the public URL before sending traffic. After a timeout, inspect the active operation before retrying.
+A previous revision can still be running. Verify the [deployed commit](/deployments) and check the public URL before sending traffic. After a timeout, check **Deployments** and the App’s state before retrying.
 
 ## Match versions
 

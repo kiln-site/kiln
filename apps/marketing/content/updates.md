@@ -12,7 +12,7 @@ One-click updates require supported distribution images on `latest` or `latest-n
 
 ## Workload images
 
-Open **Info → Updates** on a game server, database or image App. Choose **Notify**, **Automatic** with a wait, or **Off**. The automatic wait starts when Kiln detects a new digest.
+Open **Info → Updates** on a game server, database or image App. Choose **Notify**, **Automatic** with a wait, or **Off**. The policy covers image tags and followed [Brick revisions](/bricks). The automatic wait starts when Kiln detects the update.
 
 **Update now** deploys the offered image. **Skip** passes over that version. Back up data and allow for restarts, especially on game servers and databases. Check **Security** and logs afterward.
 

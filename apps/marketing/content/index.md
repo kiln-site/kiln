@@ -10,7 +10,7 @@ Start on Linux with 2 GB RAM and ports 80 and 443 free. See [other setups](/inst
 curl -fsSL https://kiln.site/install | sh
 ```
 
-Follow the private setup link to create your admin account. Hearth is the web panel. Your first Relay runs workloads on this machine.
+Follow the private setup link to create your admin account. Save Kiln’s recovery code separately from your backups. Hearth is the web panel. Your first Relay runs workloads on this machine.
 
 ## Explore Hearth
 

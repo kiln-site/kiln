@@ -5,8 +5,8 @@ Verify the backup, target and downtime before replacing any data.
 ## Recover an instance
 
 1. Find a completed backup in **Backups**. Confirm its time and source. Keep the safety backup.
-2. Stop the game server or pause database writers. For a shared volume, account for every consumer.
-3. Choose **Restore**. Prefer a separate compatible game server or database for a rehearsal.
+2. Stop the game server or pause database writers. Stop every container mounting a volume before restoring it.
+3. Choose **Restore**. Rehearse on a compatible target first. Local backups stay on their Relay. Use S3 for a different Relay. Match the database engine.
 
 ```sh
 kiln backups list '<server-id>'

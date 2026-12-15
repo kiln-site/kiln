@@ -4,7 +4,7 @@ Inspect and repair the services that run Kiln.
 
 ## Check services
 
-Open **Infrastructure → Kiln → Info** as a platform administrator. Check Hearth, MySQL, Valkey and the proxy. Use **Logs** to inspect one service at a time.
+Open **Kiln → Info** as a platform administrator. Check Hearth, MySQL, Valkey and the proxy. Use **Logs** to inspect one service at a time.
 
 A platform Relay checks its services every 30 seconds. **Repair** runs that check immediately. **Restart** interrupts the selected service. For services marked as externally managed, use the deployment tool that created them.
 
@@ -22,4 +22,4 @@ Check the installation ID and service states. For a missing service, run `platfo
 
 Under **Info → Data**, save an SQL export privately. An import replaces all rows and requires an unchanged export from the same version, up to 32 MB, and a Kiln backup from the past day.
 
-For disaster recovery, keep a [platform bundle](/restore) and the recovery code separately. Back up workload data too.
+Under **Kiln → Info → Security**, save your recovery code in a password manager. Keep a [platform bundle](/restore) and the recovery code separately. Back up workload data too.

@@ -10,8 +10,8 @@ Passkeys belong to the hostname used at registration. Plan another sign-in metho
 
 ## Review sessions
 
-Revoke unused sessions and linked CLIs. When approving a new CLI link, verify the browser account and choose read-only for inspection. A full-access link still respects [permissions](/access).
+Use **Add another account** to sign in alongside your current account. **Manage accounts** lists accounts on this browser. Revoke unused sessions and linked CLIs under **Settings → Account**. When approving a new CLI link, verify the browser account and choose read-only for inspection. A full-access link still respects [permissions](/access).
 
 ## Personalize Hearth
 
-Use **Settings → Appearance** for the theme and accent. Open **Files** under Settings for editor preferences, **Notifications** for delivery and **Billing** for plan details where available.
+Use **Settings → Appearance** for the theme and accent. Under **Settings → Files**, choose download prompts, link previews and archive format. Set [notification channels](/notifications) separately.

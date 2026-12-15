@@ -4,7 +4,9 @@ Check what shipped, diagnose a failed build or return to an earlier revision.
 
 ## Deploy on push
 
-GitHub Apps normally deploy on creation and on each push to the selected branch. Review **Sources** for repository access and trusted accounts. To stage secrets first, create with both `--no-deploy` and `--no-auto-deploy`.
+With **Deploy on push**, Hearth receives GitHub webhooks or polls the branch every minute. Under **Sources**, review trusted accounts and **Always Trust Maintainers**. With neither, any push can deploy. Manual deployments bypass this check.
+
+To stage secrets first, create with both `--no-deploy` and `--no-auto-deploy`.
 
 ```sh
 kiln app auto-deploy '<app-id>' off
@@ -19,10 +21,16 @@ kiln app info '<app-id>' --json
 kiln app logs '<app-id>'
 ```
 
-Compare `deployment.state` and the commit with **Infrastructure → Deployments**. Check the runtime log and request the real health URL. The old revision can still serve traffic after a failed build.
+Compare `deployment.state` and the commit with **Infrastructure → Deployments**. Check the runtime log and request the real health URL. A failed build can leave the old revision serving traffic.
+
+Add a health check so Kiln waits for readiness. Published ports, Tailscale, shared writable storage, some Compose settings or limited memory can force Kiln to stop the old containers first. Check the deployment log for the reason. Keep persistent data in [volumes](/volumes).
 
 ## Roll back
 
 Select a known good commit in the App's deployment history and redeploy it. Check its compatibility with the current database and volumes first. A code rollback leaves data in place.
 
-For a queued deploy, inspect **Operations**, Relay connectivity and [resource limits](/instances). For a failed health check, verify the command exists in the image and the port matches the listening process.
+For a queued deploy, check **Deployments**, Relay connectivity and [resource limits](/instances). For a failed health check, verify the command exists in the image and the port matches the listening process.
+
+## Other workloads
+
+Game server installs, redeploys and Brick changes also appear in **Deployments**. Redeploying a database replaces its container on the same volume. Back up first. Restarting the old container cannot undo data changes.

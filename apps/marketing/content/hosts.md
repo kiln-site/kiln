@@ -21,3 +21,9 @@ A Relay's **Terminal** controls the host. Use the [instance terminal](/terminal)
 ## Change an address
 
 Use **Info** for the Relay's address and proxy settings. `kiln relay update <relay-id> --name east` changes the display name. Hostname and port options change where Hearth connects. Verify connectivity after each change, then check [DNS records](/domains).
+
+## Pause or remove a Relay
+
+Under **Infrastructure → Relays**, choose **Pause** to suspend management. Game servers keep running. Choose **Resume** to manage them again.
+
+**Remove** disconnects Hearth and leaves workloads and files on the node. Move Apps using remote storage first and wait for pending revocations. Review the optional DNS cleanup and backup history removal. Forgetting backups leaves the files but removes Kiln’s ability to restore them.

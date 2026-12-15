@@ -4,7 +4,7 @@ Route a hostname to an HTTP service on its container port.
 
 ## Connect DNS
 
-For Cloudflare, open **Infrastructure → Domains → Connect Cloudflare**. Supply an API token scoped to the intended zones with Zone Read and DNS Edit. Check detected zones before saving. Enable vanity domains only where you want generated names.
+For Cloudflare, open **Infrastructure → Domains → Connect Cloudflare**. Supply an API token scoped to the intended zones with Zone Read and DNS Edit. Check detected zones before saving. Mark a zone **vanity** and star the default to generate names for new Apps and game servers. Your own default takes priority over Kiln’s.
 
 For another DNS provider, add the records Hearth shows for the hostname. Existing external records stay under your control.
 

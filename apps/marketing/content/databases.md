@@ -1,10 +1,12 @@
-# Connect a database
+# Create a database
 
 Give an App or game server a private database on the same Relay.
 
 ## Choose an engine
 
-In **Infrastructure → Databases → Add Database**, select the Relay and a Brick. Choose PostgreSQL, MySQL or MariaDB for SQL, Redis or Valkey for key-value data.
+In **Infrastructure → Instances**, select **+ → Database**. Choose PostgreSQL, MySQL or MariaDB for SQL, Redis or Valkey for key-value data.
+
+For PostgreSQL, name it `scores-db`, set the alias to `scores-db` and check the version. Leave **Database name** and **Username** blank to generate them. Pick the App’s Relay and choose **Create**.
 
 ```walkthrough
 database
@@ -17,7 +19,7 @@ kiln database info '<database-id>'
 
 ## Connect a client
 
-Under **Network**, connect the consuming instance. You need access to both. A container that hasn't started joins when it starts or deploys.
+Under **Network**, connect an App, game server or another database on the same Relay. You need access to both. A container that hasn't started joins when it starts or deploys.
 
 ```sh
 kiln database connect '<database-id>' '<app-id>'

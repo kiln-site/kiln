@@ -21,7 +21,7 @@ kiln relays list
 kiln relay info '<relay-id>' --instances
 ```
 
-Look for the new name and available memory. To confirm from the CLI, use the account that started pairing.
+Look for the new name and available memory. For CLI pairing, use the account that started it. The first command only shows the Relay. Compare the fingerprint with the installer’s output before running the second.
 
 ```sh
 kiln relays confirm '<join-id>'

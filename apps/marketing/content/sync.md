@@ -13,7 +13,7 @@ Copy configuration changes from a branch into a running project.
 
 A public HTTPS Hearth can receive push webhooks. Private installations poll the branch. Restrict who can push. App deployment trust rules don't apply to sync.
 
-Sync also supports App files and mounted Relay host files. It copies files without building a new release. Use [deployments](/deployments) to rebuild an App.
+Sync also supports App files and mounted Relay host files. It neither builds a release nor restarts a game server. Local edits stay out of Git. Use [deployments](/deployments) to rebuild an App.
 
 ## Resolve warnings
 

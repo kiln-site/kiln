@@ -4,7 +4,7 @@ Use Overview to see connections and Instances to compare resource use.
 
 ## Find a target
 
-Open **Infrastructure → Instances**. Filter by kind or Relay and open a row for its controls. Use the full 12-character ID in commands. Names and aliases can change.
+Open **Infrastructure → Instances**. Filter by kind, Relay or favorites. Press **⌘ K** or **Ctrl K** to jump to a page. Use the full 12-character ID in commands. Names and aliases can change. `kiln list` includes tunnels. Use `kiln relays list` for nodes.
 
 ```sh
 kiln list --relay '<relay-id>'
@@ -20,9 +20,10 @@ Under **Infrastructure → Groups**, group related instances, such as a scores A
 kiln group create "Scores" '<app-id>' '<database-id>'
 kiln groups list
 kiln group info '<group-id>'
+kiln group add '<group-id>' '<another-app-id>'
 ```
 
-Use `kiln group add`, `remove` or `split` to change membership. Connect the [database](/databases) separately.
+Each instance belongs to at most one group. Adding it moves it out of its old group. Removing the last member dissolves a group. Connect the [database](/databases) separately.
 
 ## Power and limits
 
@@ -35,4 +36,4 @@ Game server limits apply on start. For multi-service Apps select a service with 
 
 ## Remove an instance
 
-Confirm the exact name, dependents and [backup](/backups). Check App volumes separately. Deleting group members through group deletion skips final backups. Leave members unselected to keep them.
+Open **Info → Danger zone**. Confirm the exact name, dependents and [backup](/backups). Check App volumes separately. Deleting group members through group deletion skips final backups. Leave members unselected to keep them.

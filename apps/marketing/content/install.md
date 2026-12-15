@@ -31,7 +31,8 @@ Hearth also listens on port 3000 behind the proxy. Restrict direct access. For a
 ## Finish setup
 
 1. Open the printed setup link privately and create the platform administrator.
-2. Check **Infrastructure → Relays** for K100. No second install is needed on this machine.
-3. Save a [platform backup](/backups) off the host. Keep the `kiln-relay-data` volume.
+2. Save Kiln’s recovery code privately, separate from backups. You’ll need both to restore Hearth.
+3. Check **Infrastructure → Relays** for the first Relay. No second install is needed on this machine.
+4. Save a [platform backup](/backups) off the host. Keep the `kiln-relay-data` volume.
 
 For a failed step, read `$HOME/kiln-install.log` privately. Rerunning the installer on an existing machine keeps its data and can replace the Relay container. Change saved [settings](/settings) in Hearth.

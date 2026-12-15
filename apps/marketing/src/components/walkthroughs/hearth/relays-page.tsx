@@ -124,7 +124,10 @@ export function RelaysPage({
                   <SectionNavigation
                     className="mb-6"
                     label="Infrastructure sections"
-                    sections={infrastructureDestinations}
+                    sections={infrastructureDestinations.filter(
+                      (destination) =>
+                        !("tab" in destination) || destination.tab
+                    )}
                     title="Infrastructure"
                     renderLink={(
                       section,

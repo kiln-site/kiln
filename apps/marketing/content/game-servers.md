@@ -4,13 +4,15 @@ Run a Minecraft world with the Paper Brick.
 
 ## Create the world
 
-Open **Infrastructure → Game Servers → Add Game Server**. Pick a Relay with room for the world. Choose **Paper**, name it `survival` and review the Minecraft and Java versions.
+In **Infrastructure → Instances**, select **+ → Game Server → Paper**. Name it `survival`, pick a Relay and choose **Provision**.
+
+The server starts out stopped. In **Startup**, check the Minecraft and Java versions, then choose **Apply & Start**. If you only see **Apply**, ask someone with start permission to start it.
 
 ```walkthrough
 game
 ```
 
-Or use the [CLI](/cli). Replace `<relay-id>` with the full ID from `kiln relays list`.
+The [CLI](/cli) starts it by default. Add `--no-start` to review settings first. Replace `<relay-id>` with the full ID from `kiln relays list`.
 
 ```sh
 kiln servers create '<relay-id>' paper --name survival --alias survival \
@@ -24,11 +26,11 @@ Wait for the ready message in **Console**. Copy the join address from **Network*
 
 ## Change startup
 
-Back up the world before changing versions. Open **Startup** for Brick inputs, Java, memory and CPU. A change can restart the game.
+Back up the world before changing versions. Open **Startup** for Brick inputs and Java. Change memory, CPU and disk under **Info**. Limits apply on restart.
 
 ```sh
 kiln server startup '<server-id>' --memory 6GiB --cpu 2
 kiln server info '<server-id>'
 ```
 
-Switching [Bricks](/bricks) resets inputs to the new recipe's defaults plus your overrides. Use `--no-start` to leave the game stopped.
+Switching [Bricks](/bricks) resets inputs to the new recipe's defaults plus your overrides.

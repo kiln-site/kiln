@@ -14,7 +14,7 @@ kiln relays list
 
 ## Create the App
 
-In **Infrastructure → Apps → Add App**, choose your Relay, source, repository and branch. Select the Dockerfile Brick and set the port your process listens on.
+In **Infrastructure → Instances**, select **+ → App → Dockerfile**. Name the App and set **Web port** to the port your process listens on. Choose **Repository**, select the source, repository, branch and Relay, then **Deploy**.
 
 ```walkthrough
 app

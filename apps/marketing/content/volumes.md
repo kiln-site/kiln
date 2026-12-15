@@ -14,7 +14,7 @@ kiln deploy '<app-id>'
 kiln mounts list '<app-id>'
 ```
 
-Check the file tree after deployment. Use `--service web` for a specific Compose service. Edit file-owned mounts at their source.
+Use the full 40-character volume ID when names overlap. Check the file tree after deployment. Use `--service web` for a specific Compose service. Edit file-owned mounts at their source.
 
 ## Choose storage
 
