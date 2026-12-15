@@ -8,7 +8,6 @@ import {
   totalmem,
   uptime,
 } from "node:os"
-import { statfs } from "node:fs/promises"
 
 import type { RelayNode } from "@workspace/contracts"
 
@@ -16,6 +15,7 @@ import { relayBuildLabel } from "./build-info.js"
 import type { RelayConfig } from "./config.js"
 import { hostCpuModel } from "./cpu-model.js"
 import type { DockerDriver } from "./docker.js"
+import { nodeStorage } from "./node-storage.js"
 
 const connectedAt = new Date().toISOString()
 const relayVersion = relayBuildLabel()
@@ -31,14 +31,12 @@ export async function nodeSnapshot(
   config: RelayConfig,
   docker: DockerDriver
 ): Promise<RelayNode> {
-  const filesystem = await statfs(config.rootDirectory)
-  const storageTotal = filesystem.blocks * filesystem.bsize
-  const storageAvailable = filesystem.bavail * filesystem.bsize
   const operatingSystem = docker.hostOperatingSystem()
-  const [dockerVersion, cpuModel, startedAt] = await Promise.all([
+  const [dockerVersion, cpuModel, startedAt, storage] = await Promise.all([
     docker.dockerVersion(),
     hostCpuModel(),
     docker.relayStartedAt(),
+    nodeStorage(config.rootDirectory),
   ])
   const relayResources = docker.relayResources()
   const totalMemory = totalmem()
@@ -68,10 +66,7 @@ export async function nodeSnapshot(
       usedBytes: totalMemory - freemem(),
       workloadLimit: docker.allocations.workloadLimit,
     },
-    storage: {
-      totalBytes: storageTotal,
-      usedBytes: storageTotal - storageAvailable,
-    },
+    storage,
     docker: {
       available: dockerVersion !== null,
       version: dockerVersion,

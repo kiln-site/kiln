@@ -685,6 +685,19 @@ export const relayHostFilesMountSchema = z.object({
   status: z.enum(["mounting", "ready"]),
 })
 export type RelayHostFilesMount = z.infer<typeof relayHostFilesMountSchema>
+export const filesystemExpansionTokenSchema = z
+  .string()
+  .length(64)
+  .regex(/^[a-f0-9]+$/u)
+export const filesystemExpansionSchema = z.object({
+  device: z.string().regex(/^\/dev\/[a-zA-Z0-9._-]+$/u),
+  filesystem: z.enum(["ext4", "xfs"]),
+  mountPoint: z.string().startsWith("/").max(4096),
+  partitionBytes: z.number().int().positive(),
+  totalBytes: z.number().int().positive(),
+  token: filesystemExpansionTokenSchema,
+})
+
 export const relayHostAccessSchema = z.object({
   terminal: z.boolean(),
   files: relayHostFilesSchema,
@@ -2714,6 +2727,8 @@ export const relayNodeSchema = z.object({
   storage: z.object({
     totalBytes: z.number().nonnegative(),
     usedBytes: z.number().nonnegative(),
+    /** Present only when the backing partition is much larger than the filesystem. */
+    largerPartitionBytes: z.number().int().positive().optional(),
   }),
   docker: z.object({
     available: z.boolean(),

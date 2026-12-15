@@ -505,6 +505,7 @@ export function controlRequestLocks(
     case "tunnel.list":
     case "tunnel.state":
     case "relay.host.read":
+    case "relay.host.filesystem.inspect":
     case "relay.proxy.read":
     case "relay.web.reach":
     case "relay.proxy.config.read":
@@ -590,6 +591,9 @@ export function controlRequestLocks(
     // Keeping the installation's settings, one write of the file at a time.
     case "relay.settings.write":
       return [exclusive(laneKeys.settings)]
+
+    case "relay.host.filesystem.expand":
+      return [exclusive(laneKeys.allocations)]
 
     // The host holds the run itself, and answers that one is going.
     case "relay.host.packages.update":

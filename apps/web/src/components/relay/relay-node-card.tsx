@@ -4,6 +4,7 @@ import type { RelayNode } from "@workspace/contracts"
 import { Server } from "lucide-react"
 
 import { InfoCopyValue, InfoFact, InfoRailCard } from "@/components/info-page"
+import { FilesystemExpansion } from "@/components/relay/filesystem-expansion"
 import { useRelayLiveStatus } from "@/components/relay/relay-presentation"
 import { useUptime } from "@/components/resource-meters"
 import { UsageBar } from "@/components/usage-bar"
@@ -69,7 +70,13 @@ export function RelayNodeCard({
     <InfoRailCard
       icon={<Server />}
       title="Node"
-      summary={<RelayNodeUsage connected={connected} relayId={relay.id} />}
+      summary={
+        <RelayNodeUsage
+          connected={connected}
+          relayId={relay.id}
+          relayName={relay.name}
+        />
+      }
     >
       {facts ? (
         <>
@@ -134,9 +141,11 @@ function NodeUptime({
 const RelayNodeUsage = React.memo(function RelayNodeUsage({
   connected,
   relayId,
+  relayName,
 }: {
   connected: boolean
   relayId: string
+  relayName: string
 }) {
   const select = React.useCallback(
     (readings: ReadonlyArray<RelayNodeReading>) =>
@@ -189,6 +198,13 @@ const RelayNodeUsage = React.memo(function RelayNodeUsage({
         total={reading?.storage.totalBytes}
         indicatorClassName="[&_[data-slot=progress-indicator]]:bg-emerald-400/80"
       />
+      {reading?.storage.largerPartitionBytes ? (
+        <FilesystemExpansion
+          relayId={relayId}
+          relayName={relayName}
+          partitionBytes={reading.storage.largerPartitionBytes}
+        />
+      ) : null}
     </div>
   )
 })

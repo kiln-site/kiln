@@ -56,6 +56,8 @@ export const relayControlOperations = [
   "tunnel.state",
   "tunnel.remove",
   "relay.host.read",
+  "relay.host.filesystem.inspect",
+  "relay.host.filesystem.expand",
   "relay.host.files.mount",
   "relay.host.restart",
   "terminal.attach",
@@ -205,6 +207,7 @@ const auditedRelayControlOperations = new Set<RelayControlOperation>([
   "relay.update.apply",
   "relay.restart",
   "relay.host.restart",
+  "relay.host.filesystem.expand",
   "relay.host.packages.update",
   "relay.pairing.create",
   "relay.pairing.revoke",
@@ -303,6 +306,7 @@ export function relayControlOperationChanges(
     case "tunnel.list":
     case "tunnel.state":
     case "relay.host.read":
+    case "relay.host.filesystem.inspect":
     case "relay.proxy.read":
     case "relay.web.reach":
     case "relay.proxy.config.read":
@@ -376,6 +380,7 @@ export function relayControlOperationChanges(
     case "tunnel.remove":
     case "relay.host.files.mount":
     case "relay.host.restart":
+    case "relay.host.filesystem.expand":
     case "relay.host.packages.update":
     case "relay.proxy.write":
     case "relay.proxy.trial":
@@ -505,6 +510,8 @@ export function relayControlDeadlineMs(
   if (operation === "relay.desktop.attach") return 240_000
   if (operation === "relay.update.apply") return 15 * 60_000
   // The host's shell helper may have to be pulled first.
+  if (operation === "relay.host.filesystem.inspect") return 120_000
+  if (operation === "relay.host.filesystem.expand") return 300_000
   if (operation === "relay.host.restart") return 120_000
   if (operation === "tunnel.apply") return 240_000
   if (operation === "tunnel.remove") return 120_000

@@ -265,6 +265,7 @@ import {
 } from "./installation.js"
 import { loadInstallationSettings } from "./installation-settings.js"
 import { LifecycleDriver, newInstanceId } from "./lifecycle.js"
+import { expandFilesystem, inspectFilesystem } from "./filesystem-expansion.js"
 import { nodeSnapshot } from "./node.js"
 import { reportRelayMemoryMetrics } from "./relay-memory.js"
 import { sampleRelayCapacity } from "./relay-capacity.js"
@@ -2419,6 +2420,18 @@ function shutdownRelay(signal: NodeJS.Signals): Promise<void> {
   )
 }
 
+// Once a change has succeeded, a failed sample mustn't prompt a retry.
+// The snapshot loop will pick it up on the next pass.
+async function refreshAfterChange() {
+  await recoverPromise(
+    () => snapshotHub.refresh(),
+    (cause) =>
+      Effect.runPromise(
+        Effect.logWarning("The Relay's snapshot didn't refresh", cause)
+      )
+  )
+}
+
 async function relaySnapshot() {
   const [
     node,
@@ -2806,6 +2819,17 @@ async function executeControlRequest(
       }
       await snapshotHub.refresh()
       return { mode, removed: mode === "commit" }
+    }
+    case "relay.host.filesystem.inspect":
+      return inspectFilesystem(config.rootDirectory, hostShell)
+    case "relay.host.filesystem.expand": {
+      const totalBytes = await expandFilesystem(
+        config.rootDirectory,
+        hostShell,
+        payload.token
+      )
+      await refreshAfterChange()
+      return { totalBytes }
     }
     case "relay.host.read":
       return {
@@ -3444,15 +3468,7 @@ async function executeControlRequest(
         })
       }
       await publicDatabases.write(input.databaseId, input.public)
-      // Done once it's saved; a snapshot that doesn't refresh now does on
-      // the loop's next pass, and mustn't make Hearth think it failed.
-      await recoverPromise(
-        () => snapshotHub.refresh(),
-        (cause) =>
-          Effect.runPromise(
-            Effect.logWarning("The Relay's snapshot didn't refresh", cause)
-          )
-      )
+      await refreshAfterChange()
       return {
         databaseId: input.databaseId,
         public: publicDatabases.status({ id: input.databaseId }),
