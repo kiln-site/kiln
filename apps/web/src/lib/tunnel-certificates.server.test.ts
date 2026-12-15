@@ -1,3 +1,9 @@
+import "reflect-metadata"
+import {
+  AuthorityKeyIdentifierExtension,
+  SubjectKeyIdentifierExtension,
+  X509Certificate,
+} from "@peculiar/x509"
 import { once } from "node:events"
 import { connect, createServer } from "node:tls"
 import { expect, it } from "vite-plus/test"
@@ -30,6 +36,24 @@ it("trusts rotations under the original tunnel CA and enforces its DNS constrain
     ["kiln"],
     now
   )
+  // Strict validators require a child’s authority ID to match its
+  // issuer’s subject ID, including on the intermediate.
+  const { chain } = await issueTunnelCertificate(issuer, ["test.kiln"], now)
+  const certificates = [
+    root,
+    issuer.certificate,
+    chain.split("-----END CERTIFICATE-----")[0] + "-----END CERTIFICATE-----",
+  ].map((pem) => new X509Certificate(pem))
+  for (const [i, child] of certificates.entries()) {
+    const keyId = child.getExtension(SubjectKeyIdentifierExtension)?.keyId
+    expect(keyId).toBeTruthy()
+    if (i > 0)
+      expect(
+        child.getExtension(AuthorityKeyIdentifierExtension)?.keyId
+      ).toEqual(
+        certificates[i - 1]!.getExtension(SubjectKeyIdentifierExtension)?.keyId
+      )
+  }
   const handshake = async (
     name: string,
     domains = issuer.domains,

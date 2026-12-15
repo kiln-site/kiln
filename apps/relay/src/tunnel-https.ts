@@ -55,6 +55,7 @@ http {
       set $backend "${alias}:${port}";
       proxy_pass http://$backend;
       proxy_http_version 1.1;
+      proxy_read_timeout 1h;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Host $host;
       proxy_set_header X-Forwarded-Proto https;

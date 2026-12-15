@@ -44,6 +44,7 @@ import type {
   TunnelApply,
   TunnelConfig,
   TunnelDns,
+  TunnelDnsResult,
   TunnelState,
   RelayUpdateInstanceStartup,
   ProvisioningWorkPhase,
@@ -884,7 +885,10 @@ export class LifecycleDriver {
     )
   }
 
-  async syncTunnelDns(input: TunnelDns, planned?: string): Promise<Tunnel> {
+  async syncTunnelDns(
+    input: TunnelDns,
+    planned?: string
+  ): Promise<TunnelDnsResult> {
     await this.#assertTunnelRemovalNotPending(input.id, "synchronize DNS for")
     const config = await this.#readTunnelConfig(input.id)
     if (!config) throw new Error("Tailscale stack not found")
@@ -895,9 +899,20 @@ export class LifecycleDriver {
         index
     )
     if (duplicate) throw new Error(`Duplicate name ${duplicate.name}`)
-    await this.#syncPrivateProxies(config, input)
     await this.#ensureTunnelDns(config, input.records)
-    return this.#tunnel(config)
+    // A failed proxy must not block direct DNS or other services. Report
+    // errors only once every binding had its chance so Hearth retries.
+    const failures: string[] = []
+    for (const binding of config.bindings) {
+      if (!binding.httpsPort) continue
+      await recoverPromise(
+        () => this.#syncPrivateProxy(config.id, binding, input),
+        (cause) => {
+          failures.push(cause instanceof Error ? cause.message : String(cause))
+        }
+      )
+    }
+    return { httpsError: failures.length ? failures.join("; ") : null }
   }
 
   async removeTunnel(
@@ -3973,73 +3988,68 @@ export class LifecycleDriver {
     await rm(proxy.directory, { force: true, recursive: true })
   }
 
-  async #syncPrivateProxies(config: TunnelConfig, input: TunnelDns) {
-    for (const binding of config.bindings) {
-      if (!binding.httpsPort) continue
-      const { memberId, address } = binding
-      const app = appTailscaleMember(memberId)
-      if (!app) throw new Error("Private HTTPS needs an App service")
-      const names = input.records
-        .filter((r) => r.address === address)
-        .map((r) => r.name)
-        .sort()
-      const certificate = input.certificates.find(
-        (c) => c.memberId === memberId
-      )
-      if (!binding.enabled || this.#frozenMember(memberId) || !names.length) {
-        await this.#removePrivateProxy(config.id, memberId)
-        continue
-      }
-      if (!certificate) throw new Error("Missing private HTTPS certificate")
-      const { name, directory, relative } = this.#privateProxy(
-        config.id,
-        memberId
-      )
-      const appNetwork = this.#resources.appNetwork(app.appId)
-      const tunnelNetwork = this.#resources.tunnelNetwork(config.id)
-      const { configuration, fingerprint, expiresAt } = tunnelProxyConfig(
-        binding,
-        this.#resources.appAlias(app.appId, app.service),
-        names,
-        certificate.chain
-      )
-      const labels = await containerLabels(this.#engine, name)
-      if (
-        labels["kiln.https.config"] === fingerprint &&
-        Number(labels["kiln.https.expiry"]) > Date.now() + 31 * 86400000 &&
-        (await this.#containerRunning(name)) &&
-        (await containerUsesNetwork(this.#engine, name, appNetwork)) &&
-        (await containerUsesNetwork(this.#engine, name, tunnelNetwork))
-      )
-        continue
-      await mkdir(directory, { recursive: true, mode: 0o700 })
-      await runLifecycle(
-        writeFileAtomic(join(directory, "nginx.conf"), configuration, 0o600)
-      )
-      await runLifecycle(
-        writeFileAtomic(join(directory, "chain.pem"), certificate.chain, 0o600)
-      )
-      await runLifecycle(
-        writeFileAtomic(join(directory, "key.pem"), certificate.key, 0o600)
-      )
-      await this.#replaceContainer(name, {
-        image: "nginx:alpine",
-        entrypoint: "nginx",
-        command: ["-c", "/private/nginx.conf", "-g", "daemon off;"],
-        binds: [
-          join(await this.#hostDataDirectory(), relative) + ":/private:ro",
-        ],
-        network: { name: appNetwork },
-        labels: {
-          ...tunnelLabels(config.id, "https"),
-          "kiln.https.config": fingerprint,
-          "kiln.https.expiry": String(expiresAt),
-        },
-        restart: "unless-stopped",
-        securityOpt: ["no-new-privileges"],
-      })
-      await attachTailscaleMember(this.#engine, name, tunnelNetwork, address)
+  async #syncPrivateProxy(
+    id: string,
+    binding: TunnelConfig["bindings"][number],
+    input: TunnelDns
+  ) {
+    const { memberId, address } = binding
+    const app = appTailscaleMember(memberId)
+    if (!app) throw new Error("Private HTTPS needs an App service")
+    const names = input.records
+      .filter((r) => r.address === address)
+      .map((r) => r.name)
+      .sort()
+    const certificate = input.certificates.find((c) => c.memberId === memberId)
+    if (!binding.enabled || this.#frozenMember(memberId) || !names.length) {
+      await this.#removePrivateProxy(id, memberId)
+      return
     }
+    if (!certificate) throw new Error("Missing private HTTPS certificate")
+    const { name, directory, relative } = this.#privateProxy(id, memberId)
+    const appNetwork = this.#resources.appNetwork(app.appId)
+    const tunnelNetwork = this.#resources.tunnelNetwork(id)
+    const { configuration, fingerprint, expiresAt } = tunnelProxyConfig(
+      binding,
+      this.#resources.appAlias(app.appId, app.service),
+      names,
+      certificate.chain
+    )
+    const labels = await containerLabels(this.#engine, name)
+    if (
+      labels["kiln.https.config"] === fingerprint &&
+      Number(labels["kiln.https.expiry"]) > Date.now() + 31 * 86400000 &&
+      (await this.#containerRunning(name)) &&
+      (await containerUsesNetwork(this.#engine, name, appNetwork)) &&
+      (await containerUsesNetwork(this.#engine, name, tunnelNetwork))
+    )
+      return
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    await runLifecycle(
+      writeFileAtomic(join(directory, "nginx.conf"), configuration, 0o600)
+    )
+    await runLifecycle(
+      writeFileAtomic(join(directory, "chain.pem"), certificate.chain, 0o600)
+    )
+    await runLifecycle(
+      writeFileAtomic(join(directory, "key.pem"), certificate.key, 0o600)
+    )
+    await this.#replaceContainer(name, {
+      image:
+        "nginx:1.31.9-alpine@sha256:fb4658584bd9a916ffb6f6e365f97c25cfdb2923801f551ea08356e695f14ff7",
+      entrypoint: "nginx",
+      command: ["-c", "/private/nginx.conf", "-g", "daemon off;"],
+      binds: [join(await this.#hostDataDirectory(), relative) + ":/private:ro"],
+      network: { name: appNetwork },
+      labels: {
+        ...tunnelLabels(id, "https"),
+        "kiln.https.config": fingerprint,
+        "kiln.https.expiry": String(expiresAt),
+      },
+      restart: "unless-stopped",
+      securityOpt: ["no-new-privileges"],
+    })
+    await attachTailscaleMember(this.#engine, name, tunnelNetwork, address)
   }
 
   async #reconcileTunnelBindings(

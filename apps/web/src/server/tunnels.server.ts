@@ -1,5 +1,6 @@
 import { tagIds } from "@/lib/tags"
-import { createHash } from "node:crypto"
+import { InvalidRequestError, StateConflictError } from "@/effect/errors"
+import { createHash, X509Certificate } from "node:crypto"
 
 import {
   appTailscaleMember,
@@ -104,6 +105,16 @@ import {
   type GatewayOperations,
 } from "@/server/tunnel-orchestration"
 import type { RelaySnapshot, Tunnel as Gateway } from "@workspace/contracts"
+
+export async function readTunnelRoot(id: string) {
+  const certificate = await runAppEffect("tunnel.root", tunnelRootEffect(id))
+  return certificate
+    ? {
+        certificate,
+        fingerprint: new X509Certificate(certificate).fingerprint256,
+      }
+    : null
+}
 
 const stackBindingInputSchema = z.strictObject({
   httpsPort: z.number().int().min(1).max(65535).optional(),
@@ -520,10 +531,14 @@ function connectionChange(
         memberId === input.memberId && relayId !== input.relayId
     )
   ) {
-    throw new Error("This member is connected on another Relay")
+    throw new StateConflictError({
+      message: "This member is connected on another Relay",
+    })
   }
   if (input.domain && input.domain !== tunnel.domains[0])
-    throw new Error("Choose a name under ." + tunnel.domains[0])
+    throw new InvalidRequestError({
+      message: "Choose a name under ." + tunnel.domains[0],
+    })
   const others = bindings.filter(({ memberId }) => memberId !== input.memberId)
   return {
     bindings: input.connected
@@ -660,7 +675,7 @@ async function saveTunnelHandler(
       : [],
   ])
   const definition = definitions.find((candidate) => candidate.id === id)
-  if (!definition) throw new Error("Tunnel not found")
+  if (!definition) throw new StateConflictError({ message: "Tunnel not found" })
   const required = new Set(
     placements.filter((row) => row.tunnel_id === id).map((row) => row.relay_id)
   )
@@ -673,11 +688,11 @@ async function saveTunnelHandler(
   for (const relayId of required) {
     if (relayById.has(relayId)) continue
     const paused = fleet.find((relay) => relay.id === relayId)
-    throw new Error(
-      paused
+    throw new StateConflictError({
+      message: paused
         ? `${paused.name} is paused. Resume it before changing this tunnel's connections.`
-        : `This tunnel needs Relay ${relayId}, which is no longer available.`
-    )
+        : `This tunnel needs Relay ${relayId}, which is no longer available.`,
+    })
   }
   const currentResult = await loadGateways(relays)
   requireCompleteGatewayList(currentResult.unavailableRelays)
@@ -695,9 +710,10 @@ async function saveTunnelHandler(
   ) {
     const issuer = await runAppEffect("tunnel.issuer", tunnelIssuerEffect(id))
     if (data.domains.some((domain) => !issuer.domains.includes(domain)))
-      throw new Error(
-        "This tunnel’s HTTPS authority is limited to its original domains. Create a separate tunnel for a new suffix."
-      )
+      throw new InvalidRequestError({
+        message:
+          "This tunnel’s HTTPS authority is limited to its original domains. Create a separate tunnel for a new suffix.",
+      })
   }
   const firstDomain = data.domains[0]!
   const existingById = new Map(
@@ -707,12 +723,14 @@ async function saveTunnelHandler(
   )
   for (const binding of data.bindings) {
     if (binding.httpsPort && !appTailscaleMember(binding.memberId))
-      throw new Error("Private HTTPS needs an App service")
+      throw new InvalidRequestError({
+        message: "Private HTTPS needs an App service",
+      })
     const existing = existingById.get(binding.memberId)
     if (existing && existing.httpsPort !== binding.httpsPort)
-      throw new Error(
-        "Disconnect this service before changing its tunnel ports."
-      )
+      throw new StateConflictError({
+        message: "Disconnect this service before changing its tunnel ports.",
+      })
   }
   const duplicateMember = data.bindings.find(
     (binding, index, bindings) =>
@@ -721,7 +739,9 @@ async function saveTunnelHandler(
       ) !== index
   )
   if (duplicateMember) {
-    throw new Error("Something connects to a tunnel through one tunnel")
+    throw new InvalidRequestError({
+      message: "Something connects to a tunnel through one tunnel",
+    })
   }
   const names = await runAppEffect(
     "tunnelNames.list",
@@ -739,13 +759,13 @@ async function saveTunnelHandler(
   }
   for (const relayId of grouped.keys()) {
     if (!relayById.has(relayId)) {
-      throw new Error(
-        "A Relay this tunnel would have a gateway on is unavailable"
-      )
+      throw new StateConflictError({
+        message: "A Relay this tunnel would have a gateway on is unavailable",
+      })
     }
   }
   if (definition.cleanup) {
-    throw new Error("This tunnel is being removed")
+    throw new StateConflictError({ message: "This tunnel is being removed" })
   }
   const currentRelayIds = new Set(currentForStack.map(({ relayId }) => relayId))
   await requireUnusedDomains(
@@ -768,16 +788,16 @@ async function saveTunnelHandler(
   for (const binding of data.bindings) {
     const snapshot = currentResult.snapshots.get(binding.relayId)
     if (!snapshot) {
-      throw new Error(
-        "A Relay this tunnel would have a gateway on is unavailable"
-      )
+      throw new StateConflictError({
+        message: "A Relay this tunnel would have a gateway on is unavailable",
+      })
     }
     const problem = tailscaleMemberProblem(binding, {
       apps: appRecords,
       databases: databaseRecords,
       instances: snapshot.instances,
     })
-    if (problem) throw new Error(problem)
+    if (problem) throw new InvalidRequestError({ message: problem })
   }
   // Each member's generated name: as renamed, as it was, or, connecting,
   // made from what it's called.
@@ -851,7 +871,9 @@ async function saveTunnelHandler(
   for (const binding of data.bindings) {
     const label = labelOf(binding.memberId, binding.label)
     if (chosen.has(label)) {
-      throw new Error(`${label}.${firstDomain} is chosen more than once`)
+      throw new InvalidRequestError({
+        message: `${label}.${firstDomain} is chosen more than once`,
+      })
     }
     chosen.add(label)
     const taken = names.find(
@@ -862,9 +884,9 @@ async function saveTunnelHandler(
         name.domain === firstDomain
     )
     if (taken) {
-      throw new Error(
-        `${label}.${firstDomain} is already another member's name`
-      )
+      throw new StateConflictError({
+        message: `${label}.${firstDomain} is already another member's name`,
+      })
     }
   }
 
@@ -884,9 +906,10 @@ async function saveTunnelHandler(
       .map(async ([relayId, bindings]): Promise<DesiredGateway> => {
         const relay = relayById.get(relayId)
         if (!relay) {
-          throw new Error(
-            "A Relay this tunnel would have a gateway on is unavailable"
-          )
+          throw new StateConflictError({
+            message:
+              "A Relay this tunnel would have a gateway on is unavailable",
+          })
         }
         return {
           bindings: bindings.map(({ enabled, memberId, httpsPort }) => ({
@@ -912,9 +935,9 @@ async function saveTunnelHandler(
   )
   // A new gateway logs in with a key Kiln makes with the tunnel's login.
   if (newTargets.length > 0 && !integrationCredential) {
-    throw new Error(
-      `Add a Tailscale login to ${definition.name} before connecting something on a Relay it has no gateway on`
-    )
+    throw new StateConflictError({
+      message: `Add a Tailscale login to ${definition.name} before connecting something on a Relay it has no gateway on`,
+    })
   }
   // A new gateway runs the tunnel's Brick, one of Kiln's own.
   const brick =

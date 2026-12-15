@@ -9,6 +9,7 @@ import {
   id_ce_nameConstraints,
 } from "@peculiar/asn1-x509"
 import {
+  AuthorityKeyIdentifierExtension,
   BasicConstraintsExtension,
   Extension,
   ExtendedKeyUsage,
@@ -24,6 +25,7 @@ import {
 import { tunnelNameSchema } from "@workspace/contracts"
 import { parse } from "tldts"
 import { z } from "zod"
+import { InvalidRequestError } from "@/effect/errors"
 
 const day = 86400000
 export const renewAfter = 14 * day
@@ -53,7 +55,10 @@ type Issuer = z.infer<typeof tunnelIssuerSchema>
 // Test a child name so wildcard public suffixes are included too. Check
 // every suffix, since a single authority serves all names of the tunnel.
 export function requirePrivateSuffixes(domains: readonly string[]) {
-  if (!domains.length) throw new Error("Private HTTPS needs a tunnel domain")
+  if (!domains.length)
+    throw new InvalidRequestError({
+      message: "Private HTTPS needs a tunnel domain",
+    })
   for (const domain of domains) {
     const parsed = parse("site." + domain, { allowPrivateDomains: true })
     const home = domain === "home.arpa" || domain.endsWith(".home.arpa")
@@ -66,11 +71,12 @@ export function requirePrivateSuffixes(domains: readonly string[]) {
       /^\d+$/u.test(domain.split(".").at(-1)!) ||
       domain.split(".").some((label) => label.length > 63)
     ) {
-      throw new Error(
-        "Private HTTPS needs private suffixes on the whole tunnel. Choose a name under .internal, .kiln or home.arpa instead of " +
+      throw new InvalidRequestError({
+        message:
+          "Private HTTPS needs private suffixes on the whole tunnel. Choose a name under .internal, .kiln or home.arpa instead of " +
           domain +
-          "."
-      )
+          ".",
+      })
     }
   }
 }
@@ -131,7 +137,15 @@ export async function createTunnelIssuer(
       signingKey: root.privateKey,
       signingAlgorithm,
       ...validity,
-      extensions: [...(await ca(issuer.publicKey, 0)), restriction()],
+      extensions: [
+        ...(await ca(issuer.publicKey, 0)),
+        await AuthorityKeyIdentifierExtension.create(
+          root.publicKey,
+          false,
+          globalThis.crypto
+        ),
+        restriction(),
+      ],
     },
     globalThis.crypto
   )
@@ -192,6 +206,16 @@ export async function issueTunnelCertificate(
         new BasicConstraintsExtension(false, undefined, true),
         new KeyUsagesExtension(KeyUsageFlags.digitalSignature, true),
         usage(),
+        await SubjectKeyIdentifierExtension.create(
+          keys.publicKey,
+          false,
+          globalThis.crypto
+        ),
+        await AuthorityKeyIdentifierExtension.create(
+          parent.publicKey,
+          false,
+          globalThis.crypto
+        ),
         new SubjectAlternativeNameExtension(
           names.map((value) => ({ type: "dns" as const, value }))
         ),

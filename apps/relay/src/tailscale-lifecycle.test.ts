@@ -326,13 +326,29 @@ it("gives only the HTTPS proxy the tunnel address and withdraws it with its name
       records: [{ address, name }],
       certificates,
     })
-  await expect(sync("different.test")).rejects.toThrow(/certificate/)
+  expect((await sync("different.test")).httpsError).toMatch(/certificate/)
   await sync("site.test")
   const proxies = () =>
     [...fakeDocker.containers.values()].filter(
       (c) =>
         c.state.running && c.networks.has(appNetwork) && c.networks.has(network)
     )
+  // An issuer failure leaves the healthy proxy running and still updates
+  // direct members on this gateway.
+  const partial = await harness.lifecycle.syncTunnelDns({
+    id,
+    certificates: [],
+    records: [
+      { address, name: "site.test" },
+      { address: "10.165.55.11", name: "direct.test" },
+    ],
+  })
+  expect(partial.httpsError).toMatch(/certificate/)
+  const hosts = await readFile(
+    join(harness.config.rootDirectory, id, "dns", "hosts"),
+    "utf8"
+  )
+  expect(hosts).toContain("direct.test")
   expect(proxies()).toHaveLength(1)
   expect(
     await harness.lifecycle.tailscaleMemberships((m) => m === memberId)

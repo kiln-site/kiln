@@ -1724,6 +1724,13 @@ export const tunnelDnsRecordSchema = z
   })
   .strict()
 
+// DNS has been applied. Proxy failures need a retry but must not roll
+// back unrelated membership changes.
+export const tunnelDnsResultSchema = z.strictObject({
+  httpsError: z.string().nullable(),
+})
+export type TunnelDnsResult = z.infer<typeof tunnelDnsResultSchema>
+
 export const tunnelDnsSchema = z
   .object({
     // Only the receiving gateway's HTTPS members. Never part of a snapshot.

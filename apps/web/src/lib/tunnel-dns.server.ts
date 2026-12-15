@@ -5,6 +5,8 @@ import {
   tunnelStatesSchema as gatewayStatesSchema,
   type TunnelState as GatewayState,
   type ResourceType,
+  type TunnelDns,
+  tunnelDnsResultSchema,
 } from "@workspace/contracts"
 import { Effect, Schema } from "effect"
 import { Activity } from "effect/workflow"
@@ -131,62 +133,88 @@ export async function writeTunnelDns(
   // The active gateway gets just its own site's key. Never sign a name
   // supplied by a Relay, or send a key to a Relay that doesn't own the App.
   const https = nodes.some(({ stack }) =>
-    stack.bindings.some((b) => b.httpsPort && b.enabled && !b.frozen)
+    stack.bindings.some(
+      (b) =>
+        b.httpsPort && b.enabled && !b.frozen && namesOf(b.memberId).length > 0
+    )
   )
   const now = Date.now()
+  // Losing the signing key must not stop DNS, including withdrawals.
+  // The Relay keeps a running proxy if its replacement certificate is
+  // missing and reports the failure after applying all other changes.
   const signing = https
-    ? await runAppEffect(
-        "tunnelDns.issuer",
-        Effect.all({
-          issuer: tunnelIssuerEffect(network.id),
-          apps: listAppRecordsEffect(),
-        })
+    ? await recoverPromise(
+        () =>
+          runAppEffect(
+            "tunnelDns.issuer",
+            Effect.all({
+              issuer: tunnelIssuerEffect(network.id),
+              apps: listAppRecordsEffect(),
+            })
+          ),
+        () => null
       )
     : null
   const written = await Promise.allSettled(
     nodes.map(async ({ relay, stack }) => {
-      const certificates = []
+      const certificates: TunnelDns["certificates"] = []
+      let problem: string | undefined
       for (const binding of stack.bindings) {
         if (!binding.httpsPort || !binding.enabled || binding.frozen) continue
-        const memberId = binding.memberId
+        const { memberId } = binding
         const hostnames = namesOf(memberId).map(tunnelNameOf)
-        // A newly connected member gets its names after the gateway plan commits.
         if (!hostnames.length) continue
         const app = appTailscaleMember(memberId)
+        if (!signing) {
+          problem =
+            "Could not open the tunnel signing key. Check Hearth’s encryption secrets."
+          continue
+        }
         if (
-          !signing ||
           !app ||
           !signing.apps.some(
             (a) => a.relayId === relay.id && a.appId === app.appId
           )
         ) {
-          throw new Error("Cannot verify the private HTTPS target")
+          problem = "Cannot verify the private HTTPS target"
+          continue
         }
-        certificates.push({
-          memberId,
-          ...(await issueTunnelCertificate(signing.issuer, hostnames, now)),
-        })
+        const issued = await recoverPromise(
+          () => issueTunnelCertificate(signing.issuer, hostnames, now),
+          () => null
+        )
+        if (issued) certificates.push({ memberId, ...issued })
+        else
+          problem =
+            "Could not issue the private HTTPS certificate for " + hostnames[0]
       }
-      return relayRpc(
-        relay,
-        "tunnel.dns",
-        { id: stack.id, records, certificates },
-        certificates.length ? 240_000 : 60_000,
-        subject
+      const result = tunnelDnsResultSchema.parse(
+        await relayRpc(
+          relay,
+          "tunnel.dns",
+          { id: stack.id, records, certificates },
+          certificates.length ? 240_000 : 60_000,
+          subject
+        )
       )
+      return problem ?? result.httpsError
     })
   )
-  const failed = written.flatMap((result, index) =>
-    result.status === "rejected"
-      ? [
+  const failed = written.flatMap((result, index) => {
+    const error =
+      result.status === "rejected"
+        ? errorMessageOf(result.reason)
+        : result.value
+    return error === null
+      ? []
+      : [
           {
-            error: errorMessageOf(result.reason),
+            error,
             id: nodes[index]!.stack.id,
             relayName: nodes[index]!.relay.name,
           },
         ]
-      : []
-  )
+  })
   await runAppEffect(
     "tunnelDns.record",
     recordTunnelDnsEffect(network.id, {
@@ -195,7 +223,9 @@ export async function writeTunnelDns(
     })
   )
   if (https || failed.length > 0) wakePollingWorker("Domains.dns")
-  if (failed.length > 0) {
+  // Only a DNS failure requires rolling back a gateway plan. HTTPS
+  // failures remain visible in Hearth and queued for the same retry.
+  if (written.some((result) => result.status === "rejected")) {
     throw new RecordedTunnelDnsError(
       failed.map(({ error, relayName }) => `${relayName}: ${error}`).join("; ")
     )
