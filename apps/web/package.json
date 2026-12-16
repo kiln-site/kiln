@@ -29,6 +29,7 @@
     "@effect/sql-mysql2": "4.2.0",
     "@lezer/highlight": "^1.2.5",
     "@novnc/novnc": "1.7.0",
+    "@peculiar/asn1-cms": "2.10.0",
     "@peculiar/asn1-schema": "2.10.0",
     "@peculiar/asn1-x509": "2.10.0",
     "@peculiar/x509": "2.1.0",

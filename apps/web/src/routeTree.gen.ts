@@ -153,6 +153,7 @@ import { Route as AppRelayRelayIdFilesSplatRouteImport } from './routes/_app/rel
 import { Route as AppServerServerIdFilesSplatRouteImport } from './routes/_app/server/$serverId.files.$'
 import { Route as ApiRelaysRelayIdBrowserSplatRouteImport } from './routes/api.relays.$relayId.browser.$'
 import { Route as ApiRelaysRelayIdPeerSplatRouteImport } from './routes/api.relays.$relayId.peer.$'
+import { Route as ApiTunnelsTunnelIdTrustFileRouteImport } from './routes/api.tunnels.$tunnelId.trust.$file'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -886,6 +887,12 @@ const ApiRelaysRelayIdPeerSplatRoute =
     path: '/api/relays/$relayId/peer/$',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiTunnelsTunnelIdTrustFileRoute =
+  ApiTunnelsTunnelIdTrustFileRouteImport.update({
+    id: '/api/tunnels/$tunnelId/trust/$file',
+    path: '/api/tunnels/$tunnelId/trust/$file',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -1031,6 +1038,7 @@ export interface FileRoutesByFullPath {
   '/server/$serverId/files/$': typeof AppServerServerIdFilesSplatRoute
   '/api/relays/$relayId/browser/$': typeof ApiRelaysRelayIdBrowserSplatRoute
   '/api/relays/$relayId/peer/$': typeof ApiRelaysRelayIdPeerSplatRoute
+  '/api/tunnels/$tunnelId/trust/$file': typeof ApiTunnelsTunnelIdTrustFileRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -1165,6 +1173,7 @@ export interface FileRoutesByTo {
   '/server/$serverId/files/$': typeof AppServerServerIdFilesSplatRoute
   '/api/relays/$relayId/browser/$': typeof ApiRelaysRelayIdBrowserSplatRoute
   '/api/relays/$relayId/peer/$': typeof ApiRelaysRelayIdPeerSplatRoute
+  '/api/tunnels/$tunnelId/trust/$file': typeof ApiTunnelsTunnelIdTrustFileRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -1312,6 +1321,7 @@ export interface FileRoutesById {
   '/_app/server/$serverId/files/$': typeof AppServerServerIdFilesSplatRoute
   '/api/relays/$relayId/browser/$': typeof ApiRelaysRelayIdBrowserSplatRoute
   '/api/relays/$relayId/peer/$': typeof ApiRelaysRelayIdPeerSplatRoute
+  '/api/tunnels/$tunnelId/trust/$file': typeof ApiTunnelsTunnelIdTrustFileRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -1459,6 +1469,7 @@ export interface FileRouteTypes {
     | '/server/$serverId/files/$'
     | '/api/relays/$relayId/browser/$'
     | '/api/relays/$relayId/peer/$'
+    | '/api/tunnels/$tunnelId/trust/$file'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -1593,6 +1604,7 @@ export interface FileRouteTypes {
     | '/server/$serverId/files/$'
     | '/api/relays/$relayId/browser/$'
     | '/api/relays/$relayId/peer/$'
+    | '/api/tunnels/$tunnelId/trust/$file'
   id:
     | '__root__'
     | '/'
@@ -1739,6 +1751,7 @@ export interface FileRouteTypes {
     | '/_app/server/$serverId/files/$'
     | '/api/relays/$relayId/browser/$'
     | '/api/relays/$relayId/peer/$'
+    | '/api/tunnels/$tunnelId/trust/$file'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -1782,6 +1795,7 @@ export interface RootRouteChildren {
   ApiTelemetryV1SignalRoute: typeof ApiTelemetryV1SignalRoute
   ApiRelaysRelayIdBrowserSplatRoute: typeof ApiRelaysRelayIdBrowserSplatRoute
   ApiRelaysRelayIdPeerSplatRoute: typeof ApiRelaysRelayIdPeerSplatRoute
+  ApiTunnelsTunnelIdTrustFileRoute: typeof ApiTunnelsTunnelIdTrustFileRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -2794,6 +2808,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiRelaysRelayIdPeerSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/tunnels/$tunnelId/trust/$file': {
+      id: '/api/tunnels/$tunnelId/trust/$file'
+      path: '/api/tunnels/$tunnelId/trust/$file'
+      fullPath: '/api/tunnels/$tunnelId/trust/$file'
+      preLoaderRoute: typeof ApiTunnelsTunnelIdTrustFileRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -3201,6 +3222,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiTelemetryV1SignalRoute: ApiTelemetryV1SignalRoute,
   ApiRelaysRelayIdBrowserSplatRoute: ApiRelaysRelayIdBrowserSplatRoute,
   ApiRelaysRelayIdPeerSplatRoute: ApiRelaysRelayIdPeerSplatRoute,
+  ApiTunnelsTunnelIdTrustFileRoute: ApiTunnelsTunnelIdTrustFileRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

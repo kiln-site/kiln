@@ -1752,6 +1752,30 @@ describe("device trust", () => {
   }
   const validTime = TestClock.setTime(Date.parse("2026-12-17T00:00:00Z"))
   it.effect(
+    "shares signed-in Hearth URLs without credentials or local store access",
+    () =>
+      Effect.gen(function* () {
+        yield* validTime
+        const result = yield* kiln([...trust, "--links", "--json"], roots).pipe(
+          Effect.provideService(TunnelTrustStore, () =>
+            Effect.die("unexpected store access")
+          )
+        )
+        assert.strictEqual(result.exitCode, 0, result.stderr)
+        assert.isFalse(result.stdout.includes(TOKEN))
+        const info = JSON.parse(result.stdout)
+        assert.strictEqual(info.hearth, HEARTH + "/infra/tunnels")
+        for (const row of info.tunnels) {
+          for (const url of Object.values<string>(row.links)) {
+            const parsed = new URL(url)
+            assert.strictEqual(parsed.origin, HEARTH)
+            assert.strictEqual(parsed.search, "")
+            assert.isTrue(parsed.pathname.includes("/" + row.id + "/"))
+          }
+        }
+      })
+  )
+  it.effect(
     "checks all HTTPS roots independently without installing in scripts, including after a user removes trust",
     () =>
       Effect.gen(function* () {

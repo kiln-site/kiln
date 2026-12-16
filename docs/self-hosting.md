@@ -402,12 +402,17 @@ Set these on the Relay. Everything else is generated.
 | `KILN_PLATFORM_BACKUP_KEY`         | Generated                                       | First start only; encrypts platform backups                                                               |
 
 These are passed on to Hearth when set on the Relay: `KILN_ENABLE_SIGNUPS`,
-`KILN_MARKETING_URL`, `KILN_SUPER_USER_EMAIL`, `KILN_SUPER_USER_PASSWORD`,
+`KILN_MARKETING_URL`, `KILN_PROFILE_SIGNING_FILE`, `KILN_SUPER_USER_EMAIL`, `KILN_SUPER_USER_PASSWORD`,
 `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `MCLOGS_API_URL`, `BETTER_AUTH_URL`,
 `BETTER_AUTH_TRUSTED_ORIGINS`, `TZ`, `DO_NOT_TRACK`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_LOGS_EXPORTER`, `OTEL_METRICS_EXPORTER`,
 `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SDK_DISABLED`, `OTEL_TRACES_EXPORTER` and
 `OTEL_TRACES_SAMPLER_ARG`.
+
+For [Apple profile signing](private-https.md#optional-apple-profile-signing),
+the path is inside Hearth. Provision the identity in the existing Hearth
+data volume before setting the variable. Keep a separate protected copy.
+Platform backups exclude that volume.
 
 Most of these are also [Kiln's settings](kiln-settings.md). For those, the
 value set here is only the first one: once Hearth has started with it, change
@@ -643,6 +648,11 @@ since, such as users, invitations or CLI links. Game servers, Apps and databases
 that ran on the lost machine come back from their own backups. Settings Hearth
 had, such as email, come back with it; other settings of the lost Relay's
 container, such as `KILN_RELAY_RESERVED_MEMORY`, are given again with `--env`.
+
+If you use [Apple profile signing](private-https.md#optional-apple-profile-signing),
+reinstall the identity from your separate protected copy and set
+`KILN_PROFILE_SIGNING_FILE` on the replacement Relay. With the setting
+present and the file missing, Apple downloads return HTTP 503.
 
 ### Restoring on the same machine
 
@@ -947,15 +957,16 @@ go as well, once you've checked that its uninstaller leaves the Relay's volume.
 The old database is as it was when Hearth stopped, so going back loses what
 was done in Kiln since the move. The Relay's data needs two files put back:
 the move gave it Kiln's installation record and changed its saved proxy mode.
-With `<volume>` the Relay's volume, and any `--namespace` in front of each
-name:
+The following steps delete `kiln-hearth-data`, including any Apple profile
+signing key. Save the signing bundle securely before continuing. Substitute
+the Relay's volume for `<volume>` and prefix each name with any `--namespace`.
 
 ```sh
 # The Relay first, so it doesn't start the rest again.
 docker rm -f kiln-relay
 docker rm -f kiln-hearth kiln-hearth-cache kiln-hearth-mysql kiln-traefik
 # Kiln's new database, which holds the backup and what's been done since,
-# Hearth's vulnerability database cache, and Kiln's network.
+# Hearth's cache and optional signing identity, and Kiln's network.
 docker volume rm kiln-hearth-mysql kiln-hearth-data
 # Moved with --proxy coolify, Coolify's proxy is on Kiln's network.
 docker network disconnect kiln-platform coolify-proxy 2>/dev/null || true

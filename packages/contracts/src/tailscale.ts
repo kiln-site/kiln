@@ -34,3 +34,13 @@ export const relayTailscaleHostnameSchema = z
         "Use letters, numbers, and hyphens"
       )
   )
+
+/** Paths on the signed-in user's Hearth. Never include a session or a CLI token. */
+export function tunnelTrustPaths(id: string) {
+  const base = "/api/tunnels/" + id + "/trust/"
+  return {
+    hearth: "/tunnel/" + id + "/info",
+    apple: base + "kiln.mobileconfig",
+    android: base + "kiln.crt",
+  }
+}

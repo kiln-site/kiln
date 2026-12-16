@@ -88,6 +88,12 @@ const trust = Command.make(
   "trust",
   {
     id: instanceId.pipe(Argument.optional),
+    links: Flag.Boolean("links").pipe(
+      Flag.withDescription(
+        "Show Hearth and mobile downloads without accessing this device’s certificate store."
+      ),
+      Flag.withDefault(false)
+    ),
     pem: Flag.Boolean("pem").pipe(
       Flag.withDescription(
         "Export one tunnel’s public CA certificate. Requires its ID."
@@ -101,11 +107,11 @@ const trust = Command.make(
       Flag.withDefault(false)
     ),
   },
-  asking(({ id, pem, check }) =>
+  asking(({ id, pem, check, links }) =>
     Effect.gen(function* () {
       const target = Option.getOrUndefined(id)
       if (pem) {
-        if (!target || check)
+        if (!target || check || links)
           return yield* usageError(
             "Use kiln tunnel trust <id> --pem to export one root."
           )
@@ -114,26 +120,49 @@ const trust = Command.make(
           (root) => root.certificate + "\n"
         )
       }
+      if (links && check) return yield* usageError("Choose --links or --check.")
+      const { session } = yield* Hearth
+      const hearth = new URL(session.url).origin + "/infra/tunnels"
       const tunnels = yield* deviceTrust(
         target,
-        !check && (yield* interactiveTrust)
+        !links && !check && (yield* interactiveTrust),
+        links
       )
       const missing = tunnels.some((t) => t.status === "missing")
       const denied = tunnels.some((t) => t.status === "denied")
       return answer(
-        { tunnels },
+        { tunnels, hearth },
         ({ tunnels }) =>
           lines([
-            ...tunnels.map(
-              (t) =>
-                t.id +
+            ...tunnels.flatMap((t) => [
+              t.id +
                 " · " +
                 t.domains.join(", ") +
                 " · " +
                 t.status +
                 " · SHA-256 " +
-                t.fingerprint
-            ),
+                t.fingerprint,
+              ...(links
+                ? [
+                    "  Hearth  " + t.links.hearth,
+                    "  Apple   " + t.links.apple,
+                    "  Android " + t.links.android,
+                  ]
+                : []),
+            ]),
+            ...(links ? ["All tunnels in Hearth  " + hearth] : []),
+            ...(!links && !check && tunnels.length
+              ? [
+                  `For iPhone, iPad or Android setup, run kiln tunnel trust${target ? " " + target : ""} --links.`,
+                ]
+              : []),
+            ...(links && tunnels.length
+              ? [
+                  "On a phone, sign in to Hearth first and compare the fingerprint.",
+                  "iPhone and iPad · Install the profile in Safari and Settings, then enable full trust in Settings → General → About → Certificate Trust Settings.",
+                  "Android · Download the file, then choose Install a certificate → CA certificate in Settings.",
+                ]
+              : []),
             ...(tunnels.length === 0
               ? ["No tunnels have private HTTPS enabled."]
               : []),
@@ -157,7 +186,7 @@ const trust = Command.make(
   )
 ).pipe(
   Command.withDescription(
-    "Check one or all HTTPS tunnels and offer to trust missing roots on this device. JSON and non-interactive runs only report status."
+    "Check one or all HTTPS tunnels and offer to trust missing roots on this device. For phones, use --links. JSON and non-interactive runs never install roots."
   )
 )
 

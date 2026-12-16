@@ -32,7 +32,9 @@ published ports and Cloudflare proxying.
 1. Open **Infrastructure → Tunnels** (`/infra/tunnels`) → **Add tunnel**.
    Choose the tunnel Brick, name and a unique private top-level domain.
    Avoid overlaps with public domains. This affects the tailnet's split DNS.
-2. Use the **What the OAuth client needs** instructions. Supply the client
+2. Administrators can reuse a login from an active tunnel they own. Each
+   tunnel stores a separate copy. Rotate both when the credential changes.
+   For a new client, use **What the OAuth client needs**. Supply the client
    ID, client secret and device tag (default `tag:kiln`). The form calls for
    Write on General → DNS, Devices → Core, Devices → Routes and Keys → Auth Keys.
    Scope Core and Auth Keys to that tag. A one-time device key cannot supply
@@ -50,6 +52,7 @@ published ports and Cloudflare proxying.
    remove public exposure.
 
 Use the tunnel's **Info** page to manage domains and its Tailscale login.
+**Private HTTPS** has the Apple profile, Android certificate and fingerprint.
 Its **Connected**, **Logs** and **Terminal** pages help inspect members and
 gateways. Use Hearth for creation, login changes and disconnection.
 
