@@ -12,6 +12,7 @@ import {
 } from "./backups.js"
 
 export const scheduleActionTypeSchema = z.enum([
+  "security_scan",
   "check_updates",
   "deploy",
   "console_command",
@@ -30,6 +31,7 @@ export const scheduleExecutors: Record<
 > = {
   deploy: "hearth",
   check_updates: "hearth",
+  security_scan: "hearth",
   console_command: "relay",
   backup: "relay",
   power: "relay",
@@ -44,7 +46,23 @@ export function scheduleExecutionIssue(
   actions: readonly ScheduleAction[],
   targets: readonly ScheduleTarget[]
 ) {
-  if (!runsInHearth(actions)) return null
+  if (!runsInHearth(actions))
+    return targets.some((t) => t.kind === "node")
+      ? "Choose a Hearth action for Relay targets."
+      : null
+  for (const action of actions) {
+    if (action.type !== "security_scan") continue
+    const selected = targets.filter((t) =>
+      scheduleActionAppliesToTarget(action, t)
+    )
+    if (selected.length > 1 && selected.some((t) => t.kind === "relay"))
+      return "Kiln scans every Relay and instance. Select it on its own."
+    const nodes = new Set(
+      selected.filter((t) => t.kind === "node").map((t) => t.relayId)
+    )
+    if (selected.some((t) => t.kind !== "node" && nodes.has(t.relayId)))
+      return "A Relay scan already includes its instances."
+  }
   if (targets.filter((target) => target.kind === "relay").length > 1)
     return "Select Kiln only once. Its actions cover Hearth and every Relay."
   if (actions.some((action) => scheduleExecutors[action.type] === "relay"))
@@ -161,6 +179,11 @@ export const scheduleWaitActionSchema = z
 export const scheduleActionSchema = z.discriminatedUnion("type", [
   z.strictObject({
     id: scheduleActionIdSchema,
+    type: z.literal("security_scan"),
+    targetKeys: scheduleActionTargetKeysSchema,
+  }),
+  z.strictObject({
+    id: scheduleActionIdSchema,
     type: z.literal("check_updates"),
     targetKeys: scheduleActionTargetKeysSchema,
   }),
@@ -179,7 +202,9 @@ export type ScheduleAction = z.infer<typeof scheduleActionSchema>
 
 // A `relay` target is Kiln itself, backed up on that Relay. A `volume` is
 // a Kiln volume on its Relay, which only a backup step reaches.
+// A node selects the Relay itself for host operations.
 export const scheduleTargetKindSchema = z.enum([
+  "node",
   "instance",
   "database",
   "app",
@@ -441,6 +466,14 @@ export type RelayScheduleAction = z.infer<typeof relayScheduleActionSchema>
 
 export const relayScheduleProjectionSchema = scheduleDefinitionSchema
   .safeExtend({
+    targets: z
+      .array(
+        scheduleTargetSchema.extend({
+          kind: scheduleTargetKindSchema.exclude(["node"]),
+        })
+      )
+      .min(1)
+      .max(2000),
     actions: z.array(relayScheduleActionSchema).min(1).max(32),
     /**
      * Which version of what Hearth sends for this schedule and Relay: it
@@ -732,6 +765,8 @@ export function scheduleActionSupportsTarget(
       target.kind === "app" ||
       target.kind === "database"
     )
+  if (action.type === "security_scan") return target.kind !== "volume"
+  if (target.kind === "node") return false
   if (action.type === "check_updates") return target.kind !== "volume"
   if (action.type === "wait") return true
   // A game server's goes to its console; a database's runs in its

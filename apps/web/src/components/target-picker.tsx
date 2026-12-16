@@ -30,7 +30,7 @@ export interface PickerTarget {
   id: string
   key: string
   /** `platform` is Kiln itself, kept on the Relay `relayId`. */
-  kind: ResourceType | "platform" | "volume"
+  kind: ResourceType | "platform" | "volume" | "relay"
   name: string
   relayId: string
   relayName: string
@@ -256,6 +256,7 @@ const kindLabels: Record<PickerTarget["kind"], string> = {
   database: "Database",
   instance: "Game Server",
   platform: "Kiln",
+  relay: "Relay",
   volume: "Volume",
 }
 
@@ -266,6 +267,19 @@ export function targetPickerItem(target: PickerTarget): AnyInstancePickerItem {
     disabled: target.disabled === true || unavailable,
     key: target.key,
   }
+  if (target.kind === "relay")
+    return {
+      ...row,
+      identity: {
+        id: target.relayId,
+        kind: "relay",
+        relayId: target.relayId,
+        source: "fleet",
+      },
+      meta: unavailable ? "Unavailable" : `Relay · ${target.relayId}`,
+      name: target.name,
+      searchText: `relay ${target.name} ${target.id}`,
+    }
   if (target.kind === "platform") {
     return {
       ...row,

@@ -124,6 +124,7 @@ import { variableNotes } from "./0122_variable_notes"
 import { tags } from "./0123_tags"
 import { hearthHttps } from "./0126_hearth_https"
 import { hearthSchedules } from "./0127_hearth_schedules"
+import { scheduleNodes } from "./0128_schedule_nodes"
 import { tunnelHttps } from "@/migrations/0125_tunnel_https"
 import { tagTargets } from "./0124_tag_targets"
 
@@ -254,4 +255,5 @@ export const migrations: ReadonlyArray<Migration> = [
   tunnelHttps,
   hearthHttps,
   hearthSchedules,
+  scheduleNodes,
 ]

@@ -4,6 +4,7 @@ import type {
 } from "@workspace/contracts/schedules"
 import { scheduleDeploy } from "./schedule-deploy.server"
 import { scheduleCheckUpdates } from "./schedule-check-updates.server"
+import { scheduleSecurityScan } from "./schedule-security-scan.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 
 export interface ScheduleStep {
@@ -23,5 +24,6 @@ export interface ScheduleStep {
 export async function runHearthStep(step: ScheduleStep): Promise<void> {
   if (step.action.type === "deploy") return scheduleDeploy(step)
   if (step.action.type === "check_updates") return scheduleCheckUpdates(step)
+  if (step.action.type === "security_scan") return scheduleSecurityScan(step)
   throw new Error("This action cannot run in Hearth")
 }

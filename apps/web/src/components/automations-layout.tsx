@@ -174,11 +174,16 @@ function scheduleScopeOptions(
   for (const target of targets) {
     // A volume is no instance to scope automations to; its schedules show
     // under its Relay's other targets, or unscoped.
-    if (!target.available || target.kind === "volume") continue
+    if (
+      !target.available ||
+      target.kind === "volume" ||
+      target.kind === "relay"
+    )
+      continue
     options.push({
       description: `${scheduleTargetKindLabel(target.kind)} · ${target.relayName} · ${target.id}`,
       id: target.id,
-      kind: instanceKind(target.kind),
+      kind: target.kind === "node" ? "relay" : instanceKind(target.kind),
       name:
         target.kind === "instance"
           ? (instancesById.get(`${target.relayId}:${target.id}`)?.name ??

@@ -13,6 +13,7 @@ import {
 } from "@tanstack/react-query"
 import {
   Rocket,
+  ShieldCheck,
   ArrowDown,
   ArrowUp,
   Check,
@@ -64,6 +65,7 @@ import {
   scheduleActionsForSave,
   scheduleActionSupportsTarget,
   scheduleTargetKey,
+  runsInHearth,
   validateScheduleCron,
 } from "@workspace/contracts/schedules"
 import { Badge } from "@workspace/ui/components/badge"
@@ -1250,7 +1252,11 @@ function scheduleHistoryRuns(
       if (
         scope &&
         !run.targetRuns.some((targetRun) =>
-          scheduleTargetMatchesScope(targetRun.target, scope)
+          scheduleTargetMatchesScope(
+            targetRun.target,
+            scope,
+            run.relayId === targetRun.target.relayId
+          )
         )
       ) {
         continue
@@ -1372,7 +1378,10 @@ function scheduleHistoryTarget(
 ): HistoryTarget {
   return {
     id: target.kind === "relay" ? target.relayId : target.id,
-    kind: target.kind === "volume" ? target.kind : instanceKind(target.kind),
+    kind:
+      target.kind === "volume"
+        ? target.kind
+        : instanceKind(target.kind === "node" ? "relay" : target.kind),
     name: target.kind === "relay" ? "Kiln" : target.name,
     platform: target.kind === "relay",
     relayId: target.relayId,
@@ -3089,7 +3098,7 @@ const ScheduleTargetSelector = React.memo(function ScheduleTargetSelector({
       ariaLabel="Targets"
       emptyMessage="No accessible schedule targets found."
       groups={groups}
-      placeholder="Choose instances, tags, volumes, or Kiln"
+      placeholder="Choose instances, tags, Relays, volumes or Kiln"
       selectedKeys={selectedTargets}
       targets={targets}
       onToggle={onToggle}
@@ -3473,6 +3482,10 @@ const ActionEditor = React.memo(function ActionEditor({
           ) : action.type === "check_updates" ? (
             <span className="type-support truncate text-muted-foreground">
               Check without installing
+            </span>
+          ) : action.type === "security_scan" ? (
+            <span className="type-support truncate text-muted-foreground">
+              Check for vulnerabilities
             </span>
           ) : action.type === "wait" ? (
             <WaitEditorFields action={action} onChange={onChange} />
@@ -4083,7 +4096,7 @@ function TargetIcon({
       ? ServerKindIcon
       : kind === "volume"
         ? VolumeKindIcon
-        : instanceKindIcons[kind]
+        : instanceKindIcons[kind === "node" ? "relay" : kind]
   return <Icon className={className} aria-hidden="true" />
 }
 
@@ -4098,6 +4111,8 @@ function ActionIcon({
     return <Rocket className={className} aria-hidden="true" />
   if (type === "check_updates")
     return <RefreshCw className={className} aria-hidden="true" />
+  if (type === "security_scan")
+    return <ShieldCheck className={className} aria-hidden="true" />
   const Icon =
     type === "console_command"
       ? Code2
@@ -4112,6 +4127,7 @@ function ActionIcon({
 function actionLabel(type: ScheduleAction["type"]) {
   if (type === "deploy") return "Deploy"
   if (type === "check_updates") return "Check for updates"
+  if (type === "security_scan") return "Security scan"
   if (type === "console_command") return "Command"
   if (type === "backup") return "Backup"
   if (type === "wait") return "Wait"
@@ -4162,9 +4178,7 @@ function scheduleOptionsWithInstanceNames(
   })
 }
 
-// A Relay target backs Kiln up, which only the Relay on Kiln's host can do.
-// Others stay listed only where a schedule already names them, so it can be
-// fixed.
+// Preserve references to former hosts so schedules can still be edited.
 function kilnScheduleOptions(
   options: ReadonlyArray<ScheduleOption>,
   kiln: KilnBackupHost | null,
@@ -4177,12 +4191,25 @@ function kilnScheduleOptions(
       )
     )
   )
-  return options.filter(
-    (option) =>
-      option.kind !== "relay" ||
-      option.relayId === kiln?.relayId ||
-      named.has(option.relayId)
-  )
+  // The installation has one picker entry. A release check or a scan
+  // needs no local Docker access. Only backups need the co-located Relay.
+  const anchor =
+    kiln?.relayId ??
+    options.find((option) => option.kind === "relay" && option.available)
+      ?.relayId
+  return options.flatMap((option) => {
+    if (option.kind !== "relay" || option.relayId === kiln?.relayId)
+      return [option]
+    if (option.relayId !== anchor && !named.has(option.relayId)) return []
+    return [
+      {
+        ...option,
+        permittedActions: option.permittedActions.filter(
+          (type) => type !== "backup"
+        ),
+      },
+    ]
+  })
 }
 
 function selectIsPlatformAdmin(capabilities: { isPlatformAdmin: boolean }) {
@@ -4302,6 +4329,7 @@ function createScheduleAction(
 ): ScheduleAction {
   if (type === "deploy") return { id, type }
   if (type === "check_updates") return { id, type }
+  if (type === "security_scan") return { id, type }
   if (type === "console_command") return { command: "", id, type }
   if (type === "backup") {
     return {
@@ -4498,25 +4526,30 @@ function scheduleRowKey(schedule: Schedule) {
 }
 
 function scheduleMatchesScope(
-  schedule: Pick<Schedule, "targets">,
+  schedule: Pick<Schedule, "targets" | "actions">,
   scope: ScheduleScope
 ) {
+  const onRelay = !runsInHearth(schedule.actions)
   return schedule.targets.some((target) =>
-    scheduleTargetMatchesScope(target, scope)
+    scheduleTargetMatchesScope(target, scope, onRelay)
   )
 }
 
 function scheduleTargetMatchesScope(
   target: ScheduleTarget,
-  scope: ScheduleScope
+  scope: ScheduleScope,
+  onRelay: boolean
 ) {
-  const scopeKind = scope.kind ?? "server"
-  const kind = scopeType(scopeKind)
-  if (!("id" in scope)) return target.kind === kind
+  const kind = scope.kind ?? "server"
+  // A Kiln backup belongs to its executing Relay. A Hearth action's
+  // Kiln target only uses that Relay as an anchor for the installation.
+  if (kind === "relay") {
+    if (target.kind !== "node" && !(onRelay && target.kind === "relay"))
+      return false
+  } else if (target.kind !== scopeType(kind)) return false
   return (
-    target.kind === kind &&
-    target.id === scope.id &&
-    target.relayId === scope.relayId
+    !("id" in scope) ||
+    (target.id === scope.id && target.relayId === scope.relayId)
   )
 }
 
@@ -4635,7 +4668,11 @@ function scheduleLastRun(
     if (
       scope &&
       !run.targetRuns.some((targetRun) =>
-        scheduleTargetMatchesScope(targetRun.target, scope)
+        scheduleTargetMatchesScope(
+          targetRun.target,
+          scope,
+          run.relayId === targetRun.target.relayId
+        )
       )
     ) {
       continue

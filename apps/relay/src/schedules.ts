@@ -32,7 +32,6 @@ import {
   type ScheduledBucketBackupReply,
   type ScheduledBucketBackupRequest,
   type ScheduleRun,
-  type ScheduleTarget,
 } from "@workspace/contracts/schedules"
 
 import {
@@ -49,6 +48,7 @@ import { LaneRejectedError } from "./operation-lanes.js"
 import type { PowerResourceKind } from "./operation-plans.js"
 import type { PowerAction } from "./resource-power.js"
 
+type ScheduleTarget = RelayScheduleProjection["targets"][number]
 type TargetScheduleAction = Exclude<RelayScheduleAction, { type: "wait" }>
 
 interface TargetExecutionState {

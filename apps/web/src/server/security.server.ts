@@ -24,12 +24,12 @@ import {
 import { effectiveScopePermissions } from "@/lib/resource-permissions"
 import {
   scanRelaySoon,
-  securityNotifyPermissions,
   setSecurityScansPausedEffect,
 } from "@/lib/security-scans.server"
 import {
   groupSecurityFindings,
   parseSecurityScope,
+  securityNotifyPermissions,
   securityScopeKey,
   securityVerdict,
   type ResourceSecuritySummary,
@@ -443,7 +443,7 @@ export async function getSecurityImageVersionsHandler(input: {
 // Scanning now only records what's due and wakes the scanner, which does
 // the scans in its own time; it holds nothing, and is an operation for its
 // trace and audit.
-const scanNow = operation<{ readonly scope: string | null }>()({
+export const scanNow = operation<{ readonly scope: string | null }>()({
   name: "security.scanNow",
   doing: "Asking for a security scan",
   authorize: ({ user }) => signedIn(user),
@@ -479,31 +479,26 @@ async function scanSecurityNowFor(
   const access = await securityAccess(user)
   const parsed = input.scope === null ? null : parseSecurityScope(input.scope)
   if (input.scope !== null && !parsed) throw new Error("Unknown scope")
-  const targets = await runAppEffect(
-    "security.loadTargets",
-    loadSecurityTargetsEffect(
-      parsed
-        ? [parsed.relayId].filter((id) => access.relayIds.includes(id))
-        : access.relayIds
-    )
-  )
-  const scopes = parsed
-    ? [parsed]
-    : [
-        ...new Map(
-          targets.filter(access.canScan).map((target) => [
-            target.scope,
-            {
-              relayId: target.relayId,
-              resourceId: target.resourceId,
-              resourceType: target.resourceType,
-            },
-          ])
-        ).values(),
-      ]
   if (parsed && !access.canScan(parsed)) {
     throw new Error("You do not have permission to scan this")
   }
+  // A Relay scan already covers every inventory on it. Only an unscoped
+  // request with partial access needs to read individual targets.
+  const scopes = parsed
+    ? [parsed]
+    : isPlatformAdmin(user)
+      ? access.relayIds.map((relayId) => ({
+          relayId,
+          resourceId: relayId,
+          resourceType: "relay" as const,
+        }))
+      : [
+          ...new Map(
+            (await runSecurityTargets(access.relayIds))
+              .filter(access.canScan)
+              .map((target) => [target.scope, target])
+          ).values(),
+        ]
   const relays = new Set<string>()
   for (const scope of scopes) {
     await runAppEffect(

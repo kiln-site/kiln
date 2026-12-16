@@ -102,6 +102,7 @@ export function backupStep<Option extends BackupStepOption>(
   let volumesKnown = true
   const restricted: Array<Option> = []
   for (const option of targets) {
+    if (option.kind === "node") continue
     const key = scheduleTargetKey(option)
     if (!option[permission] || !option.permittedActions.includes("backup")) {
       restricted.push(option)

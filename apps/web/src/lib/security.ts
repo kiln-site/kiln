@@ -1,6 +1,7 @@
 import {
   instanceKind,
   scopeType,
+  type AccessPermission,
   type InstanceKind,
   type ScopeType,
 } from "@workspace/contracts"
@@ -8,6 +9,14 @@ import { z } from "zod"
 
 // Shared by Hearth's security worker, its server functions, and the pages
 // that show what they found.
+
+/** Who may request a scan and hear about new findings for each resource. */
+export const securityNotifyPermissions = {
+  app: "app.manage",
+  database: "instance.power.restart",
+  instance: "instance.configuration.write",
+  relay: "relay.update",
+} as const satisfies Record<SecurityTarget["resourceType"], AccessPermission>
 
 /** Grype's severities, least to most severe, as stored (their index). */
 export const securitySeverities = [

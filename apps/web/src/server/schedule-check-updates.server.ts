@@ -21,12 +21,12 @@ export async function scheduleCheckUpdates({
     if (checked.failed) throw new Error("Could not check for Kiln releases")
     return
   }
-  if (target.kind === "volume") {
-    throw new Error("Volumes cannot check for updates")
+  if (target.kind === "node" || target.kind === "volume") {
+    throw new Error("Choose an instance or the whole Kiln installation")
   }
 
   // Record failures in the instance's Updates view before reporting them
-  // to the schedule, so its retry policy can decide whether to try again.
+  // to the schedule, so the operator can review the failure there.
   const { answers, unchecked } = await runInstanceUpdateCheck(caller, {
     instanceId: target.id,
     kind: instanceKind(target.kind),
