@@ -211,8 +211,9 @@ Apps can provide `host`, `domain`, `url` and `address` where configured.
 
 For an App serving `https://shop.example.com/store`, `{{ self.domain }}`
 gives `shop.example.com` and `{{ self.url }}` gives the full HTTPS URL,
-including the path (or `/` at the root). Both use the primary web route
-at deploy time. A deployment that needs either fails without a web route.
+including the path. At the root, the URL is `https://shop.example.com`
+without a trailing slash. Both use the primary web route at deploy time.
+A deployment that needs either fails without a web route.
 
 Replace the former built-ins `{{ domain.primary }}` and `{{ domain.url }}`
 with `{{ self.domain }}` and `{{ self.url }}` respectively. `domain` is now
