@@ -22,6 +22,8 @@ const CloudflareDnsRecordSchema = Schema.Struct({
 })
 
 const CloudflareListedRecordSchema = Schema.Struct({
+  // Cloudflare also uses data for non-SRV records with different fields.
+  data: Schema.optionalKey(Schema.Unknown),
   comment: Schema.optionalKey(Schema.NullOr(Schema.String)),
   content: Schema.optionalKey(Schema.String),
   id: Schema.String,

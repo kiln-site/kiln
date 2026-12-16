@@ -274,12 +274,20 @@ function fakeCloudflare() {
   )
   return {
     // A new account has its own IDs even for records copied there.
-    transfer: (destinations: typeof zones, copy: boolean) => {
+    transfer: (destinations: typeof zones, copy: boolean | "unmarked") => {
       zones = destinations
       const old = [...records]
       records.clear()
       if (copy) {
-        for (const [id, record] of old) records.set(`new-${id}`, record)
+        for (const [id, record] of old) {
+          if (copy === "unmarked") delete record.comment
+          records.set(`new-${id}`, record)
+        }
+      }
+    },
+    edited: (name: string, changes: Partial<FakeRecord>) => {
+      for (const record of records.values()) {
+        if (record.name === name) Object.assign(record, changes)
       }
     },
     external: (name: string, content: string) =>
@@ -542,10 +550,11 @@ describeMysql("a game server's address and its web routes", () => {
     })
 
     const destination = { ...zone, id: "b".repeat(32) }
-    const reconnect = (zoneId: string) =>
+    const reconnect = (zoneId: string, reconnectZoneIds: string[] = []) =>
       saveDomainConnectionHandler({
         id: "cloudflare",
         apiToken: "replacement-cloudflare-token",
+        reconnectZoneIds,
         platform: true,
         name: "Cloudflare",
         domains: [{ domain: zone.name, zoneId }],
@@ -589,6 +598,70 @@ describeMysql("a game server's address and its web routes", () => {
             `CNAME arena.kiln.test ${webHost(relayOne)}`,
             `CNAME site.kiln.test ${webHost(relayOne)}`,
           ])
+        })
+    )
+
+    it.effect(
+      "reconnects only approved, identical copies when a move strips comments",
+      () =>
+        Effect.gen(function* () {
+          const cloudflare = yield* routedAddress
+          assert.isNull(
+            yield* addRoutes(server, [
+              "site.kiln.test",
+              "other.kiln.test",
+              "proxy.kiln.test",
+              "manual.kiln.test",
+            ])
+          )
+          cloudflare.transfer([destination], "unmarked")
+          cloudflare.edited("other.kiln.test", { content: "another.test" })
+          cloudflare.edited("proxy.kiln.test", { proxied: true })
+          cloudflare.edited("manual.kiln.test", {
+            comment: "Managed elsewhere",
+          })
+          const copied = cloudflare.records()
+          yield* Effect.promise(() =>
+            reconnect(destination.id, [destination.id])
+          )
+          yield* dnsWorkerPass
+          assert.deepEqual(cloudflare.records(), copied)
+          const statuses = yield* routeHostnames(server)
+          assert.sameMembers(
+            statuses
+              .filter((row) => row.status === "external")
+              .map((row) => row.hostname),
+            ["other.kiln.test", "proxy.kiln.test", "manual.kiln.test"]
+          )
+          assert.equal((yield* addressOf(relayOne, serverId))?.status, "active")
+          const id = yield* addressId("arena")
+          yield* Effect.promise(() => removeInstanceDomainHandler({ id }))
+          yield* dnsWorkerPass
+          assert.isNull(yield* removeRoute(server, "site.kiln.test"))
+          assert.deepEqual(cloudflare.records(), [
+            `CNAME arena.kiln.test ${webHost(relayOne)}`,
+            `CNAME manual.kiln.test ${webHost(relayOne)}`,
+            "CNAME other.kiln.test another.test",
+            `CNAME proxy.kiln.test ${webHost(relayOne)} (proxied)`,
+          ])
+        })
+    )
+
+    it.effect(
+      "leaves an identical unmarked record alone without approval for that zone",
+      () =>
+        Effect.gen(function* () {
+          const cloudflare = yield* routedAddress
+          assert.isNull(yield* addRoutes(server, ["site.kiln.test"]))
+          cloudflare.transfer([destination], "unmarked")
+          yield* Effect.promise(() => reconnect(destination.id, [zone.id]))
+          yield* dnsWorkerPass
+          assert.equal(
+            (yield* routeHostnames(server)).find(
+              (row) => row.hostname === "site.kiln.test"
+            )?.status,
+            "external"
+          )
         })
     )
 

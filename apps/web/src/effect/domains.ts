@@ -240,7 +240,13 @@ export const saveDomainConnectionEffect = Effect.fn("domains.connection.save")(
     insert: boolean
     previousVerification: number | null
     replacements: ReadonlyMap<string, string>
-    moving: ReadonlyArray<Address & { destination: string }>
+    moving: ReadonlyArray<
+      Address & {
+        destination: string
+        copyId: string | null
+        srvCopyId: string | null
+      }
+    >
     name: string
     ownerId: string | null
     /** Zones the token can manage; kept domains must be among them. */
@@ -365,16 +371,21 @@ export const saveDomainConnectionEffect = Effect.fn("domains.connection.save")(
         for (const row of input.moving) {
           yield* transaction.execute(
             `UPDATE ${databaseTable("instance_address")}
-                SET zone_id = ?, record_id = NULL, record_type = NULL,
-                    srv_record_id = NULL, existing_record_id = NULL,
+                SET zone_id = ?, record_id = ?, record_type = ?,
+                    srv_record_id = ?, existing_record_id = NULL,
                     existing_record_type = NULL, existing_record_content = NULL,
                     existing_record_proxied = NULL, attempts = 0,
                     next_attempt_at = NULL, last_error = NULL, updated_at = ?,
                     status = IF(status = 'removing', 'removing', 'pending')
               WHERE id = ? AND integration_id = ? AND zone_id = ?
-                AND relay_id = ? AND resource_type = ? AND resource_id = ?`,
+                AND relay_id = ? AND resource_type = ? AND resource_id = ?
+                AND hostname = ? AND record_id <=> ? AND srv_record_id <=> ?
+                AND status = ? AND target <=> ? AND public_port <=> ? AND proxied = ?`,
             [
               row.destination,
+              row.copyId,
+              row.copyId ? row.recordType : null,
+              row.srvCopyId,
               now,
               row.id,
               input.id,
@@ -382,6 +393,13 @@ export const saveDomainConnectionEffect = Effect.fn("domains.connection.save")(
               row.relayId,
               row.resourceType,
               row.resourceId,
+              row.hostname,
+              row.recordId,
+              row.srvRecordId,
+              row.status,
+              row.target,
+              row.publicPort,
+              row.proxied,
             ]
           )
         }

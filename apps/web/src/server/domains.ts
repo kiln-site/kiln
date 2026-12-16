@@ -58,6 +58,8 @@ const domainIdSchema = z.uuid()
 const connectionIdSchema = z.string().regex(/^[a-z0-9]{1,32}$/u)
 
 const saveDomainConnectionInputSchema = z.object({
+  /** Reconnect identical, unmarked copies in the transfers shown at save. */
+  reconnectZoneIds: z.array(zoneIdSchema).optional(),
   apiToken: apiTokenSchema.optional(),
   /** A shared connection's reserved names; omitted to keep them. */
   blacklistPatterns: domainBlacklistPatternsSchema.optional(),

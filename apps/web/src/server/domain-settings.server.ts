@@ -50,6 +50,7 @@ import {
 import { dnsKey, domainCatalogKey } from "@/lib/dns-operations"
 import { publishDomainChange } from "@/lib/domain-realtime.server"
 import {
+  connectionZones,
   zoneReplacements,
   domainInZone,
   domainNameSchema,
@@ -76,6 +77,7 @@ import {
 import { requireFastReservedPatterns } from "@/server/reserved-names"
 import {
   attachManualHostnamesEffect,
+  copiedAddressRecordsEffect,
   invalidateManagedDomainAddressesEffect,
   resyncAddressesEffect,
   type RoutedHostname,
@@ -564,15 +566,7 @@ async function prepareConnectionSave(
     listCloudflareZonesEffect(apiToken)
   )
   const replacements = zoneReplacements(
-    existing
-      ? [
-          ...existing.connection.zones,
-          ...existing.connection.domains.map(({ zoneId, zoneName }) => ({
-            id: zoneId,
-            name: zoneName,
-          })),
-        ]
-      : [],
+    existing ? connectionZones(existing.connection) : [],
     zones
   )
   const zonesById = new Map(zones.map((zone) => [zone.id, zone]))
@@ -611,7 +605,7 @@ async function prepareConnectionSave(
           "domains.connection.addresses",
           listAddressesEffect({ connectionId: id })
         )
-  const moving = addresses.flatMap((row) => {
+  const transfers = addresses.flatMap((row) => {
     const destination = row.zoneId && replacements.get(row.zoneId)
     return destination ? [{ ...row, destination }] : []
   })
@@ -620,7 +614,7 @@ async function prepareConnectionSave(
   if (replacements.size) {
     const used = new Set([
       ...domains.map((domain) => domain.zoneId),
-      ...moving.map((row) => row.destination),
+      ...transfers.map((row) => row.destination),
     ])
     const destinations = new Set(replacements.values())
     await runAppEffect(
@@ -632,6 +626,24 @@ async function prepareConnectionSave(
       )
     )
   }
+  // Consent is limited to the new zone IDs the dialog showed. The server
+  // independently matched those zones to the connection's previous ones.
+  const approved = new Set(data.reconnectZoneIds)
+  const moving = transfers.length
+    ? await runAppEffect(
+        "domains.connection.copies",
+        Effect.forEach(
+          transfers,
+          (row) =>
+            approved.has(row.destination)
+              ? copiedAddressRecordsEffect(apiToken, row).pipe(
+                  Effect.map((copies) => ({ ...row, ...copies }))
+                )
+              : Effect.succeed({ ...row, copyId: null, srvCopyId: null }),
+          { concurrency: 4 }
+        )
+      )
+    : []
   return {
     domains,
     existing,

@@ -807,6 +807,67 @@ const desiredEffect = Effect.fnUntraced(function* (
   } satisfies Desired
 })
 
+// During an approved transfer, only reconnect a unique, uncommented
+// copy of a record Kiln was actively managing. Marked records and missing
+// records follow the normal recovery path. Never infer ownership from a
+// matching name alone or from a route's desired (as yet unwritten) target.
+export const copiedAddressRecordsEffect = Effect.fn("addresses.copiedRecords")(
+  function* (apiToken: string, row: Address & { destination: string }) {
+    const none = { copyId: null, srvCopyId: null }
+    if (
+      row.status !== "active" ||
+      !row.recordId ||
+      !row.target ||
+      !row.recordType ||
+      row.next
+    )
+      return none
+    const list = (name: string) =>
+      listCloudflareRecordsEffect(apiToken, row.destination, name)
+    const records = yield* list(row.hostname)
+    const addresses = records.filter((item) =>
+      isCloudflareAddressRecordType(item.type)
+    )
+    const [copy] = addresses
+    const copyId =
+      addresses.length === 1 &&
+      copy?.name === row.hostname &&
+      !copy.comment &&
+      copy.type === row.recordType &&
+      copy.content === row.target &&
+      copy.proxied === row.proxied
+        ? copy.id
+        : null
+    // A zone import can include the SRV without the address or vice versa.
+    const srv = srvOf(row)
+    if (!row.srvRecordId || !srv || !row.publicPort)
+      return { copyId, srvCopyId: null }
+    const expected = srvRecordInput(
+      row.hostname,
+      row.publicPort,
+      srv,
+      row.recordType === "CNAME" ? row.target : row.hostname
+    )
+    const services = (yield* list(expected.name)).filter(
+      (item) => item.type === "SRV"
+    )
+    const [service] = services
+    const matches =
+      services.length === 1 &&
+      service?.name === expected.name &&
+      !service.comment &&
+      z
+        .object({
+          port: z.literal(expected.port),
+          priority: z.literal(expected.priority),
+          weight: z.literal(expected.weight),
+          target: z.literal(expected.target),
+        })
+        .safeParse(service.data).success
+    return { copyId, srvCopyId: matches ? service.id : null }
+  }
+)
+
 const syncRecordsEffect = Effect.fnUntraced(function* (
   row: Address,
   desired: Desired

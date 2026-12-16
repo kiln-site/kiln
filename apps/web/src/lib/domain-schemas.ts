@@ -36,6 +36,20 @@ export function domainInZone(domain: string, zoneName: string): boolean {
   return domain === zoneName || domain.endsWith(`.${zoneName}`)
 }
 
+// A vanity domain also remembers its zone if the cached list changed.
+export function connectionZones(connection: {
+  zones: ReadonlyArray<{ id: string; name: string }>
+  domains: ReadonlyArray<{ zoneId: string; zoneName: string }>
+}) {
+  return [
+    ...connection.zones,
+    ...connection.domains.map(({ zoneId, zoneName }) => ({
+      id: zoneId,
+      name: zoneName,
+    })),
+  ]
+}
+
 // Moving a zone between Cloudflare accounts changes its ID. Only follow
 // a missing ID to one active zone with exactly the saved zone's name.
 // In particular, a parent zone can't stand in for a delegated subdomain.

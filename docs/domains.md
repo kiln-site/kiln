@@ -16,9 +16,11 @@ a game server's address always is, since players connect to it directly.
 After moving a zone to another Cloudflare account, edit the existing
 connection and paste the new token. If exactly one active zone has the
 same name and the old ID is gone, Kiln keeps the vanity selection and
-default. Saving moves the existing addresses to that zone. Kiln finds
-copied records by their comments and recreates missing records. A web
-record copied without its Kiln marker needs **Allow Kiln to manage** (below).
+default. Choose **Reconnect** to move the existing addresses to that zone.
+Kiln finds copied records by their comments and recreates missing records.
+Reconnecting also lets Kiln resume managing an uncommented copy that
+uniquely matches the record it kept active, including its target and proxy
+setting. A different web record still needs **Allow Kiln to manage** (below).
 Kiln leaves the old account's records alone.
 
 ## On an instance's Network page
