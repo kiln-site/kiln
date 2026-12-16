@@ -41,8 +41,9 @@ Only initiate login with authorization. The browser user chooses the account.
 `kiln logout` and `kiln profile remove <name>` can revoke credentials.
 
 Interactive sign-in offers [private HTTPS setup](networking.md#private-https-for-apps)
-for each missing tunnel root. Decline to leave trust unchanged. Run
-`kiln tunnel trust` later to review them. Signing out leaves installed roots
+once per device for all tunnels on that Hearth. Only trust an operator you
+would allow to certify any HTTPS site. Decline to leave trust unchanged.
+Run `kiln tunnel trust` later to review the root. Signing out leaves installed roots
 in the device store.
 
 For isolated automation use `KILN_CONFIG` and, when supplied for that purpose,
@@ -61,6 +62,6 @@ With `--json`, parse successful replies on stdout and errors on stderr.
 challenge on stderr. Help and version print text. Preserve `error.code`,
 `requestId` and any safe hint. See [troubleshooting](troubleshooting.md).
 
-For phones, use `kiln tunnel trust <tunnel-id> --links` and share the Hearth
+For phones, use `kiln tunnel trust --links` and share the Hearth
 link and fingerprint. The user installs the root on their device. See
 [private HTTPS](networking.md#private-https-for-apps).

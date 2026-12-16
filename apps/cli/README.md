@@ -531,19 +531,31 @@ kiln tunnel trust
 kiln tunnel check notes.kiln
 ```
 
-Run the last two commands on the client device. At a terminal, login and
-connect offer setup for missing roots. `kiln tunnel trust` checks all HTTPS
-tunnels on the selected Hearth. Add a tunnel ID to check just one. Review
-each suffix and verify the SHA-256 fingerprint with the administrator
-before approving. Never approve a trust prompt on someone else's behalf
-without permission. Each tunnel needs one approval per device, shared by
-all its Apps. No background process checks for new tunnels.
+Run the last two commands on the device that will browse the App. Each
+Hearth has one root for all its users, tunnels and private suffixes. Trust
+it once per device. Adding a TLD to the same tunnel and giving a service
+an alias under **Connected** reuses its gateway, login and device trust.
+Each tailnet still needs its own access, DNS and subnet routes.
 
-For phones, run `kiln tunnel trust <tunnel-id> --links --json`. Share the
-Hearth link and fingerprint, plus the appropriate download. The top-level
-`hearth` URL lists tunnels. Each tunnel has `links.hearth`, `links.apple` and
-`links.android`. The phone must sign in to Hearth first. Links carry no
-credentials. This command skips local trust checks and installation.
+A tunnel created by a Relay Creator needs platform admin approval before
+Hearth can issue HTTPS certificates. Ask the admin to review its TLDs on
+**Tunnel → Info → Approve private HTTPS**. Raw connections work without
+approval. Device trust is a separate step.
+
+Sign-in and connect can offer setup at a terminal. Verify the SHA-256
+fingerprint with the administrator. This root can certify any HTTPS site.
+Only install it if you trust the operator. Never approve for someone else
+without their permission. Upgrading from tunnel-specific roots requires
+one new approval. Remove old roots after verifying the new setup.
+
+For phones, use `kiln tunnel trust --links --json`. Share `hearth`
+(**Tunnels → Device setup**), `root.fingerprint` and the right download
+from `root.links.apple` or `root.links.android`. The links require a signed-in
+viewer of the selected tunnel. Pass its ID before `--links` if the recipient
+can only access certain tunnels. `root.tunnelId` selects that Info page
+(`root.links.hearth`), while `root.id` identifies the Hearth CA. If `root`
+is null, check tunnel visibility and connect the first HTTPS App. No
+credentials travel in these URLs. The command skips the local trust store.
 
 - iPhone or iPad · Open the Apple profile in Safari, install it in Settings
   and enable full trust under General → About → Certificate Trust Settings.
@@ -553,13 +565,13 @@ credentials. This command skips local trust checks and installation.
 Verify from the phone on the tailnet. An agent’s own trust check only
 tests the device running the command.
 
-Use `kiln tunnel trust --check` for a read-only check (exit 1 if any root
+Use `kiln tunnel trust --check` for a read-only check (exit 1 if the root
 is missing or denied). Kiln respects explicit denial. Review a `denied`
 root in Keychain Access. JSON and non-interactive commands never install
 certificates.
 If a name resolves but times out, check subnet route acceptance on the client.
 For one request without installing a root, use
-`kiln tunnel trust <tunnel-id> --pem > tunnel.crt`, then
+`kiln tunnel trust --pem > tunnel.crt`, then
 `curl --cacert tunnel.crt https://notes.kiln`. Verify the response body.
 Check existing public routes and ports separately. Connecting a tunnel
 leaves them unchanged.

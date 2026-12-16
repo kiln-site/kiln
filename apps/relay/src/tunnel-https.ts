@@ -11,7 +11,7 @@ export function tunnelProxyConfig(
   binding: TunnelBinding,
   alias: string,
   names: string[],
-  chain: string
+  chains: string[]
 ) {
   const port = binding.httpsPort
   if (
@@ -20,17 +20,24 @@ export function tunnelProxyConfig(
     !/^[a-z0-9_.-]+$/iu.test(alias)
   )
     throw new Error("Expected an App service for private HTTPS")
-  const certificate = new X509Certificate(chain)
-  if (
-    !names.length ||
-    names.some(
-      (name) =>
-        tunnelNameSchema.parse(name) !== name ||
-        !certificate.checkHost(name, { wildcards: false })
+  const remaining = new Set(names)
+  const sites = chains.map((chain, index) => {
+    const certificate = new X509Certificate(chain)
+    const hosts = names.filter((name) =>
+      certificate.checkHost(name, { wildcards: false })
     )
-  ) {
-    throw new Error("Tunnel certificate does not match the private names")
-  }
+    if (
+      !hosts.length ||
+      hosts.some(
+        (name) =>
+          tunnelNameSchema.parse(name) !== name || !remaining.delete(name)
+      )
+    )
+      throw new Error("Tunnel certificate does not match the private names")
+    return { hosts, index, expiresAt: Date.parse(certificate.validTo) }
+  })
+  if (!sites.length || remaining.size)
+    throw new Error("Missing tunnel certificate for a private name")
   const configuration = `worker_processes 1;
 pid /tmp/nginx.pid;
 error_log /dev/stderr warn;
@@ -45,11 +52,13 @@ http {
     ssl_reject_handshake on;
     return 421;
   }
-  server {
+  ${sites
+    .map(
+      ({ hosts, index }) => `server {
     listen 443 ssl;
-    server_name ${names.join(" ")};
-    ssl_certificate /private/chain.pem;
-    ssl_certificate_key /private/key.pem;
+    server_name ${hosts.join(" ")};
+    ssl_certificate /private/chain-${index}.pem;
+    ssl_certificate_key /private/key-${index}.pem;
     client_max_body_size 0;
     location / {
       set $backend "${alias}:${port}";
@@ -63,7 +72,9 @@ http {
       proxy_set_header Upgrade $http_upgrade;
       proxy_set_header Connection $connection_upgrade;
     }
-  }
+  }`
+    )
+    .join("\n")}
 }
 `
   // A DNS write for another service needn't restart this proxy. Keep its
@@ -71,11 +82,17 @@ http {
   const fingerprint = createHash("sha256")
     .update(configuration)
     .update(binding.address)
-    .update(chain.split("-----END CERTIFICATE-----").slice(1).join("").trim())
+    .update(
+      chains
+        .map((chain) =>
+          chain.split("-----END CERTIFICATE-----").slice(1).join("").trim()
+        )
+        .join("\n")
+    )
     .digest("hex")
   return {
     configuration,
     fingerprint,
-    expiresAt: Date.parse(certificate.validTo),
+    expiresAt: Math.min(...sites.map((site) => site.expiresAt)),
   }
 }

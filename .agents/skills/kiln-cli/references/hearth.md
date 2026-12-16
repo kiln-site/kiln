@@ -52,7 +52,10 @@ published ports and Cloudflare proxying.
    remove public exposure.
 
 Use the tunnel's **Info** page to manage domains and its Tailscale login.
-**Private HTTPS** has the Apple profile, Android certificate and fingerprint.
+Add a private TLD there and an alias under **Connected** to reuse the same
+login and gateway. The **Private HTTPS** rail has direct downloads. Open
+its info button or **Tunnels → Device setup** for the fingerprint and
+device steps. Each device trusts this Hearth once across all its tunnels.
 Its **Connected**, **Logs** and **Terminal** pages help inspect members and
 gateways. Use Hearth for creation, login changes and disconnection.
 

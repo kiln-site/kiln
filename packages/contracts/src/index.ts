@@ -1741,7 +1741,8 @@ export type TunnelDnsResult = z.infer<typeof tunnelDnsResultSchema>
 
 export const tunnelDnsSchema = z
   .object({
-    // Only the receiving gateway's HTTPS members. Never part of a snapshot.
+    // One chain per local HTTPS member and suffix. Each covers at
+    // least one of the 4096 DNS records. Never part of a snapshot.
     certificates: z
       .array(
         z.strictObject({
@@ -1750,7 +1751,7 @@ export const tunnelDnsSchema = z
           key: z.string().max(4096),
         })
       )
-      .max(MAXIMUM_TUNNEL_BINDINGS),
+      .max(4_096),
     id: tunnelIdSchema,
     records: z.array(tunnelDnsRecordSchema).max(4_096),
   })

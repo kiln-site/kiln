@@ -2,17 +2,13 @@ import { X509Certificate } from "node:crypto"
 import { AsnConvert } from "@peculiar/asn1-schema"
 import {
   Certificate,
-  NameConstraints,
-  id_ce_nameConstraints,
+  BasicConstraints,
+  id_ce_basicConstraints,
   id_kp_serverAuth,
 } from "@peculiar/asn1-x509"
-import {
-  relayTailscaleDomainSchema,
-  tunnelTrustPaths,
-} from "@workspace/contracts"
-import { Array as Arr, Clock, Effect, Option, Stdio } from "effect"
+import { tunnelTrustPaths } from "@workspace/contracts"
+import { Clock, Effect, Stdio } from "effect"
 import { Prompt } from "effect/cli"
-import { parse } from "tldts"
 
 import { Hearth } from "./api.js"
 import { commandError, toCommandError } from "./errors.js"
@@ -23,11 +19,11 @@ import { TunnelTrustStore, type TunnelRoot } from "./tunnel-trust-store.js"
 const invalid = (id: string) =>
   commandError({
     code: "invalid_ca",
-    message: `Refusing the certificate for tunnel ${id}. Expected a current, self-signed Kiln root restricted to private names.`,
+    message: `Refusing the certificate for tunnel ${id}. Expected a current, self-signed Kiln Hearth TLS root.`,
   })
 
-// A server response alone must never authorize a general-purpose root.
-// Decode the signed constraints to show exactly which suffixes are covered.
+// The format check identifies a Hearth root. Trust still requires an explicit
+// human decision about this operator and the fingerprint shown below.
 const readRoot = Effect.fn("cli.tunnel.root")(function* (id: string) {
   const { api } = yield* Hearth
   const result = yield* api.instances.tunnelCa({ params: { id } })
@@ -35,11 +31,12 @@ const readRoot = Effect.fn("cli.tunnel.root")(function* (id: string) {
   return yield* Effect.try({
     try: (): TunnelRoot => {
       const cert = new X509Certificate(result.certificate)
+      const rootId = /^CN=Kiln Hearth ([0-9a-f]{12})$/u.exec(cert.subject)?.[1]
       if (
         !cert.ca ||
         cert.keyUsage?.length !== 1 ||
         cert.keyUsage[0] !== id_kp_serverAuth ||
-        cert.subject !== "CN=Kiln tunnel " + id ||
+        !rootId ||
         cert.issuer !== cert.subject ||
         !cert.verify(cert.publicKey) ||
         !(Date.parse(cert.validFrom) <= now && now < Date.parse(cert.validTo))
@@ -50,41 +47,17 @@ const readRoot = Effect.fn("cli.tunnel.root")(function* (id: string) {
         Certificate
       ).tbsCertificate
       const restrictions = extensions?.filter(
-        (ext) => ext.extnID === id_ce_nameConstraints
+        (ext) => ext.extnID === id_ce_basicConstraints
       )
       if (restrictions?.length !== 1 || !restrictions[0]?.critical)
         throw invalid(id)
       const limits = AsnConvert.parse(
         restrictions[0].extnValue,
-        NameConstraints
+        BasicConstraints
       )
-      const excluded = limits.excludedSubtrees?.map((s) => s.base.iPAddress)
-      if (
-        !excluded?.includes("0.0.0.0/0") ||
-        !excluded.includes("::/0") ||
-        !limits.permittedSubtrees?.length
-      )
-        throw invalid(id)
-      const domains = Array.from(limits.permittedSubtrees, ({ base }) => {
-        const domain = relayTailscaleDomainSchema.parse(base.dNSName)
-        const parsed = parse("site." + domain, { allowPrivateDomains: true })
-        if (
-          base.dNSName !== "." + domain ||
-          parsed.hostname !== "site." + domain ||
-          parsed.isPrivate ||
-          parsed.isIp ||
-          (parsed.isIcann &&
-            domain !== "home.arpa" &&
-            !domain.endsWith(".home.arpa")) ||
-          /^\d+$/u.test(domain.split(".").at(-1)!) ||
-          domain.split(".").some((part) => part.length > 63)
-        )
-          throw invalid(id)
-        return base.dNSName
-      })
+      if (!limits.cA || limits.pathLenConstraint !== 1) throw invalid(id)
       return {
-        id,
-        domains,
+        id: rootId,
         certificate: cert.toString(),
         fingerprint: cert.fingerprint256,
       }
@@ -93,10 +66,27 @@ const readRoot = Effect.fn("cli.tunnel.root")(function* (id: string) {
   })
 })
 
-export const tunnelPem = (id: string) =>
-  readRoot(id).pipe(
-    Effect.map(({ certificate, fingerprint }) => ({ certificate, fingerprint }))
-  )
+const visibleTunnel = Effect.fn("cli.tunnel.visible")(function* (
+  target?: string
+) {
+  if (target) return target
+  const { api } = yield* Hearth
+  const result = yield* api.instances.list({ query: { kind: "tunnel" } })
+  return result.instances.find((i) => i.kind === "tunnel")?.id
+})
+
+export const tunnelPem = Effect.fn("cli.tunnel.pem")(function* (
+  target?: string
+) {
+  const id = yield* visibleTunnel(target)
+  if (!id)
+    return yield* commandError({
+      code: "no_tunnel",
+      message: "You need access to a tunnel to download the Hearth root.",
+    })
+  const { certificate, fingerprint } = yield* readRoot(id)
+  return { certificate, fingerprint }
+})
 
 export const interactiveTrust = Effect.gen(function* () {
   const stdio = yield* Stdio.Stdio
@@ -120,18 +110,18 @@ const inspect = Effect.fn("cli.tunnel.inspect")(function* (
   if (origin.protocol !== "https:")
     return yield* commandError({
       code: "insecure_hearth",
-      message: "Use an HTTPS Hearth URL to install a tunnel root.",
+      message: "Use an HTTPS Hearth URL to install a Hearth root.",
     })
   yield* writeErr(
     lines([
-      `Hearth ${origin.origin} · tunnel ${root.id} · ${root.domains.join(", ")}`,
+      `Hearth ${origin.origin} · Kiln Hearth ${root.id}`,
       `SHA-256 ${root.fingerprint}`,
-      "Check this fingerprint with your administrator. This root can authorize HTTPS for these names.",
+      "Verify this fingerprint with your administrator. This Hearth root can certify ANY HTTPS site. Only continue if you trust the operator.",
     ])
   )
   if (
     !(yield* Prompt.Confirm({
-      message: `Trust this tunnel ${store.scope}?`,
+      message: `Trust this Hearth for all its tunnels ${store.scope}?`,
       initial: false,
     }))
   )
@@ -151,52 +141,40 @@ export const deviceTrust = Effect.fn("cli.tunnel.trust")(function* (
   prompt: boolean,
   linksOnly = false
 ) {
-  const { api, session } = yield* Hearth
+  const { session } = yield* Hearth
   const origin = new URL(session.url).origin
-  const ids = target
-    ? [target]
-    : (yield* api.instances.list({ query: { kind: "tunnel" } })).instances
-        .filter((i) => i.kind === "tunnel")
-        .map((i) => i.id)
-  const roots = yield* Effect.forEach(
-    ids,
-    (id) =>
-      readRoot(id).pipe(
-        Effect.map(Option.some),
-        Effect.catchTag("CliInvalid", (err) =>
-          target ? Effect.fail(err) : Effect.succeed(Option.none<TunnelRoot>())
+  const id = yield* visibleTunnel(target)
+  if (!id) return null
+  const root = yield* readRoot(id).pipe(
+    Effect.catchTag("CliInvalid", (error) =>
+      target ? Effect.fail(error) : Effect.succeed(null)
+    )
+  )
+  if (!root) return null
+  const status = linksOnly
+    ? ("unchecked" as const)
+    : yield* inspect(root, prompt).pipe(
+        Effect.mapError((e) =>
+          e._tag === "PlatformError"
+            ? commandError({
+                code: "trust_store_error",
+                message: "Could not read or change the local trust store.",
+              })
+            : e
         )
-      ),
-    { concurrency: 4 }
-  )
-  return yield* Effect.forEach(Arr.getSomes(roots), (root) =>
-    Effect.gen(function* () {
-      const status = linksOnly
-        ? ("unchecked" as const)
-        : yield* inspect(root, prompt).pipe(
-            Effect.mapError((e) =>
-              e._tag === "PlatformError"
-                ? commandError({
-                    code: "trust_store_error",
-                    message: "Could not read or change the local trust store.",
-                  })
-                : e
-            )
-          )
-      const paths = tunnelTrustPaths(root.id)
-      return {
-        links: {
-          hearth: origin + paths.hearth,
-          apple: origin + paths.apple,
-          android: origin + paths.android,
-        },
-        id: root.id,
-        domains: root.domains,
-        fingerprint: root.fingerprint,
-        status,
-      }
-    })
-  )
+      )
+  const paths = tunnelTrustPaths(id)
+  return {
+    links: {
+      hearth: origin + paths.hearth,
+      apple: origin + paths.apple,
+      android: origin + paths.android,
+    },
+    id: root.id,
+    tunnelId: id,
+    fingerprint: root.fingerprint,
+    status,
+  }
 })
 
 // The account or route is already saved. An unavailable store or an
@@ -206,19 +184,16 @@ export const offerTrust = Effect.fn("cli.tunnel.offerTrust")(function* (
 ) {
   if (!(yield* interactiveTrust)) return
   yield* deviceTrust(id, true).pipe(
-    Effect.flatMap((rows) =>
-      Effect.forEach(
-        rows,
-        (r) =>
-          r.status === "installed"
-            ? writeErr(`Trusted ${r.domains.join(", ")} on this device.\n`)
-            : r.status === "denied"
-              ? writeErr(
-                  `Tunnel ${r.id} is denied in Keychain Access. Review its trust settings there.\n`
-                )
-              : Effect.void,
-        { discard: true }
-      )
+    Effect.flatMap((root) =>
+      root?.status === "installed"
+        ? writeErr(
+            `Trusted Kiln Hearth ${root.id} for all its tunnels on this device.\n`
+          )
+        : root?.status === "denied"
+          ? writeErr(
+              `Kiln Hearth ${root.id} is denied in Keychain Access. Review its trust settings there.\n`
+            )
+          : Effect.void
     ),
     Effect.catch((error) =>
       writeErr(

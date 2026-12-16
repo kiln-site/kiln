@@ -110,6 +110,7 @@ const seedNetworkBeingDeleted = Effect.gen(function* () {
   yield* insertRelay(relayId, { name: "Relay One" })
   yield* createTunnelDefinitionEffect(
     {
+      httpsApproved: true,
       brickSource: null,
       domains: [domain],
       id: networkId,

@@ -242,10 +242,7 @@ async function finalizeNetwork(definition: TunnelDefinition): Promise<void> {
       })
     )
   }
-  await runAppEffect(
-    "tunnel.remove",
-    removeTunnelDefinitionEffect(definition.id)
-  )
+  await runAppEffect("tunnel.remove", removeTunnelDefinitionEffect(definition))
 }
 
 function loadDefinitions() {

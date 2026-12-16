@@ -7,7 +7,7 @@ import { isEligibleAccount } from "@/lib/account-policy"
 import { tunnelProfile } from "@/lib/tunnel-profile.server"
 import { getCurrentUser } from "@/server/auth"
 import { requireTunnelVisible } from "@/server/tunnel-access.server"
-import { readTunnelRoot } from "@/server/tunnels.server"
+import { readHearthRoot } from "@/server/tunnels.server"
 
 const headers = {
   "Cache-Control": "private, no-store",
@@ -46,10 +46,10 @@ export const Route = createFileRoute("/api/tunnels/$tunnelId/trust/$file")({
                 }
               )
             await requireTunnelVisible(user, { id, kind: "tunnel" })
-            const root = await readTunnelRoot(id)
+            const root = await readHearthRoot()
             if (!root) return missing()
             return new Response(
-              await tunnelProfile(id, root.certificate, apple),
+              await tunnelProfile(root.id, root.certificate, apple),
               {
                 headers: {
                   ...headers,
@@ -60,7 +60,7 @@ export const Route = createFileRoute("/api/tunnels/$tunnelId/trust/$file")({
                   "Content-Disposition":
                     (apple ? "inline" : "attachment") +
                     '; filename="kiln-' +
-                    id +
+                    root.id +
                     (apple ? '.mobileconfig"' : '.crt"'),
                 },
               }

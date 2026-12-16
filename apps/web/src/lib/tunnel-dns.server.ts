@@ -11,12 +11,13 @@ import {
 import { Effect, Schema } from "effect"
 import { Activity } from "effect/workflow"
 
+import { InvalidRequestError } from "@/effect/errors"
 import { recoverPromise } from "@/effect/promise"
 import {
   markTunnelDnsPendingEffect,
   recordTunnelDnsEffect,
 } from "@/effect/tunnel-gateways"
-import { tunnelIssuerEffect } from "@/effect/tunnel-https"
+import { tunnelIssuersEffect } from "@/effect/tunnel-https"
 import { listAppRecordsEffect } from "@/effect/managed-apps"
 import {
   issueTunnelCertificate,
@@ -148,23 +149,30 @@ export async function writeTunnelDns(
           runAppEffect(
             "tunnelDns.issuer",
             Effect.all({
-              issuer: tunnelIssuerEffect(network.id),
+              issuers: tunnelIssuersEffect(network.id),
               apps: listAppRecordsEffect(),
             })
           ),
-        () => null
+        (error) => (error instanceof InvalidRequestError ? error : null)
       )
     : null
   const written = await Promise.allSettled(
     nodes.map(async ({ relay, stack }) => {
       const certificates: TunnelDns["certificates"] = []
       const problems = new Set<string>()
+      let blocked = false
       for (const binding of stack.bindings) {
         if (!binding.httpsPort || !binding.enabled || binding.frozen) continue
         const { memberId } = binding
-        const hostnames = namesOf(memberId).map(tunnelNameOf)
+        const members = namesOf(memberId)
+        const hostnames = members.map(tunnelNameOf)
         if (!hostnames.length) continue
         const app = appTailscaleMember(memberId)
+        if (signing instanceof InvalidRequestError) {
+          blocked = true
+          problems.add(signing.message)
+          continue
+        }
         if (!signing) {
           problems.add(
             "Could not prepare private HTTPS certificates. Check Hearth’s database and signing key."
@@ -182,11 +190,25 @@ export async function writeTunnelDns(
           )
           continue
         }
+        const byDomain = new Map<string, string[]>()
+        for (const name of members) {
+          const group = byDomain.get(name.domain) ?? []
+          group.push(tunnelNameOf(name))
+          byDomain.set(name.domain, group)
+        }
         const issued = await recoverPromise(
-          () => issueTunnelCertificate(signing.issuer, hostnames, now),
+          () =>
+            Promise.all(
+              [...byDomain].map(async ([domain, group]) => {
+                const issuer = signing.issuers.get(domain)
+                if (!issuer) throw new Error("Unassigned tunnel domain")
+                const leaf = await issueTunnelCertificate(issuer, group, now)
+                return { memberId, ...leaf }
+              })
+            ),
           () => null
         )
-        if (issued) certificates.push({ memberId, ...issued })
+        if (issued) certificates.push(...issued)
         else
           problems.add(
             "Could not issue the private HTTPS certificate for " + hostnames[0]
@@ -202,19 +224,20 @@ export async function writeTunnelDns(
         )
       )
       if (result.httpsError) problems.add(result.httpsError)
-      return problems.size ? [...problems].join("; ") : null
+      return { error: problems.size ? [...problems].join("; ") : null, blocked }
     })
   )
   const failed = written.flatMap((result, index) => {
     const error =
       result.status === "rejected"
         ? errorMessageOf(result.reason)
-        : result.value
+        : result.value.error
     return error === null
       ? []
       : [
           {
             error,
+            blocked: result.status === "fulfilled" && result.value.blocked,
             id: nodes[index]!.stack.id,
             relayName: nodes[index]!.relay.name,
           },
@@ -229,7 +252,7 @@ export async function writeTunnelDns(
   )
   if (https || failed.length > 0) wakePollingWorker("Domains.dns")
   // Only a DNS failure requires rolling back a gateway plan. HTTPS
-  // failures remain visible in Hearth and queued for the same retry.
+  // failures remain visible. Recheck policy refusals on settings changes and hourly.
   if (written.some((result) => result.status === "rejected")) {
     throw new RecordedTunnelDnsError(
       failed.map(({ error, relayName }) => `${relayName}: ${error}`).join("; ")

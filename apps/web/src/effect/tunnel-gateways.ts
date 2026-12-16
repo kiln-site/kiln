@@ -462,7 +462,7 @@ export const recordTunnelDnsEffect = Effect.fn("tunnelDns.record")(function* (
   tunnelId: string,
   outcome:
     | {
-        failed: ReadonlyArray<{ error: string; id: string }>
+        failed: ReadonlyArray<{ error: string; id: string; blocked?: boolean }>
         renewAt?: number | null
       }
     /** None could be written, as when a Relay's state couldn't be read. */
@@ -482,12 +482,18 @@ export const recordTunnelDnsEffect = Effect.fn("tunnelDns.record")(function* (
       )
       const failed = new Map(
         "failed" in outcome
-          ? outcome.failed.map(({ error, id }) => [id, error])
-          : rows.map(({ id }) => [id, outcome.everyFailed])
+          ? outcome.failed.map((failure) => [failure.id, failure] as const)
+          : rows.map(
+              ({ id }) =>
+                [
+                  id,
+                  { id, error: outcome.everyFailed, blocked: false },
+                ] as const
+            )
       )
       for (const row of rows) {
-        const error = failed.get(row.id)
-        if (error === undefined) {
+        const failure = failed.get(row.id)
+        if (!failure) {
           yield* transaction.execute(
             `UPDATE ${databaseTable("tunnel_gateway")}
                 SET dns_pending = 0, dns_attempts = 0,
@@ -505,8 +511,13 @@ export const recordTunnelDnsEffect = Effect.fn("tunnelDns.record")(function* (
             WHERE id = ?`,
           [
             attempts,
-            now + dnsRetryDelayMs(attempts - 1),
-            error.slice(0, 512),
+            // Another tunnel can release an overlap while this write is in
+            // flight. Recheck even if we missed its immediate wake-up.
+            now +
+              (failure.blocked
+                ? MAXIMUM_DNS_RETRY_MS
+                : dnsRetryDelayMs(attempts - 1)),
+            failure.error.slice(0, 512),
             row.id,
           ]
         )

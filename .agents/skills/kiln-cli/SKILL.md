@@ -47,7 +47,7 @@ when this copy differs.
 - [databases](references/databases.md) — connections, imports and SQL
 - [instances](references/instances.md) — IDs, power, limits, readiness, deletion, groups and tags
 - [relays](references/relays.md) — pairing, host access and activity
-- [networking](references/networking.md) — private HTTPS, device setup and mobile downloads with `kiln tunnel trust --links`, DNS and ports
+- [networking](references/networking.md) — private HTTPS, one trust setup per Hearth per device and mobile downloads with `kiln tunnel trust --links`, DNS and ports
 - [storage](references/storage.md) — volumes and App mounts
 - [files](references/files.md) — paths, transfers and permissions
 - [backups](references/backups.md) — destinations, restores and downloads

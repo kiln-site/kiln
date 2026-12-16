@@ -23,7 +23,6 @@
     "@workspace/contracts": "workspace:*",
     "effect": "4.2.0",
     "ssh2": "1.17.0",
-    "tldts": "^7.4.16",
     "zod": "^4.6.5"
   },
   "devDependencies": {
