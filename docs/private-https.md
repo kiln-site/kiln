@@ -119,8 +119,17 @@ An operator can set `KILN_PROFILE_SIGNING_FILE` to a protected file readable
 by Hearth. Supply a PEM bundle with a dedicated profile signing certificate,
 its intermediates and the matching unencrypted RSA or EC private key.
 Only use an identity authorized to sign profiles for this deployment.
-Keep the file out of source control and backups of public assets. Mount
-its directory read-only and replace the file atomically before expiry.
+Keep the file out of source control and backups of public assets.
+
+In a [standard installation](self-hosting.md), place the bundle at
+`profile-signing/identity.pem` in the existing `kiln-hearth-data` volume.
+Restrict the directory and file to Hearth (UID 65532, directory mode
+0700, file mode 0400). Set the platform Relay's
+`KILN_PROFILE_SIGNING_FILE=/var/lib/kiln/profile-signing/identity.pem`
+and recreate the Relay with the updated environment. This is the path
+**inside Hearth**. With a standalone Hearth, mount the directory read-only
+and set the variable on Hearth instead. Replace the file atomically
+before expiry. Keep a protected copy separate from platform backups.
 
 Hearth signs the single-root profile locally using CMS and SHA-256. A
 missing or invalid configured bundle fails the Apple download. The

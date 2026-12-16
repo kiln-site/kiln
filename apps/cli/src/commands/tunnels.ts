@@ -142,12 +142,20 @@ const trust = Command.make(
                 t.status +
                 " · SHA-256 " +
                 t.fingerprint,
-              "  Hearth  " + t.links.hearth,
-              "  Apple   " + t.links.apple,
-              "  Android " + t.links.android,
+              ...(links
+                ? [
+                    "  Hearth  " + t.links.hearth,
+                    "  Apple   " + t.links.apple,
+                    "  Android " + t.links.android,
+                  ]
+                : []),
             ]),
-            "All tunnels in Hearth  " + hearth,
-            ...(tunnels.length
+            ...(links
+              ? ["All tunnels in Hearth  " + hearth]
+              : [
+                  "For iPhone, iPad or Android setup, run kiln tunnel trust --links.",
+                ]),
+            ...(links && tunnels.length
               ? [
                   "On a phone, sign in to Hearth first and compare the fingerprint.",
                   "iPhone and iPad · Install the profile in Safari and Settings, then enable full trust in Settings → General → About → Certificate Trust Settings.",

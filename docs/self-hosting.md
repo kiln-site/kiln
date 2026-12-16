@@ -402,12 +402,17 @@ Set these on the Relay. Everything else is generated.
 | `KILN_PLATFORM_BACKUP_KEY`         | Generated                                       | First start only; encrypts platform backups                                                               |
 
 These are passed on to Hearth when set on the Relay: `KILN_ENABLE_SIGNUPS`,
-`KILN_MARKETING_URL`, `KILN_SUPER_USER_EMAIL`, `KILN_SUPER_USER_PASSWORD`,
+`KILN_MARKETING_URL`, `KILN_PROFILE_SIGNING_FILE`, `KILN_SUPER_USER_EMAIL`, `KILN_SUPER_USER_PASSWORD`,
 `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `MCLOGS_API_URL`, `BETTER_AUTH_URL`,
 `BETTER_AUTH_TRUSTED_ORIGINS`, `TZ`, `DO_NOT_TRACK`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_LOGS_EXPORTER`, `OTEL_METRICS_EXPORTER`,
 `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SDK_DISABLED`, `OTEL_TRACES_EXPORTER` and
 `OTEL_TRACES_SAMPLER_ARG`.
+
+For [Apple profile signing](private-https.md#optional-apple-profile-signing),
+the path is inside Hearth. Provision the identity in the existing Hearth
+data volume before setting the variable. Keep a separate protected copy.
+Platform backups exclude that volume.
 
 Most of these are also [Kiln's settings](kiln-settings.md). For those, the
 value set here is only the first one: once Hearth has started with it, change

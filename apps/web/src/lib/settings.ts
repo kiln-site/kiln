@@ -103,8 +103,8 @@ export const hearthSettings = {
       )
     )
   ),
-  // Ignored unless it's an http or https address; see `webUrl`.
   profileSigningFile: optional(text("KILN_PROFILE_SIGNING_FILE")),
+  // Ignored unless it's an http or https address; see `webUrl`.
   marketingUrl: optional(text("KILN_MARKETING_URL")),
   publicUrl: optional(
     matching(
