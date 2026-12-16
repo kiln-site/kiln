@@ -294,8 +294,9 @@ starting the child again.
 
 **Update Kiln** must be the last step. If another schedule calls it, that
 call must also be last, all the way up the chain. It requires a platform
-administrator, a supported release build, and an eligible installation. It preflights
-enabled Relays, pins one release, and submits a durable update. Success
-means the updater accepted the work. Check Updates for rollout progress.
+administrator, a supported release build, and an eligible installation.
+It checks enabled Relays, pins one release, and submits a durable update.
+Success means the updater accepted the work. Check Updates for rollout
+progress.
 If Hearth is being replaced, its new process must report the pinned version
 before the remaining Relays can update. The plan expires after 30 minutes.

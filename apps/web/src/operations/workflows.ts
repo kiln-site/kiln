@@ -1,4 +1,3 @@
-import { scheduledKilnUpdate } from "@/server/schedule-kiln-update.server"
 import { Layer } from "effect"
 
 import { deliverInvitation } from "@/lib/access-invitation-delivery"
@@ -9,6 +8,7 @@ import { resourceMigration } from "@/lib/resource-migrations.server"
 import { deleteTunnel } from "@/lib/tunnel-deletion.server"
 import { rewriteTailscaleDns } from "@/lib/tunnel-dns.server"
 import { pruneTunnelGateways } from "@/lib/tunnel-gateway-pruning.server"
+import { scheduledKilnUpdate } from "@/server/schedule-kiln-update.server"
 
 /**
  * Every workflow Hearth runs, registered with the engine when it starts. An
