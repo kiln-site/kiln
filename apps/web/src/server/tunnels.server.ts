@@ -50,7 +50,12 @@ import {
 } from "@/effect/tunnels"
 import { reserveInstanceId } from "@/lib/instance-ids.server"
 import { requirePrivateSuffixes } from "@/lib/tunnel-certificates.server"
-import { hearthRootEffect } from "@/effect/tunnel-https"
+import { wakePollingWorker } from "@/lib/polling-worker"
+import {
+  approvalRequired,
+  approveTunnelHttpsEffect,
+  hearthRootEffect,
+} from "@/effect/tunnel-https"
 import { tunnelDomainConflictEffect } from "@/effect/domains"
 import { recoverPromise } from "@/effect/promise"
 import {
@@ -240,6 +245,7 @@ export interface TunnelOverview {
   brickSource: string | null
   cleanup: TunnelDefinition["cleanup"]
   domains: Array<string>
+  httpsApproved: boolean
   /** Its part on each Relay something it connects is on. */
   gateways: Array<GatewayOverview>
   id: string
@@ -347,6 +353,7 @@ async function createTunnelHandler(
       {
         brickSource: data.brick,
         domains: data.domains,
+        httpsApproved: isPlatformAdmin(user),
         id: data.id,
         name: data.name,
       },
@@ -462,6 +469,46 @@ async function syncTailscaleIntegrationHandler(
   publishTailscaleChange()
   return synchronized
 }
+
+export const approveTunnelHttpsSchema = saveTunnelSchema.pick({
+  id: true,
+  domains: true,
+})
+export const approveTunnelHttpsOperation = operation<
+  z.infer<typeof approveTunnelHttpsSchema>
+>()({
+  name: "tunnel.approveHttps",
+  doing: "Approving private HTTPS",
+  authorize: ({ user }) => tailscaleAdministrator(user),
+  locks: ({ input }) => [
+    exclusive(tunnelSettingsKey(input.id)),
+    exclusive(domainCatalogKey),
+  ],
+  run: ({ input }) =>
+    promiseEffect(async () => {
+      const definitions = await loadTunnelDefinitions()
+      const tunnel = definitions.find((t) => t.id === input.id)
+      if (
+        !tunnel ||
+        tunnel.cleanup ||
+        tunnel.domains.join(" ") !== input.domains.join(" ")
+      )
+        throw new StateConflictError({
+          message:
+            "Tunnel settings changed. Review the current TLDs before approving.",
+        })
+      requirePrivateSuffixes(tunnel.domains)
+      await requireUnusedDomains(definitions, input.id, tunnel.domains, true)
+      await runAppEffect(
+        "tunnel.approveHttps",
+        approveTunnelHttpsEffect(input.id)
+      )
+      wakePollingWorker("Domains.dns")
+      publishTailscaleChange()
+      return loadTunnels()
+    }),
+  audit: ({ input }) => ({ id: input.id, kind: "tunnel" }),
+})
 
 export const saveTunnelOperation = operation<
   z.infer<typeof saveTunnelSchema>
@@ -746,6 +793,15 @@ async function saveTunnelHandler(
         message: "Private HTTPS needs an App service",
       })
     const existing = existingById.get(binding.memberId)
+    if (
+      binding.httpsPort &&
+      !definition.httpsApproved &&
+      (!existing ||
+        ("connection" in change &&
+          change.connection.memberId === binding.memberId &&
+          change.connection.connected))
+    )
+      throw new InvalidRequestError({ message: approvalRequired })
     if (existing && existing.httpsPort !== binding.httpsPort)
       throw new StateConflictError({
         message: "Disconnect this service before changing its tunnel ports.",
@@ -787,12 +843,12 @@ async function saveTunnelHandler(
     throw new StateConflictError({ message: "This tunnel is being removed" })
   }
   const currentRelayIds = new Set(currentForStack.map(({ relayId }) => relayId))
-  await requireUnusedDomains(
-    definitions,
-    id,
-    data.domains,
-    !("connection" in change) || isPlatformAdmin(change.user)
+  // Legacy raw tunnels may overlap. Existing domains must not block
+  // connects or withdrawals. Issuance checks the entire namespace again.
+  const added = data.domains.filter(
+    (domain) => !definition.domains.includes(domain)
   )
+  if (added.length) await requireUnusedDomains(definitions, id, added, true)
   const [appRecords, databaseRecords] = await Promise.all([
     data.bindings.some((binding) => appTailscaleMember(binding.memberId))
       ? runAppEffect("tailscale.appMembers", listAppRecordsEffect())
@@ -1044,7 +1100,13 @@ async function saveTunnelHandler(
         }
         await Effect.runPromise(
           promiseEffect(() =>
-            saveTunnelDefinition(nextDefinition, subject)
+            saveTunnelDefinition(
+              nextDefinition,
+              subject,
+              definition.domains.some(
+                (domain) => !nextDefinition.domains.includes(domain)
+              )
+            )
           ).pipe(
             Effect.catch((cause) =>
               Effect.gen(function* () {
@@ -1667,6 +1729,7 @@ function groupGateways(
       dnsPending: {},
       gateways: [],
       domains: gateway.domains,
+      httpsApproved: false,
       id: gateway.tailnetId,
       integration: null,
       name: gateway.name,
@@ -1855,10 +1918,14 @@ function loadTunnelDefinitions() {
   return runAppEffect("tunnel.load", loadTunnelDefinitionsEffect())
 }
 
-function saveTunnelDefinition(definition: TunnelDefinition, ownerId: string) {
+function saveTunnelDefinition(
+  definition: TunnelDefinition,
+  ownerId: string,
+  releasedDomain: boolean
+) {
   return runAppEffect(
     "tunnel.save",
-    saveTunnelDefinitionEffect(definition, ownerId)
+    saveTunnelDefinitionEffect(definition, ownerId, releasedDomain)
   )
 }
 

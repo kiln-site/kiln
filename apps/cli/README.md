@@ -537,6 +537,11 @@ it once per device. Adding a TLD to the same tunnel and giving a service
 an alias under **Connected** reuses its gateway, login and device trust.
 Each tailnet still needs its own access, DNS and subnet routes.
 
+A tunnel created by a Relay Creator needs platform admin approval before
+Hearth can issue HTTPS certificates. Ask the admin to review its TLDs on
+**Tunnel → Info → Approve private HTTPS**. Raw connections work without
+approval. Device trust is a separate step.
+
 Sign-in and connect can offer setup at a terminal. Verify the SHA-256
 fingerprint with the administrator. This root can certify any HTTPS site.
 Only install it if you trust the operator. Never approve for someone else

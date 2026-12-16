@@ -13,6 +13,8 @@ import { requireEligibleResourceUser } from "@/server/auth"
 import { tunnelBricks } from "@/server/tunnel-bricks.server"
 import { createServerFn } from "@tanstack/react-start"
 import {
+  approveTunnelHttpsOperation,
+  approveTunnelHttpsSchema,
   addTunnelAliasOperation,
   configureTailscaleIntegrationOperation,
   configureTailscaleIntegrationSchema,
@@ -148,6 +150,14 @@ export const syncTailscaleIntegration = createServerFn({ method: "POST" })
   .validator(syncTailscaleIntegrationSchema)
   .handler(async ({ data }) =>
     runOperationPromise(syncTailscaleIntegrationOperation, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+export const approveTunnelHttps = createServerFn({ method: "POST" })
+  .validator(approveTunnelHttpsSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(approveTunnelHttpsOperation, data, {
       user: await requireEligibleResourceUser(),
     })
   )

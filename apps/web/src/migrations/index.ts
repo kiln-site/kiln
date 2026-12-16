@@ -122,7 +122,7 @@ import { fixedAppValues } from "./0120_fixed_app_values"
 import { instanceAliases } from "./0121_instance_aliases"
 import { variableNotes } from "./0122_variable_notes"
 import { tags } from "./0123_tags"
-import { hearthHttps } from "@/migrations/0126_hearth_https"
+import { hearthHttps } from "./0126_hearth_https"
 import { tunnelHttps } from "@/migrations/0125_tunnel_https"
 import { tagTargets } from "./0124_tag_targets"
 

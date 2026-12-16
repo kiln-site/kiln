@@ -1,11 +1,13 @@
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { Download, Info, Monitor, ShieldCheck, Smartphone } from "lucide-react"
 import { tunnelTrustPaths } from "@workspace/contracts"
 import { Button, buttonVariants } from "@workspace/ui/components/button"
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -21,6 +23,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
+import { approveTunnelHttps } from "@/server/tunnels"
+import { useSetTunnels, type TunnelOverview } from "./tunnel-data"
 import { InfoCopyValue } from "@/components/info-page"
 import { tunnelRootQueryOptions } from "@/lib/query-options"
 
@@ -59,8 +63,32 @@ function downloads(tunnelId: string, root: Root) {
   }
 }
 
-export function TunnelTrustRail({ id }: { id: string }) {
+export function TunnelTrustRail({ tunnel }: { tunnel: TunnelOverview }) {
+  const { id } = tunnel
   const root = useQuery(tunnelRootQueryOptions(id))
+  if (tunnel.cleanup) return null
+  if (!tunnel.httpsApproved)
+    return (
+      <section className="mt-6 grid gap-2">
+        <h3 className="type-technical-label text-muted-foreground">
+          Private HTTPS
+        </h3>
+        {tunnel.access.configure ? (
+          <ApproveHttps tunnel={tunnel} />
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Ask an administrator to approve this tunnel’s TLDs for private
+            HTTPS.
+          </p>
+        )}
+      </section>
+    )
+  if (
+    !root.data &&
+    !root.isError &&
+    !tunnel.bindings.some((binding) => binding.httpsPort)
+  )
+    return null
   return (
     <section className="mt-6">
       <div className="mb-2 flex items-center justify-between">
@@ -96,6 +124,76 @@ export function TunnelTrustRail({ id }: { id: string }) {
         </p>
       )}
     </section>
+  )
+}
+
+function ApproveHttps({ tunnel }: { tunnel: TunnelOverview }) {
+  const setTunnels = useSetTunnels()
+  const [review, setReview] = React.useState<string[] | null>(null)
+  const approve = useMutation({
+    mutationFn: (domains: string[]) =>
+      approveTunnelHttps({ data: { id: tunnel.id, domains } }),
+    onSuccess: setTunnels,
+  })
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          approve.reset()
+          setReview(tunnel.domains)
+        }}
+      >
+        Approve private HTTPS
+      </Button>
+      {review && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !approve.isPending) setReview(null)
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>
+                Approve private HTTPS for {tunnel.name}?
+              </DialogTitle>
+              <DialogDescription>
+                This tunnel can request certificates under these TLDs that every
+                device trusting this Hearth will accept. Only approve names
+                reserved for this tunnel.
+              </DialogDescription>
+            </DialogHeader>
+            <ul className="grid gap-1 font-mono text-sm break-all">
+              {review.map((domain) => (
+                <li key={domain}>.{domain}</li>
+              ))}
+            </ul>
+            {approve.error && (
+              <p role="alert" className="text-sm text-destructive">
+                {approve.error.message}
+              </p>
+            )}
+            <DialogFooter>
+              <Button
+                variant="ghost"
+                disabled={approve.isPending}
+                onClick={() => setReview(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                disabled={approve.isPending}
+                onClick={() => approve.mutate(review)}
+              >
+                Approve private HTTPS
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
   )
 }
 

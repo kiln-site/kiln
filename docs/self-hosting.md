@@ -652,7 +652,8 @@ container, such as `KILN_RELAY_RESERVED_MEMORY`, are given again with `--env`.
 A backup taken after the first [private HTTPS](private-https.md) setup
 contains the Hearth root and its encrypted signing key. Anyone with that
 database and the matching encryption secrets could certify any HTTPS site
-for devices that trust this Hearth. Protect them accordingly. Check the
+for devices that trust this Hearth. The platform backup and recovery code
+together provide the same access. Store them separately. Check the
 root fingerprint after a restore, especially when recovering an older backup.
 
 If you use [Apple profile signing](private-https.md#optional-apple-profile-signing),

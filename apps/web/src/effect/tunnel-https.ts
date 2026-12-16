@@ -2,7 +2,7 @@ import { createPrivateKey, X509Certificate } from "node:crypto"
 import { Clock, Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 import { Database } from "@/effect/database"
-import { CredentialError } from "@/effect/errors"
+import { CredentialError, InvalidRequestError } from "@/effect/errors"
 import { databaseTable as t } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
 import {
@@ -13,6 +13,29 @@ import {
   type Issuer,
 } from "@/lib/tunnel-certificates.server"
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
+
+export const approvalRequired =
+  "Ask a platform administrator to approve private HTTPS on this tunnel’s Info page."
+
+// Only administrators can edit a tunnel's suffixes after creation. The
+// settings and domain lanes keep approval tied to the list they reviewed.
+export const approveTunnelHttpsEffect = Effect.fn("tunnels.approveHttps")(
+  function* (id: string) {
+    const db = yield* Database
+    yield* db.transaction("tunnel.approveHttps", (tx) =>
+      Effect.gen(function* () {
+        yield* tx.execute(
+          `UPDATE ${t("tunnel")} SET https_approved=1 WHERE id=?`,
+          [id]
+        )
+        yield* tx.execute(
+          `UPDATE ${t("tunnel_gateway")} SET dns_pending=1, dns_next_attempt_at=0 WHERE tunnel_id=?`,
+          [id]
+        )
+      })
+    )
+  }
+)
 
 const purpose = "kiln-hearth-https-root"
 const failed = () =>
@@ -72,15 +95,18 @@ export const tunnelIssuersEffect = Effect.fn("tunnels.issuers")(function* (
   const db = yield* Database
   const [row] = yield* db.queryRows<
     RowDataPacket & {
+      https_approved: number
       https_issuer_ciphertext: string | null
       https_root: string | null
     }
   >(
     "tunnel.issuer",
-    `SELECT https_issuer_ciphertext,https_root FROM ${t("tunnel")} WHERE id=?`,
+    `SELECT https_approved,https_issuer_ciphertext,https_root FROM ${t("tunnel")} WHERE id=?`,
     [id]
   )
   if (!row) return yield* failed()
+  if (!row.https_approved)
+    return yield* new InvalidRequestError({ message: approvalRequired })
   const rows = yield* db.queryRows<
     RowDataPacket & { domain: string; tunnel_id: string }
   >(
@@ -90,23 +116,25 @@ export const tunnelIssuersEffect = Effect.fn("tunnels.issuers")(function* (
   const domains = rows.filter((r) => r.tunnel_id === id).map((r) => r.domain)
   yield* Effect.try({
     try: () => requirePrivateSuffixes(domains),
-    catch: failed,
+    catch: (cause) => (cause instanceof InvalidRequestError ? cause : failed()),
   })
   // Pre-upgrade tunnels could own overlapping suffixes on separate tailnets.
   // Never let one issue names in another's namespace under the shared root.
-  if (
-    rows.some(
-      (r) =>
-        r.tunnel_id !== id &&
-        domains.some(
-          (d) =>
-            d === r.domain ||
-            d.endsWith("." + r.domain) ||
-            r.domain.endsWith("." + d)
-        )
-    )
-  )
-    return yield* failed()
+  for (const domain of domains) {
+    if (
+      rows.some(
+        (r) =>
+          r.tunnel_id !== id &&
+          (domain === r.domain ||
+            domain.endsWith("." + r.domain) ||
+            r.domain.endsWith("." + domain))
+      )
+    ) {
+      return yield* new InvalidRequestError({
+        message: `.${domain} overlaps another tunnel's TLD. Ask an administrator to resolve the overlap before using private HTTPS.`,
+      })
+    }
+  }
   const now = yield* Clock.currentTimeMillis
   const root = yield* hearthIdentity(now)
   const context = "kiln-hearth-issuers-" + id

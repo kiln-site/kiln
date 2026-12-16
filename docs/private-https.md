@@ -5,6 +5,18 @@ Use this when a web App should be reachable by its tunnel name, such as
 subnet routes, and have access to the gateway. No public DNS or host port
 is needed. Existing public routes and port mappings stay as they are.
 
+## Approve a tunnel for private HTTPS
+
+Platform admins approve a tunnel’s TLDs when they create it. If a Relay
+Creator sets up a tunnel, a platform admin must open the tunnel’s **Info**
+page, select **Approve private HTTPS** and review the exact list of TLDs.
+Only admins can change the list afterward. Raw connections work without
+approval.
+
+Reserve those names for this tunnel. Anyone who can connect and name an
+App there can request certificates that every device trusting this Hearth
+will accept. Avoid suffixes already in use on home or work networks.
+
 ## Connect a service
 
 In the App's **Network** tab, add a **Tunnel** route. Enter a name under a
@@ -47,7 +59,9 @@ including tunnels and private suffixes added later. Device trust never
 grants access to another user's tailnet or Apps.
 
 **Upgrading from per-tunnel roots** requires one new approval per device.
-The DNS worker replaces existing chains as gateways come online. Check each
+Tunnels owned by active platform admins are approved during the upgrade.
+Review and approve other tunnels before their existing certificates expire.
+The DNS worker replaces chains as approved gateways come online. Check each
 private URL, then remove obsolete **Kiln tunnel** roots and profiles.
 Installing a **Kiln Hearth** root is a separate trust decision.
 
@@ -170,13 +184,14 @@ certificate. It encrypts the root key and a separate intermediate key per
 tunnel suffix in its database. Each intermediate is restricted to names
 below its own suffix. Hearth issues only for saved App names and refuses
 publicly delegated domains such as `.dev` and `.app`. Choose a private
-suffix such as `.internal`, `.test` or `.kiln`. Different tunnels cannot
-claim overlapping suffixes. Resolve any pre-existing overlap before
-upgrading or issuance will stop on the affected tunnels.
+suffix such as `.internal`, `.test` or `.kiln`. New TLDs cannot overlap another
+tunnel’s suffixes. Existing overlaps pause HTTPS issuance on the affected
+tunnels until an admin removes the conflict. Raw DNS keeps working.
 
 The Hearth root itself has no DNS name restriction. Anyone with its signing
 key could certify public sites too. Protect both the database and Hearth's
-encryption secrets. A recovery needs both. Keep each installation's
+encryption secrets. A platform backup and its recovery code together
+give the same signing power. Store them separately. Keep each installation's
 identity separate, plan replacement before expiry and remove old roots on
 every device when retiring Hearth. A registered domain with publicly trusted
 certificates and DNS validation can avoid installing a private root.

@@ -1,5 +1,5 @@
 import { X509Certificate } from "node:crypto"
-import { hearthRootEffect } from "@/effect/tunnel-https"
+import { hearthRootEffect, tunnelIssuersEffect } from "@/effect/tunnel-https"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
@@ -21,6 +21,7 @@ import {
 } from "@/test/seed"
 
 import {
+  approveTunnelHttpsOperation,
   addTunnelAliasOperation,
   saveTunnelOperation,
   connectTunnelOperation,
@@ -296,6 +297,7 @@ const seed = Effect.gen(function* () {
   yield* insertInstance(relayOne, creative, { owner_id: admin.id })
   yield* createTunnelDefinitionEffect(
     {
+      httpsApproved: true,
       brickSource: "https://bricks.test/tailscale.yml",
       domains: ["kiln"],
       id: tunnelId,
@@ -379,6 +381,139 @@ describeMysql("a tunnel's gateways", () => {
           )
           assert.notInclude(JSON.stringify(created), login.clientSecret)
           assert.isNull(yield* hearthRootEffect())
+        })
+    )
+    it.effect(
+      "requires admin approval of a creator’s exact TLDs before signing, including legacy tunnels",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const creator = {
+            ...admin,
+            id: "creator",
+            role: "relay_creator",
+          } as const
+          yield* insertUser(creator.id, { role: creator.role })
+          const id = "b".repeat(12)
+          const appId = "e".repeat(12)
+          yield* insertRows("app", {
+            app_id: appId,
+            relay_id: relayTwo,
+            name: "Router",
+            config_ciphertext: "unused",
+            created_by: admin.id,
+            created_at: 1,
+            updated_at: 1,
+          })
+          yield* Effect.promise(() =>
+            runOperationPromise(
+              createTunnelOperation,
+              {
+                id,
+                name: "Office",
+                domains: ["lan"],
+                brick: "https://bricks.test/tailscale.yml",
+                clientId: "office-client",
+                clientSecret: "office-client-secret-0123456789",
+                tag: "tag:office",
+              },
+              { user: creator }
+            )
+          )
+          const approve = (user: AuthenticatedUser, domains = ["lan"]) =>
+            runOperationPromise(
+              approveTunnelHttpsOperation,
+              { id, domains },
+              { user }
+            )
+          const attach = () =>
+            runOperationPromise(
+              connectTunnelOperation,
+              {
+                tunnelId: id,
+                relayId: relayTwo,
+                memberId: "app:" + appId + ":app",
+                connected: true,
+                label: "router",
+                httpsPort: 8080,
+              },
+              { user: admin }
+            )
+          assert.isNotNull(yield* outcome(() => approve(creator)))
+          assert.isNotNull(yield* outcome(() => approve(admin, ["test"])))
+          assert.include((yield* outcome(attach))!, "administrator")
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`UPDATE ${sql(databaseTableName("tunnel"))} SET https_root='legacy' WHERE id=${id}`
+          assert.isTrue(yield* Effect.isFailure(tunnelIssuersEffect(id)))
+          assert.isNull(yield* hearthRootEffect())
+          yield* Effect.promise(() => approve(admin))
+          yield* Effect.promise(attach)
+          const cert = fake.certificates.get(relayTwo)?.[0]
+          assert.equal(
+            new X509Certificate(cert!.chain).checkHost("router.lan"),
+            "router.lan"
+          )
+        })
+    )
+    it.effect(
+      "allows raw changes on overlapping legacy tunnels but pauses HTTPS until the conflict clears",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const appId = "e".repeat(12)
+          yield* insertRows("app", {
+            app_id: appId,
+            relay_id: relayTwo,
+            name: "Site",
+            config_ciphertext: "unused",
+            created_by: admin.id,
+            created_at: 1,
+            updated_at: 1,
+          })
+          yield* Effect.promise(() =>
+            runOperationPromise(
+              connectTunnelOperation,
+              {
+                tunnelId,
+                relayId: relayTwo,
+                memberId: "app:" + appId + ":app",
+                connected: true,
+                httpsPort: 8080,
+              },
+              { user: admin }
+            )
+          )
+          const id = "b".repeat(12)
+          yield* createTunnelDefinitionEffect(
+            {
+              id,
+              name: "Legacy",
+              brickSource: null,
+              domains: ["lab.kiln"],
+              httpsApproved: false,
+            },
+            { clientId: "legacy", scopes: [], tags: [] },
+            "legacy-secret-0123456789",
+            "legacy"
+          )
+          assert.isNull(yield* connect(survival))
+          assert.isNull(yield* connect(survival, false))
+          assert.deepEqual(fake.certificates.get(relayTwo), [])
+          const sql = yield* SqlClient.SqlClient
+          const [gateway] =
+            yield* sql`SELECT dns_next_attempt_at,dns_last_error FROM ${sql(databaseTableName("tunnel_gateway"))} WHERE tunnel_id=${tunnelId}`
+          assert.isNull(gateway!.dns_next_attempt_at)
+          assert.include(String(gateway!.dns_last_error), ".kiln overlaps")
+          yield* Effect.promise(() =>
+            runOperationPromise(
+              saveTunnelOperation,
+              { id, name: "Legacy", domains: ["test"], bindings: [] },
+              { user: admin }
+            )
+          )
+          const [recovery] =
+            yield* sql`SELECT dns_next_attempt_at FROM ${sql(databaseTableName("tunnel_gateway"))} WHERE tunnel_id=${tunnelId}`
+          assert.isNotNull(recovery!.dns_next_attempt_at)
         })
     )
     it.effect(

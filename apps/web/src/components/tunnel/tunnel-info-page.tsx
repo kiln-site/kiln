@@ -109,7 +109,7 @@ const TunnelInfoRail = React.memo(function TunnelInfoRail({
           {gateways === 1 ? "Gateway" : "Gateways"}
         </InfoRailRow>
       </InfoRailGroup>
-      <TunnelTrustRail id={tunnel.id} />
+      <TunnelTrustRail tunnel={tunnel} />
     </>
   )
 })

@@ -67,6 +67,7 @@ describeMysql("tunnel trust downloads", () => {
             yield* insertUser(owner)
             yield* createTunnelDefinitionEffect(
               {
+                httpsApproved: true,
                 id,
                 name: owner,
                 domains: [domain],
@@ -124,6 +125,7 @@ describeMysql("tunnel trust downloads", () => {
         }
         yield* createTunnelDefinitionEffect(
           {
+            httpsApproved: true,
             brickSource: "https://bricks.test/tailscale.yml",
             domains: ["kiln"],
             id: tunnelId,

@@ -42,6 +42,7 @@ export interface TunnelDefinition {
   cleanup: TunnelCleanup | null
   /** Its TLDs, in order: the first is the one generated names are under. */
   domains: Array<string>
+  httpsApproved: boolean
   id: string
   integration: TailscaleIntegration | null
   name: string
@@ -63,6 +64,7 @@ interface TunnelRow extends RowDataPacket {
   cleanup_next_attempt_at: number | null
   cleanup_pending_relays: number | string
   deletion_requested_at: number | null
+  https_approved: number
   id: string
   name: string
   oauth_client_id: string | null
@@ -107,7 +109,7 @@ export const loadTunnelDefinitionsEffect = Effect.fn("tunnels.load")(
     const database = yield* Database
     const rows = yield* database.queryRows<TunnelRow>(
       "tunnels.load",
-      `SELECT tunnel.id, tunnel.name, tunnel.owner_id, tunnel.brick_source,
+      `SELECT tunnel.id, tunnel.name, tunnel.owner_id, tunnel.brick_source, tunnel.https_approved,
             tunnel.oauth_client_id, oauth_client_secret_ciphertext,
             oauth_scopes, oauth_tags, oauth_last_synced_at, oauth_last_error,
             deletion_requested_at, cleanup_attempts,
@@ -134,6 +136,7 @@ export const loadTunnelDefinitionsEffect = Effect.fn("tunnels.load")(
       brickSource: row.brick_source,
       cleanup: cleanupState(row),
       domains: domainsOf(row.id),
+      httpsApproved: Boolean(row.https_approved),
       id: tunnelIdSchema.parse(row.id),
       integration: publicIntegration(row),
       name: relayInstanceNameSchema.parse(row.name),
@@ -156,15 +159,16 @@ export const createTunnelDefinitionEffect = Effect.fn("tunnels.create")(
       Effect.gen(function* () {
         yield* transaction.execute(
           `INSERT INTO ${databaseTable("tunnel")}
-           (id, name, brick_source, owner_id, oauth_client_id,
+           (id, name, brick_source, owner_id, https_approved, oauth_client_id,
             oauth_client_secret_ciphertext, oauth_scopes, oauth_tags,
             created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             definition.id,
             definition.name,
             definition.brickSource,
             ownerId,
+            definition.httpsApproved,
             credential.clientId,
             ciphertext,
             JSON.stringify(credential.scopes),
@@ -181,7 +185,8 @@ export const createTunnelDefinitionEffect = Effect.fn("tunnels.create")(
 
 export const saveTunnelDefinitionEffect = Effect.fn("tunnels.save")(function* (
   definition: TunnelDefinition,
-  ownerId: string
+  ownerId: string,
+  releasedDomain: boolean
 ) {
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
@@ -203,6 +208,7 @@ export const saveTunnelDefinitionEffect = Effect.fn("tunnels.save")(function* (
           [definition.name, now, definition.id]
         )
         yield* replaceTunnelDomains(transaction, definition)
+        if (releasedDomain) yield* recheckBlockedGateways(transaction)
         return
       }
       yield* transaction.execute(
@@ -363,6 +369,7 @@ export const removeTunnelDefinitionEffect = Effect.fn("tunnels.remove")(
           `DELETE FROM ${databaseTable("tunnel")} WHERE id = ?`,
           [id]
         )
+        yield* recheckBlockedGateways(tx)
         yield* tx.execute(
           `DELETE FROM ${databaseTable("tag_member")} WHERE subject_id=?`,
           [id]
@@ -375,6 +382,15 @@ export const removeTunnelDefinitionEffect = Effect.fn("tunnels.remove")(
     )
   }
 )
+
+// Releasing a TLD can unblock an overlapping pre-upgrade tunnel.
+// Leave unrelated transient failures and renewal schedules alone.
+function recheckBlockedGateways(tx: DatabaseTransaction) {
+  return tx.execute(`UPDATE ${databaseTable("tunnel_gateway")} g
+    JOIN ${databaseTable("tunnel")} t ON t.id=g.tunnel_id
+    SET g.dns_next_attempt_at=0
+    WHERE g.dns_pending=1 AND g.dns_next_attempt_at IS NULL AND t.https_approved=1`)
+}
 
 // A tunnel's TLDs, in its order. A TLD another tunnel has fails the
 // transaction, as each is unique.
