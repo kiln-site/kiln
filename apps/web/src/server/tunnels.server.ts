@@ -144,7 +144,7 @@ export const saveTunnelSchema = z.strictObject({
   name: relayInstanceNameSchema,
 })
 
-export const createTunnelSchema = z.strictObject({
+const newTunnel = z.strictObject({
   tagIds: tagIds.optional(),
   // The Brick its gateways run: one of Kiln's own tunnel Bricks.
   brick: brickSourceSchema,
@@ -165,6 +165,13 @@ export const createTunnelSchema = z.strictObject({
     .transform((value) => (value.startsWith("tag:") ? value : `tag:${value}`))
     .pipe(z.string().regex(/^tag:[a-zA-Z0-9][a-zA-Z0-9-]*$/u)),
 })
+
+export const createTunnelSchema = z.union([
+  newTunnel,
+  newTunnel
+    .omit({ clientId: true, clientSecret: true, tag: true })
+    .extend({ reuseFrom: tunnelIdSchema }),
+])
 
 export const removeTunnelSchema = z.strictObject({
   id: tunnelIdSchema,
@@ -286,6 +293,12 @@ export const createTunnelOperation = operation<
     ),
   locks: ({ input }) => [
     exclusive(tunnelKey(input.id)),
+    ...("reuseFrom" in input
+      ? [
+          exclusive(tunnelKey(input.reuseFrom)),
+          exclusive(tunnelSettingsKey(input.reuseFrom)),
+        ]
+      : []),
     // It may add domains, checked against every other domain.
     exclusive(domainCatalogKey),
   ],
@@ -298,7 +311,14 @@ async function createTunnelHandler(
   user: AuthenticatedUser,
   data: z.infer<typeof createTunnelSchema> & { id: string }
 ) {
+  if ("reuseFrom" in data && !isPlatformAdmin(user))
+    throw new Error("Only administrators can reuse a Tailscale login")
   const definitions = await loadTunnelDefinitions()
+  if ("reuseFrom" in data) {
+    const source = definitions.find((t) => t.id === data.reuseFrom)
+    if (!source || source.cleanup || source.ownerId !== user.id)
+      throw new Error("Choose an active tunnel you own")
+  }
   await requireUnusedDomains(
     definitions,
     data.id,
@@ -308,11 +328,19 @@ async function createTunnelHandler(
   // Checked now, so a tunnel never names a Brick it can't run.
   const { definition } = await requiredTunnelBrick(data.brick)
   const tags = definition.tags ?? []
+  // Revalidate the stored client and tags together. No secret passes through
+  // the form, and each tunnel keeps its own encrypted copy for rotation.
+  const login =
+    "reuseFrom" in data
+      ? await loadTunnelCredential(data.reuseFrom)
+      : { ...data, tags: [data.tag] }
   const verified = await runAppEffect(
     "tailscale.oauth.verify",
-    verifyTailscaleOAuthCredentialEffect(data.clientId, data.clientSecret, [
-      data.tag,
-    ])
+    verifyTailscaleOAuthCredentialEffect(
+      login.clientId,
+      login.clientSecret,
+      login.tags
+    )
   )
   await runAppEffect(
     "tunnel.create",
@@ -324,7 +352,7 @@ async function createTunnelHandler(
         name: data.name,
       },
       verified,
-      data.clientSecret,
+      login.clientSecret,
       user.id
     )
   )

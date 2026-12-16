@@ -60,3 +60,7 @@ With `--json`, parse successful replies on stdout and errors on stderr.
 `watch` and `logs --follow` stream events. Login can emit a private sign-in
 challenge on stderr. Help and version print text. Preserve `error.code`,
 `requestId` and any safe hint. See [troubleshooting](troubleshooting.md).
+
+For phones, use `kiln tunnel trust <tunnel-id> --links` and share the Hearth
+link and fingerprint. The user installs the root on their device. See
+[private HTTPS](networking.md#private-https-for-apps).

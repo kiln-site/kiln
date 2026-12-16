@@ -2,7 +2,7 @@ import { showTagWarning, useNewInstanceTags } from "@/components/tags"
 import { BrickSetup } from "@/components/brick-setup"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
+import { useNavigate, useRouteContext } from "@tanstack/react-router"
 import { MAXIMUM_INSTANCE_NAME_LENGTH, type Brick } from "@workspace/contracts"
 import { ChevronRight, LoaderCircle, Plus } from "lucide-react"
 
@@ -76,7 +76,7 @@ const tailscaleBrick = (bricks: ReadonlyArray<Brick>) =>
 
 interface AddTunnelInput {
   brick: string
-  login: ReturnType<typeof initialLogin>
+  login: ReturnType<typeof initialLogin> | { reuseFrom: string }
   name: string
   tld: string
 }
@@ -99,13 +99,23 @@ function NewTunnelForm({
       : "kiln"
   )
   const [login, setLogin] = React.useState(() => initialLogin())
+  const owner = useRouteContext({
+    from: "/_app",
+    select: ({ user }) => user.id,
+  })
+  const sources = tunnels.tunnels.filter(
+    (t) =>
+      t.access.configure && t.ownerId === owner && t.integration && !t.cleanup
+  )
+  const [reuse, setReuse] = React.useState("")
+  const source = sources.find((t) => t.id === reuse)
   const tags = useNewInstanceTags()
   const add = useAddTunnel({ onClose, onPendingChange, tagIds: tags.ids })
   const ready =
     brick !== null &&
     name.trim().length > 0 &&
     normalizeTld(tld).length > 0 &&
-    loginComplete(login, true)
+    (reuse ? !!source : loginComplete(login, true))
 
   return (
     <BrickSetup
@@ -122,7 +132,12 @@ function NewTunnelForm({
         event.preventDefault()
         event.stopPropagation()
         if (!ready || !brick || add.isPending) return
-        add.mutate({ brick: brick.source, login, name: name.trim(), tld })
+        add.mutate({
+          brick: brick.source,
+          login: source ? { reuseFrom: source.id } : login,
+          name: name.trim(),
+          tld,
+        })
       }}
     >
       <div className="min-w-0 space-y-3">
@@ -165,22 +180,50 @@ function NewTunnelForm({
         <p className="type-technical-label text-muted-foreground">
           Tailscale login
         </p>
-        <TailscaleLoginFields
-          compact
-          disabled={add.isPending}
-          hasSecret={false}
-          values={login}
-          onChange={setLogin}
-        />
-        <details className="group text-xs">
-          <summary className="flex cursor-pointer list-none items-center gap-1 font-medium text-muted-foreground hover:text-foreground">
-            <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />
-            What the OAuth client needs
-          </summary>
-          <div className="mt-2">
-            <TailscaleLoginHelp tag={login.tag} />
-          </div>
-        </details>
+        {sources.length || reuse ? (
+          <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+            <span>OAuth client</span>
+            <select
+              className="block h-9 w-full rounded-md border bg-background px-2 text-sm text-foreground"
+              disabled={add.isPending}
+              value={reuse}
+              onChange={(event) => setReuse(event.currentTarget.value)}
+            >
+              <option value="">Enter a login</option>
+              {sources.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Reuse from {t.name} (.{t.domains[0]})
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        {reuse ? (
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {source
+              ? "Copies the OAuth client and device tag. Rotate credentials on both tunnels separately. Each tunnel has its own HTTPS root."
+              : "Choose another login. That tunnel is no longer available."}
+          </p>
+        ) : (
+          <>
+            <TailscaleLoginFields
+              compact
+              disabled={add.isPending}
+              hasSecret={false}
+              values={login}
+              onChange={setLogin}
+            />
+            <details className="group text-xs">
+              <summary className="flex cursor-pointer list-none items-center gap-1 font-medium text-muted-foreground hover:text-foreground">
+                <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />
+                What the OAuth client needs
+              </summary>
+              <div className="mt-2">
+                <TailscaleLoginHelp tag={login.tag} />
+              </div>
+            </details>
+          </>
+        )}
         {add.isPending ? (
           <p className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
             <LoaderCircle className="mt-0.5 size-3.5 shrink-0 animate-spin" />
@@ -233,11 +276,15 @@ function useAddTunnel({
       createTunnel({
         data: {
           brick: input.brick,
-          clientId: input.login.clientId.trim(),
-          clientSecret: input.login.clientSecret.trim(),
+          ...("reuseFrom" in input.login
+            ? input.login
+            : {
+                clientId: input.login.clientId.trim(),
+                clientSecret: input.login.clientSecret.trim(),
+                tag: input.login.tag.trim(),
+              }),
           domains: [normalizeTld(input.tld)],
           name: input.name,
-          tag: input.login.tag.trim(),
           tagIds,
         },
       }),

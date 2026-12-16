@@ -125,6 +125,6 @@ export async function tunnelProfile(
   const profile = appleProfile(id, root.raw)
   const file = readHearthSetting(hearthSettings.profileSigningFile)
   return Option.isSome(file)
-    ? signedProfile(profile, file.value)
+    ? new Uint8Array(await signedProfile(profile, file.value))
     : new Uint8Array(profile)
 }

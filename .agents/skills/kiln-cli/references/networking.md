@@ -31,9 +31,24 @@ before approving. Never approve a trust prompt on someone else's behalf
 without permission. Each tunnel needs one approval per device, shared by
 all its Apps. No background process checks for new tunnels.
 
+For phones, run `kiln tunnel trust <tunnel-id> --links --json`. Share the
+Hearth link and fingerprint, plus the appropriate download. The top-level
+`hearth` URL lists tunnels. Each tunnel has `links.hearth`, `links.apple` and
+`links.android`. The phone must sign in to Hearth first. Links carry no
+credentials. This command skips local trust checks and installation.
+
+- iPhone or iPad · Open the Apple profile in Safari, install it in Settings
+  and enable full trust under General → About → Certificate Trust Settings.
+- Android · Download the certificate. In Settings, search for Install a
+  certificate, choose CA certificate and select the file.
+
+Verify from the phone on the tailnet. An agent’s own trust check only
+tests the device running the command.
+
 Use `kiln tunnel trust --check` for a read-only check (exit 1 if any root
 is missing or denied). Kiln respects explicit denial. Review a `denied`
-root in Keychain Access. JSON and non-interactive commands never install certificates.
+root in Keychain Access. JSON and non-interactive commands never install
+certificates.
 If a name resolves but times out, check subnet route acceptance on the client.
 For one request without installing a root, use
 `kiln tunnel trust <tunnel-id> --pem > tunnel.crt`, then

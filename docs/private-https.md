@@ -77,6 +77,57 @@ fails, inspect the gateway and tailnet settings. If TLS fails, check the
 root and hostname. A 502 usually means the service, port or protocol is
 wrong. The service must listen on the container network interface.
 
+## Set up a phone
+
+Connect Tailscale, then sign in to your normal HTTPS Hearth address **on
+the phone**. Open **Infrastructure → Tunnels → your tunnel → Info → Private
+HTTPS**. The downloads require access to that tunnel. Check the root's
+SHA-256 fingerprint with your administrator before enabling trust.
+
+An agent can run `kiln tunnel trust <tunnel-id> --links` and share the
+links and fingerprint. Omit the ID for all HTTPS tunnels. This works even
+on a host without a supported certificate store. With `--json`, `hearth`
+links to the list and each tunnel has `links.hearth`, `links.apple` and
+`links.android`. The links contain no login token.
+
+### iPhone and iPad
+
+1. In Safari, tap **Apple profile**, then **Allow**.
+2. Open **Settings → Profile Downloaded**. Confirm the tunnel ID and
+   certificate, tap **Install**, and enter your passcode on the device.
+3. Open **Settings → General → About → Certificate Trust Settings**.
+   Enable full trust for **Kiln tunnel <id>** and confirm. Even a signed
+   profile needs [this step](https://support.apple.com/en-us/102390).
+4. Open the private HTTPS address in a new Safari tab.
+
+To undo setup, turn off full trust, then go to **General → VPN & Device
+Management**, choose the matching Kiln profile and tap **Remove Profile**.
+
+### Android
+
+Download **Android certificate**. In Settings, search for **Install a
+certificate** (often under Security & privacy → More security settings →
+Encryption & credentials). Choose **CA certificate**, confirm and select
+the downloaded `.crt`. Test in Chrome. Some apps ignore user-installed
+roots. To undo, remove just that CA under user credentials or trusted
+credentials. Menu names vary by device.
+
+### Optional Apple profile signing
+
+Hearth normally serves an unsigned profile over authenticated HTTPS.
+An operator can set `KILN_PROFILE_SIGNING_FILE` to a protected file readable
+by Hearth. Supply a PEM bundle with a dedicated profile signing certificate,
+its intermediates and the matching unencrypted RSA or EC private key.
+Only use an identity authorized to sign profiles for this deployment.
+Keep the file out of source control and backups of public assets. Mount
+its directory read-only and replace the file atomically before expiry.
+
+Hearth signs the single-root profile locally using CMS and SHA-256. A
+missing or invalid configured bundle fails the Apple download. The
+Android and PEM downloads do not need the signer. A valid signature
+protects the file. Whether a device recognizes the signer depends on its
+certificate policy. The signer never replaces the tunnel's HTTPS root.
+
 ## What gets trusted
 
 Each tunnel gets one root on first HTTPS use. Hearth discards the root

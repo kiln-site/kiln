@@ -23,6 +23,7 @@ import {
 import {
   connectTunnelOperation,
   createTunnelOperation,
+  loadTunnelCredential,
   readTunnels,
   renameTunnelMemberOperation,
 } from "./tunnels.server"
@@ -346,6 +347,38 @@ const nameRows = selectRows<{
 
 describeMysql("a tunnel's gateways", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "copies a saved login only for the administrator who owns it and never returns the secret",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const input = {
+            id: "f".repeat(12),
+            brick: "https://bricks.test/tailscale.yml",
+            name: "Phones",
+            domains: ["test"],
+            reuseFrom: tunnelId,
+          }
+          const create = (user: AuthenticatedUser) =>
+            runOperationPromise(createTunnelOperation, input, { user })
+          assert.isNotNull(
+            yield* outcome(() => create({ ...admin, role: "relay_creator" }))
+          )
+          assert.isNotNull(
+            yield* outcome(() => create({ ...admin, id: "other" }))
+          )
+          const created = yield* Effect.promise(() => create(admin))
+          const login = yield* Effect.promise(() =>
+            loadTunnelCredential(input.id)
+          )
+          assert.deepEqual(
+            login,
+            yield* Effect.promise(() => loadTunnelCredential(tunnelId))
+          )
+          assert.notInclude(JSON.stringify(created), login.clientSecret)
+          assert.isNull(yield* tunnelRootEffect(input.id))
+        })
+    )
     it.effect(
       "keeps one root and sends private HTTPS credentials only to the App’s Relay",
       () =>
