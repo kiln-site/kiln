@@ -2,7 +2,11 @@ import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 import type { PermissionScopeType } from "@workspace/contracts"
 import { databaseTable as t } from "@/lib/database-config"
-import { effectiveRules, policySchema } from "@/lib/security-policies"
+import {
+  effectiveRules,
+  policySchema,
+  type PolicyScopeRef,
+} from "@/lib/security-policies"
 import { Database } from "./database"
 import { InvalidRequestError, PermissionDeniedError } from "./errors"
 
@@ -38,21 +42,57 @@ export const matchingPolicies = Effect.fn("Policies.match")(function* (
   userId: string,
   scopes: readonly PolicyScope[] = []
 ) {
-  const clauses = ["target='accounts'", "(target='user' AND subject=?)"]
-  const values = [userId]
-  for (const scope of scopes) {
-    clauses.push("(target='relay' AND subject=?)")
-    values.push(scope.relayId)
-    if (scope.resourceType === "relay") continue
-    clauses.push(
-      "target='all'",
-      "(target='resource' AND subject=?)",
-      "(target='kind' AND subject=?)",
-      `(target='tag' AND subject IN (SELECT tag_id FROM ${t("tag_member")} WHERE subject_id=?))`
-    )
-    values.push(scope.resourceId, scope.resourceType, scope.resourceId)
+  const db = yield* Database
+  const ids = scopes
+    .filter((s) => s.resourceType !== "relay")
+    .map((s) => s.resourceId)
+  const memberships = ids.length
+    ? yield* db.queryRows<
+        RowDataPacket & { subject_id: string; tag_id: string }
+      >(
+        "policies.tags",
+        `SELECT subject_id,tag_id FROM ${t("tag_member")} WHERE subject_id IN (${ids.map(() => "?").join(",")})`,
+        ids
+      )
+    : []
+  const subjects = [
+    userId,
+    ...ids,
+    ...scopes.flatMap((s) => [s.relayId, s.resourceType]),
+    ...memberships.map((m) => m.tag_id),
+  ]
+  const policies = yield* readPolicies(
+    `subject='' OR subject IN (${subjects.map(() => "?").join(",")})`,
+    subjects
+  )
+  // Evaluate the inclusion and exclusions against the same instance. An
+  // exempt member of a batch must never exempt its protected neighbours.
+  function matches(ref: PolicyScopeRef, scope?: PolicyScope) {
+    switch (ref.target) {
+      case "accounts":
+        return true
+      case "user":
+        return ref.subject === userId
+      case "relays":
+        return !!scope
+      case "relay":
+        return scope?.relayId === ref.subject
+      case "all":
+        return !!scope && scope.resourceType !== "relay"
+      case "kind":
+        return scope?.resourceType === ref.subject
+      case "resource":
+        return scope?.resourceId === ref.subject
+      case "tag":
+        return memberships.some(
+          (m) => m.subject_id === scope?.resourceId && m.tag_id === ref.subject
+        )
+    }
   }
-  return yield* readPolicies(clauses.join(" OR "), values)
+  const actions = scopes.length ? scopes : [undefined]
+  return policies.filter((p) =>
+    actions.some((s) => matches(p, s) && !p.exclude.some((e) => matches(e, s)))
+  )
 })
 
 export const deletionRules = Effect.fn("Policies.delete")(function* (

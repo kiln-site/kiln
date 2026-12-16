@@ -1,7 +1,29 @@
+import {
+  DataTableActionGroup,
+  DataTableTextCell,
+  DataTableEmptyState,
+} from "@/components/data-table"
+import { DataTable } from "@/components/data-table-view"
+import {
+  DataTableToolbar,
+  DataTableWorkspace,
+} from "@/components/data-table-workspace"
+import { useLiveDataTableSource } from "@/lib/data-table-source"
+import { createDataTableSearchStore } from "@/lib/data-table-search"
+import {
+  createDataTableColumnHelper,
+  dataTableColumnMeta,
+  defineDataTable,
+} from "@/lib/data-table"
+import {
+  PolicyTargetPicker,
+  policyTargetName,
+  type Directory,
+} from "./policy-target-picker"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRouteContext } from "@tanstack/react-router"
-import { Pencil, Plus, ShieldCheck, ShieldOff, Trash2 } from "lucide-react"
+import { X, Pencil, Plus, ShieldCheck, ShieldOff, Trash2 } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { Switch } from "@workspace/ui/components/switch"
@@ -28,7 +50,6 @@ import {
   targetLabels,
   verificationLabels,
   type SecurityPolicy,
-  type PolicyTarget,
   type Verification,
 } from "@/lib/security-policies"
 import { instancePolicyOptions, policyKey } from "@/lib/security-policy-queries"
@@ -37,7 +58,6 @@ import {
   updateSecurityPolicy,
 } from "@/server/security-policies"
 
-type Directory = Awaited<ReturnType<typeof getSecurityPolicies>>["options"]
 const actions = { deletion: "Delete", move: "Move", access: "Change access" }
 const keys = <T extends object>(value: T) =>
   Object.keys(value) as Array<keyof T>
@@ -47,6 +67,7 @@ function newPolicy(id?: string): SecurityPolicy {
     id: crypto.randomUUID(),
     name: "",
     revision: 0,
+    exclude: [],
     target: id ? "resource" : "all",
     subject: id ?? "",
     deletion: null,
@@ -78,80 +99,199 @@ function describe(
     }),
     ...(p.preventDelete ? ["Deletion blocked"] : []),
     ...(p.finalBackup ? ["Final backup required"] : []),
-    ...(p.cliHours ? ["CLI writes · " + p.cliHours + "h max"] : []),
+    ...(p.cliHours
+      ? [
+          "CLI writes · " +
+            (p.cliHours % 24 === 0
+              ? p.cliHours / 24 + " days"
+              : p.cliHours + "h") +
+            " max",
+        ]
+      : []),
   ].join("   /   ")
 }
 
+type PolicyRow = {
+  policy: SecurityPolicy
+  target: string
+  excluded: string
+  rules: string
+}
+const helper = createDataTableColumnHelper<PolicyRow>()
 export function SecurityPoliciesPage() {
-  const { data, error } = useQuery({
+  const userId = useRouteContext({
+    from: "/_app",
+    select: ({ user }) => user.id,
+  })
+  const [draft, edit] = React.useState<SecurityPolicy | null>(null)
+  const [searchStore] = React.useState(createDataTableSearchStore)
+  const { data, isPending, error, refetch, isRefetching } = useQuery({
     queryKey: [...policyKey, "directory"],
     queryFn: () => getSecurityPolicies(),
   })
-  const [draft, edit] = React.useState<SecurityPolicy | null>(null)
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-5">
-      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div className="grid gap-1">
-          <h2 className="text-base font-semibold">Security policies</h2>
-          <p className="text-sm text-muted-foreground">
-            The strictest matching rule applies. Tags follow current membership.
-          </p>
-        </div>
-        <Button size="sm" disabled={!data} onClick={() => edit(newPolicy())}>
-          <Plus />
-          New policy
-        </Button>
-      </div>
-      {error ? (
-        <p role="alert" className="text-destructive">
-          {error.message}
-        </p>
-      ) : !data ? (
-        <p>Loading policies…</p>
-      ) : data.policies.length ? (
-        <div className="divide-y border bg-background/40">
-          {data.policies.map((p) => {
-            const item = data.options[p.target].find(
-              (option) => option.id === p.subject
-            )
-            return (
+  const rows = React.useMemo(
+    () =>
+      data?.policies.map((policy) => ({
+        policy,
+        target: policyTargetName(policy, data.options, userId),
+        excluded: policy.exclude
+          .map((r) => policyTargetName(r, data.options, userId))
+          .join(", "),
+        rules: describe(policy),
+      })),
+    [data, userId]
+  )
+  const source = useLiveDataTableSource({
+    data: rows,
+    error,
+    isError: !!error,
+    isLoading: isPending,
+    refreshing: isRefetching,
+    retry: refetch,
+  })
+  const definition = React.useMemo(
+    () =>
+      defineDataTable<PolicyRow>({
+        ariaLabel: "Security policies",
+        columns: helper.columns([
+          helper.accessor((r) => r.policy.name, {
+            id: "policy",
+            header: "Policy",
+            sortFn: "text",
+            cell: ({ row: { original: r } }) => (
               <button
-                key={p.id}
-                className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-4 py-4 text-left text-sm hover:bg-muted/50 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)_auto] sm:gap-5"
-                onClick={() => edit(p)}
+                type="button"
+                onClick={() => edit(r.policy)}
+                className="grid min-w-0 text-left after:absolute after:inset-0"
               >
-                <span className="grid min-w-0 gap-1">
-                  <span className="truncate font-medium">{p.name}</span>
-                  <span className="truncate text-xs text-muted-foreground">
-                    {targetLabels[p.target]}
-                    {p.subject ? " · " + (item?.name ?? "Target removed") : ""}
-                  </span>
-                </span>
-                <span className="col-start-1 text-muted-foreground sm:col-start-auto">
-                  {describe(p)}
-                </span>
-                <Pencil className="col-start-2 row-start-1 size-4 text-muted-foreground sm:col-start-auto sm:row-start-auto" />
+                <DataTableTextCell
+                  className="font-medium"
+                  value={r.policy.name}
+                />
+                <DataTableTextCell
+                  className="text-muted-foreground md:hidden"
+                  value={
+                    r.target + (r.excluded ? " · Except " + r.excluded : "")
+                  }
+                />
               </button>
-            )
-          })}
-        </div>
-      ) : (
-        <div className="grid justify-items-center gap-2 border border-dashed px-5 py-12 text-center">
-          <ShieldCheck className="mb-1 size-6 text-muted-foreground" />
-          <h3 className="text-sm font-medium">Kiln defaults are active</h3>
-          <p className="max-w-md text-sm text-muted-foreground">
-            Deletion asks for a password. Final backups are optional. Create a
-            policy to change these defaults for selected instances or users.
-          </p>
-        </div>
-      )}
-      {draft && data ? (
-        <PolicyEditor
-          initial={draft}
-          options={data.options}
-          close={() => edit(null)}
+            ),
+            meta: dataTableColumnMeta({ width: "minmax(0,1.25fr)" }),
+          }),
+          helper.accessor("target", {
+            header: "Target",
+            sortFn: "text",
+            cell: ({ row }) => (
+              <DataTableTextCell value={row.original.target} />
+            ),
+            meta: dataTableColumnMeta({
+              hideBelow: "md",
+              width: "minmax(0,1fr)",
+            }),
+          }),
+          helper.accessor("excluded", {
+            header: "Excluded targets",
+            sortFn: "text",
+            cell: ({ row }) => (
+              <DataTableTextCell value={row.original.excluded || "—"} />
+            ),
+            meta: dataTableColumnMeta({
+              hideBelow: "md",
+              width: "minmax(0,1fr)",
+            }),
+          }),
+          helper.accessor("rules", {
+            header: "Rules",
+            sortFn: "text",
+            cell: ({ row }) => <DataTableTextCell value={row.original.rules} />,
+            meta: dataTableColumnMeta({ width: "minmax(0,1fr)" }),
+          }),
+          helper.display({
+            id: "actions",
+            header: () => <span className="sr-only">Actions</span>,
+            enableSorting: false,
+            cell: ({ row }) => (
+              <DataTableActionGroup>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={"Edit " + row.original.policy.name}
+                  onClick={() => edit(row.original.policy)}
+                >
+                  <Pencil />
+                </Button>
+              </DataTableActionGroup>
+            ),
+            meta: dataTableColumnMeta(
+              { width: "3.25rem" },
+              { cellClassName: "relative z-10 px-2" }
+            ),
+          }),
+        ]),
+        getRowId: (r) => r.policy.id,
+        getRowClassName: () => "relative cursor-pointer",
+        model: { initialState: { sorting: [{ id: "policy", desc: false }] } },
+        search: {
+          fields: [
+            (r: PolicyRow) => r.policy.name,
+            (r: PolicyRow) => r.target,
+            (r: PolicyRow) => r.excluded,
+            (r: PolicyRow) => r.rules,
+          ],
+        },
+        virtualization: true,
+      }),
+    []
+  )
+  return (
+    <div className="flex min-h-0 w-full flex-1 flex-col px-3 pt-3 pb-3 sm:px-5 sm:pb-5">
+      <DataTableWorkspace
+        toolbar={
+          <DataTableToolbar
+            search={{
+              ariaLabel: "Search policies",
+              placeholder: "Search policies",
+              store: searchStore,
+            }}
+            actions={
+              <Button
+                disabled={!data}
+                aria-label="New policy"
+                onClick={() => edit(newPolicy())}
+              >
+                <Plus />
+                <span className="hidden sm:inline">New policy</span>
+              </Button>
+            }
+          />
+        }
+      >
+        <DataTable
+          definition={definition}
+          source={source}
+          searchStore={searchStore}
+          emptyState={
+            <DataTableEmptyState
+              icon={<ShieldCheck className="size-6 text-muted-foreground/45" />}
+              title={
+                rows?.length ? "No policies match your search" : "No policies"
+              }
+              description={
+                rows?.length
+                  ? "Try a policy name, target or rule."
+                  : "Create a policy to protect instances or accounts."
+              }
+            />
+          }
         />
-      ) : null}
+        {draft && data ? (
+          <PolicyEditor
+            initial={draft}
+            options={data.options}
+            close={() => edit(null)}
+          />
+        ) : null}
+      </DataTableWorkspace>
     </div>
   )
 }
@@ -191,7 +331,7 @@ export function EffectivePolicies({ id }: { id: string }) {
             ? data.matches
                 .map((p) => p.name + " (" + targetLabels[p.target] + ")")
                 .join(", ")
-            : "Kiln defaults"}
+            : "No matching rules"}
         </p>
         {data.editable.map((policy) => (
           <Button
@@ -291,7 +431,7 @@ function PolicyEditor({
           </DialogTitle>
           <DialogDescription>
             {remove
-              ? "Remaining rules and Kiln defaults will apply immediately."
+              ? "Remaining rules apply immediately. Without a matching deletion rule, only the exact name is required."
               : "Only the rules you set change. Stronger matching rules still apply."}
           </DialogDescription>
         </DialogHeader>
@@ -358,41 +498,64 @@ function PolicyEditor({
                 />
               </label>
               {options ? (
-                <div className="grid gap-1.5">
-                  Applies to
-                  <div className="grid gap-2 sm:grid-cols-[10rem_minmax(0,1fr)]">
-                    <Choice
-                      label="Target type"
-                      value={p.target}
-                      items={keys(targetLabels).map((id) => ({
-                        id,
-                        name: targetLabels[id],
-                      }))}
-                      onChange={(value) =>
+                <>
+                  <PolicyTargetPicker
+                    options={options}
+                    selected={
+                      p.subject ||
+                      ["all", "accounts", "relays"].includes(p.target)
+                        ? [p]
+                        : []
+                    }
+                    onChange={([ref]) => {
+                      if (
+                        ref &&
+                        (ref.target !== p.target || ref.subject !== p.subject)
+                      )
                         patch({
-                          target: value as PolicyTarget,
-                          subject: "",
-                          cliHours: null,
+                          ...ref,
+                          exclude: p.exclude.filter(
+                            (e) =>
+                              e.target !== ref.target ||
+                              e.subject !== ref.subject
+                          ),
+                          cliHours:
+                            ref.target === "user" || ref.target === "accounts"
+                              ? p.cliHours
+                              : null,
                         })
-                      }
-                    />
-                    {p.target !== "all" && p.target !== "accounts" ? (
-                      <Choice
-                        label="Target"
-                        value={p.subject}
-                        items={options[p.target]}
-                        onChange={(subject) => patch({ subject })}
-                      />
-                    ) : null}
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {account
-                      ? "Applies to actions performed by these users."
-                      : p.target === "relay"
-                        ? "Includes instances on this Relay."
-                        : "Covers game servers, Apps and databases."}
-                  </p>
-                </div>
+                    }}
+                  />
+                  <PolicyTargetPicker
+                    options={options}
+                    excludeFrom={p}
+                    selected={p.exclude}
+                    accountsOnly={p.cliHours !== null}
+                    onChange={(exclude) => patch({ exclude })}
+                  />
+                  {p.exclude.length ? (
+                    <div className="flex flex-wrap gap-1">
+                      {p.exclude.map((ref) => (
+                        <Button
+                          type="button"
+                          key={ref.target + ref.subject}
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            patch({
+                              exclude: p.exclude.filter(
+                                (other) => ref !== other
+                              ),
+                            })
+                          }
+                        >
+                          {policyTargetName(ref, options, user.id)}
+                          <X />
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
               ) : null}
               <div className="grid gap-2 border-y py-3">
                 {keys(actions).map((action) => (
@@ -515,6 +678,11 @@ function PolicyEditor({
           {change.error ? (
             <p role="alert" className="text-destructive">
               {change.error.message}
+            </p>
+          ) : null}
+          {!checked.success && p.name && p.exclude.length > 0 ? (
+            <p role="alert" className="text-sm text-destructive">
+              {checked.error.issues[0]?.message}
             </p>
           ) : null}
           <DialogFooter>

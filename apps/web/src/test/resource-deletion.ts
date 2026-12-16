@@ -1,3 +1,4 @@
+import { passwordPolicy } from "@/migrations/0131_policy_defaults"
 import { randomUUID } from "node:crypto"
 
 import { Effect, Schedule } from "effect"
@@ -83,6 +84,13 @@ export const operationsEnded = selectRows<{ state: string }>("operation").pipe(
 export const seedDeletion = Effect.gen(function* () {
   yield* operationsEnded
   yield* resetDatabase
+  yield* insertRows("security_policy", {
+    id: passwordPolicy.id,
+    target: passwordPolicy.target,
+    subject: "",
+    revision: 1,
+    definition: JSON.stringify(passwordPolicy),
+  })
   resetDeletionRelay([serverId])
   yield* insertRelay(relayId)
   for (const user of [owner, stranger]) {

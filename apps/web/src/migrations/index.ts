@@ -1,3 +1,4 @@
+import { policyDefaults } from "./0131_policy_defaults"
 import { cliCreators } from "./0130_cli_creators"
 import type { Migration } from "@/effect/migrations"
 
@@ -266,4 +267,5 @@ export const migrations: ReadonlyArray<Migration> = [
   tagBackupPolicies,
   securityPolicies,
   cliCreators,
+  policyDefaults,
 ]

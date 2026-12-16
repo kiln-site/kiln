@@ -251,6 +251,7 @@ describeMysql("Deleting an instance", () => {
         Effect.gen(function* () {
           yield* seed()
           const policy: SecurityPolicy = {
+            exclude: [],
             id: randomUUID(),
             revision: 0,
             target: "resource",

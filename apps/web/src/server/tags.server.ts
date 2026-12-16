@@ -363,13 +363,39 @@ export const changeTags = operation<Change>()({
       // an existing instance. A creator exemption still verifies provenance.
       if (input.action === "assign" && targets.length) {
         const policies = yield* readPolicies(
-          `target='tag' AND subject IN (${marks(ids)})`,
-          ids
+          "target='tag' OR JSON_LENGTH(definition,'$.exclude')>0",
+          []
         )
-        const weakens = policies.some(
-          (p) => input.remove.includes(p.subject) || p.deletion === "none"
+        const weakened = policies.filter(
+          (p) =>
+            (p.target === "tag" &&
+              (input.remove.includes(p.subject) ||
+                (input.add.includes(p.subject) && p.deletion === "none"))) ||
+            p.exclude.some(
+              (e) => e.target === "tag" && input.add.includes(e.subject)
+            )
         )
-        if (weakens) {
+        // A creating CLI can mark its own disposable instances. Never
+        // extend that exception to other links, tag removals or stronger rules.
+        const own =
+          actor.credentialId &&
+          !input.remove.length &&
+          weakened.length &&
+          weakened.every(
+            (p) =>
+              p.deletion === "password" &&
+              !p.finalBackup &&
+              !p.preventDelete &&
+              !p.move &&
+              !p.access
+          )
+            ? yield* db.queryRows(
+                "policies.tagCreator",
+                `SELECT id FROM ${t("instance_id")} WHERE creator_credential_id=? AND id IN (${marks(targets)})`,
+                [actor.credentialId, ...targets.map((t) => t.id)]
+              )
+            : []
+        if (weakened.length && own.length !== targets.length) {
           const admin = yield* platformAdministrator(user)
           yield* promiseEffect(() =>
             verifyAction(
@@ -408,6 +434,14 @@ export const changeTags = operation<Change>()({
             return []
           }
           if (input.action === "delete") {
+            const [excluded] = yield* tx.queryRows(
+              `SELECT 1 FROM ${t("security_policy")} WHERE JSON_CONTAINS(definition,JSON_OBJECT('target','tag','subject',?), '$.exclude') LIMIT 1`,
+              [id]
+            )
+            if (excluded)
+              return yield* invalidTag(
+                "Remove this tag from policy exclusions first."
+              )
             yield* tx.execute(
               `DELETE st FROM ${t("schedule_tag")} st JOIN ${t("schedule")} s ON s.id=st.schedule_id WHERE st.tag_id=? AND s.deleted_at IS NOT NULL`,
               [id]

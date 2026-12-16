@@ -16,22 +16,37 @@ export const targetLabels = {
   kind: "Instance type",
   relay: "Relay",
   user: "User",
-  accounts: "All users",
+  accounts: "All accounts",
+  relays: "All Relays",
 }
 export const typeLabels = {
   instance: "Game servers",
   database: "Databases",
   app: "Apps",
 }
-export const policySchema = z
+const targetSchema = z
   .strictObject({
-    id: z.uuid(),
-    revision: z.int().nonnegative(),
-    name: z.string().trim().min(1).max(80),
     target: z.enum(
       Object.keys(targetLabels) as Array<keyof typeof targetLabels>
     ),
     subject: z.string().max(128),
+  })
+  .refine(
+    ({ target, subject }) =>
+      target === "all" || target === "accounts" || target === "relays"
+        ? !subject
+        : target === "kind"
+          ? resourceTypeSchema.safeParse(subject).success
+          : !!subject,
+    "Choose a target."
+  )
+export type PolicyScopeRef = z.infer<typeof targetSchema>
+export const policySchema = targetSchema
+  .safeExtend({
+    id: z.uuid(),
+    revision: z.int().nonnegative(),
+    name: z.string().trim().min(1).max(80),
+    exclude: z.array(targetSchema).max(64).default([]),
     deletion: verification.or(z.literal("creator")).nullable(),
     move: verification.nullable(),
     access: verification.nullable(),
@@ -41,13 +56,15 @@ export const policySchema = z
   })
   .refine(
     (p) =>
-      p.target === "all" || p.target === "accounts" ? !p.subject : !!p.subject,
-    "Choose a target."
-  )
-  .refine(
-    (p) =>
-      p.target !== "kind" || resourceTypeSchema.safeParse(p.subject).success,
-    "Choose an instance type."
+      p.exclude.every(
+        (e) =>
+          e.target !== "all" &&
+          e.target !== "relays" &&
+          e.target !== "accounts" &&
+          (e.target !== p.target || e.subject !== p.subject) &&
+          (p.cliHours === null || e.target === "user")
+      ),
+    "Choose different exclusions. CLI limits can only exclude accounts."
   )
   .refine(
     (p) =>
@@ -94,10 +111,7 @@ export function effectiveRules(policies: SecurityPolicy[]) {
     p.cliHours === null ? [] : [p.cliHours]
   )
   return {
-    deletion: strongest(
-      policies.map((p) => p.deletion),
-      "password"
-    ),
+    deletion: strongest(policies.map((p) => p.deletion)),
     move: strongest(policies.map((p) => p.move)),
     access: strongest(policies.map((p) => p.access)),
     finalBackup: policies.some((p) => p.finalBackup),

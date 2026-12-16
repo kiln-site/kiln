@@ -95,6 +95,22 @@ describeMysql("CLI identity eligibility", () => {
             subject: policy.subject,
             definition: JSON.stringify(policy),
           })
+          // A stricter account-wide limit explicitly excludes this account.
+          const global = {
+            ...policy,
+            id: "11f1e854-fcb1-40d1-b0c9-761d167bf6ac",
+            target: "accounts",
+            subject: "",
+            exclude: [{ target: "user", subject: principal.user.id }],
+            cliHours: 1,
+          }
+          yield* insertRows("security_policy", {
+            id: global.id,
+            revision: 1,
+            target: global.target,
+            subject: global.subject,
+            definition: JSON.stringify(global),
+          })
           const { accessToken, credentialId } = yield* linkCli
           yield* TestClock.setTime(now + 7199999)
           assert.strictEqual(

@@ -52,7 +52,7 @@ interface CursorDataTableStateInput {
 }
 
 interface LiveDataTableStateInput {
-  error: Error
+  error: Error | null
   isError: boolean
   isLoading: boolean
   retry?: () => void
@@ -177,7 +177,7 @@ export function useLiveDataTableSource<TItem>({
   retry,
 }: {
   data: Array<TItem> | undefined
-  error: Error
+  error: Error | null
   isError: boolean
   isLoading: boolean
   refreshing?: boolean
@@ -237,7 +237,7 @@ function resolveLiveDataTableBodyState({
 }: LiveDataTableStateInput): DataTableBodyState {
   if (rowCount > 0) return { kind: "ready" }
   if (isLoading) return { kind: "loading" }
-  if (isError) return { error, kind: "error", retry }
+  if (isError && error) return { error, kind: "error", retry }
   return { kind: "ready" }
 }
 
