@@ -143,7 +143,7 @@ export const scheduledKilnUpdate = durableOperation({
 })
 
 export async function scheduleKilnUpdate({
-  user,
+  caller: { user },
   runId,
   target,
 }: ScheduleStep): Promise<void> {
