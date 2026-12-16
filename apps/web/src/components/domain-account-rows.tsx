@@ -48,32 +48,38 @@ export function DomainAccountRows<T extends AccountRow>({
   userId?: string
 }) {
   const groups = React.useMemo(() => {
-    const byId = new Map<string, { name: string; rows: T[] }>()
+    const byId = new Map<
+      string,
+      { name: string; rows: T[]; warning: boolean; fallback: boolean }
+    >()
     for (const row of rows) {
       const { id, name } = accountGroup(row)
+      const warning = hasWarning(row)
       let group = byId.get(id)
       if (!group) {
-        group = { name, rows: [] }
+        group = { name, rows: [], warning: false, fallback: !row.account }
         byId.set(id, group)
-      } else if (row.account?.name) {
-        // Only one of several tokens may have supplied the name.
+      } else if (row.account?.name && !warning) {
+        // A lost zone can still carry the account's old name.
         group.name = row.account.name
       }
+      group.warning ||= warning
       group.rows.push(row)
     }
     return [...byId].sort(
       ([a, left], [b, right]) =>
         Number(a === "kiln") - Number(b === "kiln") ||
+        Number(left.fallback) - Number(right.fallback) ||
         left.name.localeCompare(right.name)
     )
-  }, [rows])
+  }, [rows, hasWarning])
 
   return groups.map(([id, group]) => (
     <AccountRows
       key={id}
       columns={columns}
       count={group.rows.length}
-      warning={group.rows.some(hasWarning)}
+      warning={group.warning}
       kiln={id === "kiln"}
       name={group.name}
       storageKey={userId && `kiln.domains.collapsed.${userId}.${id}`}

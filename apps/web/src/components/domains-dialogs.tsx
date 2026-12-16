@@ -390,6 +390,8 @@ interface DomainChoice {
   zoneName: string
 }
 
+const choiceHasWarning = (choice: DomainChoice) => choice.missing
+
 type TokenCheck =
   | { status: "idle" }
   | { status: "checking" }
@@ -802,7 +804,7 @@ export function DomainConnectionDialog({
                   {choices.length > 0 ? (
                     <DomainAccountRows
                       columns={3}
-                      hasWarning={(choice) => choice.missing}
+                      hasWarning={choiceHasWarning}
                       rows={choices}
                       renderRow={(choice) => (
                         <DomainZoneRow

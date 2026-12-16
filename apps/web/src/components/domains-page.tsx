@@ -510,6 +510,8 @@ function railDomains(
   )
 }
 
+const railDomainHasWarning = (domain: RailDomain) => domain.error !== null
+
 /** The domains Kiln keeps DNS records on, the person's own then Kiln's. */
 const DomainsRail = React.memo(function DomainsRail({
   onOpenConnection,
@@ -543,7 +545,7 @@ const DomainsRail = React.memo(function DomainsRail({
             >
               <DomainAccountRows
                 columns={1}
-                hasWarning={(domain) => domain.error !== null}
+                hasWarning={railDomainHasWarning}
                 rows={domains}
                 userId={settings.userId}
                 renderRow={(domain) => (
