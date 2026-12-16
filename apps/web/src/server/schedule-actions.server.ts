@@ -7,6 +7,7 @@ import { scheduleCheckUpdates } from "./schedule-check-updates.server"
 import { scheduleSecurityScan } from "./schedule-security-scan.server"
 import { scheduleDockerCleanup } from "./schedule-docker-cleanup.server"
 import { scheduleSync } from "./schedule-sync.server"
+import { scheduleRunSchedule } from "./schedule-run-schedule.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 
 export interface ScheduleStep {
@@ -30,5 +31,7 @@ export async function runHearthStep(step: ScheduleStep): Promise<void> {
   if (step.action.type === "docker_cleanup") return scheduleDockerCleanup(step)
   if (step.action.type === "sync")
     return scheduleSync(step, step.action.referenceId)
+  if (step.action.type === "run_schedule")
+    return scheduleRunSchedule(step, step.action.referenceId)
   throw new Error("This action cannot run in Hearth")
 }
