@@ -258,3 +258,7 @@ an overlapping run. A late occurrence (one minute or more) or an overlap is
 marked missed. An interrupted run is never replayed on startup. Each step
 checks the stored revision, the owner's current account and grants before
 entering its operation. Run now also checks the caller's permissions.
+
+**Deploy** uses the current settings for each selected App, game server or
+database. It queues an App deployment or redeploys the instance in place.
+It requires the same deploy permission as a manual deployment.

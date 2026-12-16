@@ -30,6 +30,7 @@ export function scheduleActionPermission(
   action: ScheduleActionPermissionInput,
   target: Pick<ScheduleTarget, "kind">
 ): AccessPermission | null {
+  if (action.type === "deploy") return "instance.deploy"
   if (action.type === "wait") return null
   if (action.type === "console_command") {
     if (target.kind === "instance") return "instance.console.write"

@@ -2,6 +2,7 @@ import type {
   ScheduleAction,
   ScheduleTarget,
 } from "@workspace/contracts/schedules"
+import { scheduleDeploy } from "./schedule-deploy.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 
 export interface ScheduleStep {
@@ -18,6 +19,7 @@ export interface ScheduleStep {
 
 // Keep dispatch on the trusted side of the control connection. Each action
 // enters the same operation as its interactive counterpart.
-export async function runHearthStep(_step: ScheduleStep): Promise<void> {
+export async function runHearthStep(step: ScheduleStep): Promise<void> {
+  if (step.action.type === "deploy") return scheduleDeploy(step)
   throw new Error("This action cannot run in Hearth")
 }
