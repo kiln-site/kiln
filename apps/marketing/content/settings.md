@@ -20,10 +20,11 @@ For lost access, see [recovery from the host](https://github.com/kiln-site/kiln/
 
 ## Private networks
 
-In **Kiln → Info → Settings**, search for `KILN_RELAY_NETWORK_POOL`. The default
-`10.64.0.0/12` gives each Relay space for up to 4,096 private networks. Each
-network uses a /24. An App and its Compose project can each use one, and a
-rolling deployment may need another while both copies run.
+In **Kiln → Info → Settings**, search for `KILN_RELAY_NETWORK_POOL`. The default,
+`auto`, respects custom Docker address pools. Otherwise Kiln uses
+`10.64.0.0/12` for up to 4,096 private /24 networks per Relay. Each App
+and each plain Compose network uses its own subnet. A rolling deployment
+can temporarily use more while both copies run.
 
 Check **Relay → Info → Docker storage → Private networks** for available
 capacity. To expand, enter a larger private range, such as `10.64.0.0/11`
@@ -32,7 +33,10 @@ Relay before saving. Kiln skips Docker networks and routes visible in the
 host’s main IPv4 routing table. It reserves `10.128.0.0/10` for tunnels.
 
 Saving applies to new networks as each Relay receives the setting. Existing
-addresses stay in place. Clear the field to restore the default or enter
-`docker` to use Docker’s address pools. Relays without access to the host
-routing table also use Docker’s pools. Docker 29 and later can allocate
-/24s from those pools. Older engines use the sizes configured in Docker.
+addresses stay in place. An explicit range overrides custom Docker pools
+and stops new allocations when full. Clear the field to restore `auto`, or
+enter `docker` to let Docker choose both addresses and subnet sizes.
+
+Kiln falls back to Docker if the automatic range is full or the Relay
+cannot read host routes. On Docker 29 and later it requests /24s from
+the built-in pools. Older engines use Docker’s default sizes.

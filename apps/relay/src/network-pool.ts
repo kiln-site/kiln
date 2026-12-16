@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises"
 import { endianness } from "node:os"
 import { join } from "node:path"
 
-import { privateNetworkPool } from "@workspace/contracts"
+import { PRIVATE_NETWORK_RANGE, privateNetworkPool } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import type { RelayConfig } from "./config.js"
@@ -18,9 +18,9 @@ type PoolConfig = Pick<
 // route, and count overlapping Docker networks and host routes only once.
 const freeNetworks = Effect.fnUntraced(function* (
   engine: DockerEngine,
-  config: PoolConfig
+  config: PoolConfig,
+  range: string
 ) {
-  const range = config.networkPool
   const pool = privateNetworkPool(range)
   if (!pool || !config.hostAccess) return null
   // PID 1 in the host mount sees the host network namespace. /proc/net
@@ -70,18 +70,44 @@ function routeNumber(hex: string | undefined) {
   return endianness() === "LE" ? bytes.readUInt32LE() : bytes.readUInt32BE()
 }
 
+// /info only reports pools the operator configured. Even a prefix-only
+// request would override their size. A CIDR in Kiln is an explicit override.
+const allocation = Effect.fnUntraced(function* (
+  engine: DockerEngine,
+  config: PoolConfig
+) {
+  const setting = config.networkPool
+  if (setting === "docker") return { mode: "docker" } as const
+  const info = yield* engine.info()
+  const custom = info.DefaultAddressPools?.some(
+    ({ Base }) => !Base.includes(":")
+  )
+  const auto = setting === "auto"
+  if (auto && custom) return { mode: "custom" } as const
+  const pool = yield* freeNetworks(
+    engine,
+    config,
+    auto ? PRIVATE_NETWORK_RANGE : setting
+  )
+  // Engine 29 can choose a /24 from its built-in pools when the host
+  // routes are unreadable or the entire automatic range is taken.
+  const subnet =
+    !custom && Number(info.ServerVersion?.split(".")[0]) >= 29
+      ? "0.0.0.0/24"
+      : undefined
+  if (!pool) return { mode: "unavailable", subnet } as const
+  return { mode: "kiln", pool, auto, subnet } as const
+})
+
 export const networkCapacity = Effect.fnUntraced(function* (
   engine: DockerEngine,
   config: PoolConfig
 ) {
-  const pool = yield* freeNetworks(engine, config)
-  return (
-    pool && {
-      range: pool.range,
-      available: pool.free.length,
-      total: pool.total,
-    }
-  )
+  const plan = yield* allocation(engine, config)
+  if (plan.mode !== "kiln") return plan.mode
+  const { pool } = plan
+  if (plan.auto && !pool.free.length) return "full" as const
+  return { range: pool.range, available: pool.free.length, total: pool.total }
 })
 
 export const createPrivateNetwork = Effect.fn("Relay.createPrivateNetwork")(
@@ -90,17 +116,15 @@ export const createPrivateNetwork = Effect.fn("Relay.createPrivateNetwork")(
     config: PoolConfig,
     options: Omit<Parameters<DockerEngine["createNetwork"]>[0], "subnet">
   ) {
-    const pool = yield* freeNetworks(engine, config)
-    if (!pool) {
-      // Without host routes only Docker can choose safely. An unspecified
-      // address requests a prefix length on Engine 29 and later.
-      const { Version } = yield* engine.version()
+    const plan = yield* allocation(engine, config)
+    if (plan.mode !== "kiln") {
       return yield* engine.createNetwork(
-        Number(Version.split(".")[0]) >= 29
-          ? { ...options, subnet: "0.0.0.0/24" }
+        plan.mode === "unavailable"
+          ? { ...options, subnet: plan.subnet }
           : options
       )
     }
+    const { pool } = plan
     // Docker owns the reservation. Another deployment (or another Docker
     // client) can take a slot between list and create. Retry only overlaps.
     const start = pool.free.length ? randomInt(pool.free.length) : 0
@@ -113,7 +137,24 @@ export const createPrivateNetwork = Effect.fn("Relay.createPrivateNetwork")(
           () => Effect.succeed(null)
         )
       )
-      if (created) return created
+      if (created) {
+        const remaining = pool.free.length - i - 1
+        if (remaining <= pool.total / 10) {
+          yield* Effect.logWarning("Private network capacity is low", {
+            range: pool.range,
+            remaining,
+            total: pool.total,
+          })
+        }
+        return created
+      }
+    }
+    if (plan.auto) {
+      yield* Effect.logWarning(
+        "No space in Kiln’s default network range. Using Docker’s pools",
+        { range: pool.range }
+      )
+      return yield* engine.createNetwork({ ...options, subnet: plan.subnet })
     }
     return yield* new DockerEngineError({
       operation: "POST /networks/create",

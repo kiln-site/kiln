@@ -468,28 +468,77 @@ describe("deployment logs", () => {
   })
 })
 
+async function hostRoutes(config: RelayHarness["config"], ...routes: string[]) {
+  config.hostRootDirectory = config.dataDirectory
+  const net = join(config.dataDirectory, "proc/1/net")
+  await mkdir(net, { recursive: true })
+  await writeFile(
+    join(net, "route"),
+    [
+      "Iface Destination Gateway Flags RefCnt Use Metric Mask",
+      "eth0 00000000 0100000A 0003 0 0 0 00000000",
+      ...routes,
+    ].join("\n")
+  )
+}
+
 describe("App network connections", () => {
+  it("honors Docker pool sizes and falls back when a host route covers the automatic range", async () => {
+    const { apps, config, resources } = await relayHarness()
+    await hostRoutes(config)
+    fakeDocker.info = {
+      ServerVersion: "29.0.0",
+      DefaultAddressPools: [{ Base: "10.55.0.0/16", Size: 26 }],
+    }
+    await apps.create({ id: appId, name: "Website" })
+    expect(
+      fakeDocker.networks.get(resources.appNetwork(appId))!.subnet
+    ).toBeNull()
+    fakeDocker.info = { ServerVersion: "29.0.0" }
+    await hostRoutes(config, "eth0 0000000A 00000000 0001 0 0 0 000000FF")
+    const other = "e".repeat(12)
+    await apps.create({ id: other, name: "Other" })
+    expect(fakeDocker.networks.get(resources.appNetwork(other))!.subnet).toBe(
+      "0.0.0.0/24"
+    )
+  })
+
+  it("releases earlier project allocations when a later network does not fit", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(await composeConfigCommand())
+    const harness = await relayHarness({
+      KILN_RELAY_NETWORK_POOL: "10.64.0.0/23",
+    })
+    const { apps, config, resources } = harness
+    await hostRoutes(config)
+    await apps.create({ id: appId, name: "Website" })
+    const result = await deploy(harness, {
+      sourceType: "compose",
+      compose:
+        "services:\n  web:\n    image: nginx:alpine\n    networks: { frontend: {}, backend: {} }\nnetworks: { frontend: {}, backend: {} }\n",
+    })
+    expect(result.deployment?.state).toBe("failed")
+    expect(result.deployment?.error).toMatch(/No free/u)
+    const project = resources.appComposeProject(appId)
+    expect(fakeDocker.networks.has(`${project}_frontend`)).toBe(false)
+    expect(fakeDocker.networks.has(resources.appNetwork(appId))).toBe(true)
+  })
+
   it("skips overlapping host and Docker ranges, then reuses a deleted App's subnet", async () => {
     const harness = await relayHarness({
       KILN_RELAY_NETWORK_POOL: "10.64.0.0/22",
     })
     const { apps, config, resources } = harness
-    config.hostRootDirectory = config.dataDirectory
-    const net = join(config.dataDirectory, "proc/1/net")
-    await mkdir(net, { recursive: true })
     // A route to 10.64.0.0/23 and a Docker network inside 10.64.2.0/24.
-    await writeFile(
-      join(net, "route"),
-      [
-        "Iface Destination Gateway Flags RefCnt Use Metric Mask",
-        "eth0 00000000 0100000A 0003 0 0 0 00000000",
-        "eth0 0000400A 00000000 0001 0 0 0 00FEFFFF",
-      ].join("\n")
-    )
+    await hostRoutes(config, "eth0 0000400A 00000000 0001 0 0 0 00FEFFFF")
     fakeDocker.addNetwork({ name: "existing", subnet: "10.64.2.128/25" })
-    const available = async () =>
-      (await Effect.runPromise(harness.cleanup.storage())).networkPool
-        ?.available
+    const available = async () => {
+      const { networkPool } = await Effect.runPromise(harness.cleanup.storage())
+      return typeof networkPool === "string"
+        ? networkPool
+        : networkPool.available
+    }
     expect(await available()).toBe(1)
     await apps.create({ id: appId, name: "Website" })
     const subnet = (id: string) =>
@@ -512,13 +561,7 @@ describe("App network connections", () => {
       KILN_RELAY_NETWORK_POOL: "10.64.0.0/22",
     })
     const { config, resources } = harness
-    config.hostRootDirectory = config.dataDirectory
-    const net = join(config.dataDirectory, "proc/1/net")
-    await mkdir(net, { recursive: true })
-    await writeFile(
-      join(net, "route"),
-      "Iface Destination Gateway Flags RefCnt Use Metric Mask\neth0 00000000 0100000A 0003 0 0 0 00000000"
-    )
+    await hostRoutes(config)
     fakeDocker.failNext(
       { command: "network create" },
       "Pool overlaps with other one on this address space"
@@ -528,16 +571,22 @@ describe("App network connections", () => {
     const project = resources.appComposeProject(appId)
     const result = await deploy(harness, {
       sourceType: "compose",
-      compose: `services:\n  web:\n    image: nginx:alpine\nnetworks:\n  default:\n    name: ${project}_default\n    ipam: {}\n`,
+      compose: `services:\n  web:\n    image: nginx:alpine\n    networks: { default: {}, backend: {} }\nnetworks:\n  default:\n    name: ${project}_default\n    ipam: {}\n  backend: {}\n`,
     })
     expect(result.deployment?.state).toBe("succeeded")
     const app = fakeDocker.networks.get(resources.appNetwork(appId))!
     const staging = fakeDocker.networks.get(`${project}_default`)!
     expect(staging.subnet).toMatch(/^10\.64\.[0-3]\.0\/24$/u)
     expect(staging.subnet).not.toBe(app.subnet)
-    expect(appContainers()[0]!.networks.has(staging.name)).toBe(true)
+    const backend = fakeDocker.networks.get(`${project}_backend`)!
+    expect(backend.subnet).toMatch(/^10\.64\.[0-3]\.0\/24$/u)
+    expect(new Set([backend.subnet, staging.subnet, app.subnet]).size).toBe(3)
+    for (const network of [staging, backend]) {
+      expect(appContainers()[0]!.networks.has(network.name)).toBe(true)
+    }
     await harness.apps.delete({ appId, deleteData: true })
     expect(fakeDocker.networks.has(staging.name)).toBe(false)
+    expect(fakeDocker.networks.has(backend.name)).toBe(false)
   })
 
   it("joins only granted App networks and can redeploy after a peer is removed", async ({

@@ -12,7 +12,7 @@ export function provisioningErrorMessage(cause: unknown): string {
   if (
     combined.includes("all predefined address pools have been fully subnetted")
   ) {
-    return "Docker could not create Kiln's private network for this instance because all default address pools are in use. Remove unused Docker networks or expand Docker's default-address-pools, then provision it again."
+    return "Docker could not create Kiln's private network for this instance because all default address pools are in use. Expand Docker's default-address-pools or, on Relays with host access, choose an unused private range for KILN_RELAY_NETWORK_POOL in Kiln → Info → Settings. Then try again."
   }
   if (combined.includes("no space left on device")) {
     return "The Relay ran out of disk space while building this instance. Free disk space on the Relay, then provision it again."

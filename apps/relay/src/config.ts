@@ -178,8 +178,8 @@ export interface RelayConfig {
   desktopImage: string
   /** Where a Relay in Docker on a Mac reaches the Mac's Screen Sharing. */
   screenSharingAddress: { readonly host: string; readonly port: number }
-  // Where the host's filesystem is mounted; Files are off when it isn't.
   networkPool: string
+  // Where the host's filesystem is mounted; Files are off when it isn't.
   hostRootDirectory: string
   gameHost: string
   gamePortRange: {

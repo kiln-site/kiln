@@ -491,7 +491,14 @@ export class DockerCleanup {
           this.#engine.imageDiskUsage({ timeout: 60_000 }),
           this.#engine.listContainers({ all: true }),
           this.#state.listDockerCleanups(),
-          networkCapacity(this.#engine, this.#config),
+          networkCapacity(this.#engine, this.#config).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning(
+                "Could not read private network capacity",
+                cause
+              ).pipe(Effect.as("unknown" as const))
+            )
+          ),
         ],
         { concurrency: 3 }
       )

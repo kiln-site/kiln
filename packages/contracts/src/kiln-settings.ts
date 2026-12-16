@@ -65,7 +65,8 @@ const whole =
         : `${name} must be a whole number from ${minimum} to ${maximum}`
     )
 
-export const DEFAULT_NETWORK_POOL = "10.64.0.0/12"
+export const DEFAULT_NETWORK_POOL = "auto"
+export const PRIVATE_NETWORK_RANGE = "10.64.0.0/12"
 
 const ipv4Range = z.cidrv4()
 
@@ -90,8 +91,11 @@ export function privateNetworkPool(value: string) {
 
 export const networkPoolSetting = matching(
   "KILN_RELAY_NETWORK_POOL",
-  (value) => value === "docker" || privateNetworkPool(value) !== null,
-  "KILN_RELAY_NETWORK_POOL must be an aligned private IPv4 range from /9 to /24 outside 10.128.0.0/10, such as 10.64.0.0/12, or docker"
+  (value) =>
+    value === "auto" ||
+    value === "docker" ||
+    privateNetworkPool(value) !== null,
+  "KILN_RELAY_NETWORK_POOL must be an aligned private IPv4 range from /9 to /24 outside 10.128.0.0/10, such as 10.64.0.0/12, or auto or docker"
 )
 
 const onOff: Rule = (name) =>
@@ -273,8 +277,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
   ),
   define("KILN_RELAY_NETWORK_POOL", () => networkPoolSetting, {
     group: "Relays",
-    description:
-      "Private IPv4 range for new App and database networks. Use a range like 10.64.0.0/12 or enter docker to let Docker choose. Existing networks keep their addresses.",
+    description: `Auto respects custom Docker pools and otherwise uses ${PRIVATE_NETWORK_RANGE} for new networks. Enter a private range that avoids your LAN and VPN, or docker to use Docker’s own settings. Existing networks keep their addresses.`,
     kind: "text",
     fallback: DEFAULT_NETWORK_POOL,
     relay: true,

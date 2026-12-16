@@ -135,20 +135,23 @@ moves Kiln as above.
 
 `KILN_RELAY_NETWORK_POOL` applies as soon as a Relay accepts the settings.
 Like the panel address, this range stays with the installation on import.
-The default is `10.64.0.0/12`. Relays allocate /24 bridges independently
-from the range for Apps, databases, public database gates and plain Compose
-default networks. Explicit Compose network options stay with Compose.
-Tunnels keep their own /24s in `10.128.0.0/10`.
+The default, `auto`, honors custom IPv4 address pools and their subnet
+sizes reported by Docker's `/info`. Otherwise each Relay allocates /24
+bridges from `10.64.0.0/12` for Apps, databases, public database gates and
+plain Compose networks. Compose keeps control of networks with custom
+names or options. Tunnels keep their own /24s in `10.128.0.0/10`.
 
 On creation the Relay excludes overlapping Docker networks and the host's
 main IPv4 routes from `/host/proc/1/net/route`. Allow for policy routing and
 remote VPN subnets that aren't visible there when choosing the range.
 Docker arbitrates concurrent claims. Removing a network releases its subnet.
 An empty App network can belong to an undeployed App, so preserve it until
-the App is deleted. A failed Compose build releases a newly created,
-unattached project network.
+the App is deleted. A failed Compose build or allocation releases newly
+created, unattached project networks.
 
-With `docker`, host access off or no readable route table, the Relay uses
-the daemon's pools, requesting /24s on Engine 29 and later. Capacity is
-unknown in that mode. No change rewrites daemon settings or renumbers
-existing networks.
+A private range overrides custom Docker pools. If it fills up, provisioning
+stops. With `auto`, a full or entirely routed range falls back to Docker.
+Without a readable host route table the Relay also uses Docker's pools.
+On Engine 29 and later these fallbacks request /24s from the built-in
+pools. The explicit `docker` setting always leaves the size to Docker.
+No change rewrites daemon settings or renumbers existing networks.

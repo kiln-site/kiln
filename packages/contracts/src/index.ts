@@ -989,13 +989,14 @@ export const relayDockerStorageSchema = z.object({
     .nullable(),
   // Containers Docker refused to remove, which passes try again.
   leftoverContainers: z.number().int().nonnegative(),
-  networkPool: z
-    .object({
+  networkPool: z.union([
+    z.object({
       range: z.string(),
       available: z.number().int().nonnegative(),
       total: z.number().int().positive(),
-    })
-    .nullable(),
+    }),
+    z.enum(["docker", "custom", "unavailable", "full", "unknown"]),
+  ]),
   // What a cleanup now would remove of Kiln's own.
   reclaimable: relayDockerAmountSchema,
   // Unused images no Kiln container ran, removed only when asked.

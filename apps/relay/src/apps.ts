@@ -2337,15 +2337,18 @@ export class AppDriver {
                   )
                   return
                 }
-                rolled = await this.#withComposeNetwork(project, prepared, () =>
-                  this.#rollCompose(
-                    input,
-                    deployment,
-                    composeArguments(project),
-                    environment,
-                    prepared,
-                    previous
-                  )
+                rolled = await this.#withComposeNetworks(
+                  project,
+                  prepared,
+                  () =>
+                    this.#rollCompose(
+                      input,
+                      deployment,
+                      composeArguments(project),
+                      environment,
+                      prepared,
+                      previous
+                    )
                 )
               },
               true
@@ -2370,7 +2373,7 @@ export class AppDriver {
             (container) => container.labels[COMPOSE_PROJECT_LABEL] !== base
           )
           await reserve(prepared, () =>
-            this.#withComposeNetwork(base, prepared, () =>
+            this.#withComposeNetworks(base, prepared, () =>
               this.#replacing(input.appId, deployment, outside, [], () =>
                 this.#composeUp(
                   input,
@@ -2509,59 +2512,62 @@ export class AppDriver {
     )
   }
 
-  // Each Compose project also has a private network, separate from the
-  // App's so a rolling deployment can start without taking its aliases.
-  // Supply only the plain generated default. Compose keeps control of
-  // networks with their own options and of projects it already created.
-  async #withComposeNetwork<A>(
+  // Supply plain project networks, including the implicit default. Leave
+  // custom names, options and existing Compose-owned networks to Compose.
+  #withComposeNetworks<A>(
     project: string,
     prepared: ComposeProject,
     run: () => Promise<A>
   ): Promise<A> {
-    const name = `${project}_default`
     const networks = prepared.networks
-    // Compose may include an empty ipam object in normalized JSON.
-    if (
-      !networks ||
-      (!isDeepStrictEqual(networks.default, { name }) &&
-        !isDeepStrictEqual(networks.default, { name, ipam: {} }))
-    )
-      return run()
+    if (!networks) return run()
     const engine = this.#engine
-    const existing = await docker(
-      engine
-        .inspectNetwork(name)
-        .pipe(Effect.catchIf(isDockerNotFound, () => Effect.succeed(null)))
-    )
-    if (
-      existing &&
-      (existing.Labels?.[COMPOSE_PROJECT_LABEL] !== project ||
-        existing.Labels["kiln.compose.default"] !== "true" ||
-        !relayOwnsLabels(this.#config, existing.Labels))
-    )
-      return run()
-
-    const created = existing
-      ? null
-      : await docker(
-          createPrivateNetwork(engine, this.#config, {
-            name,
-            labels: {
-              ...relayOwnerLabels(this.#config),
-              [COMPOSE_PROJECT_LABEL]: project,
-              "com.docker.compose.network": "default",
-              "kiln.compose.default": "true",
-            },
-          })
-        )
-    networks.default = { external: true, name }
-    if (!created) return run()
-    // A failed build may leave no containers. Remove only this allocation
-    // by ID. Docker refuses removal if a container did join it.
+    const created: string[] = []
     return Effect.runPromise(
-      promiseEffect(run).pipe(
+      Effect.gen({ self: this }, function* () {
+        for (const [key, network] of Object.entries(networks)) {
+          const name = `${project}_${key}`
+          // Compose may include an empty ipam object in normalized JSON.
+          if (
+            !isDeepStrictEqual(network, {}) &&
+            !isDeepStrictEqual(network, { name }) &&
+            !isDeepStrictEqual(network, { name, ipam: {} })
+          )
+            continue
+          const existing = yield* engine
+            .inspectNetwork(name)
+            .pipe(Effect.catchIf(isDockerNotFound, () => Effect.succeed(null)))
+          if (existing) {
+            if (
+              existing.Labels?.[COMPOSE_PROJECT_LABEL] !== project ||
+              existing.Labels["kiln.compose.network"] !== key ||
+              !relayOwnsLabels(this.#config, existing.Labels)
+            )
+              continue
+          } else {
+            const network = yield* createPrivateNetwork(engine, this.#config, {
+              name,
+              labels: {
+                ...relayOwnerLabels(this.#config),
+                [COMPOSE_PROJECT_LABEL]: project,
+                "com.docker.compose.network": key,
+                "kiln.compose.network": key,
+              },
+            })
+            created.push(network.Id)
+          }
+          networks[key] = { external: true, name }
+        }
+        return yield* promiseEffect(run)
+      }).pipe(
+        // A later allocation or the build can fail. Release only new
+        // networks by ID. Docker refuses removal if a container joined.
         Effect.tapError(() =>
-          engine.removeNetwork(created.Id).pipe(Effect.ignore)
+          Effect.forEach(
+            created,
+            (id) => engine.removeNetwork(id).pipe(Effect.ignore),
+            { discard: true }
+          )
         )
       )
     )

@@ -14,6 +14,7 @@ import {
 import {
   kilnSettings,
   privateNetworkPool,
+  PRIVATE_NETWORK_RANGE,
   type KilnSetting,
 } from "@workspace/contracts"
 import { Badge } from "@workspace/ui/components/badge"
@@ -238,9 +239,10 @@ const SettingRow = React.memo(function SettingRow({
   const [draft, setDraft] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
   const dirty = draft !== null && draft !== (current ?? "")
+  const range = (draft ?? current)?.trim() || setting.fallback
   const pool =
-    setting.name === "KILN_RELAY_NETWORK_POOL"
-      ? privateNetworkPool((draft ?? current)?.trim() || setting.fallback || "")
+    setting.name === "KILN_RELAY_NETWORK_POOL" && range
+      ? privateNetworkPool(range === "auto" ? PRIVATE_NETWORK_RANGE : range)
       : null
 
   const save = async (value: string | null) => {
@@ -274,7 +276,7 @@ const SettingRow = React.memo(function SettingRow({
         {pool && (
           <p className="mt-1 text-xs text-muted-foreground" aria-live="polite">
             Up to {pool.size.toLocaleString()} private /24 networks per Relay,
-            before existing networks and routes.
+            before existing networks and routes, when Kiln assigns subnets.
           </p>
         )}
       </div>
