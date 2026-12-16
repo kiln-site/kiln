@@ -73,9 +73,7 @@ export function TunnelInfoPage() {
       />
       <TunnelGatewaysSection tunnel={tunnel} />
       <TunnelTldsSection canManage={canManage} tunnel={tunnel} />
-      {tunnel.bindings.some((binding) => binding.httpsPort) ? (
-        <TunnelTrust id={tunnel.id} />
-      ) : null}
+      <TunnelTrust id={tunnel.id} />
       {canManage ? (
         <InfoDangerZone>
           <InfoDangerAction
@@ -96,6 +94,7 @@ function TunnelTrust({ id }: { id: string }) {
     queryKey: ["tunnel-root", id],
     queryFn: () => getTunnelRoot({ data: id }),
   })
+  if (root.data === null) return null
   const paths = tunnelTrustPaths(id)
   return (
     <InfoSection title="Private HTTPS" content>
