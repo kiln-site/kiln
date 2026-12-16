@@ -23,7 +23,6 @@ import {
   effectiveRules,
   type policyMutation,
   type SecurityPolicy,
-  typeLabels,
 } from "@/lib/security-policies"
 import { exclusive } from "@/operations/lanes"
 import {
@@ -116,7 +115,6 @@ export const policyDirectory = Effect.fn("Policies.directory")(function* (
         kind,
         relayId,
       })),
-      kind: Object.entries(typeLabels).map(([id, name]) => ({ id, name })),
       relay: yield* options("relay"),
       tag: yield* options("tag"),
       user: (yield* db.queryRows<
@@ -126,9 +124,6 @@ export const policyDirectory = Effect.fn("Policies.directory")(function* (
         `SELECT id,name,email FROM ${t("user")} ORDER BY name`,
         []
       )).map(({ id, name, email }) => ({ id, name, email })),
-      all: [],
-      accounts: [],
-      relays: [],
     },
   }
 })

@@ -19,11 +19,6 @@ export const targetLabels = {
   accounts: "All accounts",
   relays: "All Relays",
 }
-export const typeLabels = {
-  instance: "Game servers",
-  database: "Databases",
-  app: "Apps",
-}
 const targetSchema = z
   .strictObject({
     target: z.enum(

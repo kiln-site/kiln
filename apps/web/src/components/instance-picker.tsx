@@ -1263,7 +1263,7 @@ function InstancePickerCheckbox({ state }: { state: "all" | "none" | "some" }) {
   )
 }
 
-const groupPresentation: Record<
+export const instancePickerGroups: Record<
   InstancePickerGroup,
   { Icon: React.ComponentType<LucideProps>; label: string }
 > = {
@@ -1300,7 +1300,7 @@ const InstancePickerGroupRow = React.memo(function InstancePickerGroupRow({
         )}
       >
         {groups.map((group) => {
-          const { Icon, label } = groupPresentation[group]
+          const { Icon, label } = instancePickerGroups[group]
           const selected = selectedGroups.has(group)
           return (
             <button

@@ -399,6 +399,7 @@ const deployments = selectRows<{ kind: string }>("operation").pipe(
 
 const seed = Effect.gen(function* () {
   yield* resetDatabase
+  yield* policyDefaults.run
   yield* insertRelay(relayId, { enabled: 1, name: "Relay" })
   const directory = yield* InstanceDirectory
   yield* directory.claim("relay", relayId, relayId)
@@ -2474,7 +2475,6 @@ describeMysql("what the CLI API lets a caller change", () => {
           }
           assert.deepStrictEqual(changes(), [])
 
-          yield* policyDefaults.run
           // Deleting it is what's left, and goes on to its own checks.
           const deletion = yield* askCliApi(`/instances/${serverId}`, {
             body: {

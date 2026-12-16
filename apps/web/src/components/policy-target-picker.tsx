@@ -9,6 +9,7 @@ import {
 } from "@/components/instance-picker-field"
 import {
   InstancePickerContent,
+  instancePickerGroups,
   type InstancePickerGroup,
 } from "@/components/instance-picker"
 import { InstanceCard } from "@/components/instance-card"
@@ -39,15 +40,20 @@ export function policyTargetName(
   options: Directory,
   userId: string
 ) {
-  if (!ref.subject) return targetLabels[ref.target]
+  if (
+    ref.target === "all" ||
+    ref.target === "accounts" ||
+    ref.target === "relays"
+  )
+    return targetLabels[ref.target]
+  if (ref.target === "kind") {
+    const kind = resourceKinds.find((k) => scopeType(k) === ref.subject)
+    return kind ? instancePickerGroups[kind].label : targetLabels.kind
+  }
   if (ref.target === "user" && ref.subject === userId) return "Your account"
   const name = options[ref.target].find((item) => item.id === ref.subject)?.name
   if (!name) return "Unavailable · " + ref.subject
-  return ref.target === "tag"
-    ? "Tag · " + name
-    : ref.target === "kind"
-      ? "All " + name
-      : name
+  return ref.target === "tag" ? "Tag · " + name : name
 }
 type Item = AnyPickerItem & { scope: PolicyScopeRef }
 
@@ -66,10 +72,11 @@ export function PolicyTargetPicker({
 }) {
   const user = useRouteContext({ from: "/_app", select: ({ user }) => user })
   const label = excludeFrom ? "Exclude targets" : "Target"
+  const excludedKey = excludeFrom && key(excludeFrom)
   const items = React.useMemo(() => {
     const rows: Item[] = []
     function add(item: AnyPickerItem, scope: PolicyScopeRef) {
-      if (excludeFrom && key(excludeFrom) === key(scope)) return
+      if (excludedKey === key(scope)) return
       rows.push({ ...item, key: key(scope), scope })
     }
     for (const person of [
@@ -125,11 +132,11 @@ export function PolicyTargetPicker({
         )
     }
     return rows
-  }, [user, options, accountsOnly, excludeFrom])
+  }, [user, options, accountsOnly, excludedKey])
   const choices = excludeFrom
     ? accountsOnly
       ? []
-      : resourceKinds.filter((k) => key(groupScope(k)) !== key(excludeFrom))
+      : resourceKinds.filter((k) => key(groupScope(k)) !== excludedKey)
     : groups
   const chosen = new Set(selected.map(key))
   const only = selected.length === 1 ? selected[0] : undefined
