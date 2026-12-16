@@ -1757,12 +1757,19 @@ describe("device trust", () => {
       Effect.gen(function* () {
         yield* validTime
         const trusted = new Set([first])
+        const denied = new Set<string>()
         const read = (...flags: string[]) =>
           kiln([...trust, ...flags, "--json"], roots).pipe(
             Effect.provideService(TunnelTrustStore, (root) =>
               Effect.succeed({
                 scope: "test account",
-                trusted: Effect.sync(() => trusted.has(root.id)),
+                status: Effect.sync(() =>
+                  denied.has(root.id)
+                    ? ("denied" as const)
+                    : trusted.has(root.id)
+                      ? ("trusted" as const)
+                      : ("missing" as const)
+                ),
                 install: Effect.die(
                   "A status check must never install a certificate"
                 ),
@@ -1785,6 +1792,15 @@ describe("device trust", () => {
         assert.strictEqual(
           JSON.parse(removed.stdout).tunnels[0].status,
           "missing"
+        )
+        denied.add(first)
+        const blocked = yield* read("--check")
+        assert.strictEqual(blocked.exitCode, 1)
+        assert.deepEqual(
+          JSON.parse(blocked.stdout).tunnels.map(
+            (t: { status: string }) => t.status
+          ),
+          ["denied", "trusted"]
         )
       })
   )

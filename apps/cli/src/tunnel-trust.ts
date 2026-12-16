@@ -111,8 +111,8 @@ const inspect = Effect.fn("cli.tunnel.inspect")(function* (
 ) {
   const { session } = yield* Hearth
   const store = yield* (yield* TunnelTrustStore)(root)
-  if (yield* store.trusted) return "trusted" as const
-  if (!prompt) return "missing" as const
+  const status = yield* store.status
+  if (status !== "missing" || !prompt) return status
   const origin = new URL(session.url)
   if (origin.protocol !== "https:")
     return yield* commandError({
@@ -134,7 +134,7 @@ const inspect = Effect.fn("cli.tunnel.inspect")(function* (
   )
     return "skipped" as const
   yield* store.install
-  if (!(yield* store.trusted))
+  if ((yield* store.status) !== "trusted")
     return yield* commandError({
       code: "trust_not_verified",
       message:

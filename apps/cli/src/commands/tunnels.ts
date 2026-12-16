@@ -65,7 +65,7 @@ const connect = Command.make(
           ...(pending
             ? ["DNS or HTTPS is pending. Check the gateways in Hearth."]
             : []),
-          "On another device, run kiln tunnel trust " + id,
+          "On each client device, run kiln tunnel trust " + id,
           "Verify: kiln tunnel check " + hostname,
         ])
       )
@@ -119,6 +119,7 @@ const trust = Command.make(
         !check && (yield* interactiveTrust)
       )
       const missing = tunnels.some((t) => t.status === "missing")
+      const denied = tunnels.some((t) => t.status === "denied")
       return answer(
         { tunnels },
         ({ tunnels }) =>
@@ -136,13 +137,18 @@ const trust = Command.make(
             ...(tunnels.length === 0
               ? ["No tunnels have private HTTPS enabled."]
               : []),
+            ...(denied
+              ? [
+                  "macOS explicitly denies trust for this root. Review its settings in Keychain Access.",
+                ]
+              : []),
             ...(missing
               ? [
                   "Run kiln tunnel trust in a terminal to approve missing roots.",
                 ]
               : []),
           ]),
-        check && missing
+        check && (missing || denied)
           ? commandError({
               code: "missing_trust",
               message: "Some tunnels need device setup.",

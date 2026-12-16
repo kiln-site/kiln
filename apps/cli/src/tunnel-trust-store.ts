@@ -70,7 +70,7 @@ const deviceStore = (root: TunnelRoot) =>
       const security = "/usr/bin/security"
       return {
         scope: "for TLS in your macOS login keychain",
-        trusted: Effect.gen(function* () {
+        status: Effect.gen(function* () {
           const status = (yield* spawner.string(
             ChildProcess.make("/usr/bin/osascript", [
               "-l",
@@ -80,7 +80,7 @@ const deviceStore = (root: TunnelRoot) =>
               file,
             ])
           )).trim()
-          if (status === "missing") return false
+          if (status === "missing" || status === "denied") return status
           if (status !== "trusted") return yield* failed()
           const certs = yield* spawner.string(
             ChildProcess.make(security, [
@@ -92,6 +92,8 @@ const deviceStore = (root: TunnelRoot) =>
             ])
           )
           return certs.includes(root.fingerprint.replaceAll(":", ""))
+            ? ("trusted" as const)
+            : ("missing" as const)
         }),
         install: run(security, [
           "add-trusted-cert",
@@ -111,7 +113,7 @@ const deviceStore = (root: TunnelRoot) =>
       const query = `$ErrorActionPreference = 'Stop'; $roots = Get-ChildItem Cert:\\CurrentUser\\Root,Cert:\\LocalMachine\\Root; if ($roots | Where-Object { [Convert]::ToBase64String($_.RawData) -ceq '${base64}' }) { 'trusted' } else { 'missing' }`
       return {
         scope: "for your Windows account",
-        trusted: Effect.gen(function* () {
+        status: Effect.gen(function* () {
           const status = (yield* spawner.string(
             ChildProcess.make(powershell, [
               "-NoProfile",
@@ -122,7 +124,7 @@ const deviceStore = (root: TunnelRoot) =>
           )).trim()
           if (status !== "missing" && status !== "trusted")
             return yield* failed()
-          return status === "trusted"
+          return status
         }),
         install: run(
           join(
@@ -155,11 +157,13 @@ const deviceStore = (root: TunnelRoot) =>
         : run("/usr/bin/sudo", [cmd, ...args])
     return {
       scope: "for all users on this Linux device",
-      trusted: fs
+      status: fs
         .readFileString("/etc/ssl/certs/ca-certificates.crt")
         .pipe(
           Effect.map((bundle) =>
             bundle.replaceAll("\r", "").includes(root.certificate.trim())
+              ? ("trusted" as const)
+              : ("missing" as const)
           )
         ),
       install: privileged("/usr/bin/install", "-m", "644", file, path).pipe(
