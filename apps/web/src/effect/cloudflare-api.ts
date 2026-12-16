@@ -149,14 +149,14 @@ export const listCloudflareZonesEffect = Effect.fn("cloudflare.zones.list")(
       )
       for (const zone of result) {
         if (zone.status === undefined || zone.status === "active") {
-          const account = zone.account
-          zones.push({
+          const active: CloudflareZone = {
             id: zone.id,
             name: zone.name.toLowerCase(),
-            ...(account?.id && account.name
-              ? { account: { id: account.id, name: account.name } }
-              : {}),
-          })
+          }
+          if (zone.account?.id) {
+            active.account = { ...zone.account, id: zone.account.id }
+          }
+          zones.push(active)
         }
       }
       if (!resultInfo?.total_pages || page >= resultInfo.total_pages) break

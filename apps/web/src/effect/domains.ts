@@ -27,7 +27,10 @@ const decodeJsonString = Schema.decodeUnknownOption(
 const zoneFields = {
   name: Schema.String,
   account: Schema.optionalKey(
-    Schema.Struct({ id: Schema.String, name: Schema.String })
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.optionalKey(Schema.String),
+    })
   ),
 }
 const ZonesSchema = Schema.Array(

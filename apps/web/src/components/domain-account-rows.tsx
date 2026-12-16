@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useHydrated } from "@tanstack/react-router"
 import { Result } from "effect"
-import { ChevronDown } from "lucide-react"
+import { ChevronDown, CircleAlert } from "lucide-react"
 
 import { CloudflareLogo } from "@/components/brand-logos"
 import { HearthMark } from "@/components/hearth-mark"
@@ -10,16 +10,39 @@ import type { CloudflareZone } from "@/lib/domain-schemas"
 interface AccountRow {
   /** null for a Kiln-provided domain whose connection is private. */
   account: CloudflareZone["account"] | null
+  /** The rail can still identify the connection before its first refresh. */
+  connection?: {
+    id: string
+    name: string
+    zones: ReadonlyArray<CloudflareZone>
+  } | null
+}
+
+function accountGroup({ account, connection }: AccountRow) {
+  if (account === null) return { id: "kiln", name: "Kiln provided" }
+  if (account)
+    return {
+      id: account.id,
+      name: account.name || `Account …${account.id.slice(-8)}`,
+    }
+  if (!connection) return { id: "unknown", name: "Other domains" }
+  if (!connection.zones.length) return { id: "empty", name: "No active zones" }
+  return {
+    id: `connection:${connection.id}`,
+    name: `Connection · ${connection.name}`,
+  }
 }
 
 export function DomainAccountRows<T extends AccountRow>({
   rows,
   columns,
+  hasWarning,
   renderRow,
   userId,
 }: {
   rows: ReadonlyArray<T>
   columns: number
+  hasWarning: (row: T) => boolean
   renderRow: (row: T) => React.ReactNode
   /** Only the rail remembers collapsed accounts. Editors start open. */
   userId?: string
@@ -27,25 +50,20 @@ export function DomainAccountRows<T extends AccountRow>({
   const groups = React.useMemo(() => {
     const byId = new Map<string, { name: string; rows: T[] }>()
     for (const row of rows) {
-      const { account } = row
-      const id = account === null ? "kiln" : (account?.id ?? "unknown")
+      const { id, name } = accountGroup(row)
       let group = byId.get(id)
       if (!group) {
-        group = {
-          name:
-            account === null
-              ? "Kiln provided"
-              : (account?.name ?? "Account unavailable"),
-          rows: [],
-        }
+        group = { name, rows: [] }
         byId.set(id, group)
+      } else if (row.account?.name) {
+        // Only one of several tokens may have supplied the name.
+        group.name = row.account.name
       }
       group.rows.push(row)
     }
     return [...byId].sort(
       ([a, left], [b, right]) =>
         Number(a === "kiln") - Number(b === "kiln") ||
-        Number(a === "unknown") - Number(b === "unknown") ||
         left.name.localeCompare(right.name)
     )
   }, [rows])
@@ -55,6 +73,7 @@ export function DomainAccountRows<T extends AccountRow>({
       key={id}
       columns={columns}
       count={group.rows.length}
+      warning={group.rows.some(hasWarning)}
       kiln={id === "kiln"}
       name={group.name}
       storageKey={userId && `kiln.domains.collapsed.${userId}.${id}`}
@@ -68,6 +87,7 @@ function AccountRows({
   children,
   columns,
   count,
+  warning,
   kiln,
   name,
   storageKey,
@@ -75,6 +95,7 @@ function AccountRows({
   children: React.ReactNode
   columns: number
   count: number
+  warning: boolean
   kiln: boolean
   name: string
   storageKey: string | undefined
@@ -116,6 +137,13 @@ function AccountRows({
             <span className="min-w-0 flex-1 truncate" title={name}>
               {name}
             </span>
+            {collapsed && warning ? (
+              <CircleAlert
+                aria-label="Domains need attention"
+                className="size-3.5 shrink-0 text-destructive"
+                role="img"
+              />
+            ) : null}
             <span className="type-code text-muted-foreground">{count}</span>
             <ChevronDown
               className={`size-3.5 shrink-0 text-muted-foreground ${collapsed ? "-rotate-90" : ""}`}

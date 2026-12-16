@@ -802,6 +802,7 @@ export function DomainConnectionDialog({
                   {choices.length > 0 ? (
                     <DomainAccountRows
                       columns={3}
+                      hasWarning={(choice) => choice.missing}
                       rows={choices}
                       renderRow={(choice) => (
                         <DomainZoneRow

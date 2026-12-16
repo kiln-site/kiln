@@ -86,7 +86,11 @@ import {
   type DataTableSearchStore,
 } from "@/lib/data-table-search"
 import type { DataTableSource } from "@/lib/data-table-source"
-import { connectionZones, type CloudflareZone } from "@/lib/domain-schemas"
+import {
+  connectionZones,
+  zoneReplacements,
+  type CloudflareZone,
+} from "@/lib/domain-schemas"
 import {
   appDirectoryQueryOptions,
   domainSettingsQueryOptions,
@@ -452,15 +456,15 @@ function railDomains(
     )
     // A refresh can already see a replacement ID. Show one row per zone,
     // keeping the saved assignment and its warning until the owner reconnects.
-    const byName = new Map(
-      connectionZones(connection).map((zone) => [zone.name, zone.id])
-    )
+    const saved = connectionZones(connection)
+    const replacements = zoneReplacements(saved, connection.zones)
+    const byName = new Map(saved.map((zone) => [zone.name, zone.id]))
     for (const [zoneName, zoneId] of byName) {
       const domain = vanity.get(zoneId)
       const name = domain?.domain ?? zoneName
       listed.add(name)
       domains.push({
-        account: accounts.get(zoneId),
+        account: accounts.get(replacements.get(zoneId) ?? zoneId),
         connection,
         error:
           connection.lastError ??
@@ -539,6 +543,7 @@ const DomainsRail = React.memo(function DomainsRail({
             >
               <DomainAccountRows
                 columns={1}
+                hasWarning={(domain) => domain.error !== null}
                 rows={domains}
                 userId={settings.userId}
                 renderRow={(domain) => (
@@ -712,7 +717,7 @@ const DomainsRefreshButton = React.memo(function DomainsRefreshButton() {
   }, [queryClient])
   return (
     <InfraSyncButton
-      label="Refresh domains"
+      label="Refresh domains from Cloudflare"
       size="icon-sm"
       sync={refresh}
       onError={showErrorToast}

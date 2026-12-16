@@ -40,7 +40,7 @@ export function domainInZone(domain: string, zoneName: string): boolean {
 export interface CloudflareZone {
   id: string
   name: string
-  account?: { id: string; name: string }
+  account?: { id: string; name?: string }
 }
 
 // A vanity domain also remembers its zone if the cached list changed.

@@ -569,7 +569,7 @@ describeMysql("a game server's address and its web routes", () => {
           const second = {
             id: "b".repeat(32),
             name: "other.test",
-            account: { id: "c".repeat(32), name: "Office" },
+            account: { id: "c".repeat(32) },
           }
           cloudflare.transfer([first, second], false)
           yield* Effect.promise(() => refreshCloudflareDomainsHandler())
