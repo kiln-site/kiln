@@ -58,6 +58,7 @@ import { exclusive, shared } from "@/operations/lanes"
 import {
   operation,
   runOperationPromise,
+  type PersonCaller,
   signedIn,
 } from "@/operations/operation"
 import {
@@ -1007,8 +1008,8 @@ const runSchedule = operation<ScheduleId>()({
 })
 
 export const runReferencedSchedule = createServerOnlyFn(
-  (user: AuthenticatedUser, id: string) =>
-    runOperationPromise(runSchedule, { id }, { user })
+  (caller: PersonCaller, id: string) =>
+    runOperationPromise(runSchedule, { id }, caller)
 )
 export const recordReferencedRun = createServerOnlyFn(
   (relayId: string, run: ScheduleRun) =>

@@ -13,6 +13,7 @@ import { isPlatformAdmin } from "@/lib/access-control"
 import { databaseTable } from "@/lib/database-config"
 import { relayRpc } from "@/lib/relay-connection"
 import { activeRelay } from "@/lib/relay-registry"
+import { relayIsAway } from "@/operations/relay-command"
 import type { ScheduleStep } from "./schedule-actions.server"
 import {
   errorMessage,
@@ -44,10 +45,10 @@ const hearthStatus = Effect.fnUntraced(function* (
 })
 
 export async function scheduleRunSchedule(
-  { scheduleId, target, user }: ScheduleStep,
+  { scheduleId, target, caller }: ScheduleStep,
   referenceId: string
 ): Promise<void> {
-  if (target.kind !== "relay" || !isPlatformAdmin(user)) {
+  if (target.kind !== "relay" || !isPlatformAdmin(caller.user)) {
     throw PermissionDeniedError.make({
       message: "Only a platform administrator can schedule another schedule",
     })
@@ -56,7 +57,7 @@ export async function scheduleRunSchedule(
     throw new Error("A schedule cannot run itself")
   const { runReferencedSchedule, recordReferencedRun } =
     await import("./schedules")
-  const started = await runReferencedSchedule(user, referenceId)
+  const started = await runReferencedSchedule(caller, referenceId)
   if ("runId" in started && started.runId) {
     const status = await runAppEffect(
       "schedules.awaitHearthRun",
@@ -99,8 +100,10 @@ export async function scheduleRunSchedule(
           )
         }).pipe(
           Effect.retry({
-            times: 2,
-            schedule: Schedule.exponential("1 second"),
+            // The Relay keeps running offline. Only retry the read, and
+            // give each disconnect a bounded window for reconnection.
+            while: relayIsAway,
+            schedule: poll.pipe(Schedule.upTo({ duration: "5 minutes" })),
           }),
           Effect.repeat({
             schedule: poll,

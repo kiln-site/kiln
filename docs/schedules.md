@@ -285,4 +285,6 @@ in addition to its existing triggers. The Sync page tracks the transfer.
 started, including on multiple Relays. It requires an administrator and the
 Kiln target. A missed, overlapping, partial or failed child fails this step.
 The editor rejects circular references. Use this step to coordinate a
-Relay-owned schedule from a Hearth schedule.
+Relay-owned schedule from a Hearth schedule. If a Relay disconnects after
+starting a run, Hearth retries status checks for up to five minutes without
+starting the child again.

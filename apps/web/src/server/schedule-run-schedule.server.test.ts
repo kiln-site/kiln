@@ -6,6 +6,7 @@ import { Effect } from "effect"
 import { afterAll, expect, vi } from "vite-plus/test"
 
 import { Database } from "@/effect/database"
+import { RelayUnavailableError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import { disposeAppRuntime } from "@/effect/runtime"
 import { currentActingUser } from "@/operations/acting-user"
@@ -39,11 +40,20 @@ const run = {
   targetRuns: [],
 }
 
+let disconnect: () => void
+const disconnected = new Promise<void>((resolve) => {
+  disconnect = resolve
+})
+let offlineUntil = 0
 vi.mock("@/lib/relay-connection", async (original) => ({
   ...(await original<typeof import("@/lib/relay-connection")>()),
   relayRpc: async (_relay: unknown, operation: string) => {
     if (operation === "schedule.run") return run
     if (operation !== "schedule.overview") throw new Error("Relay offline")
+    if (Date.now() < offlineUntil) {
+      disconnect()
+      throw RelayUnavailableError.make({ message: "Relay disconnected" })
+    }
     const finished = {
       ...run,
       status: "succeeded",
@@ -77,7 +87,7 @@ afterAll(() => disposeAppRuntime())
 describeMysql("running another schedule", () => {
   layer(TestDatabase)((it) => {
     it.effect(
-      "reports an overlapping target even when another run succeeded",
+      "after a disconnect, reports our overlapping target even when another run succeeded",
       () =>
         Effect.gen(function* () {
           yield* resetDatabase
@@ -92,27 +102,39 @@ describeMysql("running another schedule", () => {
             insertSchedule(tx, child, user.id, 1)
           )
           const result = yield* Effect.result(
-            promiseEffect(() =>
-              scheduleRunSchedule(
-                {
-                  action: {
-                    id: randomUUID(),
-                    type: "run_schedule",
-                    referenceId: child.id,
+            promiseEffect(async () => {
+              vi.useFakeTimers({
+                toFake: ["setTimeout", "clearTimeout", "Date"],
+              })
+              try {
+                offlineUntil = Date.now() + 10_000
+                const pending = scheduleRunSchedule(
+                  {
+                    action: {
+                      id: randomUUID(),
+                      type: "run_schedule",
+                      referenceId: child.id,
+                    },
+                    scheduleId: randomUUID(),
+                    runId: "parent",
+                    caller: { user, initiator: "system" },
+                    target: {
+                      kind: "relay",
+                      relayId,
+                      id: "kiln-test",
+                      name: "Kiln",
+                    },
                   },
-                  scheduleId: randomUUID(),
-                  runId: "parent",
-                  user,
-                  target: {
-                    kind: "relay",
-                    relayId,
-                    id: "kiln-test",
-                    name: "Kiln",
-                  },
-                },
-                child.id
-              )
-            )
+                  child.id
+                )
+                await Promise.all([
+                  pending,
+                  disconnected.then(() => vi.advanceTimersByTimeAsync(30_000)),
+                ])
+              } finally {
+                vi.useRealTimers()
+              }
+            })
           )
           expect(result._tag).toBe("Failure")
           const [saved] = yield* promiseEffect(() => loadSchedules())
