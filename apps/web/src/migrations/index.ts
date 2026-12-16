@@ -1,5 +1,3 @@
-import { policyDefaults } from "./0131_policy_defaults"
-import { cliCreators } from "./0130_cli_creators"
 import type { Migration } from "@/effect/migrations"
 
 import { baseline } from "./0001_baseline"
@@ -131,6 +129,8 @@ import { scheduleAllInstances } from "./0129_schedule_all_instances"
 import { defaultTagSchedules } from "./0130_default_tag_schedules"
 import { tagBackupPolicies } from "./0131_tag_backup_policies"
 import { securityPolicies } from "./0129_security_policies"
+import { cliCreators } from "./0130_cli_creators"
+import { policyDefaults } from "./0131_policy_defaults"
 import { tunnelHttps } from "@/migrations/0125_tunnel_https"
 import { tagTargets } from "./0124_tag_targets"
 

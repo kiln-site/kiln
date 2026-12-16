@@ -1289,7 +1289,9 @@ const InstancePickerGroupRow = React.memo(function InstancePickerGroupRow({
     <div className="border-b border-border/70 p-1.5">
       <div
         role="group"
-        aria-label="Whole instance types"
+        aria-label={
+          groups.includes("accounts") ? "Target scopes" : "Whole instance types"
+        }
         className={cn(
           "overflow-hidden rounded-md border border-border/70 bg-muted/25",
           groups.length > 4
@@ -1308,6 +1310,7 @@ const InstancePickerGroupRow = React.memo(function InstancePickerGroupRow({
               title={label}
               className={cn(
                 "type-control-sm flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 px-2 text-muted-foreground transition-colors duration-100 outline-none hover:bg-popover-accent hover:text-popover-accent-foreground focus-visible:bg-popover-accent focus-visible:text-popover-accent-foreground",
+                groups.length === 3 && "flex-auto px-1",
                 selected &&
                   "bg-primary/8 text-foreground shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--primary)_35%,transparent)]"
               )}

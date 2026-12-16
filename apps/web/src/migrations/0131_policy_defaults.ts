@@ -14,7 +14,7 @@ const defaults = {
   finalBackup: false,
   preventDelete: false,
 }
-export const passwordPolicy = {
+const passwordPolicy = {
   ...defaults,
   id: "303af33e-7b48-4e62-b013-4b57c6f71c74",
   name: "Require password on delete",

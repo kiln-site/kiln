@@ -103,7 +103,9 @@ function describe(
       ? [
           "CLI writes · " +
             (p.cliHours % 24 === 0
-              ? p.cliHours / 24 + " days"
+              ? p.cliHours === 24
+                ? "1 day"
+                : p.cliHours / 24 + " days"
               : p.cliHours + "h") +
             " max",
         ]
@@ -616,10 +618,17 @@ function PolicyEditor({
                     first. Actions requiring a code must be completed in Hearth.
                   </p>
                 ) : null}
+                {p.exclude.length && p.deletion === "password" ? (
+                  <p className="text-xs text-muted-foreground">
+                    Anyone with delete permission on an excluded target can skip
+                    the password unless another rule requires verification.
+                  </p>
+                ) : null}
                 {p.deletion === "creator" ? (
                   <p className="text-xs text-muted-foreground">
                     Only the CLI link that created the instance can skip the
                     password. Other links and the browser still require it.
+                    Exclude this target from any broader password rule first.
                   </p>
                 ) : null}
                 {p.deletion === "none" ? (

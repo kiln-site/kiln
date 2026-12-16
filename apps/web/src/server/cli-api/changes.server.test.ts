@@ -40,6 +40,7 @@ import type { AccessPermission } from "@/lib/permissions"
 import { activeOperations } from "@/operations/records"
 import { testBrick, testBrickSource } from "@/test/bricks"
 import { askCliApi, insertCliCredential } from "@/test/cli-api"
+import { policyDefaults } from "@/migrations/0131_policy_defaults"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertBackup,
@@ -2473,6 +2474,7 @@ describeMysql("what the CLI API lets a caller change", () => {
           }
           assert.deepStrictEqual(changes(), [])
 
+          yield* policyDefaults.run
           // Deleting it is what's left, and goes on to its own checks.
           const deletion = yield* askCliApi(`/instances/${serverId}`, {
             body: {

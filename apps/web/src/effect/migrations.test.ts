@@ -63,6 +63,33 @@ describeMysql("database migrations", () => {
     )
 
     it.effect(
+      "keeps a pre-existing Temp tag protected and respects subsequent policy removals",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          yield* dropAllTables
+          yield* applyMigrations(
+            migrations.filter((migration) => migration.id < 131)
+          )
+          yield* sql`INSERT INTO kiln_tag (id,name) VALUES ('original','Temp')`
+          yield* applyMigrations(migrations)
+          const rows = yield* sql<{ id: string }>`
+            SELECT t.id FROM kiln_tag t JOIN kiln_security_policy p
+              ON JSON_UNQUOTE(JSON_EXTRACT(p.definition,'$.exclude[0].subject'))=t.id
+            WHERE p.target='all'
+          `
+          expect(rows).toHaveLength(1)
+          expect(rows[0]!.id).not.toBe("original")
+          yield* sql`DELETE FROM kiln_security_policy`
+          yield* applyMigrations(migrations)
+          expect(yield* sql`SELECT id FROM kiln_security_policy`).toHaveLength(
+            0
+          )
+        }),
+      schemaBuildTimeout
+    )
+
+    it.effect(
       "settles what leaned on a preferred destination before dropping it",
       () =>
         Effect.gen(function* () {

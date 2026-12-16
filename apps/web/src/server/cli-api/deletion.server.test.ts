@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { TestClock } from "effect/testing"
-import { passwordPolicy } from "@/migrations/0131_policy_defaults"
 import { afterAll, vi } from "vite-plus/test"
 
 import { Database } from "@/effect/database"
@@ -87,8 +86,7 @@ describeMysql("deleting an instance from the CLI", () => {
       () =>
         Effect.gen(function* () {
           const token = yield* seed
-          const tag = passwordPolicy.exclude[0]!.subject
-          yield* insertRows("tag", { id: tag, name: "Disposable" })
+          const tag = (yield* selectRows<{ id: string }>("tag"))[0]!.id
           yield* insertRows("tag_member", { tag_id: tag, subject_id: serverId })
           const request = { finalBackup: false, password: "" }
           assert.strictEqual(
@@ -117,8 +115,7 @@ describeMysql("deleting an instance from the CLI", () => {
             "UPDATE kiln_instance_id SET creator_credential_id=? WHERE id=?",
             [creator.id, serverId]
           )
-          const tag = passwordPolicy.exclude[0]!.subject
-          yield* insertRows("tag", { id: tag, name: "test" })
+          const tag = (yield* selectRows<{ id: string }>("tag"))[0]!.id
           const addPolicy = (rules: Record<string, unknown>) => {
             const definition = {
               id: randomUUID(),

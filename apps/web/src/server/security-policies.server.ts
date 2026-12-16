@@ -136,12 +136,12 @@ export const policyDirectory = Effect.fn("Policies.directory")(function* (
 const checkTarget = Effect.fn("Policies.target")(function* (
   user: AuthenticatedUser,
   p: SecurityPolicy,
-  remove: boolean
+  skipValidation: boolean
 ) {
   if (
     p.target === "resource" &&
     !p.exclude.length &&
-    !(remove && isPlatformAdmin(user))
+    !(skipValidation && isPlatformAdmin(user))
   ) {
     const { target } = yield* resource(p.subject)
     yield* requireRelayPermissionEffect({
@@ -152,7 +152,7 @@ const checkTarget = Effect.fn("Policies.target")(function* (
     return
   }
   yield* platformAdministrator(user)
-  if (remove) return
+  if (skipValidation) return
   for (const kind of ["relay", "tag", "user", "resource"] as const) {
     const ids = [
       ...new Set(
@@ -193,7 +193,9 @@ export const changePolicy = operation<
     Effect.gen(function* () {
       const db = yield* Database
       const [previous] = yield* readPolicies("id=?", [policy.id])
-      if (previous) yield* checkTarget(user, previous, remove)
+      // Check authority over the stored scope, even on a retarget. An admin
+      // can repair a rule after an excluded resource or account disappears.
+      if (previous) yield* checkTarget(user, previous, true)
       if (
         (previous?.revision ?? 0) !== policy.revision ||
         (!previous && remove)
