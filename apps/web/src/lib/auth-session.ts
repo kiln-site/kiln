@@ -44,25 +44,29 @@ export async function getAuthenticatedUserFromHeaders(
   )
 }
 
+export function developmentUser(): AuthenticatedUser {
+  return {
+    email: "developer@kiln.local",
+    emailVerified: true,
+    status: "enabled",
+    emailVerifiedAt: new Date(0).toISOString(),
+    manuallyVerifiedAt: null,
+    legacyVerificationRecordedAt: null,
+    id: developmentBypassUserId,
+    isDevelopmentBypass: true,
+    name: "Kiln Developer",
+    role: "admin",
+    twoFactorEnabled: false,
+  }
+}
+
 export async function getAuthenticatedRealtimeIdentityFromHeaders(
   headers: Headers
 ): Promise<AuthenticatedRealtimeIdentity | null> {
   if (hasDevelopmentBypass(headers)) {
     return {
       sessionId: `development:${developmentBypassUserId}`,
-      user: {
-        email: "developer@kiln.local",
-        emailVerified: true,
-        status: "enabled",
-        emailVerifiedAt: new Date(0).toISOString(),
-        manuallyVerifiedAt: null,
-        legacyVerificationRecordedAt: null,
-        id: developmentBypassUserId,
-        isDevelopmentBypass: true,
-        name: "Kiln Developer",
-        role: "admin",
-        twoFactorEnabled: false,
-      },
+      user: developmentUser(),
     }
   }
 

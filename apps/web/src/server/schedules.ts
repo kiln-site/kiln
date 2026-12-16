@@ -7,6 +7,9 @@ import { z } from "zod"
 
 import {
   normalizeScheduleCron,
+  runsInHearth,
+  scheduleActionTypeSchema,
+  scheduleExecutionIssue,
   scheduleActionSchema,
   relayScheduleOverviewSchema,
   scheduleDefinitionSchema,
@@ -48,6 +51,7 @@ import {
 } from "@/lib/schedule-target-options"
 import { readRelayVolumes } from "@/server/app-backups.server"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
+import { startHearthSchedule } from "@/server/hearth-schedules.server"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { scheduleKey, scheduleSettingsKey } from "@/lib/schedule-lanes"
 import { exclusive, shared } from "@/operations/lanes"
@@ -261,9 +265,7 @@ function scheduleOptions(
     ) {
       return []
     }
-    const permittedActions = (
-      ["console_command", "backup", "power", "wait"] as const
-    ).filter((type) => {
+    const permittedActions = scheduleActionTypeSchema.options.filter((type) => {
       const permissions = scheduleActionOptionPermissions(type, target)
       return (
         permissions.length === 0 ||
@@ -374,6 +376,11 @@ const createNewSchedule = operation<ScheduleWrite & { readonly id: string }>()({
             revision: 1,
             targets: await canonicalTargets(input.targets),
           })
+          const issue = scheduleExecutionIssue(
+            definition.actions,
+            definition.targets
+          )
+          if (issue) throw new Error(issue)
           requireScheduleAuthorization({
             actions: definition.actions,
             grants,
@@ -460,6 +467,11 @@ const saveSchedule = operation<ScheduleUpdate>()({
             revision: input.revision + 1,
             targets: await canonicalTargets(input.targets, existing.targets),
           })
+          const issue = scheduleExecutionIssue(
+            definition.actions,
+            definition.targets
+          )
+          if (issue) throw new Error(issue)
           requireScheduleAuthorization({
             actions: definition.actions,
             grants,
@@ -493,7 +505,9 @@ const saveSchedule = operation<ScheduleUpdate>()({
   run: ({ context: { definition, existing }, input, subject }) =>
     promiseEffect(async () => {
       const previousRelayIds = new Set(
-        existing.targets.map((target) => target.relayId)
+        runsInHearth(existing.actions)
+          ? []
+          : existing.targets.map((target) => target.relayId)
       )
       await replaceSchedule(
         definition,
@@ -504,7 +518,9 @@ const saveSchedule = operation<ScheduleUpdate>()({
       )
       await deploySchedule(definition, subject)
       const nextRelayIds = new Set(
-        definition.targets.map((target) => target.relayId)
+        runsInHearth(definition.actions)
+          ? []
+          : definition.targets.map((target) => target.relayId)
       )
       await removeRelayProjections(
         definition.id,
@@ -886,6 +902,10 @@ const runSchedule = operation<ScheduleId>()({
   locks: ({ input }) => [shared(scheduleSettingsKey(input.id))],
   run: ({ context: { schedule }, subject }) =>
     promiseEffect(async () => {
+      if (runsInHearth(schedule.actions)) {
+        const runId = await startHearthSchedule(schedule)
+        return { relays: [], started: 1, total: 1, runId }
+      }
       const relays = new Map(
         (await listPersistedRelays()).map((relay) => [relay.id, relay])
       )
@@ -1215,7 +1235,9 @@ async function replaceSchedule(
             scheduleId: schedule.id,
             relayIds: new Set([
               ...previousRelayIds,
-              ...schedule.targets.map((t) => t.relayId),
+              ...(runsInHearth(schedule.actions)
+                ? []
+                : schedule.targets.map((t) => t.relayId)),
             ]),
           })
         })
@@ -1267,6 +1289,7 @@ async function reconcileScheduleState(
     Array<{ schedule: ScheduleDefinition; targets: Array<ScheduleTarget> }>
   >()
   for (const schedule of schedules) {
+    if (runsInHearth(schedule.actions)) continue
     for (const [relayId, targets] of groupRows(
       schedule.targets,
       (target) => target.relayId
@@ -1496,8 +1519,8 @@ async function importScheduleRun(
        updated_at = IF(status <=> VALUES(status)
            AND run_json <=> VALUES(run_json),
          updated_at, VALUES(updated_at)),
-       status = VALUES(status),
-       run_json = VALUES(run_json)`,
+       status = IF(relay_id = VALUES(relay_id), VALUES(status), status),
+       run_json = IF(relay_id = VALUES(relay_id), VALUES(run_json), run_json)`,
     [
       run.id,
       run.scheduleId,

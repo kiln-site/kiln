@@ -56,6 +56,8 @@ import {
 } from "@workspace/contracts"
 import {
   normalizeScheduleCron,
+  scheduleActionTypeSchema,
+  scheduleExecutionIssue,
   scheduleActionAppliesToTarget,
   scheduleActionNeedsNamedTarget,
   scheduleActionsForSave,
@@ -2022,7 +2024,7 @@ const ScheduleRunDialog = React.memo(function ScheduleRunDialog({
                       : durationLabel(run.finishedAt - run.startedAt)
                   }
                 />
-                <RunMetadataItem label="Relay" value={run.relayId} mono />
+                <RunMetadataItem label="Runner" value={run.relayId} mono />
               </section>
 
               <section className="border-b px-5 py-4">
@@ -2433,7 +2435,12 @@ function ScheduleEditorDialog({
   const actionSelectionValid = completeActions.every((action) =>
     scheduleActionPermitted(action, selectedOptions, permissionKey)
   )
+  const executionIssue = scheduleExecutionIssue(
+    completeActions,
+    selectedOptions
+  )
   const canSave =
+    !executionIssue &&
     name.trim().length > 0 &&
     cronSummary !== null &&
     (selectedOptions.length > 0 || tagIds.length > 0) &&
@@ -2568,7 +2575,11 @@ function ScheduleEditorDialog({
               },
             }}
             tags={
-              tagIds.length ? (
+              executionIssue ? (
+                <p role="alert" className="type-support text-destructive">
+                  {executionIssue}
+                </p>
+              ) : tagIds.length ? (
                 <p className="type-support max-h-14 overflow-auto text-muted-foreground">
                   {!completeActions.length ||
                   supportsTagTargets(completeActions)
@@ -3748,10 +3759,9 @@ const ScheduleActionTypeSelect = React.memo(function ScheduleActionTypeSelect({
         )}
       </SelectTrigger>
       <SelectContent>
-        <ScheduleActionTypeOption type="console_command" />
-        <ScheduleActionTypeOption type="backup" />
-        <ScheduleActionTypeOption type="power" />
-        <ScheduleActionTypeOption type="wait" />
+        {scheduleActionTypeSchema.options.map((type) => (
+          <ScheduleActionTypeOption key={type} type={type} />
+        ))}
       </SelectContent>
     </Select>
   )
@@ -4093,6 +4103,9 @@ function actionLabel(type: ScheduleAction["type"]) {
   return "Power"
 }
 
+function actionLabelForStep(action: ScheduleAction) {
+  return actionLabel(action.type)
+}
 function actionAuditSummary(
   action: ScheduleAction | undefined,
   actionId: string
@@ -4101,7 +4114,7 @@ function actionAuditSummary(
   if (action.type === "console_command") return action.command
   if (action.type === "backup") return action.name
   if (action.type === "wait") return waitDurationLabel(action)
-  return action.action
+  return action.type === "power" ? action.action : actionLabelForStep(action)
 }
 
 function runStatusLabel(status: string) {
@@ -4502,7 +4515,9 @@ function scheduleSearchText(schedule: Schedule) {
           ? action.name
           : action.type === "wait"
             ? waitDurationLabel(action)
-            : action.action,
+            : action.type === "power"
+              ? action.action
+              : actionLabelForStep(action),
     ]),
     ...schedule.targets.flatMap((target) => [
       target.name,
@@ -4583,6 +4598,8 @@ function fullTimestampLabel(date: Date) {
 }
 
 function scheduleNextRun(schedule: Schedule) {
+  if (schedule.hearthNextRunAt != null)
+    return schedule.hearthNextRunAt ? new Date(schedule.hearthNextRunAt) : null
   const times = schedule.deployments.flatMap((deployment) =>
     deployment.nextRunAt ? [new Date(deployment.nextRunAt)] : []
   )

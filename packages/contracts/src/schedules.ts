@@ -20,6 +20,40 @@ export const scheduleActionTypeSchema = z.enum([
 
 export type ScheduleActionType = z.infer<typeof scheduleActionTypeSchema>
 
+// An ordered sequence has one clock. A wait follows the other steps on
+// either clock. Only steps described by the Relay protocol may run offline.
+export const scheduleExecutors: Record<
+  ScheduleActionType,
+  "relay" | "hearth" | "either"
+> = {
+  console_command: "relay",
+  backup: "relay",
+  power: "relay",
+  wait: "either",
+}
+
+export function runsInHearth(actions: readonly Pick<ScheduleAction, "type">[]) {
+  return actions.some((action) => scheduleExecutors[action.type] === "hearth")
+}
+
+export function scheduleExecutionIssue(
+  actions: readonly ScheduleAction[],
+  targets: readonly ScheduleTarget[]
+) {
+  if (!runsInHearth(actions)) return null
+  if (actions.some((action) => scheduleExecutors[action.type] === "relay"))
+    return "Keep Relay steps (Command, Backup and Power) in a separate schedule so they can run offline."
+  if (
+    actions.some(
+      (action) =>
+        action.type !== "wait" &&
+        !targets.some((target) => scheduleActionAppliesToTarget(action, target))
+    )
+  )
+    return "Choose a compatible target for each action."
+  return null
+}
+
 const scheduleActionIdSchema = z.uuid()
 /**
  * Set by Hearth on the command and power steps it saves, once it has checked

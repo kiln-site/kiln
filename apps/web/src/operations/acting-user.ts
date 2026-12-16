@@ -11,6 +11,10 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 
 interface ActorRow extends RowDataPacket {
+  name: string
+  email: string
+  twoFactorEnabled: number
+  emailVerified: number
   emailVerifiedAt: Date | null
   legacyVerificationRecordedAt: Date | null
   manuallyVerifiedAt: Date | null
@@ -30,12 +34,12 @@ export const currentActingUser = Effect.fnUntraced(function* (
 ) {
   const actor = (
     typeof saved === "string" ? JSON.parse(saved) : saved
-  ) as AuthenticatedUser
-  if (actor.isDevelopmentBypass) return actor
+  ) as AuthenticatedUser | null
+  if (actor?.isDevelopmentBypass) return actor
   const database = yield* Database
   const rows = yield* database.queryRows<ActorRow>(
     "operations.actingUser",
-    `SELECT role, status, statusExpiresAt, emailVerifiedAt,
+    `SELECT name,email,emailVerified,twoFactorEnabled,role, status, statusExpiresAt, emailVerifiedAt,
             manuallyVerifiedAt, legacyVerificationRecordedAt
        FROM ${databaseTable("user")} WHERE id = ? LIMIT 1`,
     [userId]
@@ -47,6 +51,11 @@ export const currentActingUser = Effect.fnUntraced(function* (
     )
   }
   const user: AuthenticatedUser = {
+    name: current.name,
+    email: current.email,
+    emailVerified: Boolean(current.emailVerified),
+    twoFactorEnabled: Boolean(current.twoFactorEnabled),
+    isDevelopmentBypass: false,
     ...actor,
     ...accountPolicyFromRow(current),
     id: userId,
