@@ -21,7 +21,12 @@ const decodeJsonString = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Unknown)
 )
 const ZonesSchema = Schema.Array(
-  Schema.Struct({ id: Schema.String, name: Schema.String })
+  Schema.Union([
+    Schema.Struct({ id: Schema.String, name: Schema.String }),
+    // Kept only for matching existing addresses during a reconnect. No
+    // "id" key, so a new reservation can't use it as an accessible zone.
+    Schema.Struct({ previousId: Schema.String, name: Schema.String }),
+  ])
 )
 
 /**
@@ -68,6 +73,8 @@ export interface DomainConnection {
   provider: "cloudflare"
   /** The zones its token reached when last checked, by name. */
   zones: Array<DomainZone>
+  /** Missing from the last background check but still used by an address. */
+  previousZones: Array<DomainZone>
 }
 
 export interface DomainConnectionCredential extends DomainConnection {
@@ -509,25 +516,43 @@ export const updateDomainConnectionZonesEffect = Effect.fn(
 )(function* (connection: DomainConnection, zones: ReadonlyArray<DomainZone>) {
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
-  yield* database.execute(
-    "domains.connection.updateZones",
-    `UPDATE ${databaseTable("domain_integration")}
-        SET zones = ?, last_verified_at = ?, last_error = NULL, updated_at = ?
-      WHERE id = ? AND last_verified_at <=> ?
-        AND NOT EXISTS (
-          SELECT 1 FROM ${databaseTable("instance_address")}
-          WHERE integration_id = ? AND zone_id IS NOT NULL
-            AND NOT JSON_CONTAINS(?, JSON_OBJECT('id', zone_id))
-        )`,
-    [
-      JSON.stringify(zones),
-      now,
-      now,
-      connection.id,
-      connection.lastVerifiedAt ? Date.parse(connection.lastVerifiedAt) : null,
-      connection.id,
-      JSON.stringify(zones),
-    ]
+  const reachable = new Set(zones.map((zone) => zone.id))
+  const lost = [...connection.zones, ...connection.previousZones].filter(
+    (zone) => !reachable.has(zone.id)
+  )
+  yield* database.transaction("domains.connection.updateZones", (transaction) =>
+    Effect.gen(function* () {
+      // Hold the integration against reservations until the new list is
+      // stored. Only a connection save can move a claimed name to a new ID.
+      const current = yield* transaction.queryRows<RowDataPacket>(
+        `SELECT 1 FROM ${databaseTable("domain_integration")}
+          WHERE id = ? AND last_verified_at <=> ? FOR UPDATE`,
+        [
+          connection.id,
+          connection.lastVerifiedAt
+            ? Date.parse(connection.lastVerifiedAt)
+            : null,
+        ]
+      )
+      if (!current.length) return
+      const references = lost.length
+        ? yield* transaction.queryRows<RowDataPacket & { zone_id: string }>(
+            `SELECT DISTINCT zone_id FROM ${databaseTable("instance_address")}
+          WHERE integration_id = ? AND zone_id IS NOT NULL`,
+            [connection.id]
+          )
+        : []
+      const used = new Set(references.map((row) => row.zone_id))
+      const previous = lost
+        .filter((zone) => used.has(zone.id))
+        .map(({ id, name }) => ({ previousId: id, name }))
+      yield* transaction.execute(
+        `UPDATE ${databaseTable("domain_integration")}
+            SET zones = ?, last_verified_at = ?, last_error = NULL, updated_at = ?
+          WHERE id = ?`,
+        [JSON.stringify([...zones, ...previous]), now, now, connection.id]
+      )
+    })
   )
 })
 
@@ -687,6 +712,7 @@ function publicConnection(
   row: DomainConnectionRow,
   zones: ReadonlyArray<DomainZoneRow>
 ): DomainConnection {
+  const cache = parseZones(row.zones)
   return {
     blacklistPatterns: parseBlacklistPatterns(row.blacklist_patterns),
     domains: zones
@@ -698,7 +724,10 @@ function publicConnection(
     name: row.name,
     ownerId: row.owner_id,
     provider: row.provider,
-    zones: parseZones(row.zones),
+    zones: cache.flatMap((zone) => ("id" in zone ? [zone] : [])),
+    previousZones: cache.flatMap((zone) =>
+      "previousId" in zone ? [{ id: zone.previousId, name: zone.name }] : []
+    ),
   }
 }
 
@@ -714,10 +743,9 @@ function managedDomain(zone: DomainZoneRow): ManagedDomain {
   }
 }
 
-function parseZones(value: unknown): Array<DomainZone> {
+function parseZones(value: unknown) {
   return Schema.decodeUnknownOption(ZonesSchema)(decodeJson(value)).pipe(
-    Option.map((zones) => zones.map((zone) => ({ ...zone }))),
-    Option.getOrElse((): Array<DomainZone> => [])
+    Option.getOrElse(() => [])
   )
 }
 

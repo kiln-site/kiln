@@ -1,6 +1,8 @@
 import { assert, layer } from "@effect/vitest"
 import { relayInstanceSchema, type RelayInstance } from "@workspace/contracts"
 import { Effect } from "effect"
+import { SqlClient } from "effect/sql"
+import { databaseTableName } from "@/lib/database-config"
 import { afterAll, afterEach, vi } from "vite-plus/test"
 
 import { InstanceDirectory } from "@/effect/instance-ids"
@@ -30,6 +32,7 @@ import {
   moveResourceWebHostnamesEffect,
   removeInstanceDomainHandler,
   removeRelayAddressesEffect,
+  resyncAddressesEffect,
 } from "./addresses.server"
 import { loadDomainConnectionCredentialEffect } from "@/effect/domains"
 import {
@@ -644,6 +647,43 @@ describeMysql("a game server's address and its web routes", () => {
             "CNAME other.kiln.test another.test",
             `CNAME proxy.kiln.test ${webHost(relayOne)} (proxied)`,
           ])
+        })
+    )
+
+    it.effect(
+      "reconnects copies after a failed sync even if the cached zone list was lost",
+      () =>
+        Effect.gen(function* () {
+          const cloudflare = yield* routedAddress
+          const hostname = "site.kiln.test"
+          assert.isNull(yield* addRoutes(server, [hostname]))
+          const original = cloudflare.records()
+          cloudflare.transfer([destination], "unmarked")
+          // The old token can no longer update the route. An earlier
+          // background refresh has dropped the zone from its cache.
+          yield* Effect.promise(() =>
+            runAppEffect(
+              "Domains.sync",
+              resyncAddressesEffect([], (row) => row.hostname === hostname)
+            )
+          )
+          const status = () =>
+            routeHostnames(server).pipe(
+              Effect.map(
+                (rows) => rows.find((row) => row.hostname === hostname)?.status
+              )
+            )
+          assert.equal(yield* status(), "error")
+          const sql = yield* SqlClient.SqlClient
+          yield* sql.unsafe(
+            `UPDATE ${databaseTableName("domain_integration")} SET zones = '[]' WHERE id = 'cloudflare'`
+          )
+          yield* Effect.promise(() =>
+            reconnect(destination.id, [destination.id])
+          )
+          yield* dnsWorkerPass
+          assert.equal(yield* status(), "active")
+          assert.deepEqual(cloudflare.records(), original)
         })
     )
 

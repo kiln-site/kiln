@@ -468,6 +468,7 @@ function publicConnection(connection: DomainConnection) {
     name: connection.name,
     platform: connection.ownerId === null,
     zones: connection.zones,
+    previousZones: connection.previousZones,
   }
 }
 
@@ -569,6 +570,11 @@ async function prepareConnectionSave(
     existing ? connectionZones(existing.connection) : [],
     zones
   )
+  if (replacements.size && !data.apiToken && !data.reconnectZoneIds?.length) {
+    throw new Error(
+      "A Cloudflare zone moved. Refresh the domain list and choose Reconnect."
+    )
+  }
   const zonesById = new Map(zones.map((zone) => [zone.id, zone]))
   const domains = requested.map(
     (item): Omit<ManagedDomain, "connectionId" | "ownerId"> => {

@@ -437,6 +437,44 @@ describeMysql("web route hostnames", () => {
         })
     )
 
+    it.effect(
+      "discovers new zones without losing the name of a web-only zone that moved",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          fakeCloudflare([ownerZone])
+          const hostname = "shop.owner.example"
+          yield* save(owner, [hostname])
+          const sql = yield* SqlClient.SqlClient
+          yield* sql.unsafe(
+            `UPDATE ${databaseTableName("domain_integration")} SET last_verified_at = NULL WHERE id = 'owner1'`
+          )
+          const extra = { name: "extra.example", id: "a".repeat(32) }
+          fakeCloudflare([extra])
+          yield* save(owner, [hostname, "app.extra.example"])
+          assert.equal(
+            (yield* loadWebHostnameByNameEffect("app.extra.example"))?.zoneId,
+            extra.id
+          )
+          const destination = { ...ownerZone, id: "b".repeat(32) }
+          fakeCloudflare([extra, destination])
+          yield* Effect.promise(() =>
+            saveDomainConnectionHandler({
+              id: "owner1",
+              apiToken: "replacement-cloudflare-token",
+              name: "Shop",
+              domains: [],
+              platform: false,
+            })
+          )
+          yield* reconcileResourceAddressesEffect(app)
+          assert.equal(
+            (yield* loadWebHostnameByNameEffect(hostname))?.zoneId,
+            destination.id
+          )
+        })
+    )
+
     it.effect("leaves a record Kiln didn't create alone", () =>
       Effect.gen(function* () {
         yield* seed

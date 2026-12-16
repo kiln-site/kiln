@@ -38,11 +38,13 @@ export function domainInZone(domain: string, zoneName: string): boolean {
 
 // A vanity domain also remembers its zone if the cached list changed.
 export function connectionZones(connection: {
+  previousZones: ReadonlyArray<{ id: string; name: string }>
   zones: ReadonlyArray<{ id: string; name: string }>
   domains: ReadonlyArray<{ zoneId: string; zoneName: string }>
 }) {
   return [
     ...connection.zones,
+    ...connection.previousZones,
     ...connection.domains.map(({ zoneId, zoneName }) => ({
       id: zoneId,
       name: zoneName,

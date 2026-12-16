@@ -808,14 +808,15 @@ const desiredEffect = Effect.fnUntraced(function* (
 })
 
 // During an approved transfer, only reconnect a unique, uncommented
-// copy of a record Kiln was actively managing. Marked records and missing
-// records follow the normal recovery path. Never infer ownership from a
-// matching name alone or from a route's desired (as yet unwritten) target.
+// copy of a record Kiln managed. A sync against the old zone may have
+// failed or be pending. Its record ID and last written target still stand.
+// Leave unmarked copies being removed or renamed alone.
 export const copiedAddressRecordsEffect = Effect.fn("addresses.copiedRecords")(
   function* (apiToken: string, row: Address & { destination: string }) {
     const none = { copyId: null, srvCopyId: null }
     if (
-      row.status !== "active" ||
+      row.status === "external" ||
+      row.status === "removing" ||
       !row.recordId ||
       !row.target ||
       !row.recordType ||
