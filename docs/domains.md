@@ -13,6 +13,19 @@ Kiln makes carries a comment naming the game server or app it belongs to.
 Records are DNS-only unless a web route turns on Cloudflare's proxy (below);
 a game server's address always is, since players connect to it directly.
 
+After moving a zone to another Cloudflare account, edit the existing
+connection and paste the new token. If exactly one active zone has the
+same name and the old ID is gone, Kiln keeps the vanity selection and
+default. Choose **Reconnect** to move the existing addresses to that zone.
+Kiln finds copied records by their comments and recreates missing records.
+Reconnecting also lets Kiln resume managing an uncommented copy that
+uniquely matches the record it managed, including its target and proxy
+setting. A different web record still needs **Allow Kiln to manage** (below).
+For a game server, review a conflicting record in Cloudflare and remove it
+only if it's obsolete, then sync DNS. Kiln leaves the old account's records
+alone. If a rename or removal was already in progress, check the new zone
+for unmarked copies of the old name. Kiln won't delete those automatically.
+
 ## On an instance's Network page
 
 Every instance's Network page is one **Routes** table, every way the

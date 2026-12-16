@@ -57,7 +57,9 @@ import {
   type VanityDomainChoice,
 } from "@/components/domains-shared"
 import {
+  connectionZones,
   defaultDomainBlacklistPatterns,
+  zoneReplacements,
   domainInZone,
   domainNameSchema,
   validateBlacklistPatterns,
@@ -389,7 +391,7 @@ interface DomainChoice {
 type TokenCheck =
   | { status: "idle" }
   | { status: "checking" }
-  | { count: number; status: "ready" }
+  | { zones: ReadonlyArray<DiscoveredCloudflareZone>; status: "ready" }
   | { message: string; status: "error" }
 
 /**
@@ -436,8 +438,8 @@ export function DomainConnectionDialog({
       connection?.zones ?? []
     )
   })
-  const [defaultZoneId, setDefaultZoneId] = React.useState(
-    () => connection?.domains.find((domain) => domain.isDefault)?.zoneId ?? ""
+  const [preferredDomain, setDefaultDomain] = React.useState(
+    () => connection?.domains.find((domain) => domain.isDefault)?.domain ?? ""
   )
   const [tokenCheck, setTokenCheck] = React.useState<TokenCheck>({
     status: "idle",
@@ -482,7 +484,7 @@ export function DomainConnectionDialog({
             setTokenCheck({ message: errorMessage(cause), status: "error" }),
           onSuccess: ({ zones }) => {
             setChoices((current) => mergeDiscoveredZones(current, zones))
-            setTokenCheck({ count: zones.length, status: "ready" })
+            setTokenCheck({ zones, status: "ready" })
           },
         })
       )
@@ -492,6 +494,15 @@ export function DomainConnectionDialog({
     }
   }, [apiToken, connection?.id, saved, scan])
 
+  const transfers = React.useMemo(() => {
+    if (!connection || tokenCheck.status !== "ready") return []
+    const moved = zoneReplacements(
+      connectionZones(connection),
+      tokenCheck.zones
+    )
+    const ids = new Set(moved.values())
+    return tokenCheck.zones.filter((zone) => ids.has(zone.id))
+  }, [connection, tokenCheck])
   const selected = choices.filter((choice) => choice.selected)
   // The first chosen domain stands in until one is picked, unless the owner
   // already has a default on another connection, which saving would move.
@@ -502,7 +513,7 @@ export function DomainConnectionDialog({
       other.domains.some((domain) => domain.isDefault)
   )
   const effectiveDefault =
-    selected.find((choice) => choice.zoneId === defaultZoneId) ??
+    selected.find((choice) => choice.domain === preferredDomain) ??
     (defaultElsewhere ? undefined : selected[0])
   const settle = async (message: string) => {
     await Promise.all([
@@ -569,6 +580,7 @@ export function DomainConnectionDialog({
         blacklistPatterns: reserved.success,
         defaultDomain,
         domains,
+        reconnectZoneIds: transfers.map(({ id }) => id),
         id: connection?.id,
         name: name.trim(),
         platform,
@@ -668,7 +680,10 @@ export function DomainConnectionDialog({
                     required={!saved}
                     type="password"
                     value={apiToken}
-                    onChange={(event) => setApiToken(event.currentTarget.value)}
+                    onChange={(event) => {
+                      setTokenCheck({ status: "idle" })
+                      setApiToken(event.currentTarget.value)
+                    }}
                   />
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -786,7 +801,7 @@ export function DomainConnectionDialog({
                           choice={choice}
                           isDefault={choice === effectiveDefault}
                           onChange={updateChoice}
-                          onMakeDefault={setDefaultZoneId}
+                          onMakeDefault={setDefaultDomain}
                         />
                       ))
                     ) : (
@@ -854,6 +869,15 @@ export function DomainConnectionDialog({
               </label>
             ) : null}
 
+            {transfers.length > 0 ? (
+              <p className="type-meta wrap-anywhere text-muted-foreground">
+                {transfers.length === 1
+                  ? transfers[0]?.name
+                  : `${transfers.length} zones`}{" "}
+                moved. Reconnect lets Kiln manage identical copies of its DNS
+                records even if their Kiln comments are missing.
+              </p>
+            ) : null}
             {save.error ? <ConfigurationError error={save.error} /> : null}
             {remove.error ? <ConfigurationError error={remove.error} /> : null}
 
@@ -886,7 +910,12 @@ export function DomainConnectionDialog({
                   Cancel
                 </Button>
                 <Button
-                  disabled={pending || tokenInvalid || !name.trim()}
+                  disabled={
+                    pending ||
+                    tokenInvalid ||
+                    !name.trim() ||
+                    (saved && tokenLength > 0 && tokenCheck.status !== "ready")
+                  }
                   type="button"
                   onClick={submit}
                 >
@@ -895,7 +924,7 @@ export function DomainConnectionDialog({
                   ) : (
                     <Check />
                   )}
-                  {saved ? "Save" : "Connect"}
+                  {transfers.length ? "Reconnect" : saved ? "Save" : "Connect"}
                 </Button>
               </div>
             </DialogFooter>
@@ -957,7 +986,7 @@ const DomainZoneRow = React.memo(function DomainZoneRow({
   choice: DomainChoice
   isDefault: boolean
   onChange: (zoneId: string, change: Partial<DomainChoice>) => void
-  onMakeDefault: (zoneId: string) => void
+  onMakeDefault: (domain: string) => void
 }) {
   // Block-level controls keep the row steady when a selection changes.
   return (
@@ -1004,7 +1033,7 @@ const DomainZoneRow = React.memo(function DomainZoneRow({
             disabled={!choice.selected}
             name="default-domain"
             type="radio"
-            onChange={() => onMakeDefault(choice.zoneId)}
+            onChange={() => onMakeDefault(choice.domain)}
           />
           <span
             className={`flex size-4 items-center justify-center rounded-full border peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40 ${
@@ -1029,7 +1058,17 @@ function mergeDiscoveredZones(
   current: ReadonlyArray<DomainChoice>,
   zones: ReadonlyArray<DiscoveredCloudflareZone>
 ): Array<DomainChoice> {
-  const byZone = new Map(current.map((choice) => [choice.zoneId, choice]))
+  const replacements = zoneReplacements(
+    current.map(({ zoneId, zoneName }) => ({ id: zoneId, name: zoneName })),
+    zones
+  )
+  const byZone = new Map<string, DomainChoice>()
+  for (const choice of current) {
+    const zoneId = replacements.get(choice.zoneId) ?? choice.zoneId
+    if (choice.selected || !byZone.has(zoneId)) {
+      byZone.set(zoneId, { ...choice, zoneId })
+    }
+  }
   const reachable = new Set(zones.map((zone) => zone.id))
   return [
     ...zones.map((zone): DomainChoice => {
@@ -1044,7 +1083,7 @@ function mergeDiscoveredZones(
             zoneName: zone.name,
           }
     }),
-    ...current
+    ...[...byZone.values()]
       .filter((choice) => choice.selected && !reachable.has(choice.zoneId))
       .map((choice) => ({ ...choice, missing: true })),
   ]
