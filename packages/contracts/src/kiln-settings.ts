@@ -65,6 +65,39 @@ const whole =
         : `${name} must be a whole number from ${minimum} to ${maximum}`
     )
 
+export const DEFAULT_NETWORK_POOL = "auto"
+export const PRIVATE_NETWORK_RANGE = "10.64.0.0/12"
+
+const ipv4Range = z.cidrv4()
+
+// Count aligned /24 slots in a single RFC 1918 block. Keep 10.128.0.0/10
+// for the routes tunnel gateways advertise.
+export function privateNetworkPool(value: string) {
+  if (!ipv4Range.safeParse(value).success) return null
+  const [ip, prefix] = value.split("/")
+  const [a, b, c, d] = ip!.split(".").map(Number)
+  const size = 2 ** (24 - Number(prefix))
+  const start = a! * 65536 + b! * 256 + c!
+  if (size < 1 || d !== 0 || start % size !== 0) return null
+  if (
+    (a === 10 &&
+      ((b! < 128 && size <= 32768) || (b! >= 192 && size <= 16384))) ||
+    (a === 172 && b! >= 16 && b! <= 31 && size <= 4096) ||
+    (a === 192 && b === 168 && size <= 256)
+  )
+    return { start, size }
+  return null
+}
+
+export const networkPoolSetting = matching(
+  "KILN_RELAY_NETWORK_POOL",
+  (value) =>
+    value === "auto" ||
+    value === "docker" ||
+    privateNetworkPool(value) !== null,
+  "KILN_RELAY_NETWORK_POOL must be an aligned private IPv4 range from /9 to /24 outside 10.128.0.0/10, such as 10.64.0.0/12, or auto or docker"
+)
+
 const onOff: Rule = (name) =>
   oneOf(name, ["true", "false"], `${name} must be true or false`)
 
@@ -242,6 +275,14 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
       relay: true,
     }
   ),
+  define("KILN_RELAY_NETWORK_POOL", () => networkPoolSetting, {
+    group: "Relays",
+    description: `Auto respects custom Docker pools and otherwise uses ${PRIVATE_NETWORK_RANGE} for new networks. Enter a private range that avoids your LAN and VPN, or docker to use Docker’s own settings. Existing networks keep their addresses.`,
+    kind: "text",
+    fallback: DEFAULT_NETWORK_POOL,
+    relay: true,
+    installationWide: true,
+  }),
   define("KILN_RELAY_DISCOVER_PUBLIC_IP", onOff, {
     group: "Relays",
     description:

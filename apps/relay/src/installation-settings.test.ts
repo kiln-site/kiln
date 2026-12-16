@@ -7,6 +7,38 @@ import { Effect } from "effect"
 import { loadInstallationSettings } from "./installation-settings.js"
 
 describe("the installation's settings a Relay keeps", () => {
+  it.effect(
+    "rejects public, misaligned and tunnel ranges without losing the saved network pool",
+    () =>
+      withDataFolder((folder) =>
+        Effect.gen(function* () {
+          const container = { KILN_RELAY_DATA_DIR: folder }
+          const relay = loadInstallationSettings(container)
+          const save = (value: string) =>
+            relay.take({
+              settings: { KILN_RELAY_NETWORK_POOL: value },
+              take: [],
+            })
+          const answer = yield* save("10.80.0.0/12")
+          assert.deepStrictEqual(answer.restart, [])
+          for (const invalid of [
+            "8.8.0.0/16",
+            "10.80.1.0/12",
+            "10.128.0.0/10",
+            "10.0.0.0/8",
+            "172.31.0.0/25",
+            "192.168.1.1/24",
+          ]) {
+            yield* Effect.flip(save(invalid))
+          }
+          assert.strictEqual(
+            loadInstallationSettings(container).kept("KILN_RELAY_NETWORK_POOL"),
+            "10.80.0.0/12"
+          )
+        })
+      )
+  )
+
   it.effect("are read at its next start, from the file it kept them in", () =>
     withDataFolder((folder) =>
       Effect.gen(function* () {

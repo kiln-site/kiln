@@ -21,6 +21,8 @@ import type {
   ResourceLimits,
 } from "@workspace/contracts"
 import {
+  DEFAULT_NETWORK_POOL,
+  networkPoolSetting,
   decodeRecoveryCode,
   decodeRelayJoinLink,
   isKilnInstallationId,
@@ -176,6 +178,7 @@ export interface RelayConfig {
   desktopImage: string
   /** Where a Relay in Docker on a Mac reaches the Mac's Screen Sharing. */
   screenSharingAddress: { readonly host: string; readonly port: number }
+  networkPool: string
   // Where the host's filesystem is mounted; Files are off when it isn't.
   hostRootDirectory: string
   gameHost: string
@@ -430,6 +433,9 @@ export function loadConfig(
       )
     ),
     screenSharingAddress: read(screenSharingAddress),
+    networkPool: read(
+      networkPoolSetting.pipe(Config.withDefault(DEFAULT_NETWORK_POOL))
+    ),
     hostRootDirectory: read(
       text("KILN_RELAY_HOST_ROOT").pipe(Config.withDefault("/host"))
     ),

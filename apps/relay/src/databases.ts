@@ -82,6 +82,7 @@ import {
   type DockerExecProcess,
   streamIntoProcess,
 } from "./docker-engine.js"
+import { createPrivateNetwork } from "./network-pool.js"
 import { instanceIdFrom, physicalKey } from "./instance-keys.js"
 import { provisioningStatus } from "./provisioning.js"
 import {
@@ -565,7 +566,11 @@ export class DatabaseDriver {
       )
       volumeCreated = true
       await Effect.runPromise(
-        this.#engine.createNetwork({ internal: true, labels, name: network })
+        createPrivateNetwork(this.#engine, this.#config, {
+          internal: true,
+          labels,
+          name: network,
+        })
       )
       networkCreated = true
       if (brick.engine === "redis" || brick.engine === "valkey") {

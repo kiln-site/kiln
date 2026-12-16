@@ -130,3 +130,28 @@ docker exec kiln-relay kiln-relay platform set KILN_URL https://kiln.example.com
 
 Hearth restarts at the address and sends it to the Relay, which restarts and
 moves Kiln as above.
+
+## Private networks
+
+`KILN_RELAY_NETWORK_POOL` applies as soon as a Relay accepts the settings.
+Like the panel address, this range stays with the installation on import.
+The default, `auto`, honors custom IPv4 address pools and their subnet
+sizes reported by Docker's `/info`. Otherwise each Relay allocates /24
+bridges from `10.64.0.0/12` for Apps, databases, public database gates and
+plain Compose networks. Compose keeps control of networks with custom
+names or options. Tunnels keep their own /24s in `10.128.0.0/10`.
+
+On creation the Relay excludes overlapping Docker networks and the host's
+main IPv4 routes from `/host/proc/1/net/route`. Allow for policy routing and
+remote VPN subnets that aren't visible there when choosing the range.
+Docker arbitrates concurrent claims. Removing a network releases its subnet.
+An empty App network can belong to an undeployed App, so preserve it until
+the App is deleted. A failed Compose build or allocation releases newly
+created, unattached project networks.
+
+A private range overrides custom Docker pools. If it fills up, provisioning
+stops. With `auto`, a full or entirely routed range falls back to Docker.
+Without a readable host route table the Relay also uses Docker's pools.
+On Engine 29 and later these fallbacks request /24s from the built-in
+pools. The explicit `docker` setting always leaves the size to Docker.
+No change rewrites daemon settings or renumbers existing networks.

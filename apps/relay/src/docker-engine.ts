@@ -144,6 +144,9 @@ export interface DockerContainerInspect {
 }
 
 export interface DockerNetwork {
+  readonly IPAM?: {
+    readonly Config?: ReadonlyArray<{ readonly Subnet?: string }> | null
+  }
   readonly Containers?: Readonly<
     Record<string, { readonly IPv4Address?: string; readonly Name: string }>
   > | null
@@ -246,6 +249,10 @@ export class DockerEngine {
       readonly Architecture?: string
       readonly CgroupDriver?: string
       readonly CgroupVersion?: string
+      readonly DefaultAddressPools?: ReadonlyArray<{
+        readonly Base: string
+        readonly Size: number
+      }> | null
       readonly DockerRootDir?: string
       readonly KernelVersion?: string
       readonly Labels?: ReadonlyArray<string> | null
@@ -1157,6 +1164,8 @@ export class DockerEngine {
   ): Effect.Effect<ReadonlyArray<DockerNetwork>, DockerEngineError> {
     return this.#json({
       method: "GET",
+      // Thousands of bridges with labels can exceed the usual 4 MiB.
+      maxBytes: 32 * 1024 * 1024,
       path: `/networks${query({
         filters: options.filters && JSON.stringify(options.filters),
       })}`,

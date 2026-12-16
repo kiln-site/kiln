@@ -37,6 +37,40 @@ import {
   saveRelayDockerPolicy,
 } from "@/server/relay-docker"
 
+function PrivateNetworks({
+  pool,
+}: {
+  pool: RelayDockerStorage["networkPool"]
+}) {
+  if (typeof pool === "string") {
+    const description = {
+      custom: "Docker managed · Custom pools",
+      docker: "Docker managed",
+      unavailable: "Docker managed · Host routes unavailable",
+      full: "Docker managed · Default range full",
+      unknown: "Capacity unavailable",
+    }[pool]
+    return <InfoFact label="Private networks">{description}</InfoFact>
+  }
+  const low = pool.available <= pool.total / 10
+  return (
+    <InfoFact label="Private networks">
+      <span className={low ? "text-amber-200 light:text-amber-800" : undefined}>
+        {pool.available.toLocaleString()} of {pool.total.toLocaleString()}{" "}
+        available in {pool.range}
+        {low ? " · Low capacity" : null}
+      </span>
+      <InfoHint label="About private networks" title="Private networks">
+        <p>
+          Each network uses a /24. Docker networks and host routes reduce the
+          available count. Change KILN_RELAY_NETWORK_POOL in Kiln → Info →
+          Settings.
+        </p>
+      </InfoHint>
+    </InfoFact>
+  )
+}
+
 // What Docker holds on the Relay's host, what Kiln's cleanup could remove
 // of it, and a cleanup now for someone who may configure the Relay.
 export function RelayDockerStorageSection({
@@ -120,6 +154,7 @@ export function RelayDockerStorageSection({
           </p>
         </InfoHint>
       </InfoFact>
+      <PrivateNetworks pool={storage.networkPool} />
       <InfoFact label="Build cache">
         {formatBytes(storage.buildCache.bytes)}
         {storage.buildCache.reclaimableBytes > 0

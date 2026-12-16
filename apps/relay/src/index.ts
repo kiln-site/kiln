@@ -30,6 +30,7 @@ import {
   backupTaskListRequestSchema,
   decodeRelayJoinLink,
   relayInstallationReplaceInputSchema,
+  DEFAULT_NETWORK_POOL,
   relaySettingsWriteSchema,
   backupTaskInputSchema,
   redactRelayBackupTask,
@@ -4647,8 +4648,11 @@ async function executeControlRequest(
         "relay.settings.write",
         Effect.gen(function* () {
           const taken = yield* installationSettings.take(input)
-          // Kiln's address is the one setting a Relay acts on as it takes
-          // it: it goes on reaching this Hearth where Kiln is from now on.
+          // Drivers read this when creating a network. Keep the networks
+          // already in use, including any deployment in progress.
+          config.networkPool =
+            installationSettings.kept("KILN_RELAY_NETWORK_POOL") ??
+            DEFAULT_NETWORK_POOL
           const moved = installationSettings.kept("KILN_URL")
           const sender = yield* startup.state.findClientById(client.id)
           if (sender && address && moved) {
