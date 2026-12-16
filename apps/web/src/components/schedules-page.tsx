@@ -199,6 +199,7 @@ import {
 import {
   accessCapabilitiesQueryOptions,
   backupStorageQueryOptions,
+  githubSyncOverviewQueryOptions,
   githubSyncRunsQueryOptions,
   queryKeys,
   relaySnapshotQueryOptions,
@@ -3492,6 +3493,13 @@ const ActionEditor = React.memo(function ActionEditor({
             <span className="type-support truncate text-muted-foreground">
               Use Relay cleanup settings
             </span>
+          ) : action.type === "sync" ? (
+            <SyncSelect
+              value={action.referenceId}
+              onChange={(referenceId) =>
+                changeAction({ ...action, referenceId })
+              }
+            />
           ) : action.type === "wait" ? (
             <WaitEditorFields action={action} onChange={onChange} />
           ) : null}
@@ -3751,6 +3759,42 @@ function ActionCompatibilityWarning({
   )
 }
 
+function SyncSelect({
+  value,
+  onChange,
+}: {
+  value: string
+  onChange: (id: string) => void
+}) {
+  const { data, isPending } = useQuery(githubSyncOverviewQueryOptions())
+  const options = data?.syncs.filter((sync) => sync.canManage) ?? []
+  if (!options.length)
+    return (
+      <span className="type-support text-muted-foreground">
+        {isPending
+          ? "Loading syncs…"
+          : "Create a GitHub sync in Automations first."}
+      </span>
+    )
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger
+        aria-label="GitHub sync"
+        className="h-8 max-w-full min-w-0 [&_[data-slot=select-value]]:truncate"
+      >
+        <SelectValue placeholder="Choose a sync" />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((sync) => (
+          <SelectItem key={sync.id} value={sync.id}>
+            {sync.repository} · {sync.branch} → {sync.target.name}{" "}
+            {sync.targetPath}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
 const ScheduleActionTypeSelect = React.memo(function ScheduleActionTypeSelect({
   action,
   index,
@@ -4120,6 +4164,8 @@ function ActionIcon({
     return <ShieldCheck className={className} aria-hidden="true" />
   if (type === "docker_cleanup")
     return <BrushCleaning className={className} aria-hidden="true" />
+  if (type === "sync")
+    return <FolderSync className={className} aria-hidden="true" />
   const Icon =
     type === "console_command"
       ? Code2
@@ -4136,6 +4182,7 @@ function actionLabel(type: ScheduleAction["type"]) {
   if (type === "check_updates") return "Check for updates"
   if (type === "security_scan") return "Security scan"
   if (type === "docker_cleanup") return "Docker cleanup"
+  if (type === "sync") return "Sync"
   if (type === "console_command") return "Command"
   if (type === "backup") return "Backup"
   if (type === "wait") return "Wait"
@@ -4339,6 +4386,7 @@ function createScheduleAction(
   if (type === "check_updates") return { id, type }
   if (type === "security_scan") return { id, type }
   if (type === "docker_cleanup") return { id, type }
+  if (type === "sync") return { id, type, referenceId: "" }
   if (type === "console_command") return { command: "", id, type }
   if (type === "backup") {
     return {
@@ -4475,6 +4523,7 @@ function isCompleteScheduleAction(
 }
 
 function scheduleActionIsConfigured(action: ScheduleAction) {
+  if (action.type === "sync") return Boolean(action.referenceId)
   if (action.type === "console_command") return action.command.trim().length > 0
   if (action.type === "wait") {
     return Number.isSafeInteger(action.duration) && action.duration > 0

@@ -276,3 +276,7 @@ findings in Security. A Relay is distinct from the Kiln installation.
 **Docker cleanup** waits for each selected Relay to apply its automatic
 cleanup policy. It keeps the grace period and cache limits, leaves manual
 destructive options off, and does not replace the Relay’s own timer.
+
+**Sync** uses an existing GitHub sync and its saved destination. Select Kiln
+and choose a sync in the action row. Administrators can queue it on a timer
+in addition to its existing triggers. The Sync page tracks the transfer.

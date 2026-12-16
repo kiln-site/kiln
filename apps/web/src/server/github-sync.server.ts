@@ -1035,7 +1035,7 @@ export async function connectionRepository(
   )
 }
 
-async function manageableSync(user: AuthenticatedUser, id: string) {
+export async function manageableSync(user: AuthenticatedUser, id: string) {
   const sync = await runAppEffect("github.sync.load", loadGitHubSyncEffect(id))
   await requireTargetWrite(user, {
     id: sync.resourceId,
