@@ -12,6 +12,7 @@ import {
 } from "./backups.js"
 
 export const scheduleActionTypeSchema = z.enum([
+  "deploy",
   "console_command",
   "backup",
   "power",
@@ -26,6 +27,7 @@ export const scheduleExecutors: Record<
   ScheduleActionType,
   "relay" | "hearth" | "either"
 > = {
+  deploy: "hearth",
   console_command: "relay",
   backup: "relay",
   power: "relay",
@@ -153,6 +155,11 @@ export const scheduleWaitActionSchema = z
   .strict()
 
 export const scheduleActionSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    id: scheduleActionIdSchema,
+    type: z.literal("deploy"),
+    targetKeys: scheduleActionTargetKeysSchema,
+  }),
   scheduleConsoleCommandActionSchema,
   scheduleBackupActionSchema,
   schedulePowerActionSchema,
@@ -710,6 +717,12 @@ export function scheduleActionSupportsTarget(
   },
   target: Pick<ScheduleTarget, "kind">
 ): boolean {
+  if (action.type === "deploy")
+    return (
+      target.kind === "instance" ||
+      target.kind === "app" ||
+      target.kind === "database"
+    )
   if (action.type === "wait") return true
   // A game server's goes to its console; a database's runs in its
   // container's shell, and an App's in one of its services'. Kiln and a

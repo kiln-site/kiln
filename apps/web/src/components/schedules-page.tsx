@@ -12,6 +12,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query"
 import {
+  Rocket,
   ArrowDown,
   ArrowUp,
   Check,
@@ -632,7 +633,7 @@ const ScheduleTable = React.memo(function ScheduleTable({
               ? "Try a schedule name, cron expression, action, or target."
               : scope
                 ? "Choose another scope or create a schedule for it."
-                : "Create Relay-owned automation that keeps running when Hearth is offline."}
+                : "Choose what to run, where to run it and when."}
           </span>
         }
         icon={
@@ -3465,6 +3466,10 @@ const ActionEditor = React.memo(function ActionEditor({
                 <SelectItem value="kill">Kill</SelectItem>
               </SelectContent>
             </Select>
+          ) : action.type === "deploy" ? (
+            <span className="type-support truncate text-muted-foreground">
+              Deploy with current settings
+            </span>
           ) : action.type === "wait" ? (
             <WaitEditorFields action={action} onChange={onChange} />
           ) : null}
@@ -4085,6 +4090,8 @@ function ActionIcon({
   type: ScheduleAction["type"]
   className?: string
 }) {
+  if (type === "deploy")
+    return <Rocket className={className} aria-hidden="true" />
   const Icon =
     type === "console_command"
       ? Code2
@@ -4097,6 +4104,7 @@ function ActionIcon({
 }
 
 function actionLabel(type: ScheduleAction["type"]) {
+  if (type === "deploy") return "Deploy"
   if (type === "console_command") return "Command"
   if (type === "backup") return "Backup"
   if (type === "wait") return "Wait"
@@ -4285,6 +4293,7 @@ function createScheduleAction(
   type: ScheduleAction["type"],
   id: string
 ): ScheduleAction {
+  if (type === "deploy") return { id, type }
   if (type === "console_command") return { command: "", id, type }
   if (type === "backup") {
     return {
