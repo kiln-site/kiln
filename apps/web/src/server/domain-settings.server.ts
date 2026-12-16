@@ -22,6 +22,7 @@ import {
   listUsableVanityDomainsEffect,
   loadDomainConnectionCredentialEffect,
   loadDomainConnectionEffect,
+  refreshDomainConnectionZonesEffect,
   removeManualDomainEffect,
   requireConnectionUnusedEffect,
   saveDomainConnectionEffect,
@@ -495,6 +496,45 @@ function zoneNameFor(
 // its zones needs no lock.
 const connectionKey = (connectionId: string) =>
   `cloudflare-connection:${connectionId}`
+
+// Refresh the same connections the Domains page can edit. A failed token
+// keeps its cache and does not prevent other accounts from updating.
+const refreshConnections = operation<void>()({
+  name: "dns.connection.refresh",
+  doing: "Refreshing Cloudflare domains",
+  authorize: ({ user }) =>
+    Effect.gen(function* () {
+      const person = yield* signedIn(user)
+      return yield* listDomainConnectionsEffect(
+        isPlatformAdmin(person) ? [null, person.id] : [person.id]
+      )
+    }),
+  locks: ({ context }) =>
+    context.map(({ id }) => exclusive(partKey(connectionKey(id), "settings"))),
+  run: ({ context }) =>
+    Effect.forEach(
+      context,
+      (connection) =>
+        refreshDomainConnectionZonesEffect(connection).pipe(
+          Effect.match({
+            onFailure: () => connection.name,
+            onSuccess: () => null,
+          })
+        ),
+      { concurrency: 4 }
+    ).pipe(Effect.map((names) => names.filter((name) => name !== null))),
+  publish: ({ context, exit }) => {
+    if (exit._tag === "Success" && exit.value.length < context.length) {
+      publishDomainChange()
+    }
+  },
+})
+
+export async function refreshCloudflareDomainsHandler() {
+  return runOperationPromise(refreshConnections, undefined, {
+    user: await requireEligibleResourceUser(),
+  })
+}
 
 /** The zones a pasted token, or a saved connection's, can manage. */
 export async function discoverCloudflareDomainsHandler(

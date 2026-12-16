@@ -37,6 +37,7 @@ import {
 import { loadDomainConnectionCredentialEffect } from "@/effect/domains"
 import {
   getDomainSettingsHandler,
+  refreshCloudflareDomainsHandler,
   saveDomainConnectionHandler,
 } from "./domain-settings.server"
 import { syncInstanceDomains } from "./instance-domains.server"
@@ -551,6 +552,87 @@ describeMysql("a game server's address and its web routes", () => {
       assert.isNull(yield* addRoutes(server, ["arena.kiln.test"]))
       return cloudflare
     })
+
+    it.effect(
+      "refreshes a legacy zone cache with the account of each zone",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const cloudflare = fakeCloudflare()
+          const settings = Effect.promise(() => getDomainSettingsHandler())
+          assert.deepEqual((yield* settings).connections[0]?.zones, [zone])
+
+          const first = {
+            ...zone,
+            account: { id: "a".repeat(32), name: "Studio" },
+          }
+          const second = {
+            id: "b".repeat(32),
+            name: "other.test",
+            account: { id: "c".repeat(32) },
+          }
+          cloudflare.transfer([first, second], false)
+          yield* Effect.promise(() => refreshCloudflareDomainsHandler())
+          assert.deepEqual((yield* settings).connections[0]?.zones, [
+            first,
+            second,
+          ])
+
+          const renamed = {
+            ...first,
+            account: { ...first.account, name: "Workshop" },
+          }
+          cloudflare.transfer([renamed, second], false)
+          yield* Effect.promise(() => refreshCloudflareDomainsHandler())
+          assert.deepEqual((yield* settings).connections[0]?.zones, [
+            renamed,
+            second,
+          ])
+        })
+    )
+
+    it.effect(
+      "keeps failed connections cached and only reports failures the caller can manage",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const cached = {
+            id: "d".repeat(32),
+            name: "previous.test",
+            account: { id: "e".repeat(32), name: "Previous" },
+          }
+          yield* insertRows(
+            "domain_integration",
+            [user.id, "another-user"].map((owner) => ({
+              id: owner,
+              provider: "cloudflare",
+              owner_id: owner,
+              name: owner,
+              api_token_ciphertext: "unreadable",
+              blacklist_patterns: "[]",
+              zones: JSON.stringify([cached]),
+              created_at: 0,
+              updated_at: 0,
+            }))
+          )
+          const active = {
+            ...zone,
+            account: { id: "f".repeat(32), name: "Active" },
+          }
+          fakeCloudflare().transfer([active], false)
+          const failed = yield* Effect.promise(() =>
+            refreshCloudflareDomainsHandler()
+          )
+          assert.deepEqual(failed, [user.id])
+          const { connections } = yield* Effect.promise(() =>
+            getDomainSettingsHandler()
+          )
+          assert.deepEqual(
+            connections.flatMap((connection) => connection.zones),
+            [active, cached]
+          )
+        })
+    )
 
     const destination = { ...zone, id: "b".repeat(32) }
     const reconnect = (zoneId: string, reconnectZoneIds: string[] = []) =>

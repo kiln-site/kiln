@@ -2,6 +2,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect, Option, Schema } from "effect"
 
 import type { Address } from "@/effect/addresses"
+import { listCloudflareZonesEffect } from "@/effect/cloudflare-api"
 import { Database } from "@/effect/database"
 import {
   CredentialError,
@@ -9,7 +10,10 @@ import {
   ResourceNotFoundError,
 } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
-import { domainBlacklistPatternsSchema } from "@/lib/domain-schemas"
+import {
+  domainBlacklistPatternsSchema,
+  type CloudflareZone,
+} from "@/lib/domain-schemas"
 import { betterAuthSecrets } from "@/lib/environment"
 
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
@@ -20,12 +24,21 @@ const CLOUDFLARE_API_TOKEN_PURPOSE = "kiln-cloudflare-api-token"
 const decodeJsonString = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Unknown)
 )
+const zoneFields = {
+  name: Schema.String,
+  account: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.optionalKey(Schema.String),
+    })
+  ),
+}
 const ZonesSchema = Schema.Array(
   Schema.Union([
-    Schema.Struct({ id: Schema.String, name: Schema.String }),
+    Schema.Struct({ id: Schema.String, ...zoneFields }),
     // Kept only for matching existing addresses during a reconnect. No
     // "id" key, so a new reservation can't use it as an accessible zone.
-    Schema.Struct({ previousId: Schema.String, name: Schema.String }),
+    Schema.Struct({ previousId: Schema.String, ...zoneFields }),
   ])
 )
 
@@ -50,11 +63,6 @@ export interface ManagedDomain {
   zoneName: string
 }
 
-export interface DomainZone {
-  id: string
-  name: string
-}
-
 /** A Cloudflare API token someone, or the platform, connected. */
 export interface DomainConnection {
   /**
@@ -72,9 +80,9 @@ export interface DomainConnection {
   ownerId: string | null
   provider: "cloudflare"
   /** The zones its token reached when last checked, by name. */
-  zones: Array<DomainZone>
+  zones: Array<CloudflareZone>
   /** Missing from the last background check but still used by an address. */
-  previousZones: Array<DomainZone>
+  previousZones: Array<CloudflareZone>
 }
 
 export interface DomainConnectionCredential extends DomainConnection {
@@ -257,7 +265,7 @@ export const saveDomainConnectionEffect = Effect.fn("domains.connection.save")(
     name: string
     ownerId: string | null
     /** Zones the token can manage; kept domains must be among them. */
-    zones: ReadonlyArray<DomainZone>
+    zones: ReadonlyArray<CloudflareZone>
   }) {
     const database = yield* Database
     const ciphertext =
@@ -511,9 +519,13 @@ export const saveDomainConnectionEffect = Effect.fn("domains.connection.save")(
 
 // An incidental lookup mustn't overwrite a newer save or forget the
 // original zone name a web-only address will need on a transfer.
-export const updateDomainConnectionZonesEffect = Effect.fn(
-  "domains.connection.updateZones"
-)(function* (connection: DomainConnection, zones: ReadonlyArray<DomainZone>) {
+export const refreshDomainConnectionZonesEffect = Effect.fn(
+  "domains.connection.refreshZones"
+)(function* (connection: DomainConnection) {
+  const { apiToken } = yield* loadDomainConnectionCredentialEffect(
+    connection.id
+  )
+  const zones = yield* listCloudflareZonesEffect(apiToken)
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
   const reachable = new Set(zones.map((zone) => zone.id))
@@ -545,7 +557,7 @@ export const updateDomainConnectionZonesEffect = Effect.fn(
       const used = new Set(references.map((row) => row.zone_id))
       const previous = lost
         .filter((zone) => used.has(zone.id))
-        .map(({ id, name }) => ({ previousId: id, name }))
+        .map(({ id, ...zone }) => ({ previousId: id, ...zone }))
       yield* transaction.execute(
         `UPDATE ${databaseTable("domain_integration")}
             SET zones = ?, last_verified_at = ?, last_error = NULL, updated_at = ?
@@ -554,6 +566,7 @@ export const updateDomainConnectionZonesEffect = Effect.fn(
       )
     })
   )
+  return { ...connection, zones }
 })
 
 /**
@@ -725,9 +738,11 @@ function publicConnection(
     ownerId: row.owner_id,
     provider: row.provider,
     zones: cache.flatMap((zone) => ("id" in zone ? [zone] : [])),
-    previousZones: cache.flatMap((zone) =>
-      "previousId" in zone ? [{ id: zone.previousId, name: zone.name }] : []
-    ),
+    previousZones: cache.flatMap((zone) => {
+      if (!("previousId" in zone)) return []
+      const { previousId, ...fields } = zone
+      return [{ id: previousId, ...fields }]
+    }),
   }
 }
 

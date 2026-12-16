@@ -1,5 +1,6 @@
 import { Effect, Option, Schema } from "effect"
 
+import type { CloudflareZone } from "@/lib/domain-schemas"
 import { ExternalServiceError } from "@/effect/errors"
 
 const cloudflareApiBaseUrl = "https://api.cloudflare.com/client/v4"
@@ -10,6 +11,14 @@ const CloudflareErrorSchema = Schema.Struct({
 })
 
 const CloudflareZoneSchema = Schema.Struct({
+  account: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        id: Schema.optionalKey(Schema.String),
+        name: Schema.optionalKey(Schema.String),
+      })
+    )
+  ),
   id: Schema.String,
   name: Schema.String,
   status: Schema.optionalKey(Schema.String),
@@ -52,11 +61,6 @@ const cloudflareEnvelopeSchema = <TValue>(result: Schema.Decoder<TValue>) =>
     result_info: Schema.optionalKey(CloudflareResultInfoSchema),
     success: Schema.Boolean,
   })
-
-export interface CloudflareZone {
-  id: string
-  name: string
-}
 
 export interface CloudflareDnsRecord {
   id: string
@@ -145,7 +149,14 @@ export const listCloudflareZonesEffect = Effect.fn("cloudflare.zones.list")(
       )
       for (const zone of result) {
         if (zone.status === undefined || zone.status === "active") {
-          zones.push({ id: zone.id, name: zone.name.toLowerCase() })
+          const active: CloudflareZone = {
+            id: zone.id,
+            name: zone.name.toLowerCase(),
+          }
+          if (zone.account?.id) {
+            active.account = { ...zone.account, id: zone.account.id }
+          }
+          zones.push(active)
         }
       }
       if (!resultInfo?.total_pages || page >= resultInfo.total_pages) break

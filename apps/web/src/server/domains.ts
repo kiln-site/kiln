@@ -33,6 +33,7 @@ import {
   getDomainSettingsHandler,
   getManualWebHostnamesHandler,
   manualDomainInputSchema,
+  refreshCloudflareDomainsHandler,
   removeManualDomainHandler,
   removeManualDomainInputSchema,
   resyncDomainAssignmentsHandler,
@@ -403,10 +404,9 @@ export interface ManualDomainOverview {
   platform: boolean
 }
 
-export interface DiscoveredCloudflareZone {
-  id: string
-  name: string
-}
+export const refreshCloudflareDomains = createServerFn({
+  method: "POST",
+}).handler(() => refreshCloudflareDomainsHandler())
 
 export const getDomainSettings = createServerFn({ method: "GET" }).handler(() =>
   getDomainSettingsHandler()

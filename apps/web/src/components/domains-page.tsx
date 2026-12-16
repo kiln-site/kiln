@@ -40,6 +40,7 @@ import {
   DataTableActionGroup,
   DataTableEmptyState,
 } from "@/components/data-table"
+import { DomainAccountRows } from "@/components/domain-account-rows"
 import { CloudflareProxyStatus } from "@/components/cloudflare-proxy-status"
 import { DataTable } from "@/components/data-table-view"
 import {
@@ -85,7 +86,11 @@ import {
   type DataTableSearchStore,
 } from "@/lib/data-table-search"
 import type { DataTableSource } from "@/lib/data-table-source"
-import { connectionZones } from "@/lib/domain-schemas"
+import {
+  connectionZones,
+  zoneReplacements,
+  type CloudflareZone,
+} from "@/lib/domain-schemas"
 import {
   appDirectoryQueryOptions,
   domainSettingsQueryOptions,
@@ -94,6 +99,7 @@ import {
   serverDirectoryQueryOptions,
 } from "@/lib/query-options"
 import {
+  refreshCloudflareDomains,
   resyncDomainAssignments,
   type ManagedDomainOverview,
   type WebHostnameOverview,
@@ -416,6 +422,7 @@ function useScopeOptions(): Array<ScopeOption> {
 
 /** A domain in the rail. */
 interface RailDomain {
+  account: CloudflareZone["account"] | null
   /** Opens to edit it; null when the person can't. */
   connection: DomainConnectionOverview | null
   error: string | null
@@ -441,16 +448,23 @@ function railDomains(
       connection.domains.map((domain) => [domain.zoneId, domain])
     )
     const reachable = new Set(connection.zones.map((zone) => zone.id))
+    const accounts = new Map(
+      [...connection.previousZones, ...connection.zones].map((zone) => [
+        zone.id,
+        zone.account,
+      ])
+    )
     // A refresh can already see a replacement ID. Show one row per zone,
     // keeping the saved assignment and its warning until the owner reconnects.
-    const byName = new Map(
-      connectionZones(connection).map((zone) => [zone.name, zone.id])
-    )
+    const saved = connectionZones(connection)
+    const replacements = zoneReplacements(saved, connection.zones)
+    const byName = new Map(saved.map((zone) => [zone.name, zone.id]))
     for (const [zoneName, zoneId] of byName) {
       const domain = vanity.get(zoneId)
       const name = domain?.domain ?? zoneName
       listed.add(name)
       domains.push({
+        account: accounts.get(replacements.get(zoneId) ?? zoneId),
         connection,
         error:
           connection.lastError ??
@@ -466,6 +480,7 @@ function railDomains(
     // A connection that reaches nothing still needs a way in.
     if (byName.size === 0) {
       domains.push({
+        account: undefined,
         connection,
         error: connection.lastError ?? "No zones",
         key: connection.id,
@@ -478,6 +493,7 @@ function railDomains(
   for (const domain of data.platformDomains) {
     if (listed.has(domain.domain)) continue
     domains.push({
+      account: null,
       connection: null,
       error: null,
       key: `shared:${domain.domain}`,
@@ -494,13 +510,15 @@ function railDomains(
   )
 }
 
+const railDomainHasWarning = (domain: RailDomain) => domain.error !== null
+
 /** The domains Kiln keeps DNS records on, the person's own then Kiln's. */
 const DomainsRail = React.memo(function DomainsRail({
   onOpenConnection,
   settings,
 }: {
   onOpenConnection: (connection: DomainConnectionOverview | null) => void
-  settings: Pick<DomainSettings, "connections" | "platformDomains">
+  settings: Pick<DomainSettings, "connections" | "platformDomains" | "userId">
 }) {
   const domains = React.useMemo(() => railDomains(settings), [settings])
   return (
@@ -525,22 +543,19 @@ const DomainsRail = React.memo(function DomainsRail({
               aria-label="Automatic DNS domains"
               className="w-full table-fixed"
             >
-              <thead>
-                <tr className="border-b border-border/60">
-                  <th className="type-technical-label px-3 py-2 text-left font-normal text-muted-foreground">
-                    Domain
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {domains.map((domain) => (
+              <DomainAccountRows
+                columns={1}
+                hasWarning={railDomainHasWarning}
+                rows={domains}
+                userId={settings.userId}
+                renderRow={(domain) => (
                   <RailDomainRow
                     key={domain.key}
                     domain={domain}
                     onOpen={onOpenConnection}
                   />
-                ))}
-              </tbody>
+                )}
+              />
             </table>
           </div>
         ) : null
@@ -646,7 +661,7 @@ const RailDomainRow = React.memo(function RailDomainRow({
     </>
   )
   const className =
-    "flex h-10 w-full items-center gap-2 px-3 text-left outline-none"
+    "flex h-10 w-full items-center gap-2 pr-3 pl-6 text-left outline-none 2xl:pl-10"
   const { connection } = domain
   return (
     <tr className="border-b border-border/60 last:border-b-0">
@@ -690,14 +705,21 @@ function RailIcon({
 /** Reloads the configured domains and the table. */
 const DomainsRefreshButton = React.memo(function DomainsRefreshButton() {
   const queryClient = useQueryClient()
-  const refresh = React.useCallback(
-    () =>
-      queryClient.invalidateQueries({ queryKey: queryKeys.domains.settings }),
-    [queryClient]
-  )
+  const refresh = React.useCallback(async () => {
+    const failed = await refreshCloudflareDomains()
+    await queryClient.invalidateQueries({
+      queryKey: queryKeys.domains.settings,
+    })
+    if (failed.length) {
+      showToast({
+        type: "error",
+        message: `Could not refresh ${failed.join(", ")}. Kept the last known domains.`,
+      })
+    }
+  }, [queryClient])
   return (
     <InfraSyncButton
-      label="Refresh domains"
+      label="Refresh domains from Cloudflare"
       size="icon-sm"
       sync={refresh}
       onError={showErrorToast}

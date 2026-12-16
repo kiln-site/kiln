@@ -36,6 +36,13 @@ export function domainInZone(domain: string, zoneName: string): boolean {
   return domain === zoneName || domain.endsWith(`.${zoneName}`)
 }
 
+/** Older zone caches and some Cloudflare responses lack account details. */
+export interface CloudflareZone {
+  id: string
+  name: string
+  account?: { id: string; name?: string }
+}
+
 // A vanity domain also remembers its zone if the cached list changed.
 export function connectionZones(connection: {
   previousZones: ReadonlyArray<{ id: string; name: string }>

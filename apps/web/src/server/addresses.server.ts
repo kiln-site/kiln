@@ -19,7 +19,6 @@ import {
   isCloudflareAddressRecordType,
   kilnRecordComment,
   listCloudflareRecordsEffect,
-  listCloudflareZonesEffect,
   replaceCloudflareWebRecordEffect,
   updateCloudflareSrvRecordEffect,
   updateCloudflareWebRecordEffect,
@@ -86,7 +85,7 @@ import {
   loadDomainConnectionEffect,
   loadManagedDomainEffect,
   type ManualDomain,
-  updateDomainConnectionZonesEffect,
+  refreshDomainConnectionZonesEffect,
   type DomainConnection,
   type ManagedDomain,
 } from "@/effect/domains"
@@ -1912,14 +1911,7 @@ const resolveHostnameZoneEffect = Effect.fn("addresses.resolve")(function* (
   const refreshed = yield* Effect.forEach(
     stale,
     (connection) =>
-      loadDomainConnectionCredentialEffect(connection.id).pipe(
-        Effect.flatMap((credential) =>
-          listCloudflareZonesEffect(credential.apiToken)
-        ),
-        Effect.tap((zones) =>
-          updateDomainConnectionZonesEffect(connection, zones)
-        ),
-        Effect.map((zones) => ({ ...connection, zones })),
+      refreshDomainConnectionZonesEffect(connection).pipe(
         // A token that stopped working keeps what it had.
         Effect.orElseSucceed(() => connection)
       ),
