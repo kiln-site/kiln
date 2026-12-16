@@ -6,7 +6,7 @@ import type { ScheduleStep } from "./schedule-actions.server"
 
 export async function scheduleDeploy({
   target,
-  user,
+  caller,
 }: ScheduleStep): Promise<void> {
   const resource = resourceTypeSchema.safeParse(target.kind)
   if (!resource.success) {
@@ -21,6 +21,6 @@ export async function scheduleDeploy({
       kind: instanceKind(resource.data),
       relayId: target.relayId,
     },
-    { user }
+    caller
   )
 }
