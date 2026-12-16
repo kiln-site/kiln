@@ -15,6 +15,7 @@ The Tailscale mark is from [Simple Icons](https://simpleicons.org) (CC0-1.0),
 Tailscale's trademark, used only to name it.
 The Beszel mark is from the [Beszel](https://github.com/henrygd/beszel)
 project (MIT), in one color.
+The Executor mark is adapted from its [favicon](https://executor.sh/favicon-192.png).
 
 The [Grafana](https://a-us.storyblok.com/f/1022730/24x24/3a62f7f3e2/icon-nav-grafana.svg),
 [Loki](https://a-us.storyblok.com/f/1022730/24x24/e041973a44/icon-nav-loki.svg)

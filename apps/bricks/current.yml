@@ -30,6 +30,7 @@ recipes:
   - current/compose.yml
   - current/umami.yml
   - current/wordpress.yml
+  - current/executor.yml
   - current/beszel.yml
   - current/beszel-agent.yml
   - current/loki.yml
