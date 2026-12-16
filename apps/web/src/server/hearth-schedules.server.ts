@@ -173,16 +173,22 @@ const execute = Effect.fn("schedules.execute")(function* (
   run: ScheduleRun
 ) {
   const issue = scheduleExecutionIssue(schedule.actions, schedule.targets)
-  if (issue) return yield* Effect.fail(new Error(issue))
   run.targetRuns = schedule.targets.map((target) => ({
     target,
     id: scheduleStableId(run.id, target.relayId, target.kind, target.id),
     startedAt: run.startedAt,
     finishedAt: run.startedAt,
-    error: null,
+    error: issue,
     attempts: [],
-    status: "noop",
+    status: issue ? "failed" : "noop",
   }))
+  // Removing a resource can leave a step without a compatible target.
+  // Report the invalid plan before starting any of its other steps.
+  if (issue) {
+    run.status = "failed"
+    run.finishedAt = yield* Clock.currentTimeMillis
+    return yield* writeRun(run)
+  }
   for (const action of schedule.actions) {
     const startedAt = yield* Clock.currentTimeMillis
     if (action.type === "wait") {
@@ -217,7 +223,7 @@ const execute = Effect.fn("schedules.execute")(function* (
                 : yield* Effect.result(
                     promiseEffect(() =>
                       runHearthStep({
-                        user: allowed.success,
+                        caller: { user: allowed.success, initiator: "system" },
                         action,
                         target,
                         scheduleId: schedule.id,

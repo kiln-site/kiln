@@ -6,7 +6,11 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 
 export interface ScheduleStep {
   readonly action: ScheduleAction
-  readonly user: AuthenticatedUser
+  /** Admit as scheduled work while authorizing and auditing the owner. */
+  readonly caller: {
+    readonly user: AuthenticatedUser
+    readonly initiator: "system"
+  }
   readonly target: ScheduleTarget
   readonly scheduleId: string
   readonly runId: string
