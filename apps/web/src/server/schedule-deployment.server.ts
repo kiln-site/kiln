@@ -1122,9 +1122,7 @@ export async function loadSchedules() {
       ),
       runs: (runsBySchedule.get(row.id) ?? []).flatMap((run) => {
         const parsed = scheduleRunSchema.safeParse(jsonValue(run.run_json))
-        return parsed.success
-          ? [{ ...parsed.data, relayId: run.relay_id ?? "Hearth" }]
-          : []
+        return parsed.success ? [{ ...parsed.data, relayId: run.relay_id }] : []
       }),
       updatedAt: new Date(row.updated_at).toISOString(),
     }

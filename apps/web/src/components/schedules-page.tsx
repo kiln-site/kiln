@@ -158,6 +158,7 @@ import {
   type ScheduleOption,
 } from "@/components/schedule-targets"
 import {
+  scheduleTargetKindLabel,
   useScheduleScope,
   type ScheduleScope,
 } from "@/components/schedule-scope"
@@ -228,7 +229,6 @@ type RelaySnapshot = Awaited<ReturnType<typeof getRelaySnapshot>>
 type BackupStorage = Awaited<ReturnType<typeof getBackupStorage>>[number]
 type EditorMode = { kind: "create" } | { kind: "edit"; schedule: Schedule }
 type ScheduleRun = Schedule["runs"][number]
-type ScheduleRunWithRelay = ScheduleRun & { relayId: string }
 type ScheduleActionDraft = ScheduleAction | { id: string; type: null }
 
 const relativeFormatter = new Intl.RelativeTimeFormat("en-US", {
@@ -320,13 +320,13 @@ export const SchedulesPage = React.memo(function SchedulesPage() {
     [navigate]
   )
   const viewRun = React.useCallback(
-    (schedule: Schedule, run: ScheduleRunWithRelay) => {
+    (schedule: Schedule, run: ScheduleRun) => {
       void navigate({
         to: "/automations/history",
         search: (previous) => ({
           ...previous,
           run: run.id,
-          runRelay: run.relayId,
+          runRelay: run.relayId ?? undefined,
           schedule: schedule.id,
         }),
       })
@@ -449,7 +449,7 @@ interface ScheduleTableItem {
   canDuplicate: boolean
   canEdit: boolean
   canRun: boolean
-  lastRun: ScheduleRunWithRelay | null
+  lastRun: ScheduleRun | null
   schedule: Schedule
   targetCounts: InstanceKindCountValues
   targets: ReadonlyArray<HistoryTarget>
@@ -478,7 +478,7 @@ const ScheduleTable = React.memo(function ScheduleTable({
   onDelete: (schedule: Schedule) => void
   onEdit: (schedule: Schedule) => void
   onViewHistory: (schedule: Schedule) => void
-  onViewRun: (schedule: Schedule, run: ScheduleRunWithRelay) => void
+  onViewRun: (schedule: Schedule, run: ScheduleRun) => void
 }) {
   // Items keep their identity while their schedule, the scope, and access
   // stay the same, so an update to one schedule re-renders only its row.
@@ -1035,9 +1035,9 @@ const ScheduleLastRun = React.memo(function ScheduleLastRun({
   schedule,
   onView,
 }: {
-  run: ScheduleRunWithRelay | null
+  run: ScheduleRun | null
   schedule: Schedule
-  onView: (schedule: Schedule, run: ScheduleRunWithRelay) => void
+  onView: (schedule: Schedule, run: ScheduleRun) => void
 }) {
   if (!run) {
     return <span className="type-meta text-muted-foreground">Never</span>
@@ -1096,7 +1096,7 @@ const latestRunResultDotClassName = {
   Success: "bg-emerald-500 dark:bg-emerald-400",
 } as const satisfies Record<ReturnType<typeof latestRunResult>, string>
 
-function latestRunResult(run: ScheduleRunWithRelay) {
+function latestRunResult(run: ScheduleRun) {
   if (run.status === "interrupted") return "Interrupted" as const
   const attempts = [
     ...run.sequenceAttempts,
@@ -1137,8 +1137,7 @@ export const ScheduleHistoryPage = React.memo(function ScheduleHistoryPage() {
     ...githubSyncRunsQueryOptions(),
     notifyOnChangeProps: ["data"],
   })
-  // A schedule run carries only its Relay's ID; every Relay with a target
-  // has its name in the target options.
+  // Hearth can run a single schedule across targets on different Relays.
   const { data: relayNames } = useSuspenseQuery({
     ...scheduleOptionsQueryOptions(),
     notifyOnChangeProps: ["data"],
@@ -1194,7 +1193,7 @@ export const ScheduleHistoryPage = React.memo(function ScheduleHistoryPage() {
         search: (previous) => ({
           ...previous,
           run: entry.run.id,
-          runRelay: entry.run.relayId,
+          runRelay: entry.run.relayId ?? undefined,
         }),
       })
     },
@@ -1280,7 +1279,7 @@ interface HistoryTarget {
   id: string
   kind: InstancePickerKind | "volume"
   name: string
-  /** A schedule's Relay target: Kiln, backed up on that Relay. */
+  /** Kiln itself, distinct from a Relay on which it runs. */
   platform?: boolean
   relayId: string
   /** Falls back to the Relay that ran it. */
@@ -1290,7 +1289,7 @@ interface HistoryTarget {
 interface HistoryEntryBase {
   durationMs: number
   name: string
-  relayId: string
+  relayId: string | null
   relayName: string
   startedAt: number
   targetCounts: InstanceKindCountValues
@@ -1313,8 +1312,15 @@ function automationHistoryEntries(
       run.scheduleName,
       run,
       run.relayId,
-      relayNames.get(run.relayId) ?? run.relayId,
-      run.targetRuns.map(({ target }) => scheduleHistoryTarget(target))
+      run.relayId === null
+        ? "Hearth"
+        : (relayNames.get(run.relayId) ?? run.relayId),
+      run.targetRuns.map(({ target }) =>
+        scheduleHistoryTarget(
+          target,
+          relayNames.get(target.relayId) ?? target.relayId
+        )
+      )
     ),
     kind: "schedule",
     run,
@@ -1347,7 +1353,7 @@ function automationHistoryEntries(
 function historyEntryBase(
   name: string,
   run: { finishedAt: number; startedAt: number },
-  relayId: string,
+  relayId: string | null,
   relayName: string,
   targets: ReadonlyArray<HistoryTarget>
 ): HistoryEntryBase {
@@ -1371,7 +1377,7 @@ function historyTargetCounts(
     else if (target.kind === "app") counts.apps += 1
     else if (target.kind === "database") counts.databases += 1
     else if (target.kind === "volume") counts.volumes += 1
-    else counts.relays += 1
+    else if (!target.platform) counts.relays += 1
   }
   return counts
 }
@@ -1578,10 +1584,10 @@ const ScheduleHistoryTable = React.memo(function ScheduleHistoryTable({
           }),
           historyColumnHelper.accessor("relayName", {
             id: "relay",
-            header: "Relay",
+            header: "Runner",
             sortFn: "text",
             cell: ({ row }) => (
-              <HistoryRelay
+              <HistoryRunner
                 relayId={row.original.relayId}
                 relayName={row.original.relayName}
               />
@@ -1712,13 +1718,14 @@ const HistoryAutomation = React.memo(function HistoryAutomation({
   )
 })
 
-const HistoryRelay = React.memo(function HistoryRelay({
+const HistoryRunner = React.memo(function HistoryRunner({
   relayId,
   relayName,
 }: {
-  relayId: string
+  relayId: string | null
   relayName: string
 }) {
+  if (relayId === null) return <span className="type-meta">{relayName}</span>
   return (
     <Link
       to="/relay/$relayId"
@@ -1764,7 +1771,9 @@ const HistoryActions = React.memo(function HistoryActions({
         ) : (
           <CopyIdentifierMenuItem label="Sync ID" value={entry.run.syncId} />
         )}
-        <CopyIdentifierMenuItem label="Relay ID" value={entry.relayId} />
+        {entry.relayId !== null && (
+          <CopyIdentifierMenuItem label="Relay ID" value={entry.relayId} />
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -1810,7 +1819,13 @@ const HistoryTargets = React.memo(function HistoryTargets({
           aria-label={`${targets.length} ${targets.length === 1 ? "target" : "targets"} for ${name}`}
           className="type-meta relative z-10 -mx-1.5 flex h-8 min-w-0 items-center gap-3 rounded-md px-1.5 text-muted-foreground transition-colors outline-none hover:bg-muted/55 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-muted/55"
         >
-          <InstanceKindCounts counts={counts} />
+          {targets.some((target) => target.platform) ? (
+            <span className="text-foreground">
+              Kiln{targets.length > 1 ? ` + ${targets.length - 1}` : ""}
+            </span>
+          ) : (
+            <InstanceKindCounts counts={counts} />
+          )}
         </button>
       </DrawerPopoverTrigger>
       <DrawerPopoverContent
@@ -1832,7 +1847,6 @@ const HistoryTargets = React.memo(function HistoryTargets({
 
 const noSelectedTargets: ReadonlySet<string> = new Set()
 
-// A run's targets all sit on the Relay that ran it.
 const HistoryTargetPicker = React.memo(function HistoryTargetPicker({
   relayName,
   targets,
@@ -2038,7 +2052,11 @@ const ScheduleRunDialog = React.memo(function ScheduleRunDialog({
                       : durationLabel(run.finishedAt - run.startedAt)
                   }
                 />
-                <RunMetadataItem label="Runner" value={run.relayId} mono />
+                <RunMetadataItem
+                  label="Runner"
+                  value={run.relayId ?? "Hearth"}
+                  mono={run.relayId !== null}
+                />
               </section>
 
               <section className="border-b px-5 py-4">
@@ -2104,7 +2122,7 @@ const ScheduleRunDialog = React.memo(function ScheduleRunDialog({
                   <div>
                     <h3 className="text-xs font-semibold">Target activity</h3>
                     <p className="type-meta mt-0.5 text-muted-foreground">
-                      Actions are shown in the order the Relay attempted them.
+                      Actions appear in the order they ran on each target.
                     </p>
                   </div>
                   <Badge variant="outline" className="type-meta font-mono">
@@ -2204,15 +2222,14 @@ function TargetRunAudit({
           className="size-3.5 shrink-0 text-muted-foreground"
         />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-xs font-semibold">{run.target.name}</p>
-          <p className="type-meta truncate font-mono text-muted-foreground">
-            {run.target.kind === "app"
-              ? "App"
-              : run.target.kind === "relay"
-                ? "Kiln"
-                : run.target.kind}{" "}
-            · {run.target.id}
+          <p className="truncate text-xs font-semibold">
+            {run.target.kind === "relay" ? "Kiln" : run.target.name}
           </p>
+          {run.target.kind !== "relay" && (
+            <p className="type-meta truncate font-mono text-muted-foreground">
+              {scheduleTargetKindLabel(run.target.kind)} · {run.target.id}
+            </p>
+          )}
         </div>
         <span className="type-meta text-muted-foreground">
           {durationLabel(run.finishedAt - run.startedAt)}
@@ -2574,7 +2591,9 @@ function ScheduleEditorDialog({
         </DialogHeader>
 
         <form
-          action={() => {
+          onSubmit={(event) => {
+            // A form action would reset the pickers before the save settles.
+            event.preventDefault()
             if (canSave && !mutation.isPending) mutation.mutate()
           }}
           className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto] gap-5"
@@ -3324,8 +3343,8 @@ const ActionEditor = React.memo(function ActionEditor({
         target[permissionKey] &&
         target.permittedActions.includes(action.type)
     )
-    // Without its own list, a step runs where the Relay runs it: every
-    // target but those it must name.
+    // Without its own list, a step runs on every eligible target except
+    // those it must name.
     const keys = new Set<string>(
       action.targetKeys ??
         eligible
@@ -4104,8 +4123,8 @@ function DeleteScheduleDialog({
         <DialogHeader>
           <DialogTitle>Delete schedule?</DialogTitle>
           <DialogDescription>
-            {schedule?.name} will stop running on every Relay. Existing run
-            history is retained.
+            {schedule?.name} will stop running. Existing run history is
+            retained.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -4758,8 +4777,8 @@ function scheduleNextRun(schedule: Schedule) {
 function scheduleLastRun(
   schedule: Schedule,
   scope: ScheduleScope | null
-): ScheduleRunWithRelay | null {
-  let latest: ScheduleRunWithRelay | null = null
+): ScheduleRun | null {
+  let latest: ScheduleRun | null = null
   for (const run of schedule.runs) {
     if (run.status === "running") continue
     if (

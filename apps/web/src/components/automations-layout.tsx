@@ -8,6 +8,7 @@ import type { ServerPickerOption } from "@/components/server-scope-picker"
 import { ServerScopePicker } from "@/components/server-scope-picker"
 import {
   ScheduleScopeContext,
+  scheduleTargetKindLabel,
   type ScheduleScope,
   type ScheduleScopeKind,
 } from "@/components/schedule-scope"
@@ -207,11 +208,4 @@ function selectScheduleScopeInstances(snapshot: RelaySnapshot) {
     relayId,
     relayName,
   }))
-}
-
-function scheduleTargetKindLabel(kind: ScheduleOption["kind"]) {
-  if (kind === "instance") return "Game Server"
-  if (kind === "database") return "Database"
-  if (kind === "app") return "App"
-  return "Relay"
 }
