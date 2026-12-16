@@ -96,7 +96,7 @@ const trust = Command.make(
     ),
     check: Flag.Boolean("check").pipe(
       Flag.withDescription(
-        "Report trust without prompting. Exit 1 for missing roots."
+        "Report trust without prompting. Exit 1 for missing or denied roots."
       ),
       Flag.withDefault(false)
     ),
@@ -138,9 +138,7 @@ const trust = Command.make(
               ? ["No tunnels have private HTTPS enabled."]
               : []),
             ...(denied
-              ? [
-                  "macOS explicitly denies trust for this root. Review its settings in Keychain Access.",
-                ]
+              ? ["Review roots marked denied in Keychain Access."]
               : []),
             ...(missing
               ? [
@@ -151,7 +149,7 @@ const trust = Command.make(
         check && (missing || denied)
           ? commandError({
               code: "missing_trust",
-              message: "Some tunnels need device setup.",
+              message: "Some tunnel roots are missing or denied.",
             })
           : undefined
       )

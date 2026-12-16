@@ -53,8 +53,9 @@ If another tunnel is added elsewhere, run `kiln tunnel trust` again or wait
 until your next sign-in. There is no background sync. Replaced roots need
 fresh approval. Signing out does not remove trust.
 
-`kiln tunnel trust --check` reports missing roots without asking to install
-them and exits 1 if any are missing. JSON and non-interactive runs are
+`kiln tunnel trust --check` reports missing or denied roots without prompting
+and exits 1 for either. Kiln respects explicit denial. Review a `denied`
+root in Keychain Access. JSON and non-interactive runs are
 read-only. Trust setup does not change Tailscale DNS or subnet routing.
 
 To retire a root, match the fingerprint in Keychain Access or Windows

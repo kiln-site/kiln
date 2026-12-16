@@ -199,7 +199,11 @@ export const offerTrust = Effect.fn("cli.tunnel.offerTrust")(function* (
         (r) =>
           r.status === "installed"
             ? writeErr(`Trusted ${r.domains.join(", ")} on this device.\n`)
-            : Effect.void,
+            : r.status === "denied"
+              ? writeErr(
+                  `Tunnel ${r.id} is denied in Keychain Access. Review its trust settings there.\n`
+                )
+              : Effect.void,
         { discard: true }
       )
     ),

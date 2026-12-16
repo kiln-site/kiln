@@ -540,7 +540,8 @@ without permission. Each tunnel needs one approval per device, shared by
 all its Apps. No background process checks for new tunnels.
 
 Use `kiln tunnel trust --check` for a read-only check (exit 1 if any root
-is missing). JSON and non-interactive commands never install certificates.
+is missing or denied). Kiln respects explicit denial. Review a `denied`
+root in Keychain Access. JSON and non-interactive commands never install certificates.
 If a name resolves but times out, check subnet route acceptance on the client.
 For one request without installing a root, use
 `kiln tunnel trust <tunnel-id> --pem > tunnel.crt`, then
