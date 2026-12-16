@@ -2551,6 +2551,10 @@ export class AppDriver {
                 ...relayOwnerLabels(this.#config),
                 [COMPOSE_PROJECT_LABEL]: project,
                 "com.docker.compose.network": key,
+                // Compose skips external networks. If a later deployment
+                // adds options, a nonempty, distinct hash makes Compose
+                // rebuild the bridge instead of silently reusing it.
+                "com.docker.compose.config-hash": "kiln",
                 "kiln.compose.network": key,
               },
             })
