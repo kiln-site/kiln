@@ -649,6 +649,11 @@ that ran on the lost machine come back from their own backups. Settings Hearth
 had, such as email, come back with it; other settings of the lost Relay's
 container, such as `KILN_RELAY_RESERVED_MEMORY`, are given again with `--env`.
 
+If you use [Apple profile signing](private-https.md#optional-apple-profile-signing),
+reinstall the identity from your separate protected copy and set
+`KILN_PROFILE_SIGNING_FILE` on the replacement Relay. With the setting
+present and the file missing, Apple downloads return HTTP 503.
+
 ### Restoring on the same machine
 
 While Hearth works, restore one of Kiln's backups from **Backups**, and undo it
@@ -952,15 +957,16 @@ go as well, once you've checked that its uninstaller leaves the Relay's volume.
 The old database is as it was when Hearth stopped, so going back loses what
 was done in Kiln since the move. The Relay's data needs two files put back:
 the move gave it Kiln's installation record and changed its saved proxy mode.
-With `<volume>` the Relay's volume, and any `--namespace` in front of each
-name:
+The following steps delete `kiln-hearth-data`, including any Apple profile
+signing key. Save the signing bundle securely before continuing. Substitute
+the Relay's volume for `<volume>` and prefix each name with any `--namespace`.
 
 ```sh
 # The Relay first, so it doesn't start the rest again.
 docker rm -f kiln-relay
 docker rm -f kiln-hearth kiln-hearth-cache kiln-hearth-mysql kiln-traefik
 # Kiln's new database, which holds the backup and what's been done since,
-# Hearth's vulnerability database cache, and Kiln's network.
+# Hearth's cache and optional signing identity, and Kiln's network.
 docker volume rm kiln-hearth-mysql kiln-hearth-data
 # Moved with --proxy coolify, Coolify's proxy is on Kiln's network.
 docker network disconnect kiln-platform coolify-proxy 2>/dev/null || true

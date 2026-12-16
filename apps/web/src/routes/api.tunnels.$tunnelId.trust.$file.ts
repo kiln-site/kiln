@@ -34,7 +34,7 @@ export const Route = createFileRoute("/api/tunnels/$tunnelId/trust/$file")({
             const user = await getCurrentUser()
             if (!user || !isEligibleAccount(user))
               return new Response(
-                `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to Hearth</title><p><a href="${tunnelTrustPaths(id).hearth}">Open the tunnel in Hearth</a> and sign in to download the certificate from Private HTTPS.</p>`,
+                `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Private HTTPS</title><p><a href="${tunnelTrustPaths(id).hearth}">Open the tunnel in Hearth</a> with a verified account to download the certificate from Private HTTPS.</p>`,
                 {
                   status: 401,
                   headers: {

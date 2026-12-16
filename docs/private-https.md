@@ -123,13 +123,32 @@ Keep the file out of source control and backups of public assets.
 
 In a [standard installation](self-hosting.md), place the bundle at
 `profile-signing/identity.pem` in the existing `kiln-hearth-data` volume.
-Restrict the directory and file to Hearth (UID 65532, directory mode
-0700, file mode 0400). Set the platform Relay's
+Keep a separate protected copy. Platform backups exclude this volume.
+To install or renew the bundle, run the following on the host with the
+PEM file in the current directory. If you used `--namespace`, prefix the
+container and volume names with `<namespace>-`. The command uses Hearth's
+own Node runtime as UID 65532 and replaces the file atomically.
+
+```sh
+docker exec -i kiln-hearth /nodejs/bin/node -e '
+  const fs = require("node:fs")
+  const pem = fs.readFileSync(0)
+  if (!pem.length) throw new Error("Empty signing bundle")
+  const dir = "/var/lib/kiln/profile-signing"
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  fs.chmodSync(dir, 0o700)
+  const tmp = dir + "/" + crypto.randomUUID()
+  fs.writeFileSync(tmp, pem, { flag: "wx", mode: 0o400 })
+  fs.renameSync(tmp, dir + "/identity.pem")
+' < identity.pem
+```
+
+For initial setup, set the platform Relay's
 `KILN_PROFILE_SIGNING_FILE=/var/lib/kiln/profile-signing/identity.pem`
 and recreate the Relay with the updated environment. This is the path
 **inside Hearth**. With a standalone Hearth, mount the directory read-only
-and set the variable on Hearth instead. Replace the file atomically
-before expiry. Keep a protected copy separate from platform backups.
+and set the variable on Hearth instead. Renew before expiry. Hearth reads
+the file on each Apple download.
 
 Hearth signs the single-root profile locally using CMS and SHA-256. A
 missing or invalid configured bundle fails the Apple download. The

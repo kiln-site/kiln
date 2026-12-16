@@ -150,11 +150,12 @@ const trust = Command.make(
                   ]
                 : []),
             ]),
-            ...(links
-              ? ["All tunnels in Hearth  " + hearth]
-              : [
-                  "For iPhone, iPad or Android setup, run kiln tunnel trust --links.",
-                ]),
+            ...(links ? ["All tunnels in Hearth  " + hearth] : []),
+            ...(!links && !check && tunnels.length
+              ? [
+                  `For iPhone, iPad or Android setup, run kiln tunnel trust${target ? " " + target : ""} --links.`,
+                ]
+              : []),
             ...(links && tunnels.length
               ? [
                   "On a phone, sign in to Hearth first and compare the fingerprint.",

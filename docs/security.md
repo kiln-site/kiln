@@ -170,6 +170,9 @@ keeps in `KILN_VULNERABILITY_DB_DIR` (`/var/lib/kiln/vulnerability-db` in the
 image). A platform Relay mounts the `kiln-hearth-data` volume at `/var/lib/kiln`
 so it survives Hearth's updates; a Hearth run any other way without a volume
 there downloads it again each time its container is recreated.
+To clear this cache, remove only the vulnerability database directory.
+The volume can also hold a private [profile signing key](private-https.md#optional-apple-profile-signing)
+in `profile-signing/` that Kiln cannot recreate.
 
 | Variable                     | Where  | Default                                                    |
 | ---------------------------- | ------ | ---------------------------------------------------------- |
