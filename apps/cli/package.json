@@ -18,9 +18,12 @@
   },
   "dependencies": {
     "@effect/platform-node": "4.2.0",
+    "@peculiar/asn1-schema": "2.10.0",
+    "@peculiar/asn1-x509": "2.10.0",
     "@workspace/contracts": "workspace:*",
     "effect": "4.2.0",
     "ssh2": "1.17.0",
+    "tldts": "^7.4.16",
     "zod": "^4.6.5"
   },
   "devDependencies": {

@@ -30,6 +30,7 @@ import { afterEach, beforeEach, vi } from "vite-plus/test"
 import { runCli } from "./cli.js"
 import { CredentialManagers } from "./config.js"
 import { cliVersion } from "./distribution.js"
+import { TunnelTrustStore } from "./tunnel-trust-store.js"
 
 // The CLI's contract with scripts: how it exits, what `--json` prints, what
 // it refuses before asking Hearth anything, and where the credential goes.
@@ -1678,6 +1679,152 @@ describe("kiln database import", () => {
           body: { _tag: "CliConflict", message: "Busy", retryable: true },
         })
         assert.strictEqual(busy.retryable, true)
+      })
+  )
+})
+
+// Public test certificates only. Two private suffixes and a forbidden
+// public suffix, each signed by a different throwaway key.
+const kilnRoot = `-----BEGIN CERTIFICATE-----
+MIIB8DCCAZWgAwIBAgIUG8aibkYfITRQfv8s3Baykak4tE0wCgYIKoZIzj0EAwIw
+IzEhMB8GA1UEAwwYS2lsbiB0dW5uZWwgYWFhYWFhYWFhYWFhMB4XDTI2MTIxNjAw
+NTQzOFoXDTI2MTIzMDAwNTQzOFowIzEhMB8GA1UEAwwYS2lsbiB0dW5uZWwgYWFh
+YWFhYWFhYWFhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1zH9JPHaoYzC4Pr2
+wRvnEjnvMTez9s6VnULASHG+obrxdWNqKNe7mDSbgPaOl+vHiWNLRYas3qiZE5gO
+t30OSKOBpjCBozAdBgNVHQ4EFgQUmpTvx6V08HsZNWgbeBrf9gska1AwEgYDVR0T
+AQH/BAgwBgEB/wIBATAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYBBQUH
+AwEwSQYDVR0eAQH/BD8wPaAJMAeCBS5raWxuoTAwCocIAAAAAAAAAAAwIocgAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwCgYIKoZIzj0EAwIDSQAwRgIh
+AJKVeiBcJGrkwuobA/g4lPiAaR9TVybmlliPzPKWuGRUAiEA2ZNNIctNvt58C42/
+sK3g9Ki8BfiPEjci0HrIDZo8Fp4=
+-----END CERTIFICATE-----`
+const labRoot = `-----BEGIN CERTIFICATE-----
+MIIB9zCCAZ2gAwIBAgIUImmEXkg0XdfoTAcp1Sqnsv+trCMwCgYIKoZIzj0EAwIw
+IzEhMB8GA1UEAwwYS2lsbiB0dW5uZWwgYmJiYmJiYmJiYmJiMB4XDTI2MTIxNjAw
+NTQzOFoXDTI2MTIzMDAwNTQzOFowIzEhMB8GA1UEAwwYS2lsbiB0dW5uZWwgYmJi
+YmJiYmJiYmJiMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERS9wfYka/vSGC/ph
+j8V+pbSXT26qvDShmx/r9ErmM3e+e2AWg4YnBdyDdyBy1zMXZRyaO+qWcWffrxIf
+bdtoYaOBrjCBqzAdBgNVHQ4EFgQUQ3gbSucX//Vq0GJ/9j2mY6nm6IgwEgYDVR0T
+AQH/BAgwBgEB/wIBATAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYBBQUH
+AwEwUQYDVR0eAQH/BEcwRaARMA+CDS5sYWIuaW50ZXJuYWyhMDAKhwgAAAAAAAAA
+ADAihyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAKBggqhkjOPQQD
+AgNIADBFAiA4DupJKdDpxHlDF5JkMiSi2gpuMkuWhxvQmqaT4NTUQgIhALvFE20g
+uG8sBh10wh+ZjsyDrK7s4rPO0f+Dker2E/oH
+-----END CERTIFICATE-----`
+const publicRoot = `-----BEGIN CERTIFICATE-----
+MIIB7jCCAZSgAwIBAgIUV9MIl3Jpz2DB+LwB8r1K4KSOnHowCgYIKoZIzj0EAwIw
+IzEhMB8GA1UEAwwYS2lsbiB0dW5uZWwgY2NjY2NjY2NjY2NjMB4XDTI2MTIxNjAw
+NTQzOFoXDTI2MTIzMDAwNTQzOFowIzEhMB8GA1UEAwwYS2lsbiB0dW5uZWwgY2Nj
+Y2NjY2NjY2NjMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMds5DXUbH4sr/F+/
+w1nA/OWmX3/QJH+/vCXTzvA0igD+3ubbk0zjCs2LgHAaeHkVbzkZiaEslIiqj4Uz
+3dBHh6OBpTCBojAdBgNVHQ4EFgQUX0wzh8C8SIHy7KgJXbRx6jRmx9MwEgYDVR0T
+AQH/BAgwBgEB/wIBATAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYBBQUH
+AwEwSAYDVR0eAQH/BD4wPKAIMAaCBC5kZXahMDAKhwgAAAAAAAAAADAihyAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAKBggqhkjOPQQDAgNIADBFAiEA
+icw/y6bVo+k03dQio7wSFw01F9jHOAVSH0ybSA4MFo4CIA6JxugrNUIoq4/PD8l8
+wcCpZA2peb6NIAMKtGAc86/0
+-----END CERTIFICATE-----`
+
+describe("device trust", () => {
+  const first = "aaaaaaaaaaaa"
+  const second = "bbbbbbbbbbbb"
+  const unused = "dddddddddddd"
+  const trust = ["tunnel", "trust", ...auth]
+  const roots = (request: HttpClientRequest.HttpClientRequest): Answer => {
+    if (request.url.endsWith("/instances"))
+      return {
+        status: 200,
+        body: {
+          instances: [first, second, unused].map((id) => ({
+            kind: "tunnel",
+            id,
+            name: id,
+            gateways: [],
+          })),
+        },
+      }
+    if (request.url.endsWith(unused + "/tunnel-ca"))
+      return refusal("CliInvalid", 400)
+    return {
+      status: 200,
+      body: { certificate: request.url.includes(first) ? kilnRoot : labRoot },
+    }
+  }
+  const validTime = TestClock.setTime(Date.parse("2026-12-17T00:00:00Z"))
+  it.effect(
+    "checks all HTTPS roots independently without installing in scripts, including after a user removes trust",
+    () =>
+      Effect.gen(function* () {
+        yield* validTime
+        const trusted = new Set([first])
+        const denied = new Set<string>()
+        const read = (...flags: string[]) =>
+          kiln([...trust, ...flags, "--json"], roots).pipe(
+            Effect.provideService(TunnelTrustStore, (root) =>
+              Effect.succeed({
+                scope: "test account",
+                status: Effect.sync(() =>
+                  denied.has(root.id)
+                    ? ("denied" as const)
+                    : trusted.has(root.id)
+                      ? ("trusted" as const)
+                      : ("missing" as const)
+                ),
+                install: Effect.die(
+                  "A status check must never install a certificate"
+                ),
+              })
+            )
+          )
+        const initial = yield* read()
+        assert.strictEqual(initial.exitCode, 0, initial.stderr)
+        assert.deepEqual(
+          JSON.parse(initial.stdout).tunnels.map(
+            (t: { status: string }) => t.status
+          ),
+          ["trusted", "missing"]
+        )
+        trusted.add(second)
+        assert.strictEqual((yield* read("--check")).exitCode, 0)
+        trusted.delete(first)
+        const removed = yield* read("--check")
+        assert.strictEqual(removed.exitCode, 1)
+        assert.strictEqual(
+          JSON.parse(removed.stdout).tunnels[0].status,
+          "missing"
+        )
+        denied.add(first)
+        const blocked = yield* read("--check")
+        assert.strictEqual(blocked.exitCode, 1)
+        assert.deepEqual(
+          JSON.parse(blocked.stdout).tunnels.map(
+            (t: { status: string }) => t.status
+          ),
+          ["denied", "trusted"]
+        )
+      })
+  )
+  it.effect(
+    "exports only the requested public root and rejects a mismatched, public or expired authority",
+    () =>
+      Effect.gen(function* () {
+        yield* validTime
+        const exportRoot = (id: string, certificate: string) =>
+          kiln([...trust, id, "--pem"], { status: 200, body: { certificate } })
+        const ok = yield* exportRoot(first, kilnRoot)
+        assert.strictEqual(ok.exitCode, 0, ok.stderr)
+        assert.strictEqual(ok.stdout.trim(), kilnRoot)
+        for (const [id, certificate] of [
+          [second, kilnRoot],
+          ["cccccccccccc", publicRoot],
+        ] as const) {
+          const refused = yield* exportRoot(id, certificate)
+          assert.strictEqual(refused.exitCode, 1)
+          assert.strictEqual(refused.stdout, "")
+          assert.include(refused.stderr, "invalid_ca")
+        }
+        yield* TestClock.setTime(Date.parse("2027-02-01T00:00:00Z"))
+        assert.strictEqual((yield* exportRoot(first, kilnRoot)).exitCode, 1)
       })
   )
 })
