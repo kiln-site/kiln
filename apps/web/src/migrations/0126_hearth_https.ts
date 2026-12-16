@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Clock, Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import type { Migration } from "@/effect/migrations"
 import { databaseTable as t, databaseTableName } from "@/lib/database-config"
@@ -25,9 +25,12 @@ export const hearthHttps: Migration = {
       SET t.https_approved=1 WHERE u.role='admin' AND u.status='enabled'`)
     // Have the ordinary DNS worker replace old chains, including on
     // disconnected gateways when they come back. Never contact a Relay here.
-    yield* sql.unsafe(`UPDATE ${t("tunnel_gateway")} g
+    yield* sql.unsafe(
+      `UPDATE ${t("tunnel_gateway")} g
       JOIN ${t("tunnel")} t ON t.id = g.tunnel_id
-      SET g.dns_pending=1, g.dns_next_attempt_at=0
-      WHERE t.https_root IS NOT NULL`)
+      SET g.dns_pending=1, g.dns_next_attempt_at=?
+      WHERE t.https_root IS NOT NULL`,
+      [yield* Clock.currentTimeMillis]
+    )
   }),
 }

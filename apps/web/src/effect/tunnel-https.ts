@@ -28,9 +28,10 @@ export const approveTunnelHttpsEffect = Effect.fn("tunnels.approveHttps")(
           `UPDATE ${t("tunnel")} SET https_approved=1 WHERE id=?`,
           [id]
         )
+        // The due time is part of the DNS worker's durable operation key.
         yield* tx.execute(
-          `UPDATE ${t("tunnel_gateway")} SET dns_pending=1, dns_next_attempt_at=0 WHERE tunnel_id=?`,
-          [id]
+          `UPDATE ${t("tunnel_gateway")} SET dns_pending=1, dns_next_attempt_at=? WHERE tunnel_id=?`,
+          [yield* Clock.currentTimeMillis, id]
         )
       })
     )

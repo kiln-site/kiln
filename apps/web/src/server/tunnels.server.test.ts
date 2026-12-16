@@ -1,15 +1,22 @@
 import { X509Certificate } from "node:crypto"
-import { hearthRootEffect, tunnelIssuersEffect } from "@/effect/tunnel-https"
+
 import { assert, layer } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Layer, Schedule } from "effect"
 import { SqlClient } from "effect/sql"
-import { databaseTableName } from "@/lib/database-config"
+import { TestClock } from "effect/testing"
 import { afterAll, vi } from "vite-plus/test"
 
+import { AppCacheLive } from "@/effect/cache"
 import { disposeAppRuntime } from "@/effect/runtime"
+import { hearthRootEffect, tunnelIssuersEffect } from "@/effect/tunnel-https"
 import { createTunnelDefinitionEffect } from "@/effect/tunnels"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTableName } from "@/lib/database-config"
+import { reconcileDueDnsEffect } from "@/lib/dns-worker.server"
+import { rewriteTailscaleDns } from "@/lib/tunnel-dns.server"
 import { runOperationPromise } from "@/operations/operation"
+import { operationsAtRest } from "@/operations/test/at-rest"
+import { testOperationsEngine } from "@/operations/test/engine"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertGrant,
@@ -349,8 +356,23 @@ const nameRows = selectRows<{
   member_id: string
 }>("tunnel_name")
 
+const dnsPass = Effect.gen(function* () {
+  yield* reconcileDueDnsEffect
+  yield* selectRows<{ state: string }>("operation").pipe(
+    Effect.repeat({
+      schedule: Schedule.spaced("100 millis"),
+      until: operationsAtRest,
+    }),
+    Effect.timeout("45 seconds")
+  )
+}).pipe(TestClock.withLive)
+
+const engine = testOperationsEngine(rewriteTailscaleDns.layer).pipe(
+  Layer.provideMerge(TestDatabase)
+)
+
 describeMysql("a tunnel's gateways", () => {
-  layer(TestDatabase)((it) => {
+  layer(Layer.merge(engine, AppCacheLive))((it) => {
     it.effect(
       "copies a saved login only for the administrator who owns it and never returns the secret",
       () =>
@@ -446,8 +468,17 @@ describeMysql("a tunnel's gateways", () => {
           yield* sql`UPDATE ${sql(databaseTableName("tunnel"))} SET https_root='legacy' WHERE id=${id}`
           assert.isTrue(yield* Effect.isFailure(tunnelIssuersEffect(id)))
           assert.isNull(yield* hearthRootEffect())
-          yield* Effect.promise(() => approve(admin))
+          // Simulate the pre-upgrade Relay already serving the App. The
+          // migration queues a write. Only another worker pass after approval
+          // can deliver a new chain, with no intervening membership edits.
+          yield* sql`UPDATE ${sql(databaseTableName("tunnel"))} SET https_approved=1 WHERE id=${id}`
           yield* Effect.promise(attach)
+          yield* sql`UPDATE ${sql(databaseTableName("tunnel"))} SET https_approved=0 WHERE id=${id}`
+          yield* sql`UPDATE ${sql(databaseTableName("tunnel_gateway"))} SET dns_pending=1, dns_next_attempt_at=0 WHERE tunnel_id=${id}`
+          yield* dnsPass
+          assert.deepEqual(fake.certificates.get(relayTwo), [])
+          yield* Effect.promise(() => approve(admin))
+          yield* dnsPass
           const cert = fake.certificates.get(relayTwo)?.[0]
           assert.equal(
             new X509Certificate(cert!.chain).checkHost("router.lan"),
@@ -500,10 +531,14 @@ describeMysql("a tunnel's gateways", () => {
           assert.isNull(yield* connect(survival, false))
           assert.deepEqual(fake.certificates.get(relayTwo), [])
           const sql = yield* SqlClient.SqlClient
+          yield* sql`UPDATE ${sql(databaseTableName("tunnel_gateway"))} SET dns_pending=1, dns_next_attempt_at=0 WHERE tunnel_id=${tunnelId}`
+          fake.certificates.clear()
+          yield* dnsPass
+          assert.deepEqual(fake.certificates.get(relayTwo), [])
           const [gateway] =
             yield* sql`SELECT dns_next_attempt_at,dns_last_error FROM ${sql(databaseTableName("tunnel_gateway"))} WHERE tunnel_id=${tunnelId}`
-          assert.isNull(gateway!.dns_next_attempt_at)
           assert.include(String(gateway!.dns_last_error), ".kiln overlaps")
+          assert.isAbove(Number(gateway!.dns_next_attempt_at), Date.now())
           yield* Effect.promise(() =>
             runOperationPromise(
               saveTunnelOperation,
@@ -511,9 +546,12 @@ describeMysql("a tunnel's gateways", () => {
               { user: admin }
             )
           )
-          const [recovery] =
-            yield* sql`SELECT dns_next_attempt_at FROM ${sql(databaseTableName("tunnel_gateway"))} WHERE tunnel_id=${tunnelId}`
-          assert.isNotNull(recovery!.dns_next_attempt_at)
+          yield* dnsPass
+          const cert = fake.certificates.get(relayTwo)?.[0]
+          assert.equal(
+            new X509Certificate(cert!.chain).checkHost("site.kiln"),
+            "site.kiln"
+          )
         })
     )
     it.effect(

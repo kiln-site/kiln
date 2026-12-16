@@ -511,7 +511,12 @@ export const recordTunnelDnsEffect = Effect.fn("tunnelDns.record")(function* (
             WHERE id = ?`,
           [
             attempts,
-            failure.blocked ? null : now + dnsRetryDelayMs(attempts - 1),
+            // Another tunnel can release an overlap while this write is in
+            // flight. Recheck even if we missed its immediate wake-up.
+            now +
+              (failure.blocked
+                ? MAXIMUM_DNS_RETRY_MS
+                : dnsRetryDelayMs(attempts - 1)),
             failure.error.slice(0, 512),
             row.id,
           ]

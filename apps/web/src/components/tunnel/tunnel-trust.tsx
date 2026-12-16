@@ -66,7 +66,7 @@ function downloads(tunnelId: string, root: Root) {
 export function TunnelTrustRail({ tunnel }: { tunnel: TunnelOverview }) {
   const { id } = tunnel
   const root = useQuery(tunnelRootQueryOptions(id))
-  if (tunnel.cleanup) return null
+  if (tunnel.cleanup || tunnel.httpsApproved === null) return null
   if (!tunnel.httpsApproved)
     return (
       <section className="mt-6 grid gap-2">

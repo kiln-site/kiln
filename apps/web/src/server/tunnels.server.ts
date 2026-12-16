@@ -245,7 +245,7 @@ export interface TunnelOverview {
   brickSource: string | null
   cleanup: TunnelDefinition["cleanup"]
   domains: Array<string>
-  httpsApproved: boolean
+  httpsApproved: boolean | null
   /** Its part on each Relay something it connects is on. */
   gateways: Array<GatewayOverview>
   id: string
@@ -1103,7 +1103,7 @@ async function saveTunnelHandler(
             saveTunnelDefinition(
               nextDefinition,
               subject,
-              definition.domains.some(
+              definition.domains.filter(
                 (domain) => !nextDefinition.domains.includes(domain)
               )
             )
@@ -1729,7 +1729,7 @@ function groupGateways(
       dnsPending: {},
       gateways: [],
       domains: gateway.domains,
-      httpsApproved: false,
+      httpsApproved: null,
       id: gateway.tailnetId,
       integration: null,
       name: gateway.name,
@@ -1921,11 +1921,11 @@ function loadTunnelDefinitions() {
 function saveTunnelDefinition(
   definition: TunnelDefinition,
   ownerId: string,
-  releasedDomain: boolean
+  releasedDomains: string[]
 ) {
   return runAppEffect(
     "tunnel.save",
-    saveTunnelDefinitionEffect(definition, ownerId, releasedDomain)
+    saveTunnelDefinitionEffect(definition, ownerId, releasedDomains)
   )
 }
 

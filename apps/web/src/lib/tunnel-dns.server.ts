@@ -252,7 +252,7 @@ export async function writeTunnelDns(
   )
   if (https || failed.length > 0) wakePollingWorker("Domains.dns")
   // Only a DNS failure requires rolling back a gateway plan. HTTPS
-  // failures remain visible. A policy refusal waits for a settings change.
+  // failures remain visible. Recheck policy refusals on settings changes and hourly.
   if (written.some((result) => result.status === "rejected")) {
     throw new RecordedTunnelDnsError(
       failed.map(({ error, relayName }) => `${relayName}: ${error}`).join("; ")

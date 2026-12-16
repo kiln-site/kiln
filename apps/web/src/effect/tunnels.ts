@@ -186,7 +186,7 @@ export const createTunnelDefinitionEffect = Effect.fn("tunnels.create")(
 export const saveTunnelDefinitionEffect = Effect.fn("tunnels.save")(function* (
   definition: TunnelDefinition,
   ownerId: string,
-  releasedDomain: boolean
+  releasedDomains: string[]
 ) {
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
@@ -208,7 +208,7 @@ export const saveTunnelDefinitionEffect = Effect.fn("tunnels.save")(function* (
           [definition.name, now, definition.id]
         )
         yield* replaceTunnelDomains(transaction, definition)
-        if (releasedDomain) yield* recheckBlockedGateways(transaction)
+        yield* recheckBlockedGateways(transaction, releasedDomains, now)
         return
       }
       yield* transaction.execute(
@@ -360,7 +360,7 @@ export const recordTunnelSyncEffect = Effect.fn(
 })
 
 export const removeTunnelDefinitionEffect = Effect.fn("tunnels.remove")(
-  function* (id: string) {
+  function* ({ id, domains }: Pick<TunnelDefinition, "id" | "domains">) {
     const database = yield* Database
     // Its gateways' rows, TLDs and names go with it.
     yield* database.transaction("tunnels.remove", (tx) =>
@@ -369,7 +369,11 @@ export const removeTunnelDefinitionEffect = Effect.fn("tunnels.remove")(
           `DELETE FROM ${databaseTable("tunnel")} WHERE id = ?`,
           [id]
         )
-        yield* recheckBlockedGateways(tx)
+        yield* recheckBlockedGateways(
+          tx,
+          domains,
+          yield* Clock.currentTimeMillis
+        )
         yield* tx.execute(
           `DELETE FROM ${databaseTable("tag_member")} WHERE subject_id=?`,
           [id]
@@ -385,11 +389,23 @@ export const removeTunnelDefinitionEffect = Effect.fn("tunnels.remove")(
 
 // Releasing a TLD can unblock an overlapping pre-upgrade tunnel.
 // Leave unrelated transient failures and renewal schedules alone.
-function recheckBlockedGateways(tx: DatabaseTransaction) {
-  return tx.execute(`UPDATE ${databaseTable("tunnel_gateway")} g
-    JOIN ${databaseTable("tunnel")} t ON t.id=g.tunnel_id
-    SET g.dns_next_attempt_at=0
-    WHERE g.dns_pending=1 AND g.dns_next_attempt_at IS NULL AND t.https_approved=1`)
+function recheckBlockedGateways(
+  tx: DatabaseTransaction,
+  released: readonly string[],
+  now: number
+) {
+  if (!released.length) return Effect.void
+  const overlaps = released.map(
+    () => "(d.domain LIKE CONCAT('%.', ?) OR ? LIKE CONCAT('%.', d.domain))"
+  )
+  return tx.execute(
+    `UPDATE ${databaseTable("tunnel_gateway")} g
+    JOIN ${databaseTable("domain")} d ON d.tunnel_id=g.tunnel_id
+    SET g.dns_next_attempt_at=?
+    WHERE g.dns_pending=1 AND g.dns_next_attempt_at>? AND d.provider='tunnel'
+      AND (${overlaps.join(" OR ")})`,
+    [now, now, ...released.flatMap((domain) => [domain, domain])]
+  )
 }
 
 // A tunnel's TLDs, in its order. A TLD another tunnel has fails the
