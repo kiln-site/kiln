@@ -6,11 +6,15 @@ import { Button, buttonVariants } from "@workspace/ui/components/button"
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@workspace/ui/components/dialog"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@workspace/ui/components/popover"
 import { Tabs } from "@workspace/ui/components/tabs"
 import {
   Tooltip,
@@ -135,20 +139,36 @@ export function TunnelTrustGuide({
     <Dialog open={open} onOpenChange={setOpen}>
       {trigger}
       <DialogContent className="gap-4">
-        <DialogHeader>
+        <DialogHeader className="flex-row items-center">
           <DialogTitle>Set up private HTTPS</DialogTitle>
-          <DialogDescription>
-            Trust this Hearth once on each device. New tunnels and private
-            domains work with the same certificate.
-          </DialogDescription>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground"
+                aria-label="About certificate trust"
+              >
+                <Info />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              aria-label="About certificate trust"
+              collisionPadding={16}
+              className="max-w-[calc(100vw-2rem)] text-sm"
+            >
+              This Hearth can certify any HTTPS site. Confirm the fingerprint
+              with your admin before installing.
+            </PopoverContent>
+          </Popover>
         </DialogHeader>
         {open &&
           (id ? (
             <Setup id={id} />
           ) : (
             <p className="text-sm">
-              Create a tunnel or ask for access to one, then connect an App over
-              private HTTPS.
+              Create or join a tunnel, then connect an App over private HTTPS.
             </p>
           ))}
       </DialogContent>
@@ -168,15 +188,15 @@ function Setup({ id }: { id: string }) {
   if (!root.data)
     return (
       <p className="text-sm">
-        In an App’s Network tab, add a tunnel route with Private HTTPS only
-        enabled. Come back here to download the certificate.
+        Add a private HTTPS route in your App’s Network tab to create the
+        certificate.
       </p>
     )
   const files = downloads(id, root.data)
   const name = "Kiln Hearth " + root.data.id
   return (
     <>
-      <Tabs.Root defaultValue={currentDevice()} className="min-w-0">
+      <Tabs.Root defaultValue={currentDevice()} className="grid min-w-0">
         <Tabs.List
           aria-label="Device"
           className="flex border-b border-border/70"
@@ -192,57 +212,55 @@ function Setup({ id }: { id: string }) {
             </Tabs.Tab>
           ))}
         </Tabs.List>
+        {/* Stack the panels so the tallest walkthrough sets the height at any width. */}
         {devices.map(({ value }) => {
           const { label, ...link } = files[value]
           return (
             <Tabs.Panel
               key={value}
               value={value}
-              className="grid min-w-0 gap-4 pt-4 text-sm [&[hidden]]:hidden"
+              keepMounted
+              hidden={false}
+              className="col-start-1 row-start-2 grid min-w-0 grid-rows-[1fr_auto] gap-4 pt-4 text-sm [&[inert]]:invisible"
             >
-              <ol className="grid list-decimal gap-2 pl-5 marker:text-muted-foreground">
+              <ol className="grid list-decimal content-start gap-2 pl-5 marker:text-muted-foreground">
                 <li>
-                  Connect to the tunnel’s tailnet with Tailscale. Allow its DNS
-                  and subnet routes.
+                  Connect to Tailscale with DNS and subnet routes enabled.
                 </li>
                 {value === "apple" ? (
                   <>
                     <li>
-                      Open this page in Safari. Download the Apple profile and
-                      tap <strong>Allow</strong>.
+                      In Safari, download the profile and tap{" "}
+                      <strong>Allow</strong>.
                     </li>
                     <li>
-                      In Settings, tap <strong>Profile Downloaded</strong>, then{" "}
-                      <strong>Install</strong>.
+                      Open{" "}
+                      <strong>Settings → Profile Downloaded → Install</strong>.
                     </li>
                     <li>
-                      Go to{" "}
+                      In{" "}
                       <strong>
                         General → About → Certificate Trust Settings
                       </strong>
-                      . Enable full trust for {name}.
+                      , enable full trust for {name}.
                     </li>
                   </>
                 ) : value === "android" ? (
                   <>
-                    <li>
-                      Download the Android certificate. Keep the .crt file in
-                      Downloads.
-                    </li>
+                    <li>Download the certificate.</li>
                     <li>
                       In Settings, search for{" "}
-                      <strong>Install a certificate</strong>. Choose{" "}
-                      <strong>CA certificate</strong> and select the file.
+                      <strong>Install a certificate</strong>.
                     </li>
                     <li>
-                      Open the private HTTPS address in Chrome. Some apps ignore
-                      user certificates.
+                      Choose <strong>CA certificate</strong> and select the .crt
+                      file in Downloads.
                     </li>
                   </>
                 ) : (
                   <>
                     <li>
-                      Sign in to this Hearth with the Kiln CLI and run
+                      Sign in to Hearth with the Kiln CLI, then run
                       <div className="mt-2 border bg-background/60 px-3 py-2">
                         <InfoCopyValue
                           value="kiln tunnel trust"
@@ -251,8 +269,7 @@ function Setup({ id }: { id: string }) {
                       </div>
                     </li>
                     <li>
-                      Check the fingerprint below before approving. Without the
-                      CLI, import the desktop certificate into your trusted
+                      Or download the certificate and add it to your trusted
                       roots for HTTPS.
                     </li>
                   </>
@@ -271,21 +288,13 @@ function Setup({ id }: { id: string }) {
           )
         })}
       </Tabs.Root>
-      <div className="grid min-w-0 gap-2 border-t pt-3 text-xs text-muted-foreground">
-        <div className="flex items-center justify-between gap-2">
-          <span>{name}</span>
-          <InfoCopyValue
-            label="SHA-256 fingerprint"
-            value={root.data.fingerprint}
-            display="SHA-256"
-          />
-        </div>
-        <code className="break-all select-all">{root.data.fingerprint}</code>
-        <p>
-          Verify the fingerprint with your administrator. Only install if you
-          trust this Hearth operator to certify any HTTPS site.
-        </p>
-      </div>
+      <InfoCopyValue
+        className="justify-self-center text-xs text-muted-foreground"
+        label="SHA-256 fingerprint"
+        display="Copy fingerprint"
+        mono={false}
+        value={root.data.fingerprint}
+      />
     </>
   )
 }
