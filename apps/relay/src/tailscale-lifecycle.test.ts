@@ -306,20 +306,21 @@ it("gives only the HTTPS proxy the tunnel address and withdraws it with its name
   const appNetwork = harness.resources.appNetwork(appId)
   fakeDocker.addNetwork({ labels: owner, name: network })
   fakeDocker.addNetwork({ labels: owner, name: appNetwork })
-  const material = await Effect.runPromise(
-    loadRelayTls(
-      loadConfig({
-        KILN_RELAY_DATA_DIR: harness.config.dataDirectory,
-        KILN_RELAY_HOST: "site.test",
-        KILN_RELAY_TLS_MODE: "managed",
-        NODE_ENV: "production",
-      })
+  const issue = async (hostname: string) => {
+    const material = await Effect.runPromise(
+      loadRelayTls(
+        loadConfig({
+          KILN_RELAY_DATA_DIR: join(harness.config.dataDirectory, hostname),
+          KILN_RELAY_HOST: hostname,
+          KILN_RELAY_TLS_MODE: "managed",
+          NODE_ENV: "production",
+        })
+      )
     )
-  )
-  if (!material) throw new Error("No test certificate")
-  const certificates = [
-    { memberId, chain: material.certificatePem, key: material.keyPem },
-  ]
+    if (!material) throw new Error("No test certificate")
+    return { memberId, chain: material.certificatePem, key: material.keyPem }
+  }
+  const certificates = [await issue("site.test")]
   const sync = (name: string) =>
     harness.lifecycle.syncTunnelDns({
       id,
@@ -333,6 +334,28 @@ it("gives only the HTTPS proxy the tunnel address and withdraws it with its name
       (c) =>
         c.state.running && c.networks.has(appNetwork) && c.networks.has(network)
     )
+  const records = [
+    { address, name: "site.test" },
+    { address, name: "app.kiln" },
+  ]
+  const both = await harness.lifecycle.syncTunnelDns({
+    id,
+    records,
+    certificates: [...certificates, await issue("app.kiln")],
+  })
+  expect(both.httpsError).toBeNull()
+  expect(proxies()).toHaveLength(1)
+  // Never deploy half an alias set, or accept ambiguous chains.
+  for (const incomplete of [certificates, [...certificates, ...certificates]]) {
+    const result = await harness.lifecycle.syncTunnelDns({
+      id,
+      records,
+      certificates: incomplete,
+    })
+    expect(result.httpsError).toMatch(/certificate/)
+    expect(proxies()).toHaveLength(1)
+  }
+  expect((await sync("site.test")).httpsError).toBeNull()
   // An issuer failure leaves the healthy proxy running and still updates
   // direct members on this gateway.
   const partial = await harness.lifecycle.syncTunnelDns({

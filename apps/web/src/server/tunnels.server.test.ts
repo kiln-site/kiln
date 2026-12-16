@@ -1,5 +1,5 @@
 import { X509Certificate } from "node:crypto"
-import { tunnelRootEffect } from "@/effect/tunnel-https"
+import { hearthRootEffect } from "@/effect/tunnel-https"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
@@ -21,6 +21,8 @@ import {
 } from "@/test/seed"
 
 import {
+  addTunnelAliasOperation,
+  saveTunnelOperation,
   connectTunnelOperation,
   createTunnelOperation,
   loadTunnelCredential,
@@ -376,7 +378,7 @@ describeMysql("a tunnel's gateways", () => {
             yield* Effect.promise(() => loadTunnelCredential(tunnelId))
           )
           assert.notInclude(JSON.stringify(created), login.clientSecret)
-          assert.isNull(yield* tunnelRootEffect(input.id))
+          assert.isNull(yield* hearthRootEffect())
         })
     )
     it.effect(
@@ -420,10 +422,63 @@ describeMysql("a tunnel's gateways", () => {
             new X509Certificate(leaf!.chain).checkHost("site.kiln"),
             "site.kiln"
           )
-          const root = yield* tunnelRootEffect(tunnelId)
+          const root = yield* hearthRootEffect()
           assert.isNotNull(root)
           yield* attach()
-          assert.equal(yield* tunnelRootEffect(tunnelId), root)
+          assert.equal(yield* hearthRootEffect(), root)
+
+          // Add an alias on another suffix without provisioning a new
+          // gateway or asking the client to trust another root.
+          const gatewayIds = Effect.map(
+            gatewayRows,
+            (rows) => new Set(rows.map((row) => row.id))
+          )
+          const gateways = yield* gatewayIds
+          const saveDomains = (domains: string[]) =>
+            Effect.promise(() =>
+              runOperationPromise(
+                saveTunnelOperation,
+                {
+                  id: tunnelId,
+                  name: "Home",
+                  domains,
+                  bindings: [
+                    {
+                      memberId: "instance:" + survival,
+                      relayId: relayOne,
+                      enabled: true,
+                    },
+                    {
+                      memberId,
+                      relayId: relayTwo,
+                      enabled: true,
+                      httpsPort: 8080,
+                    },
+                  ],
+                },
+                { user: admin }
+              )
+            )
+          yield* saveDomains(["kiln", "test"])
+          yield* Effect.promise(() =>
+            runOperationPromise(
+              addTunnelAliasOperation,
+              { tunnelId, memberId, domain: "test", label: "second" },
+              { user: admin }
+            )
+          )
+          assert.deepEqual(yield* gatewayIds, gateways)
+          const chains = fake.certificates
+            .get(relayTwo)!
+            .map((c) => new X509Certificate(c.chain))
+          assert.sameMembers(
+            chains.map((c) => c.subjectAltName),
+            ["DNS:second.test", "DNS:site.kiln"]
+          )
+          assert.equal(yield* hearthRootEffect(), root)
+          yield* saveDomains(["kiln"])
+          assert.lengthOf(fake.certificates.get(relayTwo)!, 1)
+          assert.notInclude(fake.dns.get(relayTwo)!, "second.test")
 
           // Simulate a restore without the signing key. A direct member
           // must still be able to leave, with its name removed everywhere.

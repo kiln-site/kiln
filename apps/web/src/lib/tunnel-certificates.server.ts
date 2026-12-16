@@ -22,7 +22,10 @@ import {
   X509Certificate,
   X509CertificateGenerator,
 } from "@peculiar/x509"
-import { tunnelNameSchema } from "@workspace/contracts"
+import {
+  relayTailscaleDomainSchema,
+  tunnelNameSchema,
+} from "@workspace/contracts"
 import { parse } from "tldts"
 import { z } from "zod"
 import { InvalidRequestError } from "@/effect/errors"
@@ -31,8 +34,8 @@ const day = 86400000
 export const renewAfter = 14 * day
 const algorithm = { name: "ECDSA", namedCurve: "P-256" }
 const signingAlgorithm = { name: "ECDSA", hash: "SHA-256" }
-const pair = (extractable = true) =>
-  webcrypto.subtle.generateKey(algorithm, extractable, ["sign", "verify"])
+const pair = () =>
+  webcrypto.subtle.generateKey(algorithm, true, ["sign", "verify"])
 const serial = () => "01" + randomBytes(15).toString("hex")
 const usage = () => new ExtendedKeyUsageExtension([ExtendedKeyUsage.serverAuth])
 const ca = async (key: webcrypto.CryptoKey, depth: number) => [
@@ -46,14 +49,14 @@ const ca = async (key: webcrypto.CryptoKey, depth: number) => [
 ]
 
 export const tunnelIssuerSchema = z.strictObject({
-  domains: z.array(z.string()),
+  domain: z.string(),
   certificate: z.string(),
   privateKey: z.string(),
 })
-type Issuer = z.infer<typeof tunnelIssuerSchema>
+export type Issuer = z.infer<typeof tunnelIssuerSchema>
 
 // Test a child name so wildcard public suffixes are included too. Check
-// every suffix, since a single authority serves all names of the tunnel.
+// every suffix before enabling HTTPS, including domains added later.
 export function requirePrivateSuffixes(domains: readonly string[]) {
   if (!domains.length)
     throw new InvalidRequestError({
@@ -63,6 +66,7 @@ export function requirePrivateSuffixes(domains: readonly string[]) {
     const parsed = parse("site." + domain, { allowPrivateDomains: true })
     const home = domain === "home.arpa" || domain.endsWith(".home.arpa")
     if (
+      relayTailscaleDomainSchema.safeParse(domain).data !== domain ||
       !parsed.hostname ||
       parsed.hostname !== "site." + domain ||
       parsed.isIp ||
@@ -81,23 +85,45 @@ export function requirePrivateSuffixes(domains: readonly string[]) {
   }
 }
 
-// Only the restricted intermediate survives setup. The non-exportable
-// root key cannot later be used to widen the tunnel's DNS authority.
+const privateKey = async (key: webcrypto.CryptoKey) =>
+  PemConverter.encode(
+    await webcrypto.subtle.exportKey("pkcs8", key),
+    "PRIVATE KEY"
+  )
+
+export async function createHearthRoot(now: number) {
+  const keys = await pair()
+  const certificate = await X509CertificateGenerator.createSelfSigned(
+    {
+      keys,
+      name: "CN=Kiln Hearth " + randomBytes(6).toString("hex"),
+      serialNumber: serial(),
+      signingAlgorithm,
+      extensions: await ca(keys.publicKey, 1),
+      notBefore: new Date(now - 300000),
+      notAfter: new Date(now + 3650 * day),
+    },
+    globalThis.crypto
+  )
+  return {
+    certificate: certificate.toString("pem"),
+    privateKey: await privateKey(keys.privateKey),
+  }
+}
+
+// Each intermediate is restricted to one private suffix. Only a leaf and
+// its intermediate certificate travel to the Relay, never either CA key.
 export async function createTunnelIssuer(
   id: string,
-  domains: string[],
-  now: number
-) {
-  requirePrivateSuffixes(domains)
+  domain: string,
+  now: number,
+  root: { certificate: string; privateKey: string }
+): Promise<Issuer> {
+  requirePrivateSuffixes([domain])
   const constraints = new NameConstraints({
-    permittedSubtrees: new GeneralSubtrees(
-      domains.map(
-        (domain) =>
-          new GeneralSubtree({
-            base: new GeneralName({ dNSName: "." + domain }),
-          })
-      )
-    ),
+    permittedSubtrees: new GeneralSubtrees([
+      new GeneralSubtree({ base: new GeneralName({ dNSName: "." + domain }) }),
+    ]),
     excludedSubtrees: new GeneralSubtrees(
       ["0.0.0.0/0", "::/0"].map(
         (iPAddress) =>
@@ -105,60 +131,45 @@ export async function createTunnelIssuer(
       )
     ),
   })
-  const restriction = () =>
-    new Extension(
-      id_ce_nameConstraints,
-      true,
-      AsnConvert.serialize(constraints)
-    )
-  const root = await pair(false)
-  const issuer = await pair()
-  const validity = {
-    notBefore: new Date(now - 300000),
-    notAfter: new Date(now + 3650 * day),
-  }
-  const certificate = await X509CertificateGenerator.createSelfSigned(
-    {
-      keys: root,
-      name: "CN=Kiln tunnel " + id,
-      serialNumber: serial(),
-      signingAlgorithm,
-      extensions: [...(await ca(root.publicKey, 1)), restriction()],
-      ...validity,
-    },
-    globalThis.crypto
+  const certificate = new X509Certificate(root.certificate)
+  const signingKey = await webcrypto.subtle.importKey(
+    "pkcs8",
+    PemConverter.decodeFirst(root.privateKey),
+    algorithm,
+    false,
+    ["sign"]
   )
+  const issuer = await pair()
   const intermediate = await X509CertificateGenerator.create(
     {
       subject: "CN=Kiln HTTPS " + id,
       issuer: certificate.subject,
       serialNumber: serial(),
       publicKey: issuer.publicKey,
-      signingKey: root.privateKey,
+      signingKey,
       signingAlgorithm,
-      ...validity,
+      notBefore: new Date(now - 300000),
+      notAfter: certificate.notAfter,
       extensions: [
         ...(await ca(issuer.publicKey, 0)),
         await AuthorityKeyIdentifierExtension.create(
-          root.publicKey,
+          certificate.publicKey,
           false,
           globalThis.crypto
         ),
-        restriction(),
+        new Extension(
+          id_ce_nameConstraints,
+          true,
+          AsnConvert.serialize(constraints)
+        ),
       ],
     },
     globalThis.crypto
   )
   return {
-    root: certificate.toString("pem"),
-    issuer: {
-      domains,
-      certificate: intermediate.toString("pem"),
-      privateKey: PemConverter.encode(
-        await webcrypto.subtle.exportKey("pkcs8", issuer.privateKey),
-        "PRIVATE KEY"
-      ),
-    },
+    domain,
+    certificate: intermediate.toString("pem"),
+    privateKey: await privateKey(issuer.privateKey),
   }
 }
 
@@ -171,14 +182,12 @@ export async function issueTunnelCertificate(
     !names.length ||
     names.some(
       (name) =>
-        !tunnelNameSchema.safeParse(name).success ||
+        tunnelNameSchema.safeParse(name).data !== name ||
         name.split(".").some((label) => label.length > 63) ||
-        !issuer.domains.some((domain) => name.endsWith("." + domain))
+        !name.endsWith("." + issuer.domain)
     )
   ) {
-    throw new Error(
-      "Choose names inside the tunnel certificate authority's original domains"
-    )
+    throw new Error("Choose names under the issuer’s private suffix")
   }
   const parent = new X509Certificate(issuer.certificate)
   const signingKey = await webcrypto.subtle.importKey(
@@ -191,7 +200,7 @@ export async function issueTunnelCertificate(
   const keys = await pair()
   const notAfter = new Date(now + 90 * day)
   if (notAfter > parent.notAfter)
-    throw new Error("This tunnel needs a new certificate authority")
+    throw new Error("This Hearth needs a new certificate authority")
   const leaf = await X509CertificateGenerator.create(
     {
       subject: "CN=Kiln private web",

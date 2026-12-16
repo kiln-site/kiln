@@ -16,7 +16,7 @@ import {
   markTunnelDnsPendingEffect,
   recordTunnelDnsEffect,
 } from "@/effect/tunnel-gateways"
-import { tunnelIssuerEffect } from "@/effect/tunnel-https"
+import { tunnelIssuersEffect } from "@/effect/tunnel-https"
 import { listAppRecordsEffect } from "@/effect/managed-apps"
 import {
   issueTunnelCertificate,
@@ -148,7 +148,7 @@ export async function writeTunnelDns(
           runAppEffect(
             "tunnelDns.issuer",
             Effect.all({
-              issuer: tunnelIssuerEffect(network.id),
+              issuers: tunnelIssuersEffect(network.id),
               apps: listAppRecordsEffect(),
             })
           ),
@@ -162,7 +162,8 @@ export async function writeTunnelDns(
       for (const binding of stack.bindings) {
         if (!binding.httpsPort || !binding.enabled || binding.frozen) continue
         const { memberId } = binding
-        const hostnames = namesOf(memberId).map(tunnelNameOf)
+        const members = namesOf(memberId)
+        const hostnames = members.map(tunnelNameOf)
         if (!hostnames.length) continue
         const app = appTailscaleMember(memberId)
         if (!signing) {
@@ -182,11 +183,25 @@ export async function writeTunnelDns(
           )
           continue
         }
+        const byDomain = new Map<string, string[]>()
+        for (const name of members) {
+          const group = byDomain.get(name.domain) ?? []
+          group.push(tunnelNameOf(name))
+          byDomain.set(name.domain, group)
+        }
         const issued = await recoverPromise(
-          () => issueTunnelCertificate(signing.issuer, hostnames, now),
+          () =>
+            Promise.all(
+              [...byDomain].map(async ([domain, group]) => {
+                const issuer = signing.issuers.get(domain)
+                if (!issuer) throw new Error("Unassigned tunnel domain")
+                const leaf = await issueTunnelCertificate(issuer, group, now)
+                return { memberId, ...leaf }
+              })
+            ),
           () => null
         )
-        if (issued) certificates.push({ memberId, ...issued })
+        if (issued) certificates.push(...issued)
         else
           problems.add(
             "Could not issue the private HTTPS certificate for " + hostnames[0]

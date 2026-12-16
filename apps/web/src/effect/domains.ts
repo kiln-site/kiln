@@ -845,8 +845,8 @@ export const tunnelDomainConflictEffect = Effect.fn("domains.tunnelConflict")(
     for (const domain of domains) {
       for (const row of rows) {
         if (row.provider === "tunnel") {
-          if (row.tunnel_id !== tunnelId && row.domain === domain) {
-            return `.${domain} is already a domain in Kiln`
+          if (row.tunnel_id !== tunnelId && overlaps(domain, row.domain)) {
+            return `.${domain} overlaps another tunnel domain in Kiln`
           }
           continue
         }

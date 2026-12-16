@@ -6,15 +6,23 @@ import * as cms from "@peculiar/asn1-cms"
 import { AsnConvert } from "@peculiar/asn1-schema"
 import { expect, it, vi } from "vite-plus/test"
 import {
+  createHearthRoot,
   createTunnelIssuer,
   issueTunnelCertificate,
 } from "./tunnel-certificates.server"
 import { tunnelProfile } from "./tunnel-profile.server"
 
-it("offers only the requested tunnel's public CA and refuses to fall back when the signer fails", async () => {
-  const id = "0123456789ab"
+it("offers only Hearth’s public CA and refuses to fall back when the signer fails", async () => {
   const now = Date.now()
-  const { issuer, root } = await createTunnelIssuer(id, ["test"], now)
+  const authority = await createHearthRoot(now)
+  const root = authority.certificate
+  const id = new X509Certificate(root).subject.slice(-12)
+  const issuer = await createTunnelIssuer(
+    "0123456789ab",
+    "test",
+    now,
+    authority
+  )
   const der = new X509Certificate(root).raw
   const dir = await mkdtemp(join(tmpdir(), "kiln-profile-"))
   const bundle = join(dir, "signer.pem")

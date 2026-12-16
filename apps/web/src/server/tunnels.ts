@@ -23,7 +23,7 @@ import {
   loadTunnelCredential,
   loadTunnels,
   previewTailscaleIntegrationSchema,
-  readTunnelRoot,
+  readHearthRoot,
   readTunnels,
   primaryTunnelNameSchema,
   removeTunnelAliasOperation,
@@ -58,7 +58,7 @@ export const getTunnelRoot = createServerFn({ method: "GET" })
       id,
       kind: "tunnel",
     })
-    return readTunnelRoot(id)
+    return readHearthRoot()
   })
 
 export const getTunnels = createServerFn({ method: "GET" }).handler(async () =>

@@ -21,16 +21,16 @@ function appleProfile(id: string, der: Buffer) {
 <dict>
   <key>PayloadType</key><string>Configuration</string>
   <key>PayloadVersion</key><integer>1</integer>
-  <key>PayloadIdentifier</key><string>site.kiln.tunnel.${id}</string>
+  <key>PayloadIdentifier</key><string>site.kiln.hearth.${id}</string>
   <key>PayloadUUID</key><string>${randomUUID()}</string>
   <key>PayloadDisplayName</key><string>Kiln — Private HTTPS (${id})</string>
-  <key>PayloadDescription</key><string>One root certificate for Kiln tunnel ${id}. After installing, enable trust in Settings → General → About → Certificate Trust Settings.</string>
+  <key>PayloadDescription</key><string>Only install if you trust this Hearth operator to certify any HTTPS site. After installing, enable trust in Settings → General → About → Certificate Trust Settings.</string>
   <key>PayloadContent</key><array><dict>
     <key>PayloadType</key><string>com.apple.security.root</string>
     <key>PayloadVersion</key><integer>1</integer>
-    <key>PayloadIdentifier</key><string>site.kiln.tunnel.${id}.root</string>
+    <key>PayloadIdentifier</key><string>site.kiln.hearth.${id}.root</string>
     <key>PayloadUUID</key><string>${randomUUID()}</string>
-    <key>PayloadDisplayName</key><string>Kiln tunnel ${id}</string>
+    <key>PayloadDisplayName</key><string>Kiln Hearth ${id}</string>
     <key>PayloadCertificateFileName</key><string>kiln-${id}.cer</string>
     <key>PayloadContent</key><data>${der.toString("base64")}</data>
   </dict></array>
@@ -39,7 +39,7 @@ function appleProfile(id: string, der: Buffer) {
 }
 
 // CMS SignedData with encapsulated id-data, no detached data or signed
-// attributes. The deployment owns this identity separately from tunnel CAs.
+// attributes. The deployment owns this identity separately from the Hearth CA.
 // Read a single atomically replaceable bundle so renewals need no restart.
 async function signedProfile(profile: Buffer, file: string) {
   const pem = await readFile(file, "utf8")
@@ -117,10 +117,10 @@ export async function tunnelProfile(
   const root = new X509Certificate(certificate)
   if (
     !root.ca ||
-    root.subject !== "CN=Kiln tunnel " + id ||
+    root.subject !== "CN=Kiln Hearth " + id ||
     !root.verify(root.publicKey)
   )
-    throw new Error("Invalid tunnel root")
+    throw new Error("Invalid Hearth root")
   if (!apple) return new Uint8Array(root.raw)
   const profile = appleProfile(id, root.raw)
   const file = readHearthSetting(hearthSettings.profileSigningFile)

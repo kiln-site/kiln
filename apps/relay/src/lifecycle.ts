@@ -4000,12 +4000,15 @@ export class LifecycleDriver {
       .filter((r) => r.address === address)
       .map((r) => r.name)
       .sort()
-    const certificate = input.certificates.find((c) => c.memberId === memberId)
+    const certificates = input.certificates.filter(
+      (c) => c.memberId === memberId
+    )
     if (!binding.enabled || this.#frozenMember(memberId) || !names.length) {
       await this.#removePrivateProxy(id, memberId)
       return
     }
-    if (!certificate) throw new Error("Missing private HTTPS certificate")
+    if (!certificates.length)
+      throw new Error("Missing private HTTPS certificate")
     const { name, directory, relative } = this.#privateProxy(id, memberId)
     const appNetwork = this.#resources.appNetwork(app.appId)
     const tunnelNetwork = this.#resources.tunnelNetwork(id)
@@ -4013,7 +4016,7 @@ export class LifecycleDriver {
       binding,
       this.#resources.appAlias(app.appId, app.service),
       names,
-      certificate.chain
+      certificates.map((c) => c.chain)
     )
     const labels = await containerLabels(this.#engine, name)
     if (
@@ -4028,12 +4031,22 @@ export class LifecycleDriver {
     await runLifecycle(
       writeFileAtomic(join(directory, "nginx.conf"), configuration, 0o600)
     )
-    await runLifecycle(
-      writeFileAtomic(join(directory, "chain.pem"), certificate.chain, 0o600)
-    )
-    await runLifecycle(
-      writeFileAtomic(join(directory, "key.pem"), certificate.key, 0o600)
-    )
+    for (const [index, certificate] of certificates.entries()) {
+      await runLifecycle(
+        writeFileAtomic(
+          join(directory, `chain-${index}.pem`),
+          certificate.chain,
+          0o600
+        )
+      )
+      await runLifecycle(
+        writeFileAtomic(
+          join(directory, `key-${index}.pem`),
+          certificate.key,
+          0o600
+        )
+      )
+    }
     await this.#replaceContainer(name, {
       image:
         "nginx:1.31.9-alpine@sha256:fb4658584bd9a916ffb6f6e365f97c25cfdb2923801f551ea08356e695f14ff7",
@@ -4050,6 +4063,12 @@ export class LifecycleDriver {
       securityOpt: ["no-new-privileges"],
     })
     await attachTailscaleMember(this.#engine, name, tunnelNetwork, address)
+    // Remove withdrawn keys and the single-chain files from older installs.
+    for (const file of await readdir(directory)) {
+      const match = /^(?:chain|key)(?:-(\d+))?\.pem$/u.exec(file)
+      if (match && (!match[1] || Number(match[1]) >= certificates.length))
+        await rm(join(directory, file), { force: true })
+    }
   }
 
   async #reconcileTunnelBindings(

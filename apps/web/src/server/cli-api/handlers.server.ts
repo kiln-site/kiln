@@ -1,4 +1,4 @@
-import { tunnelRootEffect } from "@/effect/tunnel-https"
+import { hearthRootEffect } from "@/effect/tunnel-https"
 import {
   connectTunnelOperation,
   tunnelConnectionSchema,
@@ -790,10 +790,11 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
         const target = yield* located(params.id)
         if (target.kind !== "tunnel")
           return yield* lacks(target, (s) => s + " has no tunnel CA")
-        const certificate = yield* tunnelRootEffect(target.id)
+        const certificate = yield* hearthRootEffect()
         if (!certificate)
           return yield* new CliInvalid({
-            message: "Connect a private HTTPS App to this tunnel first.",
+            message:
+              "Connect the first private HTTPS App on this Hearth to create its root.",
             retryable: false,
           })
         return { certificate }

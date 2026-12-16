@@ -1,3 +1,4 @@
+import { TunnelTrustGuide } from "./tunnel-trust"
 import { TagButton, useTagSearch } from "@/components/tags"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -168,6 +169,7 @@ export const TunnelsPage = React.memo(function TunnelsPage({
       <DataTableWorkspace
         toolbar={
           <TunnelToolbar
+            tunnelId={rows[0]?.id}
             canCreate={canCreate}
             searchStore={searchStore}
             onCreate={addStore.open}
@@ -187,10 +189,12 @@ export const TunnelsPage = React.memo(function TunnelsPage({
 })
 
 const TunnelToolbar = React.memo(function TunnelToolbar({
+  tunnelId,
   canCreate,
   onCreate,
   searchStore,
 }: {
+  tunnelId?: string
   canCreate: boolean
   onCreate: () => void
   searchStore: DataTableSearchStore
@@ -198,11 +202,14 @@ const TunnelToolbar = React.memo(function TunnelToolbar({
   return (
     <DataTableToolbar
       actions={
-        canCreate ? (
-          <Button type="button" onClick={onCreate}>
-            <Plus /> Add tunnel
-          </Button>
-        ) : null
+        <>
+          <TunnelTrustGuide id={tunnelId} />
+          {canCreate ? (
+            <Button type="button" onClick={onCreate}>
+              <Plus /> Add tunnel
+            </Button>
+          ) : null}
+        </>
       }
       leading={<TunnelSyncButton />}
       search={{

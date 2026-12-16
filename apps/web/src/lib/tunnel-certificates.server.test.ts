@@ -8,6 +8,7 @@ import { once } from "node:events"
 import { connect, createServer } from "node:tls"
 import { expect, it } from "vite-plus/test"
 import {
+  createHearthRoot,
   createTunnelIssuer,
   issueTunnelCertificate,
 } from "./tunnel-certificates.server"
@@ -20,22 +21,32 @@ it.each([
   "corp.example.com",
   "github.io",
   "127.0.0.1",
-])(
-  "refuses an issuer covering a second, non-private suffix %s",
-  async (domain) => {
-    await expect(
-      createTunnelIssuer("0123456789ab", ["kiln", domain], Date.now())
-    ).rejects.toThrow(/private suffixes/)
-  }
-)
+  "com.",
+  "COM",
+  "*.test",
+  "a..test",
+])("refuses an issuer covering a non-private suffix %s", async (domain) => {
+  await expect(
+    createTunnelIssuer(
+      "0123456789ab",
+      domain,
+      Date.now(),
+      await createHearthRoot(Date.now())
+    )
+  ).rejects.toThrow(/private suffixes/)
+})
 
-it("trusts rotations under the original tunnel CA and enforces its DNS constraints", async () => {
+it("trusts rotations under one Hearth CA and enforces its DNS constraints", async () => {
   const now = Date.now()
-  const { issuer, root } = await createTunnelIssuer(
+  const authority = await createHearthRoot(now)
+  const root = authority.certificate
+  const issuer = await createTunnelIssuer(
     "0123456789ab",
-    ["kiln"],
-    now
+    "kiln",
+    now,
+    authority
   )
+  const other = await createTunnelIssuer("0123456789ab", "test", now, authority)
   // Strict validators require a child’s authority ID to match its
   // issuer’s subject ID, including on the intermediate.
   const { chain } = await issueTunnelCertificate(issuer, ["test.kiln"], now)
@@ -56,12 +67,12 @@ it("trusts rotations under the original tunnel CA and enforces its DNS constrain
   }
   const handshake = async (
     name: string,
-    domains = issuer.domains,
+    signer = issuer,
     servername = name
   ) => {
     const { chain, key } = await issueTunnelCertificate(
-      { ...issuer, domains },
-      [name, "alias.kiln"],
+      signer,
+      [name, "alias." + signer.domain],
       now
     )
     const server = createServer({ cert: chain, key }, (socket) => socket.end())
@@ -88,16 +99,15 @@ it("trusts rotations under the original tunnel CA and enforces its DNS constrain
       server.close()
     }
   }
+  await handshake("site.test", other)
   const first = await handshake("test.kiln")
-  expect(
-    await handshake("test.kiln", issuer.domains, "alias.kiln")
-  ).not.toEqual(first)
-  await expect(
-    handshake("test.kiln", issuer.domains, "other.kiln")
-  ).rejects.toThrow(/altnames|does not match/i)
-  await expect(handshake("test.notkiln")).rejects.toThrow(/original domains/)
-  // Even if someone with the intermediate bypasses Hearth's validation.
-  await expect(handshake("test.example", ["kiln", "example"])).rejects.toThrow(
-    /subtree|constraint/i
+  expect(await handshake("test.kiln", issuer, "alias.kiln")).not.toEqual(first)
+  await expect(handshake("test.kiln", issuer, "other.kiln")).rejects.toThrow(
+    /altnames|does not match/i
   )
+  await expect(handshake("test.notkiln")).rejects.toThrow(/private suffix/)
+  // Even if someone with the intermediate bypasses Hearth's validation.
+  await expect(
+    handshake("site.test", { ...issuer, domain: "test" })
+  ).rejects.toThrow(/subtree|constraint/i)
 })

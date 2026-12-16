@@ -10,7 +10,6 @@ export interface TunnelRoot {
   readonly certificate: string
   readonly fingerprint: string
   readonly id: string
-  readonly domains: readonly string[]
 }
 
 const failed = () =>
@@ -88,7 +87,7 @@ const deviceStore = (root: TunnelRoot) =>
               "-a",
               "-Z",
               "-c",
-              "Kiln tunnel " + root.id,
+              "Kiln Hearth " + root.id,
             ])
           )
           return certs.includes(root.fingerprint.replaceAll(":", ""))
@@ -142,7 +141,7 @@ const deviceStore = (root: TunnelRoot) =>
         code: "unsupported_trust_store",
         message:
           "Automatic trust supports macOS, Windows and Debian-style certificate stores.",
-        hint: `Run kiln tunnel trust ${root.id} --pem to export the public root.`,
+        hint: `Run kiln tunnel trust --pem to export the public root.`,
       })
     }
     const path =

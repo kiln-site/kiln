@@ -1683,20 +1683,17 @@ describe("kiln database import", () => {
   )
 })
 
-// Public test certificates only. Two private suffixes and a forbidden
-// public suffix, each signed by a different throwaway key.
+// Public test fixtures. A Hearth root and an obsolete per-tunnel root.
 const kilnRoot = `-----BEGIN CERTIFICATE-----
-MIIB8DCCAZWgAwIBAgIUG8aibkYfITRQfv8s3Baykak4tE0wCgYIKoZIzj0EAwIw
-IzEhMB8GA1UEAwwYS2lsbiB0dW5uZWwgYWFhYWFhYWFhYWFhMB4XDTI2MTIxNjAw
-NTQzOFoXDTI2MTIzMDAwNTQzOFowIzEhMB8GA1UEAwwYS2lsbiB0dW5uZWwgYWFh
-YWFhYWFhYWFhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1zH9JPHaoYzC4Pr2
-wRvnEjnvMTez9s6VnULASHG+obrxdWNqKNe7mDSbgPaOl+vHiWNLRYas3qiZE5gO
-t30OSKOBpjCBozAdBgNVHQ4EFgQUmpTvx6V08HsZNWgbeBrf9gska1AwEgYDVR0T
-AQH/BAgwBgEB/wIBATAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYBBQUH
-AwEwSQYDVR0eAQH/BD8wPaAJMAeCBS5raWxuoTAwCocIAAAAAAAAAAAwIocgAAAA
-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwCgYIKoZIzj0EAwIDSQAwRgIh
-AJKVeiBcJGrkwuobA/g4lPiAaR9TVybmlliPzPKWuGRUAiEA2ZNNIctNvt58C42/
-sK3g9Ki8BfiPEjci0HrIDZo8Fp4=
+MIIBojCCAUigAwIBAgIUHeAKFB/8B449r5a1T64a65ScbZcwCgYIKoZIzj0EAwIw
+IzEhMB8GA1UEAwwYS2lsbiBIZWFydGggZmZmZmZmZmZmZmZmMB4XDTI2MTIxNjA3
+MDI0N1oXDTI2MTIzMTA3MDI0N1owIzEhMB8GA1UEAwwYS2lsbiBIZWFydGggZmZm
+ZmZmZmZmZmZmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzEDwRYb0FYhxqB23
+KUy9c/602m+L5Om6WYKQ5vjzwhPLSriQL4M/tUbBtYRYK0h2xB0kT3gEfoFlJp/G
+LytZdKNaMFgwHQYDVR0OBBYEFDc2MHmCTvCZ9/NE+pzLC04SrdZPMBIGA1UdEwEB
+/wQIMAYBAf8CAQEwEwYDVR0lBAwwCgYIKwYBBQUHAwEwDgYDVR0PAQH/BAQDAgEG
+MAoGCCqGSM49BAMCA0gAMEUCIBZ5DZg76BUjSP4UBvBszO0j52HjbWeVKEEGom5c
+Rl7fAiEAtBy5+qy24x92NjE+27cym8gvF/RSJrrcqe6OsOn+KMk=
 -----END CERTIFICATE-----`
 const labRoot = `-----BEGIN CERTIFICATE-----
 MIIB9zCCAZ2gAwIBAgIUImmEXkg0XdfoTAcp1Sqnsv+trCMwCgYIKoZIzj0EAwIw
@@ -1711,31 +1708,16 @@ ADAihyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAKBggqhkjOPQQD
 AgNIADBFAiA4DupJKdDpxHlDF5JkMiSi2gpuMkuWhxvQmqaT4NTUQgIhALvFE20g
 uG8sBh10wh+ZjsyDrK7s4rPO0f+Dker2E/oH
 -----END CERTIFICATE-----`
-const publicRoot = `-----BEGIN CERTIFICATE-----
-MIIB7jCCAZSgAwIBAgIUV9MIl3Jpz2DB+LwB8r1K4KSOnHowCgYIKoZIzj0EAwIw
-IzEhMB8GA1UEAwwYS2lsbiB0dW5uZWwgY2NjY2NjY2NjY2NjMB4XDTI2MTIxNjAw
-NTQzOFoXDTI2MTIzMDAwNTQzOFowIzEhMB8GA1UEAwwYS2lsbiB0dW5uZWwgY2Nj
-Y2NjY2NjY2NjMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMds5DXUbH4sr/F+/
-w1nA/OWmX3/QJH+/vCXTzvA0igD+3ubbk0zjCs2LgHAaeHkVbzkZiaEslIiqj4Uz
-3dBHh6OBpTCBojAdBgNVHQ4EFgQUX0wzh8C8SIHy7KgJXbRx6jRmx9MwEgYDVR0T
-AQH/BAgwBgEB/wIBATAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYBBQUH
-AwEwSAYDVR0eAQH/BD4wPKAIMAaCBC5kZXahMDAKhwgAAAAAAAAAADAihyAAAAAA
-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAKBggqhkjOPQQDAgNIADBFAiEA
-icw/y6bVo+k03dQio7wSFw01F9jHOAVSH0ybSA4MFo4CIA6JxugrNUIoq4/PD8l8
-wcCpZA2peb6NIAMKtGAc86/0
------END CERTIFICATE-----`
-
 describe("device trust", () => {
   const first = "aaaaaaaaaaaa"
   const second = "bbbbbbbbbbbb"
-  const unused = "dddddddddddd"
   const trust = ["tunnel", "trust", ...auth]
   const roots = (request: HttpClientRequest.HttpClientRequest): Answer => {
     if (request.url.endsWith("/instances"))
       return {
         status: 200,
         body: {
-          instances: [first, second, unused].map((id) => ({
+          instances: [first, second].map((id) => ({
             kind: "tunnel",
             id,
             name: id,
@@ -1743,11 +1725,9 @@ describe("device trust", () => {
           })),
         },
       }
-    if (request.url.endsWith(unused + "/tunnel-ca"))
-      return refusal("CliInvalid", 400)
     return {
       status: 200,
-      body: { certificate: request.url.includes(first) ? kilnRoot : labRoot },
+      body: { certificate: kilnRoot },
     }
   }
   const validTime = TestClock.setTime(Date.parse("2026-12-17T00:00:00Z"))
@@ -1765,22 +1745,20 @@ describe("device trust", () => {
         assert.isFalse(result.stdout.includes(TOKEN))
         const info = JSON.parse(result.stdout)
         assert.strictEqual(info.hearth, HEARTH + "/infra/tunnels")
-        for (const row of info.tunnels) {
-          for (const url of Object.values<string>(row.links)) {
-            const parsed = new URL(url)
-            assert.strictEqual(parsed.origin, HEARTH)
-            assert.strictEqual(parsed.search, "")
-            assert.isTrue(parsed.pathname.includes("/" + row.id + "/"))
-          }
+        for (const url of Object.values<string>(info.root.links)) {
+          const parsed = new URL(url)
+          assert.strictEqual(parsed.origin, HEARTH)
+          assert.strictEqual(parsed.search, "")
+          assert.isTrue(parsed.pathname.includes("/" + first + "/"))
         }
       })
   )
   it.effect(
-    "checks all HTTPS roots independently without installing in scripts, including after a user removes trust",
+    "checks the same Hearth root from either tunnel and respects removal and denial",
     () =>
       Effect.gen(function* () {
         yield* validTime
-        const trusted = new Set([first])
+        const trusted = new Set(["ffffffffffff"])
         const denied = new Set<string>()
         const read = (...flags: string[]) =>
           kiln([...trust, ...flags, "--json"], roots).pipe(
@@ -1802,45 +1780,36 @@ describe("device trust", () => {
           )
         const initial = yield* read()
         assert.strictEqual(initial.exitCode, 0, initial.stderr)
-        assert.deepEqual(
-          JSON.parse(initial.stdout).tunnels.map(
-            (t: { status: string }) => t.status
-          ),
-          ["trusted", "missing"]
+        assert.strictEqual(JSON.parse(initial.stdout).root.status, "trusted")
+        const other = yield* read(second, "--check")
+        assert.strictEqual(other.exitCode, 0, other.stderr)
+        assert.strictEqual(
+          JSON.parse(other.stdout).root.fingerprint,
+          JSON.parse(initial.stdout).root.fingerprint
         )
-        trusted.add(second)
-        assert.strictEqual((yield* read("--check")).exitCode, 0)
-        trusted.delete(first)
+        trusted.clear()
         const removed = yield* read("--check")
         assert.strictEqual(removed.exitCode, 1)
-        assert.strictEqual(
-          JSON.parse(removed.stdout).tunnels[0].status,
-          "missing"
-        )
-        denied.add(first)
+        assert.strictEqual(JSON.parse(removed.stdout).root.status, "missing")
+        denied.add("ffffffffffff")
         const blocked = yield* read("--check")
         assert.strictEqual(blocked.exitCode, 1)
-        assert.deepEqual(
-          JSON.parse(blocked.stdout).tunnels.map(
-            (t: { status: string }) => t.status
-          ),
-          ["denied", "trusted"]
-        )
+        assert.strictEqual(JSON.parse(blocked.stdout).root.status, "denied")
       })
   )
   it.effect(
-    "exports only the requested public root and rejects a mismatched, public or expired authority",
+    "exports the Hearth root and rejects obsolete, malformed and expired authorities",
     () =>
       Effect.gen(function* () {
         yield* validTime
         const exportRoot = (id: string, certificate: string) =>
           kiln([...trust, id, "--pem"], { status: 200, body: { certificate } })
-        const ok = yield* exportRoot(first, kilnRoot)
+        const ok = yield* kiln([...trust, "--pem"], roots)
         assert.strictEqual(ok.exitCode, 0, ok.stderr)
         assert.strictEqual(ok.stdout.trim(), kilnRoot)
         for (const [id, certificate] of [
-          [second, kilnRoot],
-          ["cccccccccccc", publicRoot],
+          [second, labRoot],
+          ["cccccccccccc", "bad certificate"],
         ] as const) {
           const refused = yield* exportRoot(id, certificate)
           assert.strictEqual(refused.exitCode, 1)
