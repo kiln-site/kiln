@@ -11,6 +11,7 @@ import {
   appVariableReference,
   appEnvironmentHolds,
   primaryWebRoute,
+  webRouteUrl,
   relaySubject,
   brickConnectionTemplateNames,
   type GroupConnection,
@@ -444,7 +445,7 @@ export const readValue = Effect.fn("SharedValues.read")(function* (
         message: "This App has no web route.",
       })
     if (ref.field === "domain") return route.hostname
-    return `https://${route.hostname}${route.path ?? "/"}`
+    return webRouteUrl(route)
   }
   if (ref.field !== "value") {
     const result = catalog.output.get(ref.id)?.[ref.field]
