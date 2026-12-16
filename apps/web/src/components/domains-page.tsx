@@ -85,6 +85,7 @@ import {
   type DataTableSearchStore,
 } from "@/lib/data-table-search"
 import type { DataTableSource } from "@/lib/data-table-source"
+import { connectionZones } from "@/lib/domain-schemas"
 import {
   appDirectoryQueryOptions,
   domainSettingsQueryOptions,
@@ -439,31 +440,31 @@ function railDomains(
     const vanity = new Map(
       connection.domains.map((domain) => [domain.zoneId, domain])
     )
-    const zoneIds = new Set(connection.zones.map((zone) => zone.id))
-    const add = (
-      name: string,
-      domain: (typeof connection.domains)[number] | undefined
-    ) => {
+    const reachable = new Set(connection.zones.map((zone) => zone.id))
+    // A refresh can already see a replacement ID. Show one row per zone,
+    // keeping the saved assignment and its warning until the owner reconnects.
+    const byName = new Map(
+      connectionZones(connection).map((zone) => [zone.name, zone.id])
+    )
+    for (const [zoneName, zoneId] of byName) {
+      const domain = vanity.get(zoneId)
+      const name = domain?.domain ?? zoneName
       listed.add(name)
       domains.push({
         connection,
-        error: connection.lastError,
+        error:
+          connection.lastError ??
+          (reachable.has(zoneId)
+            ? null
+            : "Kiln lost access to the saved zone. Refresh this connection or paste a new token, then choose Reconnect if prompted."),
         key: `${connection.id}:${name}`,
         name,
         shared: connection.platform,
         vanity: Boolean(domain?.enabled),
       })
     }
-    for (const zone of connection.zones) {
-      const domain = vanity.get(zone.id)
-      add(domain?.domain ?? zone.name, domain)
-    }
-    // A vanity domain whose zone the token no longer reaches.
-    for (const domain of connection.domains) {
-      if (!zoneIds.has(domain.zoneId)) add(domain.domain, domain)
-    }
     // A connection that reaches nothing still needs a way in.
-    if (connection.zones.length === 0 && connection.domains.length === 0) {
+    if (byName.size === 0) {
       domains.push({
         connection,
         error: connection.lastError ?? "No zones",

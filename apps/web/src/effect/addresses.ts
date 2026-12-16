@@ -401,7 +401,7 @@ export const insertWebHostnameEffect = Effect.fn("addresses.insert")(function* (
           message:
             input.connectionId === null
               ? `${input.vanityDomain} is no longer a domain in Kiln`
-              : "The Cloudflare connection for this hostname changed. Try again",
+              : "The Cloudflare connection for this hostname changed. Refresh its zones in Domains and reconnect if prompted.",
         })
       }
       yield* claimHostnamesEffect(input, [input.hostname])
