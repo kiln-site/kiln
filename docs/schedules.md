@@ -262,3 +262,8 @@ entering its operation. Run now also checks the caller's permissions.
 **Deploy** uses the current settings for each selected App, game server or
 database. It queues an App deployment or redeploys the instance in place.
 It requires the same deploy permission as a manual deployment.
+
+**Check for updates** checks the release feed once for Kiln (Hearth and
+all Relays together) or checks the selected instances. It does not install a
+Kiln release. Instance update policies, including automatic updates, still
+apply.
