@@ -49,3 +49,31 @@ export function validateUpdateManifest(
     }
   }
 }
+
+// A Relay applies all its targets together, replacing Hearth before itself.
+export function systemUpdateRequest(
+  manifest: KilnReleaseManifest,
+  targets: ReadonlyArray<{
+    component: "hearth" | "relay"
+    targetContainer: string
+  }>,
+  requestId?: string
+) {
+  const immutableImage = (name: "hearth" | "relay") => {
+    const { image, digest } = manifest.components[name]
+    return `${image}@${digest}`
+  }
+  const version = updateTargetVersion(manifest)
+  const updates = targets.map(({ component, targetContainer }) => ({
+    targetContainer,
+    targetImage: immutableImage(component),
+    version,
+  }))
+  return {
+    helperImage: immutableImage("relay"),
+    ...(requestId ? { requestId } : {}),
+    targets: updates,
+    // Single targets remain understandable by Relays predating batches.
+    ...(updates.length === 1 ? updates[0] : {}),
+  }
+}

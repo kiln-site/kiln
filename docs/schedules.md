@@ -258,6 +258,9 @@ an overlapping run. A late occurrence (one minute or more) or an overlap is
 marked missed. An interrupted run is never replayed on startup. Each step
 checks the stored revision, the owner's current account and grants before
 entering its operation. Run now also checks the caller's permissions.
+Hearth waits for busy resources as it does for other scheduled work. A
+Hearth restart interrupts any wait, including a wait for a child schedule.
+Adding a schedule leaves existing automatic checks and timers in place.
 
 **Deploy** uses the current settings for each selected App, game server or
 database. It queues an App deployment or redeploys the instance in place.
@@ -288,3 +291,12 @@ The editor rejects circular references. Use this step to coordinate a
 Relay-owned schedule from a Hearth schedule. If a Relay disconnects after
 starting a run, Hearth retries status checks for up to five minutes without
 starting the child again.
+
+**Update Kiln** must be the last step. If another schedule calls it, that
+call must also be last, all the way up the chain. It requires a platform
+administrator, a supported release build, and an eligible installation.
+It checks enabled Relays, pins one release, and submits a durable update.
+Success means the updater accepted the work. Check Updates for rollout
+progress.
+If Hearth is being replaced, its new process must report the pinned version
+before the remaining Relays can update. The plan expires after 30 minutes.

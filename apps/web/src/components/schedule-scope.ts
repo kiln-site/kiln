@@ -1,4 +1,5 @@
 import type { InstanceKind } from "@workspace/contracts"
+import type { ScheduleTarget } from "@workspace/contracts/schedules"
 import * as React from "react"
 
 import type { ServerPickerOption } from "@/components/server-scope-picker"
@@ -16,4 +17,13 @@ export const ScheduleScopeContext = React.createContext<ScheduleScope | null>(
 
 export function useScheduleScope() {
   return React.useContext(ScheduleScopeContext)
+}
+
+export function scheduleTargetKindLabel(kind: ScheduleTarget["kind"]) {
+  if (kind === "instance") return "Game Server"
+  if (kind === "database") return "Database"
+  if (kind === "app") return "App"
+  if (kind === "volume") return "Volume"
+  if (kind === "relay") return "Kiln"
+  return "Relay"
 }

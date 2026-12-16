@@ -372,14 +372,14 @@ async function validateScheduleSyncs(
 
 // Serialize changes to outgoing edges. Validate under the lane so two
 // concurrent edits cannot each close a cycle the other has not seen.
+const affectsReferences = (actions: readonly ScheduleAction[]) =>
+  actions.some(({ type }) => type === "run_schedule" || type === "update_kiln")
+
 const scheduleReferenceLocks = (actions: readonly ScheduleAction[]) =>
-  actions.some((action) => action.type === "run_schedule")
-    ? [exclusive("schedule-references")]
-    : []
+  affectsReferences(actions) ? [exclusive("schedule-references")] : []
 
 async function validateReferencedSchedules(definition: ScheduleDefinition) {
-  if (!definition.actions.some((action) => action.type === "run_schedule"))
-    return
+  if (!affectsReferences(definition.actions)) return
   const { validateScheduleReferences } =
     await import("./schedule-references.server")
   validateScheduleReferences(definition, await loadSchedules())

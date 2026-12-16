@@ -12,16 +12,17 @@ import {
 } from "./backups.js"
 
 export const scheduleActionTypeSchema = z.enum([
-  "run_schedule",
-  "sync",
-  "docker_cleanup",
-  "security_scan",
-  "check_updates",
-  "deploy",
   "console_command",
   "backup",
   "power",
   "wait",
+  "deploy",
+  "check_updates",
+  "security_scan",
+  "docker_cleanup",
+  "sync",
+  "run_schedule",
+  "update_kiln",
 ])
 
 export type ScheduleActionType = z.infer<typeof scheduleActionTypeSchema>
@@ -38,10 +39,15 @@ export const scheduleExecutors: Record<
   docker_cleanup: "hearth",
   sync: "hearth",
   run_schedule: "hearth",
+  update_kiln: "hearth",
   console_command: "relay",
   backup: "relay",
   power: "relay",
   wait: "either",
+}
+
+export function scheduleRequiresAdmin(type: ScheduleActionType) {
+  return type === "sync" || type === "run_schedule" || type === "update_kiln"
 }
 
 export function runsInHearth(actions: readonly Pick<ScheduleAction, "type">[]) {
@@ -52,6 +58,13 @@ export function scheduleExecutionIssue(
   actions: readonly ScheduleAction[],
   targets: readonly ScheduleTarget[]
 ) {
+  const update = actions.findIndex((action) => action.type === "update_kiln")
+  if (update !== -1) {
+    if (update !== actions.length - 1)
+      return "Update Kiln must be the final step because Hearth may restart."
+    if (!targets.some((target) => target.kind === "relay"))
+      return "Select Kiln to update Hearth and every Relay together."
+  }
   if (
     actions.some((a) => a.type === "run_schedule") &&
     !targets.some((t) => t.kind === "relay")
@@ -193,6 +206,11 @@ export const scheduleWaitActionSchema = z
   .strict()
 
 export const scheduleActionSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    id: scheduleActionIdSchema,
+    type: z.literal("update_kiln"),
+    targetKeys: scheduleActionTargetKeysSchema,
+  }),
   z.strictObject({
     id: scheduleActionIdSchema,
     type: z.literal("run_schedule"),
@@ -804,6 +822,7 @@ export function scheduleActionSupportsTarget(
   if (action.type === "check_updates") return target.kind !== "volume"
   if (action.type === "sync") return target.kind === "relay"
   if (action.type === "run_schedule") return target.kind === "relay"
+  if (action.type === "update_kiln") return target.kind === "relay"
   if (action.type === "wait") return true
   // A game server's goes to its console; a database's runs in its
   // container's shell, and an App's in one of its services'. Kiln and a
