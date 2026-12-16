@@ -8,16 +8,16 @@ import { runReleaseCheck } from "./updates"
 
 export async function scheduleCheckUpdates({
   target,
-  user,
+  caller,
 }: ScheduleStep): Promise<void> {
   if (target.kind === "relay") {
     // Hearth and all Relays share one release feed.
-    if (!isPlatformAdmin(user)) {
+    if (!isPlatformAdmin(caller.user)) {
       throw PermissionDeniedError.make({
         message: "Only an administrator can schedule Kiln update checks",
       })
     }
-    const checked = await runReleaseCheck(user)
+    const checked = await runReleaseCheck(caller)
     if (checked.failed) throw new Error("Could not check for Kiln releases")
     return
   }
@@ -27,7 +27,7 @@ export async function scheduleCheckUpdates({
 
   // Record failures in the instance's Updates view before reporting them
   // to the schedule, so its retry policy can decide whether to try again.
-  const { answers, unchecked } = await runInstanceUpdateCheck(user, {
+  const { answers, unchecked } = await runInstanceUpdateCheck(caller, {
     instanceId: target.id,
     kind: instanceKind(target.kind),
     relayId: target.relayId,

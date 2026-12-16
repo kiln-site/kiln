@@ -13,7 +13,7 @@ import { z } from "zod"
 import type { InstanceUpdateKind } from "@/effect/instance-updates"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { updatedKind } from "@/lib/instance-update-kinds.server"
-import { runOperationPromise } from "@/operations/operation"
+import { runOperationPromise, type PersonCaller } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import {
   askInstanceImageUpdateHandler,
@@ -84,7 +84,10 @@ const updateOperation = <Input extends UpdatedInstanceInput, A>(
         }),
       ]
     })
-  ) as Record<InstanceUpdateKind, ReturnType<typeof resourceOperation<Input, A>>>
+  ) as Record<
+    InstanceUpdateKind,
+    ReturnType<typeof resourceOperation<Input, A>>
+  >
   return (input: Input) => operations[input.kind]
 }
 
@@ -142,10 +145,10 @@ export const saveInstanceUpdatePolicy = createServerFn({ method: "POST" })
   )
 
 export const runInstanceUpdateCheck = createServerOnlyFn(
-  async (user: AuthenticatedUser, data: UpdatedInstanceInput) => {
-    const asked = await askInstanceImageUpdateHandler(user, data)
+  async (caller: PersonCaller, data: UpdatedInstanceInput) => {
+    const asked = await askInstanceImageUpdateHandler(caller.user, data)
     const input = { ...data, asked }
-    await runOperationPromise(recordCheck(input), input, { user })
+    await runOperationPromise(recordCheck(input), input, caller)
     return asked
   }
 )
@@ -153,7 +156,10 @@ export const runInstanceUpdateCheck = createServerOnlyFn(
 export const checkInstanceUpdate = createServerFn({ method: "POST" })
   .validator(instanceInputSchema)
   .handler(async ({ data }) => {
-    await runInstanceUpdateCheck(await requireEligibleResourceUser(), data)
+    await runInstanceUpdateCheck(
+      { user: await requireEligibleResourceUser() },
+      data
+    )
   })
 
 export const skipInstanceUpdate = createServerFn({ method: "POST" })
