@@ -100,7 +100,7 @@ import {
   getRelayHostFiles,
   getRelays,
 } from "@/server/relays"
-import { getTunnels, getTunnelBricks } from "@/server/tunnels"
+import { getTunnels, getTunnelBricks, getTunnelRoot } from "@/server/tunnels"
 import { getAuthState } from "@/server/auth"
 import type { ReleaseHistoryCursor } from "@/effect/kiln-release-feed"
 import type { UpdateEligibility } from "@/server/updates"
@@ -1102,6 +1102,15 @@ export function recoveryCodeStatusQueryOptions() {
     queryFn: () => getRecoveryCodeStatus(),
     retry: false,
     staleTime: 5 * 60_000,
+  })
+}
+
+export function tunnelRootQueryOptions(id: string) {
+  return queryOptions({
+    queryKey: ["tunnel-root", id],
+    queryFn: () => getTunnelRoot({ data: id }),
+    retry: false,
+    staleTime: 10_000,
   })
 }
 

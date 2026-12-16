@@ -42,7 +42,8 @@ import {
 } from "@/components/tunnel/tunnel-data"
 import { TunnelTldsSection } from "@/components/tunnel/tunnel-settings"
 import { useTunnelWorkspace } from "@/components/tunnel/tunnel-workspace-context"
-import { getTunnelRoot, removeTunnel, saveTunnel } from "@/server/tunnels"
+import { tunnelRootQueryOptions } from "@/lib/query-options"
+import { removeTunnel, saveTunnel } from "@/server/tunnels"
 
 // What a tunnel is, on the Info page every instance has: its profile, its
 // gateways, its TLDs with its Tailscale login behind Configure, and deleting
@@ -90,10 +91,7 @@ export function TunnelInfoPage() {
 }
 
 function TunnelTrust({ id }: { id: string }) {
-  const root = useQuery({
-    queryKey: ["tunnel-root", id],
-    queryFn: () => getTunnelRoot({ data: id }),
-  })
+  const root = useQuery(tunnelRootQueryOptions(id))
   if (root.data === null) return null
   const paths = tunnelTrustPaths(id)
   return (
