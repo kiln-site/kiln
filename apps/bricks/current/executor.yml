@@ -1,0 +1,29 @@
+format: kiln.brick/v2
+kind: app
+alias: executor
+metadata:
+  id: executor
+  name: Executor
+  revision: 1
+  summary: >-
+    MCP gateway for AI agents. Use a primary HTTPS route at / and connect clients at /mcp.
+    Restrict all routes, including vanity domains, to yourself until you create the first owner account.
+    Run one replica per volume and back up the database and keys together.
+  author: Kiln
+  icon: ../icons/executor.svg
+  color: "#928982"
+  keywords: [ai, mcp, automation, gateway]
+  links:
+    homepage: "https://executor.sh"
+    source: "https://github.com/UsefulSoftwareCo/executor"
+    docs: "https://executor.sh/docs/run/self-host"
+deploy:
+  type: image
+  # Keep the image's executor-host health probe for /health and its startup grace period.
+  image: ghcr.io/usefulsoftwareco/executor-selfhost:2.0.0-beta.90
+  env:
+    BETTER_AUTH_URL: "{{ self.url }}"
+  # One replica per volume. Back up the embedded PGlite database and its keys together.
+  volumes: [/app/data]
+  ports:
+    - { name: web, port: 4400, expose: http }
