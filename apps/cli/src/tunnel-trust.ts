@@ -6,7 +6,10 @@ import {
   id_ce_nameConstraints,
   id_kp_serverAuth,
 } from "@peculiar/asn1-x509"
-import { relayTailscaleDomainSchema } from "@workspace/contracts"
+import {
+  relayTailscaleDomainSchema,
+  tunnelTrustPaths,
+} from "@workspace/contracts"
 import { Array as Arr, Clock, Effect, Option, Stdio } from "effect"
 import { Prompt } from "effect/cli"
 import { parse } from "tldts"
@@ -145,9 +148,11 @@ const inspect = Effect.fn("cli.tunnel.inspect")(function* (
 
 export const deviceTrust = Effect.fn("cli.tunnel.trust")(function* (
   target: string | undefined,
-  prompt: boolean
+  prompt: boolean,
+  linksOnly = false
 ) {
-  const { api } = yield* Hearth
+  const { api, session } = yield* Hearth
+  const origin = new URL(session.url).origin
   const ids = target
     ? [target]
     : (yield* api.instances.list({ query: { kind: "tunnel" } })).instances
@@ -166,17 +171,25 @@ export const deviceTrust = Effect.fn("cli.tunnel.trust")(function* (
   )
   return yield* Effect.forEach(Arr.getSomes(roots), (root) =>
     Effect.gen(function* () {
-      const status = yield* inspect(root, prompt).pipe(
-        Effect.mapError((e) =>
-          e._tag === "PlatformError"
-            ? commandError({
-                code: "trust_store_error",
-                message: "Could not read or change the local trust store.",
-              })
-            : e
-        )
-      )
+      const status = linksOnly
+        ? ("unchecked" as const)
+        : yield* inspect(root, prompt).pipe(
+            Effect.mapError((e) =>
+              e._tag === "PlatformError"
+                ? commandError({
+                    code: "trust_store_error",
+                    message: "Could not read or change the local trust store.",
+                  })
+                : e
+            )
+          )
+      const paths = tunnelTrustPaths(root.id)
       return {
+        links: {
+          hearth: origin + paths.hearth,
+          apple: origin + paths.apple,
+          android: origin + paths.android,
+        },
         id: root.id,
         domains: root.domains,
         fingerprint: root.fingerprint,
