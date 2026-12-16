@@ -19,6 +19,7 @@ import { exclusive, partKey, relayKey } from "@/operations/lanes"
 import {
   operation,
   runOperationPromise,
+  type PersonCaller,
   signedIn,
 } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
@@ -160,8 +161,8 @@ const scheduledCleanup = cleanupOperation(
 )
 
 export const runScheduledDockerCleanup = createServerOnlyFn(
-  (user: AuthenticatedUser, relayId: string) =>
-    runOperationPromise(scheduledCleanup, { relayId }, { user })
+  (caller: PersonCaller, relayId: string) =>
+    runOperationPromise(scheduledCleanup, { relayId }, caller)
 )
 
 export const cleanUpRelayDocker = createServerFn({ method: "POST" })
