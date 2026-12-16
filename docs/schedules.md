@@ -243,3 +243,18 @@ Membership, the concrete target set, revision and pending deliveries commit
 together. A Relay still receives an ordinary projection or a removal. An
 empty selection waits in Hearth, including after the last target is deleted.
 A disconnected Relay applies its last projection until it reconnects.
+
+## Choosing an execution site
+
+Each schedule has one clock. Relay actions keep running independently while
+Hearth is away. Actions that need platform credentials or coordinate several
+Relays run on Hearth. Wait follows either clock. A single list cannot mix
+Relay actions with Hearth actions. Both the editor and the save operation
+check this restriction. A change of clock withdraws the old projections.
+
+Hearth keeps its next occurrence on the schedule row. It advances the clock
+and inserts a running history entry in one transaction, also checking for
+an overlapping run. A late occurrence (one minute or more) or an overlap is
+marked missed. An interrupted run is never replayed on startup. Each step
+checks the stored revision, the owner's current account and grants before
+entering its operation. Run now also checks the caller's permissions.

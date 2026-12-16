@@ -7,6 +7,9 @@ import { z } from "zod"
 
 import {
   relayScheduleDeploymentSchema,
+  runsInHearth,
+  nextScheduleOccurrence,
+  relayScheduleActionSchema,
   relayScheduleOverviewSchema,
   SCHEDULED_APP_BACKUP_GROUP_MAX,
   scheduleActionAppliesToTarget,
@@ -232,6 +235,17 @@ export function insertScheduleParts(
     if (!options.keepTargetsBeingDeleted) {
       yield* refuseResourcesBeingDeleted(transaction, schedule.targets)
     }
+    // NULL belongs to a Relay, zero is a disabled Hearth clock. Saving
+    // changes the clock and its definition in the same transaction.
+    const next = runsInHearth(schedule.actions)
+      ? schedule.enabled
+        ? nextScheduleOccurrence(schedule.cron, now).getTime()
+        : 0
+      : null
+    yield* transaction.execute(
+      `UPDATE ${databaseTable("schedule")} SET hearth_next_run_at = ? WHERE id = ?`,
+      [next, schedule.id]
+    )
     for (const [position, action] of schedule.actions.entries()) {
       yield* transaction.execute(
         `INSERT INTO ${databaseTable("schedule_action")}
@@ -310,6 +324,7 @@ export async function deploySchedule(
   schedule: ScheduleDefinition,
   subject?: string
 ) {
+  if (runsInHearth(schedule.actions)) return
   const relays = new Map(
     (await listPersistedRelays()).map((relay) => [relay.id, relay])
   )
@@ -330,6 +345,13 @@ export async function deployScheduleToRelay(
 ) {
   const relayId = targets[0]?.relayId
   if (!relayId) return
+  if (runsInHearth(schedule.actions))
+    return removeRelayProjections(
+      schedule.id,
+      schedule.revision,
+      [relayId],
+      subject
+    )
   await upsertDeployment(schedule.id, relayId, schedule.revision, "pending")
   // Claimed before anything it sends is read, so a change committed after
   // this, which raises the generation too, is never undone by it arriving
@@ -483,7 +505,8 @@ async function prepareRelayScheduleActions(
     Effect.forEach(
       actions.map((action) => forRelayTargets(action, targets)),
       (action): Effect.Effect<RelayScheduleAction, unknown> => {
-        if (action.type !== "backup") return Effect.succeed(action)
+        if (action.type !== "backup")
+          return Effect.succeed(relayScheduleActionSchema.parse(action))
         return promiseEffect(async () => {
           const taken = await Promise.all(
             targets
@@ -919,6 +942,7 @@ export function errorMessage(cause: unknown) {
 }
 
 export interface ScheduleRow extends RowDataPacket {
+  hearth_next_run_at: number | null
   continue_on_failure: number
   created_at: number
   created_by: string
@@ -958,7 +982,7 @@ export interface ScheduleDeploymentRow extends RowDataPacket {
 }
 
 export interface ScheduleRunRow extends RowDataPacket {
-  relay_id: string
+  relay_id: string | null
   run_json: unknown
   schedule_id: string
 }
@@ -979,7 +1003,7 @@ function readScheduleDefinitions() {
           )
           await connection.query("START TRANSACTION WITH CONSISTENT SNAPSHOT")
           const schedules = await connection.query<ScheduleRow[]>(
-            `SELECT id, name, cron_expression, enabled,
+            `SELECT id, name, cron_expression, enabled, hearth_next_run_at,
                     continue_on_failure, revision, created_by, created_at,
                     updated_at
                FROM ${databaseTable("schedule")}
@@ -1062,6 +1086,7 @@ export async function loadSchedules() {
     })
     return {
       ...definition,
+      hearthNextRunAt: row.hearth_next_run_at,
       tagIds,
       directKeys: (targetsBySchedule.get(row.id) ?? [])
         .filter((t) => !t.via_tag)
@@ -1089,7 +1114,9 @@ export async function loadSchedules() {
       ),
       runs: (runsBySchedule.get(row.id) ?? []).flatMap((run) => {
         const parsed = scheduleRunSchema.safeParse(jsonValue(run.run_json))
-        return parsed.success ? [{ ...parsed.data, relayId: run.relay_id }] : []
+        return parsed.success
+          ? [{ ...parsed.data, relayId: run.relay_id ?? "Hearth" }]
+          : []
       }),
       updatedAt: new Date(row.updated_at).toISOString(),
     }
@@ -1147,7 +1174,7 @@ export async function oweLostSchedules(): Promise<void> {
        FROM ${databaseTable("schedule_deployment")} deployment
        JOIN ${databaseTable("schedule")} schedule
          ON schedule.id = deployment.schedule_id
-      WHERE deployment.status = 'applied' AND schedule.deleted_at IS NULL
+      WHERE deployment.status = 'applied' AND schedule.deleted_at IS NULL AND schedule.hearth_next_run_at IS NULL
         AND EXISTS (
           SELECT 1 FROM ${databaseTable("schedule_target")} target
            WHERE target.schedule_id = deployment.schedule_id

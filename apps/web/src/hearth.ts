@@ -51,6 +51,10 @@ import {
 import { startDiskLimitWarnings } from "./lib/disk-limit-warnings.server"
 import { startNotificationPushes } from "./lib/notification-pushes.server"
 import { startDnsWorker } from "./lib/dns-worker.server"
+import {
+  interruptHearthSchedules,
+  startHearthSchedules,
+} from "./server/hearth-schedules.server"
 import { startOperationsEngine } from "./operations/startup"
 import {
   startBackupMaintenance,
@@ -216,7 +220,9 @@ startDiskLimitWarnings()
 startNotificationPushes()
 startBackupMaintenance()
 startDnsWorker()
+await runAppEffect("schedules.startup", interruptHearthSchedules())
 startOperationsEngine()
+startHearthSchedules()
 // After the lanes close for startup, so what it queues waits behind the
 // operations a previous Hearth left running.
 forkPromise(wakePendingAuthorizationDelivery, (cause) => {
