@@ -49,6 +49,7 @@ import {
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
 
+import { DomainAccountRows } from "@/components/domain-account-rows"
 import type { WebHostnameResourceRef } from "@/components/web-hostname-dns"
 import {
   domainHostname,
@@ -57,6 +58,7 @@ import {
   type VanityDomainChoice,
 } from "@/components/domains-shared"
 import {
+  type CloudflareZone,
   connectionZones,
   defaultDomainBlacklistPatterns,
   zoneReplacements,
@@ -78,7 +80,6 @@ import {
   removeInstanceDomain,
   saveDomainConnection,
   updateInstanceDomain,
-  type DiscoveredCloudflareZone,
   type ManagedDomainOverview,
   type ResourceWebHostnames,
   type WebHostnameOverview,
@@ -378,6 +379,7 @@ export function DeleteDomainDialog({
 
 /** A Cloudflare zone in the connection's list. */
 interface DomainChoice {
+  account: CloudflareZone["account"]
   /** The suffix Kiln names addresses under: the zone itself. */
   domain: string
   /** A vanity domain, but the current token can't reach its zone. */
@@ -391,7 +393,7 @@ interface DomainChoice {
 type TokenCheck =
   | { status: "idle" }
   | { status: "checking" }
-  | { zones: ReadonlyArray<DiscoveredCloudflareZone>; status: "ready" }
+  | { zones: ReadonlyArray<CloudflareZone>; status: "ready" }
   | { message: string; status: "error" }
 
 /**
@@ -427,8 +429,12 @@ export function DomainConnectionDialog({
     const vanity = new Map(
       connection?.domains.map((domain) => [domain.zoneId, domain]) ?? []
     )
+    const previous = new Map(
+      connection?.previousZones.map((zone) => [zone.id, zone.account])
+    )
     return mergeDiscoveredZones(
       [...vanity.values()].map((domain) => ({
+        account: previous.get(domain.zoneId),
         domain: domain.domain,
         missing: false,
         selected: domain.enabled,
@@ -793,9 +799,11 @@ export function DomainConnectionDialog({
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border/60 border-t border-border/60">
-                    {choices.length > 0 ? (
-                      choices.map((choice) => (
+                  {choices.length > 0 ? (
+                    <DomainAccountRows
+                      columns={3}
+                      rows={choices}
+                      renderRow={(choice) => (
                         <DomainZoneRow
                           key={choice.zoneId}
                           choice={choice}
@@ -803,8 +811,10 @@ export function DomainConnectionDialog({
                           onChange={updateChoice}
                           onMakeDefault={setDefaultDomain}
                         />
-                      ))
-                    ) : (
+                      )}
+                    />
+                  ) : (
+                    <tbody>
                       <tr>
                         <td
                           className="type-meta px-3 py-6 text-center text-muted-foreground"
@@ -821,8 +831,8 @@ export function DomainConnectionDialog({
                           )}
                         </td>
                       </tr>
-                    )}
-                  </tbody>
+                    </tbody>
+                  )}
                 </table>
               </div>
             </div>
@@ -1056,7 +1066,7 @@ const DomainZoneRow = React.memo(function DomainZoneRow({
  */
 function mergeDiscoveredZones(
   current: ReadonlyArray<DomainChoice>,
-  zones: ReadonlyArray<DiscoveredCloudflareZone>
+  zones: ReadonlyArray<CloudflareZone>
 ): Array<DomainChoice> {
   const replacements = zoneReplacements(
     current.map(({ zoneId, zoneName }) => ({ id: zoneId, name: zoneName })),
@@ -1074,8 +1084,14 @@ function mergeDiscoveredZones(
     ...zones.map((zone): DomainChoice => {
       const existing = byZone.get(zone.id)
       return existing
-        ? { ...existing, missing: false, zoneName: zone.name }
+        ? {
+            ...existing,
+            account: zone.account,
+            missing: false,
+            zoneName: zone.name,
+          }
         : {
+            account: zone.account,
             domain: zone.name,
             missing: false,
             selected: false,
