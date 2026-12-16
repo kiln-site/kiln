@@ -3,6 +3,10 @@ import { Effect } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
 import { disposeAppRuntime } from "@/effect/runtime"
+import {
+  pendingMatchesEffect,
+  saveSecurityScansPausedEffect,
+} from "@/effect/security"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertGrant,
@@ -16,6 +20,7 @@ import {
   getResourceSecurityHandler,
   getSecurityPackagesHandler,
   getSecurityOverviewHandler,
+  scanSecurityNowHandler,
 } from "./security.server"
 
 const signedIn = vi.hoisted(() => ({ id: "viewer" }))
@@ -120,6 +125,36 @@ describeMysql("what people may see of a resource's vulnerabilities", () => {
   layer(TestDatabase)((it) => {
     const packages = () =>
       getSecurityPackagesHandler({ relayId, sbomKey: imageId })
+
+    it.effect(
+      "a game server grant queues only its own inventory, never a Relay scan",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          yield* saveSecurityScansPausedEffect(false)
+          yield* insertRows("access_selection", {
+            access_id: viewerGrant,
+            selection_key: "instance.configuration.write",
+            selection_kind: "permission",
+          })
+          yield* insertRows("security_sbom", {
+            document: "{}",
+            matched_at: 1,
+            matched_db: "1",
+            relay_id: relayId,
+            sbom_key: "host",
+          })
+          const request = (scope: string) =>
+            as("viewer", () => scanSecurityNowHandler({ scope }))
+          assert.isFalse((yield* request(`relay:${relayId}:${relayId}`)).ok)
+          assert.isFalse((yield* request(`server:${relayId}:server-b`)).ok)
+          assert.deepStrictEqual(yield* pendingMatchesEffect(1), [])
+          assert.isTrue((yield* request(`server:${relayId}:server-a`)).ok)
+          assert.deepStrictEqual(yield* pendingMatchesEffect(1), [
+            { relayId, sbomKey: imageId },
+          ])
+        })
+    )
 
     it.effect(
       "shows an image's vulnerabilities to who can see what runs it",

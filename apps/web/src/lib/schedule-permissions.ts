@@ -1,3 +1,4 @@
+import { securityNotifyPermissions } from "@/lib/security"
 import { instancePowerPermission } from "@workspace/contracts"
 import {
   scheduleActionAppliesToTarget,
@@ -32,6 +33,12 @@ export function scheduleActionPermission(
 ): AccessPermission | null {
   if (action.type === "deploy") return "instance.deploy"
   if (action.type === "check_updates") return "instance.deploy"
+  if (action.type === "security_scan")
+    return target.kind === "volume"
+      ? null
+      : securityNotifyPermissions[
+          target.kind === "node" ? "relay" : target.kind
+        ]
   if (action.type === "wait") return null
   if (action.type === "console_command") {
     if (target.kind === "instance") return "instance.console.write"

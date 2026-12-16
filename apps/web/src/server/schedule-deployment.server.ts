@@ -386,7 +386,13 @@ export async function deployScheduleToRelay(
           id: schedule.id,
           name: schedule.name,
           revision: schedule.revision,
-          targets: [...targets],
+          targets: targets.map((target) => {
+            if (target.kind === "node")
+              throw new Error(
+                "A Relay cannot be a target of an offline schedule"
+              )
+            return { ...target, kind: target.kind }
+          }),
         }
         const result = relayScheduleDeploymentSchema.parse(
           await relayRpc(relay, "schedule.apply", projection, 15_000, subject)
@@ -465,6 +471,8 @@ async function prepareRelayScheduleActions(
   let listing: Promise<RelayVolumes> | null = null
   const planned = new Map<string, Promise<TargetMembers>>()
   const membersOf = (target: ScheduleTarget) => {
+    if (target.kind === "node")
+      throw new Error("A Relay cannot be backed up as an instance")
     if (target.kind !== "app") {
       return Promise.resolve({
         appId: null,
@@ -732,7 +740,7 @@ interface BackupMember {
   /** For a volume: the step's Apps whose backups take it. */
   readonly appIds?: ReadonlyArray<string>
   readonly id: string
-  readonly kind: Exclude<ScheduleTarget["kind"], "app"> | "volume"
+  readonly kind: Exclude<ScheduleTarget["kind"], "app" | "node">
   readonly relayId: string
 }
 

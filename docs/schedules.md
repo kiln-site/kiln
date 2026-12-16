@@ -267,3 +267,8 @@ It requires the same deploy permission as a manual deployment.
 all Relays together) or checks the selected instances. It does not install a
 Kiln release. Instance update policies, including automatic updates, still
 apply.
+
+**Security scan** requests a scan using the existing security scanner. Select
+an instance, a Relay and its images, or Kiln to scan everything. The scanner
+respects its pause setting. Schedule history records the request, with
+findings in Security. A Relay is distinct from the Kiln installation.

@@ -28,7 +28,12 @@ export function schedulePickerTarget(
   return {
     id: option.kind === "relay" ? option.relayId : option.id,
     key: scheduleTargetKey(option),
-    kind: option.kind === "relay" ? "platform" : option.kind,
+    kind:
+      option.kind === "relay"
+        ? "platform"
+        : option.kind === "node"
+          ? "relay"
+          : option.kind,
     name: option.kind === "relay" ? "Kiln" : option.name,
     relayId: option.relayId,
     relayName: option.relayName,

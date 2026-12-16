@@ -999,6 +999,10 @@ async function loadTargetDirectory(): Promise<Array<ScheduleTarget>> {
        FROM ${databaseTable("relay")} relay
       WHERE relay.enabled = TRUE
       UNION ALL
+     SELECT relay.id, 'node', relay.name, relay.id
+       FROM ${databaseTable("relay")} relay
+      WHERE relay.enabled = TRUE
+      UNION ALL
      SELECT instance.instance_id AS id, 'instance' AS kind,
             COALESCE(instance.display_name, instance.instance_id) AS name,
             instance.relay_id

@@ -6,7 +6,6 @@ import {
   relaySecurityInventoryMaxBytes,
   relaySecurityInventoryResponseSchema,
   relaySecurityTargetsSchema,
-  type AccessPermission,
   type RelaySecurityInventoryResponse,
   type RelaySecurityTarget,
 } from "@workspace/contracts"
@@ -57,6 +56,7 @@ import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { notificationAudienceEffect } from "@/lib/resource-audience.server"
 import {
   defaultSecurityNotificationSettings,
+  securityNotifyPermissions,
   severityAt,
   severityRank,
   type SecurityNotificationSettings,
@@ -109,17 +109,6 @@ const synced = (globalThis.kilnSecuritySynced ??= new Map<string, number>())
 const wake = (globalThis.kilnSecurityWake ??= Effect.runSync(
   Queue.dropping<void>(1)
 ))
-
-/** What people who can act on a resource's vulnerabilities hold. */
-export const securityNotifyPermissions = {
-  app: "app.manage",
-  database: "instance.power.restart",
-  instance: "instance.configuration.write",
-  relay: "relay.update",
-} as const satisfies Record<
-  SecurityAnnouncement["resourceType"],
-  AccessPermission
->
 
 function inventories(relay: PersistedRelay): boolean {
   return relay.enabled && relayConnected(relay.id)
