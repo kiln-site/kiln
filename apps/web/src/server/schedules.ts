@@ -357,6 +357,18 @@ const scheduleFor = (user: AuthenticatedUser | null, id: string) =>
     )
   )
 
+async function validateScheduleSyncs(
+  definition: ScheduleDefinition,
+  person: AuthenticatedUser
+) {
+  for (const action of definition.actions) {
+    if (action.type === "sync") {
+      const { manageableSync } = await import("./github-sync.server")
+      await manageableSync(person, action.referenceId)
+    }
+  }
+}
+
 const createNewSchedule = operation<ScheduleWrite & { readonly id: string }>()({
   name: "schedule.create",
   doing: "Creating this schedule",
@@ -395,6 +407,7 @@ const createNewSchedule = operation<ScheduleWrite & { readonly id: string }>()({
             grants,
             user: person,
           })
+          await validateScheduleSyncs(definition, person)
           await requireScheduleAppServices(definition)
           await requireScheduleAppBackups({ ...definition, user: person })
           return { definition, person }
@@ -486,6 +499,7 @@ const saveSchedule = operation<ScheduleUpdate>()({
             grants,
             user: person,
           })
+          await validateScheduleSyncs(definition, person)
           await requireScheduleAppServices({ ...definition, existing })
           await requireScheduleAppBackups({
             ...definition,

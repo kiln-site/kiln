@@ -40,6 +40,7 @@ export function scheduleActionPermission(
           target.kind === "node" ? "relay" : target.kind
         ]
   if (action.type === "docker_cleanup") return "relay.configure"
+  if (action.type === "sync") return null
   if (action.type === "wait") return null
   if (action.type === "console_command") {
     if (target.kind === "instance") return "instance.console.write"
@@ -113,6 +114,11 @@ export function scheduleAuthorizationFailure(input: {
   targets: ReadonlyArray<ScheduleTarget>
   user: AuthenticatedUser
 }): string | null {
+  if (
+    input.actions.some((action) => action.type === "sync") &&
+    !isPlatformAdmin(input.user)
+  )
+    return "Only platform administrators can schedule Sync."
   for (const target of input.targets) {
     // A Relay target backs Kiln itself up, which only a platform
     // administrator may do, as with Kiln's other backups.
