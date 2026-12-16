@@ -369,6 +369,21 @@ async function validateScheduleSyncs(
   }
 }
 
+// Serialize changes to outgoing edges. Validate under the lane so two
+// concurrent edits cannot each close a cycle the other has not seen.
+const scheduleReferenceLocks = (actions: readonly ScheduleAction[]) =>
+  actions.some((action) => action.type === "run_schedule")
+    ? [exclusive("schedule-references")]
+    : []
+
+async function validateReferencedSchedules(definition: ScheduleDefinition) {
+  if (!definition.actions.some((action) => action.type === "run_schedule"))
+    return
+  const { validateScheduleReferences } =
+    await import("./schedule-references.server")
+  validateScheduleReferences(definition, await loadSchedules())
+}
+
 const createNewSchedule = operation<ScheduleWrite & { readonly id: string }>()({
   name: "schedule.create",
   doing: "Creating this schedule",
@@ -416,10 +431,12 @@ const createNewSchedule = operation<ScheduleWrite & { readonly id: string }>()({
     ),
   locks: ({ input }) => [
     exclusive(scheduleKey(input.id)),
+    ...scheduleReferenceLocks(input.actions),
     ...(input.tagIds ?? []).map((id) => shared(tagKey(id))),
   ],
   run: ({ context: { definition, person }, subject, input }) =>
     promiseEffect(async () => {
+      await validateReferencedSchedules(definition)
       await saveNewSchedule(definition, person.id, input)
       await deploySchedule(definition, subject)
       const created = (await loadSchedules()).find(
@@ -512,12 +529,14 @@ const saveSchedule = operation<ScheduleUpdate>()({
     ),
   locks: ({ input, context }) => [
     exclusive(scheduleSettingsKey(input.id)),
+    ...scheduleReferenceLocks(input.actions),
     ...[...new Set([...context.existing.tagIds, ...(input.tagIds ?? [])])].map(
       (id) => shared(tagKey(id))
     ),
   ],
   run: ({ context: { definition, existing }, input, subject }) =>
     promiseEffect(async () => {
+      await validateReferencedSchedules(definition)
       const previousRelayIds = new Set(
         runsInHearth(existing.actions)
           ? []
@@ -967,7 +986,12 @@ const runSchedule = operation<ScheduleId>()({
               imported.failure
             )
           }
-          return { error: null, relayId, started: true }
+          return {
+            error: null,
+            relayId,
+            started: true,
+            runId: started.success.id,
+          }
         })
       )
       publishScheduleCollectionChange(
@@ -981,6 +1005,15 @@ const runSchedule = operation<ScheduleId>()({
     }),
   audit: scheduleAudit,
 })
+
+export const runReferencedSchedule = createServerOnlyFn(
+  (user: AuthenticatedUser, id: string) =>
+    runOperationPromise(runSchedule, { id }, { user })
+)
+export const recordReferencedRun = createServerOnlyFn(
+  (relayId: string, run: ScheduleRun) =>
+    importScheduleRun(relayId, run, Date.now())
+)
 
 export const runScheduleNow = createServerFn({ method: "POST" })
   .validator(scheduleIdSchema)

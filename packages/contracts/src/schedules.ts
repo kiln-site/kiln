@@ -12,6 +12,7 @@ import {
 } from "./backups.js"
 
 export const scheduleActionTypeSchema = z.enum([
+  "run_schedule",
   "sync",
   "docker_cleanup",
   "security_scan",
@@ -36,6 +37,7 @@ export const scheduleExecutors: Record<
   security_scan: "hearth",
   docker_cleanup: "hearth",
   sync: "hearth",
+  run_schedule: "hearth",
   console_command: "relay",
   backup: "relay",
   power: "relay",
@@ -50,6 +52,11 @@ export function scheduleExecutionIssue(
   actions: readonly ScheduleAction[],
   targets: readonly ScheduleTarget[]
 ) {
+  if (
+    actions.some((a) => a.type === "run_schedule") &&
+    !targets.some((t) => t.kind === "relay")
+  )
+    return "Select Kiln to run another schedule."
   if (!runsInHearth(actions))
     return targets.some((t) => t.kind === "node")
       ? "Choose a Hearth action for Relay targets."
@@ -186,6 +193,12 @@ export const scheduleWaitActionSchema = z
   .strict()
 
 export const scheduleActionSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    id: scheduleActionIdSchema,
+    type: z.literal("run_schedule"),
+    targetKeys: scheduleActionTargetKeysSchema,
+    referenceId: z.uuid(),
+  }),
   z.strictObject({
     id: scheduleActionIdSchema,
     type: z.literal("sync"),
@@ -790,6 +803,7 @@ export function scheduleActionSupportsTarget(
   if (action.type === "docker_cleanup") return false
   if (action.type === "check_updates") return target.kind !== "volume"
   if (action.type === "sync") return target.kind === "relay"
+  if (action.type === "run_schedule") return target.kind === "relay"
   if (action.type === "wait") return true
   // A game server's goes to its console; a database's runs in its
   // container's shell, and an App's in one of its services'. Kiln and a

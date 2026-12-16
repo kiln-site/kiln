@@ -280,3 +280,9 @@ destructive options off, and does not replace the Relay’s own timer.
 **Sync** uses an existing GitHub sync and its saved destination. Select Kiln
 and choose a sync in the action row. Administrators can queue it on a timer
 in addition to its existing triggers. The Sync page tracks the transfer.
+
+**Run schedule** starts an existing schedule and waits for the exact runs it
+started, including on multiple Relays. It requires an administrator and the
+Kiln target. A missed, overlapping, partial or failed child fails this step.
+The editor rejects circular references. Use this step to coordinate a
+Relay-owned schedule from a Hearth schedule.

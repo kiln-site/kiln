@@ -3493,6 +3493,13 @@ const ActionEditor = React.memo(function ActionEditor({
             <span className="type-support truncate text-muted-foreground">
               Use Relay cleanup settings
             </span>
+          ) : action.type === "run_schedule" ? (
+            <ReferencedScheduleSelect
+              value={action.referenceId}
+              onChange={(referenceId) =>
+                changeAction({ ...action, referenceId })
+              }
+            />
           ) : action.type === "sync" ? (
             <SyncSelect
               value={action.referenceId}
@@ -3759,6 +3766,38 @@ function ActionCompatibilityWarning({
   )
 }
 
+function ReferencedScheduleSelect({
+  value,
+  onChange,
+}: {
+  value: string
+  onChange: (id: string) => void
+}) {
+  const { data } = useQuery(schedulesQueryOptions())
+  if (!data?.length)
+    return (
+      <span className="type-support text-muted-foreground">
+        Create a schedule to run first.
+      </span>
+    )
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger
+        aria-label="Schedule to run"
+        className="h-8 max-w-full min-w-0 [&_[data-slot=select-value]]:truncate"
+      >
+        <SelectValue placeholder="Choose a schedule" />
+      </SelectTrigger>
+      <SelectContent>
+        {data.map((schedule) => (
+          <SelectItem key={schedule.id} value={schedule.id}>
+            {schedule.name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
 function SyncSelect({
   value,
   onChange,
@@ -4166,6 +4205,8 @@ function ActionIcon({
     return <BrushCleaning className={className} aria-hidden="true" />
   if (type === "sync")
     return <FolderSync className={className} aria-hidden="true" />
+  if (type === "run_schedule")
+    return <ListTodo className={className} aria-hidden="true" />
   const Icon =
     type === "console_command"
       ? Code2
@@ -4183,6 +4224,7 @@ function actionLabel(type: ScheduleAction["type"]) {
   if (type === "security_scan") return "Security scan"
   if (type === "docker_cleanup") return "Docker cleanup"
   if (type === "sync") return "Sync"
+  if (type === "run_schedule") return "Run schedule"
   if (type === "console_command") return "Command"
   if (type === "backup") return "Backup"
   if (type === "wait") return "Wait"
@@ -4387,6 +4429,7 @@ function createScheduleAction(
   if (type === "security_scan") return { id, type }
   if (type === "docker_cleanup") return { id, type }
   if (type === "sync") return { id, type, referenceId: "" }
+  if (type === "run_schedule") return { id, type, referenceId: "" }
   if (type === "console_command") return { command: "", id, type }
   if (type === "backup") {
     return {
@@ -4523,7 +4566,8 @@ function isCompleteScheduleAction(
 }
 
 function scheduleActionIsConfigured(action: ScheduleAction) {
-  if (action.type === "sync") return Boolean(action.referenceId)
+  if (action.type === "sync" || action.type === "run_schedule")
+    return Boolean(action.referenceId)
   if (action.type === "console_command") return action.command.trim().length > 0
   if (action.type === "wait") {
     return Number.isSafeInteger(action.duration) && action.duration > 0
