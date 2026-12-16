@@ -281,7 +281,7 @@ function powershellCommand(script: string, input: string): CredentialCommand {
   }
 }
 
-function windowsPowerShellExecutable(): string {
+export function windowsPowerShellExecutable(): string {
   const windowsDirectory =
     process.env.SystemRoot?.trim() ||
     process.env.WINDIR?.trim() ||

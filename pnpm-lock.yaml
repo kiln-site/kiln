@@ -66,6 +66,12 @@ importers:
       '@effect/platform-node':
         specifier: 4.2.0
         version: 4.2.0(effect@4.2.0)(redis@6.3.0(@opentelemetry/api@1.9.1))
+      '@peculiar/asn1-schema':
+        specifier: 2.10.0
+        version: 2.10.0
+      '@peculiar/asn1-x509':
+        specifier: 2.10.0
+        version: 2.10.0
       '@workspace/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -75,6 +81,9 @@ importers:
       ssh2:
         specifier: 1.17.0
         version: 1.17.0
+      tldts:
+        specifier: ^7.4.16
+        version: 7.4.16
       zod:
         specifier: ^4.6.5
         version: 4.6.5

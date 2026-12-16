@@ -527,13 +527,22 @@ named web. Disconnect an existing all-ports membership in Hearth first.
 kiln tunnels list
 kiln info <tunnel-id>
 kiln tunnel connect <tunnel-id> <app-id> --https notes.kiln --port 3000
-kiln tunnel trust <tunnel-id>
+kiln tunnel trust
 kiln tunnel check notes.kiln
 ```
 
-Run the last two commands on the client device. Verify the root fingerprint
-with the administrator and follow the printed installation steps once per
-tunnel before checking. For one request without installing a root, use
+Run the last two commands on the client device. At a terminal, login and
+connect offer setup for missing roots. `kiln tunnel trust` checks all HTTPS
+tunnels on the selected Hearth. Add a tunnel ID to check just one. Review
+each suffix and verify the SHA-256 fingerprint with the administrator
+before approving. Never approve a trust prompt on someone else's behalf
+without permission. Each tunnel needs one approval per device, shared by
+all its Apps. No background process checks for new tunnels.
+
+Use `kiln tunnel trust --check` for a read-only check (exit 1 if any root
+is missing). JSON and non-interactive commands never install certificates.
+If a name resolves but times out, check subnet route acceptance on the client.
+For one request without installing a root, use
 `kiln tunnel trust <tunnel-id> --pem > tunnel.crt`, then
 `curl --cacert tunnel.crt https://notes.kiln`. Verify the response body.
 Check existing public routes and ports separately. Connecting a tunnel

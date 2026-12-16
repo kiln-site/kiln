@@ -11,7 +11,7 @@ import { Effect, Option, Result, Stdio } from "effect"
 import { Flag } from "effect/cli"
 import { HttpClientRequest } from "effect/http"
 
-import { hearthApi, requestOutsideApi } from "./api.js"
+import { Hearth, hearthApi, requestOutsideApi } from "./api.js"
 import {
   listProfilesEffect,
   removeSessionEffect,
@@ -22,6 +22,7 @@ import {
 import { commandError, exitCodes, usageError } from "./errors.js"
 import { Json } from "./globals.js"
 import { answer, lines, writeErr, writeOut } from "./output.js"
+import { offerTrust, interactiveTrust } from "./tunnel-trust.js"
 
 // Signing a profile in and out, once, for every command that does:
 // `kiln login` and `kiln profile add` sign in the same way, and
@@ -119,6 +120,15 @@ export const signIn = Effect.fn("cli.signIn")(function* (input: SignIn) {
     token: token.accessToken,
     url: target.url,
   })
+  if (yield* interactiveTrust) {
+    const session = {
+      profile: target.profile,
+      url: target.url,
+      token: token.accessToken,
+    }
+    const api = yield* hearthApi(session)
+    yield* offerTrust().pipe(Effect.provideService(Hearth, { api, session }))
+  }
   // The hint only chose which account the page offered first.
   const otherAccount =
     accountHint !== undefined &&

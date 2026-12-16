@@ -40,6 +40,11 @@ Use `profile add` for a new profile or `login` to reauthorize an existing one.
 Only initiate login with authorization. The browser user chooses the account.
 `kiln logout` and `kiln profile remove <name>` can revoke credentials.
 
+Interactive sign-in offers [private HTTPS setup](networking.md#private-https-for-apps)
+for each missing tunnel root. Decline to leave trust unchanged. Run
+`kiln tunnel trust` later to review them. Signing out leaves installed roots
+in the device store.
+
 For isolated automation use `KILN_CONFIG` and, when supplied for that purpose,
 `KILN_URL` and `KILN_TOKEN`. A profile credential is bound to its saved origin.
 Check scheme, host and port on an authentication error or redirect. Never

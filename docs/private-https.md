@@ -28,14 +28,40 @@ calling an existing App private. Remove unwanted public exposure separately.
 
 ## Trust once on each client
 
-Run `kiln tunnel trust <tunnel-id>` on the device that will open the page.
-You can also download the public root from the tunnel’s **Info → Private HTTPS** section in Hearth.
-The CLI displays the root fingerprint and commands to install or remove the
-public certificate. It changes no trust settings itself. Compare the
-SHA-256 fingerprint with the tunnel administrator's copy before installing.
-Trusting a root gives it authority on that device. Only install roots
-from a Hearth you trust. Restart the browser if needed. Browsers with
-a separate trust store may need the same root imported there.
+On the device where you browse, run `kiln tunnel trust`. Kiln finds the
+HTTPS tunnels on the selected Hearth, checks the local certificate store
+and asks separately about each missing root. Press Enter to skip a root.
+Use `kiln tunnel trust <tunnel-id>` to set up a single tunnel.
+
+Check the Hearth address and suffixes before approving. Compare the SHA-256
+fingerprint with **Info → Private HTTPS** in Hearth or ask the administrator.
+A trusted root grants authority to issue certificates. Only trust a Hearth
+you control or trust to manage those names. You can also download the root
+from that page for devices without the CLI.
+
+- macOS adds TLS trust to your login keychain. Windows uses the current user's
+  Trusted Root Certification Authorities store.
+- Debian and Ubuntu install the root for all users through
+  `update-ca-certificates`, asking for sudo when needed.
+- Restart the browser if needed. Browsers with separate stores may require
+  importing the same root there.
+
+Interactive sign-in checks all tunnels. Connecting a private HTTPS route
+checks that tunnel on the device running the command. You only need to
+approve a given root once. New Apps and leaf renewals reuse that trust.
+If another tunnel is added elsewhere, run `kiln tunnel trust` again or wait
+until your next sign-in. There is no background sync. Replaced roots need
+fresh approval. Signing out does not remove trust.
+
+`kiln tunnel trust --check` reports missing roots without asking to install
+them and exits 1 if any are missing. JSON and non-interactive runs are
+read-only. Trust setup does not change Tailscale DNS or subnet routing.
+
+To retire a root, match the fingerprint in Keychain Access or Windows
+Certificate Manager and remove that certificate. On Debian or Ubuntu,
+remove its `kiln-<tunnel-id>-<SHA256 without colons>.crt` file from
+`/usr/local/share/ca-certificates/` and run `sudo update-ca-certificates --fresh`.
+Remove any separate browser copies too.
 
 To test just one request without changing the device's trust store:
 

@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process"
-import { X509Certificate } from "node:crypto"
 import { promisify } from "node:util"
 import { isInstanceId, tunnelNameSchema } from "@workspace/contracts"
 import { Effect, Option } from "effect"
@@ -8,6 +7,12 @@ import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { commandError, usageError } from "../errors.js"
 import { answer, answering, lines } from "../output.js"
 import { instanceId } from "../params.js"
+import {
+  deviceTrust,
+  interactiveTrust,
+  offerTrust,
+  tunnelPem,
+} from "../tunnel-trust.js"
 
 const connect = Command.make(
   "connect",
@@ -53,13 +58,14 @@ const connect = Command.make(
           },
         })
         .pipe(Effect.provideService(RequestTimeout, longRequest))
+      yield* offerTrust(id)
       return answer({ ...saved, tunnelId: id }, ({ pending }) =>
         lines([
           "https://" + hostname + " → HTTP port " + port,
           ...(pending
             ? ["DNS or HTTPS is pending. Check the gateways in Hearth."]
             : []),
-          "Once per client device: kiln tunnel trust " + id,
+          "On another device, run kiln tunnel trust " + id,
           "Verify: kiln tunnel check " + hostname,
         ])
       )
@@ -81,80 +87,91 @@ const privateName = (input: string) => {
 const trust = Command.make(
   "trust",
   {
-    id: instanceId,
+    id: instanceId.pipe(Argument.optional),
     pem: Flag.Boolean("pem").pipe(
-      Flag.withDescription("Write just the public CA certificate to stdout")
+      Flag.withDescription(
+        "Export one tunnel’s public CA certificate. Requires its ID."
+      ),
+      Flag.withDefault(false)
+    ),
+    check: Flag.Boolean("check").pipe(
+      Flag.withDescription(
+        "Report trust without prompting. Exit 1 for missing roots."
+      ),
+      Flag.withDefault(false)
     ),
   },
-  asking(({ id, pem }) =>
+  asking(({ id, pem, check }) =>
     Effect.gen(function* () {
-      const { api } = yield* Hearth
-      const result = yield* api.instances.tunnelCa({ params: { id } })
-      const root = yield* Effect.try({
-        try: () => {
-          const cert = new X509Certificate(result.certificate)
-          if (
-            !cert.ca ||
-            cert.subject !== "CN=Kiln tunnel " + id ||
-            !cert.verify(cert.publicKey)
+      const target = Option.getOrUndefined(id)
+      if (pem) {
+        if (!target || check)
+          return yield* usageError(
+            "Use kiln tunnel trust <id> --pem to export one root."
           )
-            throw new Error("Unexpected CA")
-          return {
-            certificate: cert.toString(),
-            fingerprint: cert.fingerprint256,
-          }
-        },
-        catch: () =>
-          commandError({
-            code: "invalid_ca",
-            message: "Hearth did not return the expected tunnel root.",
-          }),
-      })
-      const file = "kiln-" + id + ".crt"
-      const path = "/usr/local/share/ca-certificates/" + file
-      return answer(root, ({ certificate, fingerprint }) =>
-        pem
-          ? certificate
-          : lines([
-              "Kiln tunnel " + id + " · SHA-256 " + fingerprint,
-              "Verify the fingerprint with your administrator before granting system trust.",
-              "kiln tunnel trust " + id + " --pem > " + file,
-              ...(process.platform === "darwin"
-                ? [
-                    "sudo security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain " +
-                      file,
-                    "Remove with: sudo security remove-trusted-cert -d " + file,
-                  ]
-                : process.platform === "win32"
-                  ? [
-                      "certutil -user -addstore Root " + file,
-                      "Remove with: certutil -user -delstore Root " +
-                        new X509Certificate(certificate).fingerprint.replaceAll(
-                          ":",
-                          ""
-                        ),
-                    ]
-                  : [
-                      "On Debian or Ubuntu:",
-                      "sudo install -m 644 " +
-                        file +
-                        " " +
-                        path +
-                        " && sudo update-ca-certificates",
-                      "Remove with: sudo rm " +
-                        path +
-                        " && sudo update-ca-certificates --fresh",
-                    ]),
-              "For a single request: curl --cacert " + file + " https://<name>",
-            ])
+        return answer(
+          yield* tunnelPem(target),
+          (root) => root.certificate + "\n"
+        )
+      }
+      const tunnels = yield* deviceTrust(
+        target,
+        !check && (yield* interactiveTrust)
+      )
+      const missing = tunnels.some((t) => t.status === "missing")
+      return answer(
+        { tunnels },
+        ({ tunnels }) =>
+          lines([
+            ...tunnels.map(
+              (t) =>
+                t.id +
+                " · " +
+                t.domains.join(", ") +
+                " · " +
+                t.status +
+                " · SHA-256 " +
+                t.fingerprint
+            ),
+            ...(tunnels.length === 0
+              ? ["No tunnels have private HTTPS enabled."]
+              : []),
+            ...(missing
+              ? [
+                  "Run kiln tunnel trust in a terminal to approve missing roots.",
+                ]
+              : []),
+          ]),
+        check && missing
+          ? commandError({
+              code: "missing_trust",
+              message: "Some tunnels need device setup.",
+            })
+          : undefined
       )
     })
   )
 ).pipe(
   Command.withDescription(
-    "Show the tunnel CA fingerprint and how to trust or remove it on this device"
+    "Check one or all HTTPS tunnels and offer to trust missing roots on this device. JSON and non-interactive runs only report status."
   )
 )
+
+function checkHint(cause: unknown) {
+  const code =
+    cause instanceof Error && "code" in cause ? cause.code : undefined
+  switch (code) {
+    case 6:
+      return "Check the private hostname and that this device uses Tailscale DNS."
+    case 7:
+    case 28:
+      return "Check the gateway and whether this device accepts Tailscale subnet routes."
+    case 60:
+      return "Check the hostname and certificate. Run kiln tunnel trust to check this device’s roots."
+    default:
+      return "Check Tailscale DNS and routing. This check requires curl."
+  }
+}
 
 const check = Command.make(
   "check",
@@ -184,7 +201,7 @@ const check = Command.make(
             code: "https_check_failed",
             message: "Could not verify " + url,
             detail: cause instanceof Error ? cause.message : undefined,
-            hint: "Check Tailscale DNS, the gateway and kiln tunnel trust <id>. This check requires curl.",
+            hint: checkHint(cause),
           }),
       })
       const status = Number(stdout)
