@@ -22,10 +22,12 @@ import {
   defaultDockerPolicy,
   relayDockerPolicySchema,
   type RelayDockerPolicy,
+  type RelayDockerStorage,
 } from "@workspace/contracts"
 
 import { Clock, Effect, Metric } from "effect"
 
+import { networkCapacity } from "./network-pool.js"
 import type { RelayConfig } from "./config.js"
 import {
   imageOwnBytes,
@@ -156,6 +158,7 @@ export interface DockerCleanupRequest {
 
 /** What Docker holds on the host, and what a cleanup could remove of it. */
 export interface DockerStorage {
+  readonly networkPool: RelayDockerStorage["networkPool"]
   readonly buildCache: {
     readonly bytes: number
     readonly reclaimableBytes: number
@@ -198,6 +201,7 @@ type CleanupConfig = Pick<
   | "dataDirectory"
   | "hostAccess"
   | "hostRootDirectory"
+  | "networkPool"
   | "desktopImage"
   | "installationId"
   | "mode"
@@ -482,11 +486,12 @@ export class DockerCleanup {
       })
     }
     return Effect.gen({ self: this }, function* () {
-      const [usage, containers, leftovers] = yield* Effect.all(
+      const [usage, containers, leftovers, networkPool] = yield* Effect.all(
         [
           this.#engine.imageDiskUsage({ timeout: 60_000 }),
           this.#engine.listContainers({ all: true }),
           this.#state.listDockerCleanups(),
+          networkCapacity(this.#engine, this.#config),
         ],
         { concurrency: 3 }
       )
@@ -525,6 +530,7 @@ export class DockerCleanup {
           count: images.length,
         },
         leftoverContainers: leftovers.length,
+        networkPool,
         reclaimable: total((kind) => kind !== "unknown"),
         unknown: total((kind) => kind === "unknown"),
       }

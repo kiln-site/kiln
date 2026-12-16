@@ -144,6 +144,9 @@ export interface DockerContainerInspect {
 }
 
 export interface DockerNetwork {
+  readonly IPAM?: {
+    readonly Config?: ReadonlyArray<{ readonly Subnet?: string }> | null
+  }
   readonly Containers?: Readonly<
     Record<string, { readonly IPv4Address?: string; readonly Name: string }>
   > | null

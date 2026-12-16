@@ -51,6 +51,7 @@ import {
 import { databaseMemberAliases } from "./database-connections.js"
 import { createContainer } from "./docker-container-spec.js"
 import { isDockerNotFound, type DockerEngine } from "./docker-engine.js"
+import { createPrivateNetwork } from "./network-pool.js"
 import type {
   RelayStateStore,
   RelayStoredDatabasePublic,
@@ -619,14 +620,18 @@ export class PublicDatabases {
       ...ownerLabels,
     }
     await Effect.runPromise(
-      engine
-        .createNetwork({ ipv6: true, labels: networkLabels, name: network })
-        .pipe(
-          Effect.catch(() =>
-            engine.createNetwork({ labels: networkLabels, name: network })
-          ),
-          Effect.ignore
+      createPrivateNetwork(engine, config, {
+        ipv6: true,
+        labels: networkLabels,
+        name: network,
+      }).pipe(
+        Effect.catch(() =>
+          createPrivateNetwork(engine, config, {
+            labels: networkLabels,
+            name: network,
+          })
         )
+      )
     )
     const release = await hostPorts.claim([{ port, protocol: "tcp" }])
     const development = helpersInDevelopment()

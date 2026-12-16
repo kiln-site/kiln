@@ -11,7 +11,11 @@ import {
   TriangleAlert,
 } from "lucide-react"
 
-import { kilnSettings, type KilnSetting } from "@workspace/contracts"
+import {
+  kilnSettings,
+  privateNetworkPool,
+  type KilnSetting,
+} from "@workspace/contracts"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
@@ -234,6 +238,10 @@ const SettingRow = React.memo(function SettingRow({
   const [draft, setDraft] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
   const dirty = draft !== null && draft !== (current ?? "")
+  const pool =
+    setting.name === "KILN_RELAY_NETWORK_POOL"
+      ? privateNetworkPool((draft ?? current)?.trim() || setting.fallback || "")
+      : null
 
   const save = async (value: string | null) => {
     setBusy(true)
@@ -263,6 +271,12 @@ const SettingRow = React.memo(function SettingRow({
         <p className="mt-1 text-xs leading-5 text-muted-foreground">
           {setting.description}
         </p>
+        {pool && (
+          <p className="mt-1 text-xs text-muted-foreground" aria-live="polite">
+            Up to {pool.size.toLocaleString()} private /24 networks per Relay,
+            before existing networks and routes.
+          </p>
+        )}
       </div>
       <div className="flex max-w-full min-w-0 items-center gap-2">
         {dirty ? (

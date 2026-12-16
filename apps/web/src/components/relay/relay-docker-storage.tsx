@@ -120,6 +120,32 @@ export function RelayDockerStorageSection({
           </p>
         </InfoHint>
       </InfoFact>
+      <InfoFact label="Private networks">
+        {storage.networkPool ? (
+          <span
+            className={
+              storage.networkPool.available <= storage.networkPool.total / 10
+                ? "text-amber-200 light:text-amber-800"
+                : undefined
+            }
+          >
+            {storage.networkPool.available.toLocaleString()} of{" "}
+            {storage.networkPool.total.toLocaleString()} available
+            {storage.networkPool.available <= storage.networkPool.total / 10
+              ? " · Low capacity"
+              : null}
+          </span>
+        ) : (
+          "Docker managed"
+        )}
+        <InfoHint label="About private networks" title="Private networks">
+          <p>
+            {storage.networkPool
+              ? `Each new network uses a /24 from ${storage.networkPool.range}. Docker networks and host routes reduce the available count. Change KILN_RELAY_NETWORK_POOL in Kiln → Info → Settings.`
+              : "Docker assigns subnets when configured to do so or when the Relay cannot read host routes. Available capacity is unknown."}
+          </p>
+        </InfoHint>
+      </InfoFact>
       <InfoFact label="Build cache">
         {formatBytes(storage.buildCache.bytes)}
         {storage.buildCache.reclaimableBytes > 0

@@ -10,6 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { text as readText } from "node:stream/consumers"
 
 import type {
@@ -84,6 +85,7 @@ import {
   isDockerNotFound,
   type DockerEngineError,
 } from "./docker-engine.js"
+import { createPrivateNetwork } from "./network-pool.js"
 import { RelayRefusalError } from "./effect/errors.js"
 import {
   ensuringPromise,
@@ -2335,13 +2337,15 @@ export class AppDriver {
                   )
                   return
                 }
-                rolled = await this.#rollCompose(
-                  input,
-                  deployment,
-                  composeArguments(project),
-                  environment,
-                  prepared,
-                  previous
+                rolled = await this.#withComposeNetwork(project, prepared, () =>
+                  this.#rollCompose(
+                    input,
+                    deployment,
+                    composeArguments(project),
+                    environment,
+                    prepared,
+                    previous
+                  )
                 )
               },
               true
@@ -2366,13 +2370,15 @@ export class AppDriver {
             (container) => container.labels[COMPOSE_PROJECT_LABEL] !== base
           )
           await reserve(prepared, () =>
-            this.#replacing(input.appId, deployment, outside, [], () =>
-              this.#composeUp(
-                input,
-                deployment,
-                composeArguments(base),
-                environment,
-                prepared
+            this.#withComposeNetwork(base, prepared, () =>
+              this.#replacing(input.appId, deployment, outside, [], () =>
+                this.#composeUp(
+                  input,
+                  deployment,
+                  composeArguments(base),
+                  environment,
+                  prepared
+                )
               )
             )
           )
@@ -2499,6 +2505,64 @@ export class AppDriver {
           })
         ),
         { "relay.app_id": appId }
+      )
+    )
+  }
+
+  // Each Compose project also has a private network, separate from the
+  // App's so a rolling deployment can start without taking its aliases.
+  // Supply only the plain generated default. Compose keeps control of
+  // networks with their own options and of projects it already created.
+  async #withComposeNetwork<A>(
+    project: string,
+    prepared: ComposeProject,
+    run: () => Promise<A>
+  ): Promise<A> {
+    const name = `${project}_default`
+    const networks = prepared.networks
+    // Compose may include an empty ipam object in normalized JSON.
+    if (
+      !networks ||
+      (!isDeepStrictEqual(networks.default, { name }) &&
+        !isDeepStrictEqual(networks.default, { name, ipam: {} }))
+    )
+      return run()
+    const engine = this.#engine
+    const existing = await docker(
+      engine
+        .inspectNetwork(name)
+        .pipe(Effect.catchIf(isDockerNotFound, () => Effect.succeed(null)))
+    )
+    if (
+      existing &&
+      (existing.Labels?.[COMPOSE_PROJECT_LABEL] !== project ||
+        existing.Labels["kiln.compose.default"] !== "true" ||
+        !relayOwnsLabels(this.#config, existing.Labels))
+    )
+      return run()
+
+    const created = existing
+      ? null
+      : await docker(
+          createPrivateNetwork(engine, this.#config, {
+            name,
+            labels: {
+              ...relayOwnerLabels(this.#config),
+              [COMPOSE_PROJECT_LABEL]: project,
+              "com.docker.compose.network": "default",
+              "kiln.compose.default": "true",
+            },
+          })
+        )
+    networks.default = { external: true, name }
+    if (!created) return run()
+    // A failed build may leave no containers. Remove only this allocation
+    // by ID. Docker refuses removal if a container did join it.
+    return Effect.runPromise(
+      promiseEffect(run).pipe(
+        Effect.tapError(() =>
+          engine.removeNetwork(created.Id).pipe(Effect.ignore)
+        )
       )
     )
   }
@@ -3037,7 +3101,7 @@ export class AppDriver {
     await mkdir(this.#appDirectory(appId), { recursive: true })
     if ((await this.#networks()).includes(appId)) return
     await docker(
-      this.#engine.createNetwork({
+      createPrivateNetwork(this.#engine, this.#config, {
         labels: this.#resourceLabels(appId),
         name: this.#networkName(appId),
       })
