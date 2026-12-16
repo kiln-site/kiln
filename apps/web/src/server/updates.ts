@@ -31,7 +31,7 @@ import {
   findKilnRelease,
 } from "@/lib/release-version"
 import {
-  updateTargetVersion,
+  systemUpdateRequest,
   validateUpdateManifest,
 } from "@/lib/update-manifest"
 import { exclusive, hearthKey, partKey, relayKey } from "@/operations/lanes"
@@ -506,6 +506,7 @@ const findHearthTarget = Effect.fnUntraced(function* (
       Effect.map((inspection) =>
         inspection.component === "hearth" && inspection.sameInstallation
           ? {
+              container: inspection.container,
               currentVersion: inspection.currentVersion,
               eligible: inspection.eligible,
               reason: inspection.reason,
@@ -554,6 +555,81 @@ const findHearthTarget = Effect.fnUntraced(function* (
   hearthRelayId = target?.relayId ?? null
   return target
 })
+
+// Unattended updates check the whole installation before replacing anything.
+// An unreachable or externally managed outdated Relay should surface in the
+// schedule run instead of leaving a partially upgraded installation.
+export const inspectKilnForUpdate = createServerOnlyFn(
+  async (
+    user: Awaited<ReturnType<typeof requireEligibleResourceUser>>,
+    releases: Parameters<typeof compareLatestReleaseVersion>[1]
+  ) => {
+    if (!isPlatformAdmin(user))
+      throw new Error("Only a platform administrator can update Kiln")
+    const [relays, connection] = await Promise.all([
+      updateRelaysForUser(user),
+      import("@/lib/relay-connection"),
+    ])
+    const updateHearth = hearthBehindLatest(releases)
+    const hearth = updateHearth
+      ? await runAppEffect(
+          "Updates.findHearth",
+          findHearthTarget(relays, await getContainerHostname(), connection)
+        )
+      : null
+    if (updateHearth && !hearth?.eligible) {
+      throw new Error(
+        hearth?.reason ??
+          "Hearth updates require a paired Relay on the same Docker host"
+      )
+    }
+    const groups = await runAppEffect(
+      "Updates.inspectKiln",
+      Effect.forEach(
+        relays,
+        (relay) =>
+          Effect.gen(function* () {
+            const inspection = yield* inspectSystem(relay, {}, connection)
+            const comparison = compareLatestReleaseVersion(
+              connection.relayConnectionNode(relay.id)?.version ??
+                inspection.currentVersion,
+              releases
+            )
+            const targets: Array<{
+              component: "hearth" | "relay"
+              targetContainer: string
+            }> = []
+            if (hearth?.relayId === relay.id) {
+              targets.push({
+                component: "hearth",
+                targetContainer: hearth.container,
+              })
+            }
+            if (comparison !== 0) {
+              if (
+                comparison !== 1 ||
+                inspection.component !== "relay" ||
+                !inspection.eligible
+              ) {
+                return yield* Effect.fail(
+                  new Error(
+                    `${relay.name}: ${inspection.reason ?? "Cannot verify an upgrade to this release"}`
+                  )
+                )
+              }
+              targets.push({
+                component: "relay",
+                targetContainer: inspection.container,
+              })
+            }
+            return { relayId: relay.id, targets }
+          }),
+        { concurrency: 8 }
+      )
+    )
+    return groups.filter(({ targets }) => targets.length > 0)
+  }
+)
 
 // The timeout covers connecting as well as the request, which the request's
 // own timeout doesn't.
@@ -883,9 +959,6 @@ export const startSystemUpdates = createServerFn({ method: "POST" })
                 component: requested.component,
                 relay,
                 targetContainer: inspection.container,
-                targetImage: immutableImage(
-                  manifest.components[requested.component]
-                ),
               }
             },
             catch: (cause) => cause,
@@ -940,7 +1013,6 @@ export const startSystemUpdates = createServerFn({ method: "POST" })
         targets: Array<{
           component: "hearth" | "relay"
           targetContainer: string
-          targetImage: string
         }>
       }
     >()
@@ -953,44 +1025,26 @@ export const startSystemUpdates = createServerFn({ method: "POST" })
       group.targets.push({
         component: result.target.component,
         targetContainer: result.target.targetContainer,
-        targetImage: result.target.targetImage,
       })
       groups.set(result.target.relay.id, group)
     }
 
-    const targetVersion = updateTargetVersion(manifest)
     const batchResults = await Effect.runPromise(
       Effect.forEach(
         groups.values(),
         (group) =>
           Effect.tryPromise({
             try: async () => {
-              const legacyTarget =
-                group.targets.length === 1 ? group.targets[0] : undefined
               const operations = await runOperationPromise(
                 handOverUpdates,
                 {
                   components: group.targets.map(({ component }) => component),
                   relay: group.relay,
-                  request: {
-                    helperImage: immutableImage(manifest.components.relay),
-                    ...(data.requestId ? { requestId: data.requestId } : {}),
-                    targets: group.targets.map((target) => ({
-                      targetContainer: target.targetContainer,
-                      targetImage: target.targetImage,
-                      version: targetVersion,
-                    })),
-                    // A single target can also be understood by Relays from
-                    // before batched updates, preserving the rolling upgrade
-                    // path.
-                    ...(legacyTarget
-                      ? {
-                          targetContainer: legacyTarget.targetContainer,
-                          targetImage: legacyTarget.targetImage,
-                          version: targetVersion,
-                        }
-                      : {}),
-                  },
+                  request: systemUpdateRequest(
+                    manifest,
+                    group.targets,
+                    data.requestId
+                  ),
                 },
                 { user }
               )
@@ -1176,10 +1230,6 @@ function hearthBehindLatest(
     compareLatestReleaseVersion(import.meta.env.VITE_KILN_VERSION, releases) ===
       1
   )
-}
-
-function immutableImage(component: { digest: string; image: string }): string {
-  return `${component.image}@${component.digest}`
 }
 
 function errorMessage(cause: unknown): string {

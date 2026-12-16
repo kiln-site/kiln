@@ -15,6 +15,7 @@ import {
   Rocket,
   ShieldCheck,
   BrushCleaning,
+  Download,
   ArrowDown,
   ArrowUp,
   Check,
@@ -59,6 +60,7 @@ import {
 } from "@workspace/contracts"
 import {
   normalizeScheduleCron,
+  scheduleRequiresAdmin,
   scheduleActionTypeSchema,
   scheduleExecutionIssue,
   scheduleActionAppliesToTarget,
@@ -3483,7 +3485,7 @@ const ActionEditor = React.memo(function ActionEditor({
             </span>
           ) : action.type === "check_updates" ? (
             <span className="type-support truncate text-muted-foreground">
-              Check without installing
+              Use the instance update policy or check Kiln releases
             </span>
           ) : action.type === "security_scan" ? (
             <span className="type-support truncate text-muted-foreground">
@@ -3507,6 +3509,10 @@ const ActionEditor = React.memo(function ActionEditor({
                 changeAction({ ...action, referenceId })
               }
             />
+          ) : action.type === "update_kiln" ? (
+            <span className="type-support truncate text-muted-foreground">
+              Update Hearth and all Relays
+            </span>
           ) : action.type === "wait" ? (
             <WaitEditorFields action={action} onChange={onChange} />
           ) : null}
@@ -3843,6 +3849,10 @@ const ScheduleActionTypeSelect = React.memo(function ScheduleActionTypeSelect({
   index: number
   onChange: (action: ScheduleActionDraft) => void
 }) {
+  const { data: admin } = useQuery({
+    ...accessCapabilitiesQueryOptions(),
+    select: selectIsPlatformAdmin,
+  })
   return (
     <Select
       value={action.type ?? ""}
@@ -3869,9 +3879,11 @@ const ScheduleActionTypeSelect = React.memo(function ScheduleActionTypeSelect({
         )}
       </SelectTrigger>
       <SelectContent>
-        {scheduleActionTypeSchema.options.map((type) => (
-          <ScheduleActionTypeOption key={type} type={type} />
-        ))}
+        {scheduleActionTypeSchema.options
+          .filter((type) => admin || !scheduleRequiresAdmin(type))
+          .map((type) => (
+            <ScheduleActionTypeOption key={type} type={type} />
+          ))}
       </SelectContent>
     </Select>
   )
@@ -4188,6 +4200,19 @@ function TargetIcon({
   return <Icon className={className} aria-hidden="true" />
 }
 
+const actionDetails = {
+  console_command: { label: "Command", icon: Code2 },
+  backup: { label: "Backup", icon: BackupIcon },
+  power: { label: "Power", icon: Power },
+  wait: { label: "Wait", icon: Timer },
+  deploy: { label: "Deploy", icon: Rocket },
+  check_updates: { label: "Check for updates", icon: RefreshCw },
+  security_scan: { label: "Security scan", icon: ShieldCheck },
+  docker_cleanup: { label: "Docker cleanup", icon: BrushCleaning },
+  sync: { label: "Sync", icon: FolderSync },
+  run_schedule: { label: "Run schedule", icon: ListTodo },
+  update_kiln: { label: "Update Kiln", icon: Download },
+}
 function ActionIcon({
   type,
   className,
@@ -4195,45 +4220,14 @@ function ActionIcon({
   type: ScheduleAction["type"]
   className?: string
 }) {
-  if (type === "deploy")
-    return <Rocket className={className} aria-hidden="true" />
-  if (type === "check_updates")
-    return <RefreshCw className={className} aria-hidden="true" />
-  if (type === "security_scan")
-    return <ShieldCheck className={className} aria-hidden="true" />
-  if (type === "docker_cleanup")
-    return <BrushCleaning className={className} aria-hidden="true" />
-  if (type === "sync")
-    return <FolderSync className={className} aria-hidden="true" />
-  if (type === "run_schedule")
-    return <ListTodo className={className} aria-hidden="true" />
-  const Icon =
-    type === "console_command"
-      ? Code2
-      : type === "backup"
-        ? BackupIcon
-        : type === "wait"
-          ? Timer
-          : Power
+  const Icon = actionDetails[type].icon
   return <Icon className={className} aria-hidden="true" />
 }
 
 function actionLabel(type: ScheduleAction["type"]) {
-  if (type === "deploy") return "Deploy"
-  if (type === "check_updates") return "Check for updates"
-  if (type === "security_scan") return "Security scan"
-  if (type === "docker_cleanup") return "Docker cleanup"
-  if (type === "sync") return "Sync"
-  if (type === "run_schedule") return "Run schedule"
-  if (type === "console_command") return "Command"
-  if (type === "backup") return "Backup"
-  if (type === "wait") return "Wait"
-  return "Power"
+  return actionDetails[type].label
 }
 
-function actionLabelForStep(action: ScheduleAction) {
-  return actionLabel(action.type)
-}
 function actionAuditSummary(
   action: ScheduleAction | undefined,
   actionId: string
@@ -4242,7 +4236,7 @@ function actionAuditSummary(
   if (action.type === "console_command") return action.command
   if (action.type === "backup") return action.name
   if (action.type === "wait") return waitDurationLabel(action)
-  return action.type === "power" ? action.action : actionLabelForStep(action)
+  return action.type === "power" ? action.action : actionLabel(action.type)
 }
 
 function runStatusLabel(status: string) {
@@ -4430,6 +4424,7 @@ function createScheduleAction(
   if (type === "docker_cleanup") return { id, type }
   if (type === "sync") return { id, type, referenceId: "" }
   if (type === "run_schedule") return { id, type, referenceId: "" }
+  if (type === "update_kiln") return { id, type }
   if (type === "console_command") return { command: "", id, type }
   if (type === "backup") {
     return {
@@ -4669,7 +4664,7 @@ function scheduleSearchText(schedule: Schedule) {
             ? waitDurationLabel(action)
             : action.type === "power"
               ? action.action
-              : actionLabelForStep(action),
+              : actionLabel(action.type),
     ]),
     ...schedule.targets.flatMap((target) => [
       target.name,

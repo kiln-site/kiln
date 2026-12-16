@@ -1,3 +1,4 @@
+import { scheduledKilnUpdate } from "@/server/schedule-kiln-update.server"
 import { Layer } from "effect"
 
 import { deliverInvitation } from "@/lib/access-invitation-delivery"
@@ -15,6 +16,7 @@ import { pruneTunnelGateways } from "@/lib/tunnel-gateway-pruning.server"
  * unfinished runs have drained.
  */
 export const HearthWorkflows = Layer.mergeAll(
+  scheduledKilnUpdate.layer,
   deliverInvitation.layer,
   deployAppOperation.layer,
   githubSyncRunOperation.layer,

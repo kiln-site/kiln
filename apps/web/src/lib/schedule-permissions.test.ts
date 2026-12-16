@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vite-plus/test"
 
-import type {
-  ScheduleAction,
-  ScheduleTarget,
+import {
+  scheduleExecutionIssue,
+  type ScheduleAction,
+  type ScheduleTarget,
 } from "@workspace/contracts/schedules"
 
 import type { AuthenticatedUser } from "./auth-session"
@@ -26,6 +27,46 @@ const consoleAction: ScheduleAction = {
 }
 
 describe("schedule authorization", () => {
+  it("keeps the installation update outside a Relay administrator's authority and last in the sequence", () => {
+    const relayId = "a".repeat(12)
+    const kiln: ScheduleTarget = {
+      kind: "relay",
+      id: relayId,
+      name: "Kiln",
+      relayId,
+    }
+    const node: ScheduleTarget = { ...kiln, kind: "node" }
+    const update: ScheduleAction = {
+      type: "update_kiln",
+      id: crypto.randomUUID(),
+    }
+    const check: ScheduleAction = {
+      type: "check_updates",
+      id: crypto.randomUUID(),
+    }
+    const grants: AccessGrant[] = [
+      {
+        id: "grant",
+        relayId,
+        resourceId: relayId,
+        resourceType: "relay",
+        permissions: ["schedule.execute", "relay.update"],
+      },
+    ]
+    expect(
+      scheduleAuthorizationFailure({
+        actions: [update],
+        grants,
+        targets: [kiln],
+        user,
+        schedulePermission: "schedule.execute",
+      })
+    ).not.toBeNull()
+    expect(scheduleExecutionIssue([update], [node])).not.toBeNull()
+    expect(scheduleExecutionIssue([update, check], [kiln])).not.toBeNull()
+    expect(scheduleExecutionIssue([check, update], [kiln])).toBeNull()
+  })
+
   it("runs a database command only for those who may open its terminal", () => {
     const database: ScheduleTarget = {
       id: "database-a",
