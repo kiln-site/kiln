@@ -65,6 +65,7 @@ import {
   scheduleActionsForSave,
   scheduleActionSupportsTarget,
   scheduleTargetKey,
+  runsInHearth,
   validateScheduleCron,
 } from "@workspace/contracts/schedules"
 import { Badge } from "@workspace/ui/components/badge"
@@ -1251,7 +1252,11 @@ function scheduleHistoryRuns(
       if (
         scope &&
         !run.targetRuns.some((targetRun) =>
-          scheduleTargetMatchesScope(targetRun.target, scope)
+          scheduleTargetMatchesScope(
+            targetRun.target,
+            scope,
+            run.relayId === targetRun.target.relayId
+          )
         )
       ) {
         continue
@@ -4521,25 +4526,30 @@ function scheduleRowKey(schedule: Schedule) {
 }
 
 function scheduleMatchesScope(
-  schedule: Pick<Schedule, "targets">,
+  schedule: Pick<Schedule, "targets" | "actions">,
   scope: ScheduleScope
 ) {
+  const onRelay = !runsInHearth(schedule.actions)
   return schedule.targets.some((target) =>
-    scheduleTargetMatchesScope(target, scope)
+    scheduleTargetMatchesScope(target, scope, onRelay)
   )
 }
 
 function scheduleTargetMatchesScope(
   target: ScheduleTarget,
-  scope: ScheduleScope
+  scope: ScheduleScope,
+  onRelay: boolean
 ) {
-  const scopeKind = scope.kind ?? "server"
-  const kind = scopeType(scopeKind)
-  if (!("id" in scope)) return target.kind === kind
+  const kind = scope.kind ?? "server"
+  // A Kiln backup belongs to its executing Relay. A Hearth action's
+  // Kiln target only uses that Relay as an anchor for the installation.
+  if (kind === "relay") {
+    if (target.kind !== "node" && !(onRelay && target.kind === "relay"))
+      return false
+  } else if (target.kind !== scopeType(kind)) return false
   return (
-    target.kind === kind &&
-    target.id === scope.id &&
-    target.relayId === scope.relayId
+    !("id" in scope) ||
+    (target.id === scope.id && target.relayId === scope.relayId)
   )
 }
 
@@ -4658,7 +4668,11 @@ function scheduleLastRun(
     if (
       scope &&
       !run.targetRuns.some((targetRun) =>
-        scheduleTargetMatchesScope(targetRun.target, scope)
+        scheduleTargetMatchesScope(
+          targetRun.target,
+          scope,
+          run.relayId === targetRun.target.relayId
+        )
       )
     ) {
       continue

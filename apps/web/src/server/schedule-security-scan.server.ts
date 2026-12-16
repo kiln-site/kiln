@@ -7,14 +7,14 @@ import { scanNow } from "./security.server"
 
 export async function scheduleSecurityScan({
   target,
-  user,
+  caller,
 }: ScheduleStep): Promise<void> {
   if (target.kind === "volume") {
     throw new Error("Volumes cannot be scanned")
   }
   // Scan now with no scope scans everything the caller may scan. A Kiln
   // schedule promises the whole installation, so it needs an administrator.
-  if (target.kind === "relay" && !isPlatformAdmin(user)) {
+  if (target.kind === "relay" && !isPlatformAdmin(caller.user)) {
     throw PermissionDeniedError.make({
       message: "Only an administrator can schedule a scan of all of Kiln",
     })
@@ -25,5 +25,5 @@ export async function scheduleSecurityScan({
       : target.kind === "node"
         ? securityScopeKey("relay", target.relayId, target.relayId)
         : securityScopeKey(target.kind, target.relayId, target.id)
-  await runOperationPromise(scanNow, { scope }, { user })
+  await runOperationPromise(scanNow, { scope }, caller)
 }
