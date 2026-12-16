@@ -23,11 +23,6 @@ deploy:
   image: ghcr.io/usefulsoftwareco/executor-selfhost:2.0.0-beta.90
   env:
     BETTER_AUTH_URL: "{{ self.url }}"
-  # Kiln includes the root path. Executor requires an origin without the trailing slash.
-  command:
-    - sh
-    - -ec
-    - 'export BETTER_AUTH_URL="${BETTER_AUTH_URL%/}"; exec executor-host serve'
   # One replica per volume. Back up the embedded PGlite database and its keys together.
   volumes: [/app/data]
   ports:
