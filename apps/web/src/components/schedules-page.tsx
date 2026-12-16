@@ -3383,7 +3383,7 @@ const ActionEditor = React.memo(function ActionEditor({
       onDrop={(event) => event.preventDefault()}
     >
       <div
-        className={`grid items-center gap-0.5 sm:grid-cols-[2rem_9rem_minmax(0,1fr)_auto] sm:grid-rows-1 sm:gap-2 ${namedRestrictedTargets.length > 0 ? "h-10 sm:h-12" : "h-full"} ${action.type === "wait" ? "grid-cols-[1.25rem_minmax(0,1fr)_auto] grid-rows-2" : "grid-cols-[1.25rem_8rem_minmax(0,1fr)_auto]"}`}
+        className={`grid items-center gap-0.5 sm:grid-cols-[2rem_12rem_minmax(0,1fr)_auto] sm:grid-rows-1 sm:gap-2 ${namedRestrictedTargets.length > 0 ? "h-10 sm:h-12" : "h-full"} ${action.type === "wait" ? "grid-cols-[1.25rem_minmax(0,1fr)_auto] grid-rows-2" : "grid-cols-[1.25rem_8rem_minmax(0,1fr)_auto]"}`}
       >
         <Tooltip>
           <TooltipTrigger asChild>
@@ -3469,6 +3469,10 @@ const ActionEditor = React.memo(function ActionEditor({
           ) : action.type === "deploy" ? (
             <span className="type-support truncate text-muted-foreground">
               Deploy with current settings
+            </span>
+          ) : action.type === "check_updates" ? (
+            <span className="type-support truncate text-muted-foreground">
+              Check without installing
             </span>
           ) : action.type === "wait" ? (
             <WaitEditorFields action={action} onChange={onChange} />
@@ -4092,6 +4096,8 @@ function ActionIcon({
 }) {
   if (type === "deploy")
     return <Rocket className={className} aria-hidden="true" />
+  if (type === "check_updates")
+    return <RefreshCw className={className} aria-hidden="true" />
   const Icon =
     type === "console_command"
       ? Code2
@@ -4105,6 +4111,7 @@ function ActionIcon({
 
 function actionLabel(type: ScheduleAction["type"]) {
   if (type === "deploy") return "Deploy"
+  if (type === "check_updates") return "Check for updates"
   if (type === "console_command") return "Command"
   if (type === "backup") return "Backup"
   if (type === "wait") return "Wait"
@@ -4294,6 +4301,7 @@ function createScheduleAction(
   id: string
 ): ScheduleAction {
   if (type === "deploy") return { id, type }
+  if (type === "check_updates") return { id, type }
   if (type === "console_command") return { command: "", id, type }
   if (type === "backup") {
     return {

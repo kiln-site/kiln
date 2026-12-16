@@ -659,11 +659,13 @@ const checkReleases = operation<void>()({
   audit: () => ({ id: "releases", kind: "platform" }),
 })
 
+export const runReleaseCheck = createServerOnlyFn(
+  (user: Awaited<ReturnType<typeof requireUpdateAccess>>) =>
+    runOperationPromise(checkReleases, undefined, { user })
+)
+
 export const checkForKilnReleases = createServerFn({ method: "POST" }).handler(
-  async () =>
-    runOperationPromise(checkReleases, undefined, {
-      user: await requireUpdateAccess(),
-    })
+  async () => runReleaseCheck(await requireUpdateAccess())
 )
 
 // The release this Relay runs, by name, and for those who can update it the

@@ -1,4 +1,4 @@
-import { createServerFn } from "@tanstack/react-start"
+import { createServerFn, createServerOnlyFn } from "@tanstack/react-start"
 import {
   imageDigestSchema,
   instanceIdSchema,
@@ -141,13 +141,19 @@ export const saveInstanceUpdatePolicy = createServerFn({ method: "POST" })
     })
   )
 
+export const runInstanceUpdateCheck = createServerOnlyFn(
+  async (user: AuthenticatedUser, data: UpdatedInstanceInput) => {
+    const asked = await askInstanceImageUpdateHandler(user, data)
+    const input = { ...data, asked }
+    await runOperationPromise(recordCheck(input), input, { user })
+    return asked
+  }
+)
+
 export const checkInstanceUpdate = createServerFn({ method: "POST" })
   .validator(instanceInputSchema)
   .handler(async ({ data }) => {
-    const user = await requireEligibleResourceUser()
-    const asked = await askInstanceImageUpdateHandler(user, data)
-    const input = { ...data, asked }
-    return runOperationPromise(recordCheck(input), input, { user })
+    await runInstanceUpdateCheck(await requireEligibleResourceUser(), data)
   })
 
 export const skipInstanceUpdate = createServerFn({ method: "POST" })

@@ -12,6 +12,7 @@ import {
 } from "./backups.js"
 
 export const scheduleActionTypeSchema = z.enum([
+  "check_updates",
   "deploy",
   "console_command",
   "backup",
@@ -28,6 +29,7 @@ export const scheduleExecutors: Record<
   "relay" | "hearth" | "either"
 > = {
   deploy: "hearth",
+  check_updates: "hearth",
   console_command: "relay",
   backup: "relay",
   power: "relay",
@@ -43,6 +45,8 @@ export function scheduleExecutionIssue(
   targets: readonly ScheduleTarget[]
 ) {
   if (!runsInHearth(actions)) return null
+  if (targets.filter((target) => target.kind === "relay").length > 1)
+    return "Select Kiln only once. Its actions cover Hearth and every Relay."
   if (actions.some((action) => scheduleExecutors[action.type] === "relay"))
     return "Keep Relay steps (Command, Backup and Power) in a separate schedule so they can run offline."
   if (
@@ -155,6 +159,11 @@ export const scheduleWaitActionSchema = z
   .strict()
 
 export const scheduleActionSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    id: scheduleActionIdSchema,
+    type: z.literal("check_updates"),
+    targetKeys: scheduleActionTargetKeysSchema,
+  }),
   z.strictObject({
     id: scheduleActionIdSchema,
     type: z.literal("deploy"),
@@ -723,6 +732,7 @@ export function scheduleActionSupportsTarget(
       target.kind === "app" ||
       target.kind === "database"
     )
+  if (action.type === "check_updates") return target.kind !== "volume"
   if (action.type === "wait") return true
   // A game server's goes to its console; a database's runs in its
   // container's shell, and an App's in one of its services'. Kiln and a

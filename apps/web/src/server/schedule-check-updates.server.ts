@@ -1,0 +1,43 @@
+import { instanceKind } from "@workspace/contracts"
+
+import { PermissionDeniedError } from "@/effect/errors"
+import { isPlatformAdmin } from "@/lib/access-control"
+import { runInstanceUpdateCheck } from "./instance-updates"
+import type { ScheduleStep } from "./schedule-actions.server"
+import { runReleaseCheck } from "./updates"
+
+export async function scheduleCheckUpdates({
+  target,
+  user,
+}: ScheduleStep): Promise<void> {
+  if (target.kind === "relay") {
+    // Hearth and all Relays share one release feed.
+    if (!isPlatformAdmin(user)) {
+      throw PermissionDeniedError.make({
+        message: "Only an administrator can schedule Kiln update checks",
+      })
+    }
+    const checked = await runReleaseCheck(user)
+    if (checked.failed) throw new Error("Could not check for Kiln releases")
+    return
+  }
+  if (target.kind === "volume") {
+    throw new Error("Volumes cannot check for updates")
+  }
+
+  // Record failures in the instance's Updates view before reporting them
+  // to the schedule, so its retry policy can decide whether to try again.
+  const { answers, unchecked } = await runInstanceUpdateCheck(user, {
+    instanceId: target.id,
+    kind: instanceKind(target.kind),
+    relayId: target.relayId,
+  })
+  if (unchecked) throw new Error("This instance does not check for updates")
+  const result = answers.find(
+    (answer) => answer.subject.id === target.id
+  )?.result
+  if (!result) throw new Error("The Relay did not return an update check")
+  if (result.status === "error") {
+    throw new Error(result.error || "Could not check for image updates")
+  }
+}

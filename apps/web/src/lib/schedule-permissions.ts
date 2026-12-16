@@ -31,6 +31,7 @@ export function scheduleActionPermission(
   target: Pick<ScheduleTarget, "kind">
 ): AccessPermission | null {
   if (action.type === "deploy") return "instance.deploy"
+  if (action.type === "check_updates") return "instance.deploy"
   if (action.type === "wait") return null
   if (action.type === "console_command") {
     if (target.kind === "instance") return "instance.console.write"
@@ -108,7 +109,7 @@ export function scheduleAuthorizationFailure(input: {
     // A Relay target backs Kiln itself up, which only a platform
     // administrator may do, as with Kiln's other backups.
     if (target.kind === "relay" && !isPlatformAdmin(input.user)) {
-      return "Only a platform administrator can schedule Kiln's backups"
+      return "Only a platform administrator can schedule actions for Kiln"
     }
     if (
       !hasScheduleTargetPermission({
