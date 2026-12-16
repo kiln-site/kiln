@@ -316,6 +316,9 @@ function PolicyEditor({
                     onClick={() =>
                       set({
                         ...initial,
+                        target:
+                          options && p.target === "all" ? "tag" : p.target,
+                        subject: p.subject,
                         name: "Agent cleanup",
                         deletion: "creator",
                       })
@@ -330,6 +333,8 @@ function PolicyEditor({
                     onClick={() =>
                       set({
                         ...initial,
+                        target: p.target,
+                        subject: p.subject,
                         name: "Protected",
                         deletion: "twoFactor",
                         access: "twoFactor",
@@ -440,6 +445,12 @@ function PolicyEditor({
                   <p className="text-xs text-muted-foreground">
                     Blocks deletion when backups are unavailable, including
                     Apps.
+                  </p>
+                ) : null}
+                {[p.deletion, p.move, p.access].includes("twoFactor") ? (
+                  <p className="text-xs text-muted-foreground">
+                    People without two-factor authentication must enable it
+                    first. Actions requiring a code must be completed in Hearth.
                   </p>
                 ) : null}
                 {p.deletion === "creator" ? (

@@ -1,5 +1,9 @@
 import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
 import { listTagRetention } from "./backup-tag-retention.server"
+import { shared } from "@/operations/lanes"
+import { readPolicies } from "@/effect/security-policies"
+import { verifyAction } from "./policy-verification.server"
+import { promiseEffect } from "@/effect/promise"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { recoverPromise } from "@/effect/promise"
 import { randomUUID } from "node:crypto"
@@ -331,6 +335,7 @@ export const changeTags = operation<Change>()({
     context: { ids, targets, relayIds, tunnelIds, schedules },
     input,
   }) => [
+    shared("security-policies"),
     ...(input.action === "create"
       ? []
       : ids.map((id) => exclusive(tagKey(id)))),
@@ -346,9 +351,35 @@ export const changeTags = operation<Change>()({
           .map((id) => exclusive(backupKey(id)))
       : [exclusive("tag-names")]),
   ],
-  run: ({ input, context: { ids, targets, relayIds, tunnelIds, schedules } }) =>
+  run: ({
+    user,
+    actor,
+    input,
+    context: { ids, targets, relayIds, tunnelIds, schedules },
+  }) =>
     Effect.gen(function* () {
       const db = yield* Database
+      // A write link must not silently lower protection by retagging
+      // an existing instance. A creator exemption still verifies provenance.
+      if (input.action === "assign" && targets.length) {
+        const policies = yield* readPolicies(
+          `target='tag' AND subject IN (${marks(ids)})`,
+          ids
+        )
+        const weakens = policies.some(
+          (p) => input.remove.includes(p.subject) || p.deletion === "none"
+        )
+        if (weakens) {
+          const admin = yield* platformAdministrator(user)
+          yield* promiseEffect(() =>
+            verifyAction(
+              admin,
+              admin.twoFactorEnabled ? "twoFactor" : "password",
+              !!actor.credentialId
+            )
+          )
+        }
+      }
       let id = ids[0]!
       const change = db.transaction("tags.change", (tx) =>
         Effect.gen(function* () {
@@ -382,12 +413,12 @@ export const changeTags = operation<Change>()({
               [id]
             )
             const refs = yield* tx.queryRows(
-              `SELECT 1 FROM ${t("schedule_tag")} WHERE tag_id=? UNION ALL SELECT 1 FROM ${t("shared_variable")} WHERE scope_kind='tag' AND scope_id=? UNION ALL SELECT 1 FROM ${t("backup_tag_retention")} WHERE tag_id=? LIMIT 1`,
-              [id, id, id]
+              `SELECT 1 FROM ${t("schedule_tag")} WHERE tag_id=? UNION ALL SELECT 1 FROM ${t("shared_variable")} WHERE scope_kind='tag' AND scope_id=? UNION ALL SELECT 1 FROM ${t("backup_tag_retention")} WHERE tag_id=? UNION ALL SELECT 1 FROM ${t("security_policy")} WHERE target='tag' AND subject=? LIMIT 1`,
+              [id, id, id, id]
             )
             if (refs.length)
               return yield* invalidTag(
-                "This tag is still a target. Remove it from schedules, variables or backup retention first."
+                "This tag is still a target. Remove it from policies, schedules, variables or backup retention first."
               )
             yield* tx.execute(`DELETE FROM ${t("tag")} WHERE id=?`, [id])
             return []

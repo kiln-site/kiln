@@ -1,3 +1,4 @@
+import { PermissionDeniedError } from "@/effect/errors"
 import { getRequest } from "@tanstack/react-start/server"
 import { matchingPolicies, type PolicyScope } from "@/effect/security-policies"
 import { runAppEffect } from "@/effect/runtime"
@@ -21,9 +22,10 @@ export async function verifyAction(
 ) {
   if (check === "none") return
   if (cli)
-    throw new Error(
-      "This policy requires verification. Complete this action in Hearth."
-    )
+    throw new PermissionDeniedError({
+      message:
+        "This policy requires verification. Complete this action in Hearth.",
+    })
   if (check === "password" && user.isDevelopmentBypass)
     return requireAccountPassword(user, "")
   if (check === "twoFactor" && !user.twoFactorEnabled)

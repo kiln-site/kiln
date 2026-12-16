@@ -1,3 +1,4 @@
+import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { scopeType, type ResourceType } from "@workspace/contracts"
 import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
@@ -206,5 +207,13 @@ export const changePolicy = operation<
         })
       )
     }),
+  publish: ({ exit }) => {
+    if (exit._tag === "Success")
+      publishRealtimeChange({
+        type: "hearth.invalidate",
+        audience: { kind: "authenticated" },
+        topics: ["security-policies"],
+      })
+  },
   audit: ({ input }) => ({ kind: "policy", id: input.policy.id }),
 })

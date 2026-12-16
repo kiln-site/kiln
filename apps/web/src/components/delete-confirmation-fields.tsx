@@ -52,6 +52,10 @@ export function useDeleteConfirmation(
   const rules = instanceId ? query.data?.rules : undefined
   const twoFactor = rules?.deletion === "twoFactor"
   const backupRequired = rules?.finalBackup ?? false
+  const enrolled = useRouteContext({
+    from: "/_app",
+    select: ({ user }) => user.twoFactorEnabled,
+  })
   const blocked =
     instanceId && query.error
       ? "Could not verify deletion policies."
@@ -59,7 +63,9 @@ export function useDeleteConfirmation(
         ? "A policy prevents deletion."
         : backupRequired && !backupAvailable
           ? "A policy requires a backup, but this instance cannot take one."
-          : null
+          : twoFactor && !enrolled
+            ? "Enable two-factor authentication in your account settings before deleting this instance."
+            : null
   const hasPassword = useRouteContext({
     from: "/_app",
     select: ({ user }) => !isDevelopmentBypassIdentity(user),
@@ -100,14 +106,15 @@ export function DeleteConfirmationFields({
     from: "/_app",
     select: ({ user }) => user.email,
   })
+  if (confirmation.blocked)
+    return (
+      <p role="alert" className="text-sm text-destructive">
+        {confirmation.blocked}
+      </p>
+    )
   const typed = confirmation.input.confirmation
   return (
     <div className="grid gap-4">
-      {confirmation.blocked ? (
-        <p role="alert" className="text-sm text-destructive">
-          {confirmation.blocked}
-        </p>
-      ) : null}
       <div className="grid gap-1.5">
         <label
           htmlFor={`${id}-name`}

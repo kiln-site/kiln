@@ -1,3 +1,6 @@
+import { Database } from "@/effect/database"
+import { changePolicy } from "./security-policies.server"
+import type { SecurityPolicy } from "@/lib/security-policies"
 import { randomUUID } from "node:crypto"
 
 import { assert, layer } from "@effect/vitest"
@@ -242,6 +245,63 @@ const cliCredential = "3f6c1b8e-2a4d-4c7f-9b1e-5d8a0c2e4f61"
 
 describeMysql("Deleting an instance", () => {
   layer(Lanes)((it) => {
+    it.effect(
+      "keeps Adjust policies scoped and checks the previous target on edits",
+      () =>
+        Effect.gen(function* () {
+          yield* seed()
+          const policy: SecurityPolicy = {
+            id: randomUUID(),
+            revision: 0,
+            target: "resource",
+            subject: serverId,
+            name: "Guard",
+            deletion: null,
+            move: null,
+            access: null,
+            preventDelete: true,
+            finalBackup: false,
+            cliHours: null,
+          }
+          const save = (p: SecurityPolicy, proof = password) =>
+            runOperation(
+              changePolicy,
+              { policy: p, remove: false, proof, headers: new Headers() },
+              { user: owner }
+            )
+          yield* refusal(save(policy))
+          yield* alsoOn(serverId, "access.policies")
+          yield* refusal(save(policy, "wrong"))
+          yield* save(policy)
+          yield* refusal(
+            save({ ...policy, preventDelete: false, deletion: "none" })
+          )
+          yield* refusal(save({ ...policy, revision: 1, subject: databaseId }))
+          yield* refusal(
+            save({ ...policy, revision: 1, target: "all", subject: "" })
+          )
+          yield* alsoOn(databaseId, "access.policies")
+          const other = { ...policy, id: randomUUID(), subject: databaseId }
+          yield* save(other)
+          const db = yield* Database
+          yield* db.execute(
+            "test.revokePolicy",
+            "DELETE s FROM kiln_access_selection s JOIN kiln_access_grant g ON s.access_id=g.id WHERE g.resource_id=? AND s.selection_key='access.policies'",
+            [serverId]
+          )
+          yield* refusal(save({ ...other, id: policy.id, revision: 1 }))
+          assert.strictEqual(
+            yield* refusal(remove("server")),
+            "PermissionDeniedError"
+          )
+          assert.strictEqual(
+            yield* refusal(remove("database")),
+            "PermissionDeniedError"
+          )
+        }),
+      60_000
+    )
+
     it.effect(
       "deletes a game server, an App and a database, each as its own permission says",
       () =>
