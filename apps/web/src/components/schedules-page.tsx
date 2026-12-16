@@ -14,6 +14,7 @@ import {
 import {
   Rocket,
   ShieldCheck,
+  BrushCleaning,
   ArrowDown,
   ArrowUp,
   Check,
@@ -3487,6 +3488,10 @@ const ActionEditor = React.memo(function ActionEditor({
             <span className="type-support truncate text-muted-foreground">
               Check for vulnerabilities
             </span>
+          ) : action.type === "docker_cleanup" ? (
+            <span className="type-support truncate text-muted-foreground">
+              Use Relay cleanup settings
+            </span>
           ) : action.type === "wait" ? (
             <WaitEditorFields action={action} onChange={onChange} />
           ) : null}
@@ -4113,6 +4118,8 @@ function ActionIcon({
     return <RefreshCw className={className} aria-hidden="true" />
   if (type === "security_scan")
     return <ShieldCheck className={className} aria-hidden="true" />
+  if (type === "docker_cleanup")
+    return <BrushCleaning className={className} aria-hidden="true" />
   const Icon =
     type === "console_command"
       ? Code2
@@ -4128,6 +4135,7 @@ function actionLabel(type: ScheduleAction["type"]) {
   if (type === "deploy") return "Deploy"
   if (type === "check_updates") return "Check for updates"
   if (type === "security_scan") return "Security scan"
+  if (type === "docker_cleanup") return "Docker cleanup"
   if (type === "console_command") return "Command"
   if (type === "backup") return "Backup"
   if (type === "wait") return "Wait"
@@ -4330,6 +4338,7 @@ function createScheduleAction(
   if (type === "deploy") return { id, type }
   if (type === "check_updates") return { id, type }
   if (type === "security_scan") return { id, type }
+  if (type === "docker_cleanup") return { id, type }
   if (type === "console_command") return { command: "", id, type }
   if (type === "backup") {
     return {
