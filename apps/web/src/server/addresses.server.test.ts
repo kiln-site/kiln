@@ -31,7 +31,11 @@ import {
   removeInstanceDomainHandler,
   removeRelayAddressesEffect,
 } from "./addresses.server"
-import { getDomainSettingsHandler } from "./domain-settings.server"
+import { loadDomainConnectionCredentialEffect } from "@/effect/domains"
+import {
+  getDomainSettingsHandler,
+  saveDomainConnectionHandler,
+} from "./domain-settings.server"
 import { syncInstanceDomains } from "./instance-domains.server"
 import {
   generateAppHostnameBestEffort,
@@ -199,6 +203,7 @@ interface FakeRecord {
 // Cloudflare is the other boundary: one zone, a set of DNS records by ID,
 // which can refuse to delete the records under some names for a while.
 function fakeCloudflare() {
+  let zones = [zone]
   const records = new Map<string, FakeRecord>()
   const refusesDeleting = new Set<string>()
   let nextId = 0
@@ -219,8 +224,9 @@ function fakeCloudflare() {
       const method = init?.method ?? "GET"
       const recordId = url.pathname.split("/")[6] ?? ""
       if (url.pathname.endsWith("/zones")) {
-        return success([{ ...zone, status: "active" }])
+        return success(zones.map((item) => ({ ...item, status: "active" })))
       }
+      if (url.pathname.split("/")[4] !== zones[0]?.id) return failure(403)
       if (method === "GET") {
         const name = url.searchParams.get("name")
         return success(
@@ -267,6 +273,15 @@ function fakeCloudflare() {
     })
   )
   return {
+    // A new account has its own IDs even for records copied there.
+    transfer: (destinations: typeof zones, copy: boolean) => {
+      zones = destinations
+      const old = [...records]
+      records.clear()
+      if (copy) {
+        for (const [id, record] of old) records.set(`new-${id}`, record)
+      }
+    },
     external: (name: string, content: string) =>
       records.set(name, { name, content, type: "A" }),
     /** Every record: `TYPE name content`, or an SRV's port and target. */
@@ -525,6 +540,106 @@ describeMysql("a game server's address and its web routes", () => {
       assert.isNull(yield* addRoutes(server, ["arena.kiln.test"]))
       return cloudflare
     })
+
+    const destination = { ...zone, id: "b".repeat(32) }
+    const reconnect = (zoneId: string) =>
+      saveDomainConnectionHandler({
+        id: "cloudflare",
+        apiToken: "replacement-cloudflare-token",
+        platform: true,
+        name: "Cloudflare",
+        domains: [{ domain: zone.name, zoneId }],
+        defaultDomain: zone.name,
+      })
+
+    it.effect(
+      "keeps the same names and updates copied records under the new zone ID",
+      () =>
+        Effect.gen(function* () {
+          const cloudflare = yield* routedAddress
+          assert.isNull(yield* addRoutes(server, ["site.kiln.test"]))
+          const before = cloudflare.records()
+          const held = yield* claims
+          const primary = yield* addressOf(relayOne, serverId)
+          cloudflare.transfer([destination], true)
+          // Save can arrive before the dialog's discovery has finished.
+          yield* Effect.promise(() => reconnect(zone.id))
+          yield* dnsWorkerPass
+          const saved =
+            yield* loadDomainConnectionCredentialEffect("cloudflare")
+          assert.deepInclude(saved.domains[0], {
+            isDefault: true,
+            zoneId: destination.id,
+          })
+          assert.equal(saved.apiToken, "replacement-cloudflare-token")
+          assert.deepEqual(yield* claims, held)
+          assert.equal(
+            (yield* addressOf(relayOne, serverId))?.address,
+            primary?.address
+          )
+          assert.deepEqual(yield* routeStatuses(server), {
+            "arena.kiln.test": "active",
+            "site.kiln.test": "active",
+          })
+          assert.deepEqual(cloudflare.records(), before)
+          const id = yield* addressId("arena")
+          yield* Effect.promise(() => removeInstanceDomainHandler({ id }))
+          yield* dnsWorkerPass
+          assert.deepEqual(cloudflare.records(), [
+            `CNAME arena.kiln.test ${webHost(relayOne)}`,
+            `CNAME site.kiln.test ${webHost(relayOne)}`,
+          ])
+        })
+    )
+
+    it.effect(
+      "recreates missing records and leaves other people's records alone after a transfer",
+      () =>
+        Effect.gen(function* () {
+          const cloudflare = yield* routedAddress
+          const game = cloudflare.records()
+          assert.isNull(yield* addRoutes(server, ["site.kiln.test"]))
+          cloudflare.transfer([destination], false)
+          cloudflare.external("site.kiln.test", "192.0.2.1")
+          yield* Effect.promise(() => reconnect(destination.id))
+          yield* dnsWorkerPass
+          assert.deepEqual(
+            cloudflare.records(),
+            [...game, "A site.kiln.test 192.0.2.1"].sort()
+          )
+          assert.equal(
+            (yield* routeHostnames(server)).find(
+              (row) => row.hostname === "site.kiln.test"
+            )?.status,
+            "external"
+          )
+        })
+    )
+
+    it.effect(
+      "keeps the previous credential and addresses when no single matching zone is reachable",
+      () =>
+        Effect.gen(function* () {
+          const cloudflare = yield* routedAddress
+          const before = yield* claims
+          for (const zones of [
+            [{ ...destination, name: "sub.kiln.test" }],
+            [destination, { ...destination, id: "e".repeat(32) }],
+            [
+              { ...destination, name: "other.test" },
+              { ...destination, id: "e".repeat(32) },
+            ],
+          ]) {
+            cloudflare.transfer(zones, true)
+            assert.isNotNull(yield* refused(() => reconnect(zone.id)))
+            const saved =
+              yield* loadDomainConnectionCredentialEffect("cloudflare")
+            assert.equal(saved.apiToken, "api-token")
+            assert.equal(saved.domains[0]?.zoneId, zone.id)
+            assert.deepEqual(yield* claims, before)
+          }
+        })
+    )
 
     // The website keeps answering on the name once it stops being where
     // players join: the name isn't let go for someone else to take, and it

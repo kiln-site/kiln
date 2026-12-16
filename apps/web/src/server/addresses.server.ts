@@ -1855,7 +1855,7 @@ const resolveHostnameZoneEffect = Effect.fn("addresses.resolve")(function* (
           listCloudflareZonesEffect(credential.apiToken)
         ),
         Effect.tap((zones) =>
-          updateDomainConnectionZonesEffect(connection.id, zones)
+          updateDomainConnectionZonesEffect(connection, zones)
         ),
         Effect.map((zones) => ({ ...connection, zones })),
         // A token that stopped working keeps what it had.

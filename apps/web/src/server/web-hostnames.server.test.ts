@@ -34,6 +34,7 @@ import {
   reconcileResourceAddressesEffect,
   saveWebRouteHostnamesEffect,
 } from "./addresses.server"
+import { saveDomainConnectionHandler } from "./domain-settings.server"
 import { addDatabaseName, updateDatabaseName } from "./database-public.server"
 import {
   getResourceWebHostnamesHandler,
@@ -406,6 +407,36 @@ const disabledCache = Layer.succeed(AppCache)({
 
 describeMysql("web route hostnames", () => {
   layer(Layer.merge(TestDatabase, disabledCache))((it) => {
+    it.effect(
+      "follows a personal zone transfer without any vanity domains",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const original = fakeCloudflare([ownerZone])
+          const hostname = "shop.owner.example"
+          yield* save(owner, [hostname])
+          const destination = { ...ownerZone, id: "b".repeat(32) }
+          const current = fakeCloudflare([destination])
+          yield* Effect.promise(() =>
+            saveDomainConnectionHandler({
+              id: "owner1",
+              apiToken: "replacement-cloudflare-token",
+              name: "Shop",
+              domains: [],
+              platform: false,
+            })
+          )
+          yield* reconcileResourceAddressesEffect(app)
+          const row = yield* loadWebHostnameByNameEffect(hostname)
+          assert.equal(row?.zoneId, destination.id)
+          assert.equal(row?.status, "active")
+          assert.deepEqual(current.records(), original.records())
+          yield* save(owner, [])
+          assert.deepEqual(current.records(), [])
+          assert.isNotEmpty(original.records())
+        })
+    )
+
     it.effect("leaves a record Kiln didn't create alone", () =>
       Effect.gen(function* () {
         yield* seed
