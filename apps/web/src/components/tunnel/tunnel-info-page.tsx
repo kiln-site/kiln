@@ -2,7 +2,10 @@ import * as React from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { CircleAlert, LoaderCircle, Network, Trash2 } from "lucide-react"
-import { MAXIMUM_INSTANCE_NAME_LENGTH } from "@workspace/contracts"
+import {
+  MAXIMUM_INSTANCE_NAME_LENGTH,
+  tunnelTrustPaths,
+} from "@workspace/contracts"
 
 import { Button, buttonVariants } from "@workspace/ui/components/button"
 import {
@@ -93,35 +96,59 @@ function TunnelTrust({ id }: { id: string }) {
     queryKey: ["tunnel-root", id],
     queryFn: () => getTunnelRoot({ data: id }),
   })
+  const paths = tunnelTrustPaths(id)
   return (
-    <InfoSection
-      title="Private HTTPS"
-      content
-      action={
-        root.data ? (
-          <a
-            className={buttonVariants({ variant: "outline", size: "sm" })}
-            download={"kiln-" + id + ".crt"}
-            href={
-              "data:application/x-x509-ca-cert;charset=utf-8," +
-              encodeURIComponent(root.data.certificate)
-            }
-          >
-            Download root certificate
-          </a>
-        ) : null
-      }
-    >
-      <div className="grid gap-2 text-sm">
+    <InfoSection title="Private HTTPS" content>
+      <div className="grid min-w-0 gap-3 text-sm">
         {root.data ? (
           <>
             <p>
-              Verify this SHA-256 fingerprint before trusting the root on each
-              device. Only install it if you trust this Hearth.
+              Install this certificate once on each device to trust HTTPS for
+              all Apps on this tunnel. Compare its SHA-256 fingerprint before
+              enabling trust.
             </p>
-            <code className="text-xs break-all">{root.data.fingerprint}</code>
+            <code className="text-xs break-all select-all">
+              {root.data.fingerprint}
+            </code>
+            <div className="flex flex-wrap gap-2">
+              <a
+                className={buttonVariants({ variant: "outline", size: "sm" })}
+                href={paths.apple}
+              >
+                Apple profile
+              </a>
+              <a
+                className={buttonVariants({ variant: "outline", size: "sm" })}
+                href={paths.android}
+              >
+                Android certificate
+              </a>
+              <a
+                className={buttonVariants({ variant: "ghost", size: "sm" })}
+                download={"kiln-" + id + ".pem"}
+                href={
+                  "data:application/x-pem-file;charset=utf-8," +
+                  encodeURIComponent(root.data.certificate)
+                }
+              >
+                Download PEM
+              </a>
+            </div>
             <p>
-              For setup instructions, run <code>kiln tunnel trust {id}</code>.
+              <strong>iPhone or iPad</strong> · Open in Safari. Install the
+              profile in Settings → Profile Downloaded. Then go to General →
+              About → Certificate Trust Settings and enable full trust for Kiln
+              tunnel {id}.
+            </p>
+            <p>
+              <strong>Android</strong> · Download the certificate. In Settings,
+              search for “Install a certificate”, choose CA certificate and
+              select the downloaded file. Some apps use their own trust store.
+            </p>
+            <p>
+              <strong>Desktop</strong> · Run{" "}
+              <code className="break-all">kiln tunnel trust {id}</code> on the
+              device.
             </p>
           </>
         ) : root.isPending ? (
