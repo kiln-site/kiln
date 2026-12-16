@@ -127,7 +127,7 @@ export async function createGameServerFor(
   const scope = `${caller.user.id}:${data.idempotencyKey}`
   const instanceId = await runAppEffect(
     "instance.create.reserveId",
-    reserveServerInstanceIdEffect(scope)
+    reserveServerInstanceIdEffect(scope, caller.credentialId)
   )
   // The Relay keeps its own key for the request, scoped the same way, so
   // two people's requests never meet there either.

@@ -1,3 +1,4 @@
+import { accessActor } from "@/server/policy-verification.server"
 import { createServerFn } from "@tanstack/react-start"
 import { Clock, Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
@@ -192,7 +193,7 @@ export const setUserStatus = createServerFn({ method: "POST" })
   .validator(userStatusSchema)
   .handler(async ({ data }) =>
     runOperationPromise(changeUserStatus, data, {
-      user: await requireEligibleResourceUser(),
+      user: await accessActor(),
     })
   )
 
@@ -259,7 +260,7 @@ export const manuallyVerifyUser = createServerFn({ method: "POST" })
   .validator(subjectSchema)
   .handler(async ({ data }) =>
     runOperationPromise(verifyUser, data, {
-      user: await requireEligibleResourceUser(),
+      user: await accessActor(),
     })
   )
 
@@ -284,7 +285,7 @@ export const issueAccountClaim = createServerFn({ method: "POST" })
   .validator(subjectSchema)
   .handler(async ({ data }) =>
     runOperationPromise(issueClaim, data, {
-      user: await requireEligibleResourceUser(),
+      user: await accessActor(),
     })
   )
 

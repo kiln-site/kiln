@@ -1,3 +1,4 @@
+import { deletionRules } from "@/effect/security-policies"
 import { publicBrickSource, scopeType } from "@workspace/contracts"
 import { Effect } from "effect"
 
@@ -279,6 +280,23 @@ const deleteGroup = Effect.fn("instanceGroups.deleteWith")(function* (
   const doomed = group.members.filter((member) =>
     input.delete.includes(member.instanceId)
   )
+  // Validate all members before scheduling the first irreversible change.
+  for (const member of doomed) {
+    const check = yield* deletionRules(
+      user.id,
+      {
+        resourceId: member.instanceId,
+        resourceType: scopeType(member.kind),
+        relayId: member.relayId,
+      },
+      false
+    )
+    if (check === "twoFactor")
+      return yield* new PermissionDeniedError({
+        message:
+          "Delete members requiring two-factor verification individually.",
+      })
+  }
   yield* Effect.annotateCurrentSpan("instance_group.deleting", doomed.length)
   // Asked for first: a member that can't be deleted now leaves the group
   // as it is, to try again.

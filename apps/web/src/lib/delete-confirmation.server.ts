@@ -1,3 +1,6 @@
+import { scopeType, type ResourceKind } from "@workspace/contracts"
+import { deletionRules } from "@/effect/security-policies"
+import { requireTwoFactorCodeEffect } from "@/lib/auth-two-factor"
 import { relaySnapshotSchema } from "@workspace/contracts"
 import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
@@ -19,18 +22,54 @@ import type { PersistedRelay } from "@/lib/relay-registry"
 /**
  * The one check every deletion of a game server, database, App, or volume
  * makes before it starts, from the browser or the CLI: the name typed is the
- * resource's, and the password is the account's. The name goes first, so a
+ * resource's, and the applicable policy determines verification. The name goes first, so a
  * mistyped one never costs a password attempt.
  */
 export const requireDeleteConfirmationEffect = Effect.fn("deletion.confirm")(
   function* (
-    input: DeleteConfirmation & { name: string; user: AuthenticatedUser }
+    input: DeleteConfirmation & {
+      name: string
+      user: AuthenticatedUser
+      instance?: { id: string; kind: ResourceKind; relayId: string }
+      credentialId?: string | null | undefined
+      finalBackup?: boolean
+      headers?: Headers | undefined
+    }
   ) {
     if (!confirmationMatches(input.confirmation, input.name)) {
       return yield* AuthenticationError.make({
         message: `Type ${input.name.trim()} exactly to confirm.`,
       })
     }
+    const check = input.instance
+      ? yield* deletionRules(
+          input.user.id,
+          {
+            resourceId: input.instance.id,
+            resourceType: scopeType(input.instance.kind),
+            relayId: input.instance.relayId,
+          },
+          !!input.finalBackup,
+          input.credentialId
+        )
+      : "password"
+    if (check === "none") return
+    if (check === "twoFactor") {
+      if (!input.headers)
+        return yield* new AuthenticationError({
+          message:
+            "This policy requires a two-factor code. Delete this instance in Hearth.",
+        })
+      return yield* requireTwoFactorCodeEffect(
+        input.user,
+        input.password,
+        input.headers
+      )
+    }
+    if (!input.password && !input.user.isDevelopmentBypass)
+      return yield* new AuthenticationError({
+        message: "This deletion requires your account password.",
+      })
     yield* requireAccountPasswordEffect(input.user, input.password)
   }
 )

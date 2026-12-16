@@ -1,3 +1,4 @@
+import { accessActor } from "@/server/policy-verification.server"
 import { instanceDirectorySql } from "@/lib/instance-directory"
 import { taggedIdsSql } from "@/server/tag-membership.server"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
@@ -265,7 +266,7 @@ export const inviteResourceAccess = createServerFn({ method: "POST" })
   .validator(inviteAccessSchema)
   .handler(async ({ data }) =>
     runOperationPromise(inviteAccess, data, {
-      user: await requireEligibleResourceUser(),
+      user: await accessActor(data.targets),
     })
   )
 
@@ -776,7 +777,7 @@ export const savePermissionPreset = createServerFn({ method: "POST" })
   .validator(savePresetSchema)
   .handler(async ({ data }) =>
     runOperationPromise(savePreset, data, {
-      user: await requireEligibleResourceUser(),
+      user: await accessActor([data]),
     })
   )
 
@@ -909,7 +910,7 @@ export const deletePermissionPreset = createServerFn({ method: "POST" })
   .validator(deletePresetSchema)
   .handler(async ({ data }) =>
     runOperationPromise(deletePreset, data, {
-      user: await requireEligibleResourceUser(),
+      user: await accessActor([data]),
     })
   )
 
@@ -985,7 +986,7 @@ export const updateResourceAccess = createServerFn({ method: "POST" })
   .validator(updateAccessSchema)
   .handler(async ({ data }) =>
     runOperationPromise(updateAccess, data, {
-      user: await requireEligibleResourceUser(),
+      user: await accessActor([data]),
     })
   )
 

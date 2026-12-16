@@ -178,6 +178,7 @@ export const ResourceDeletionAlert = React.memo(function ResourceDeletionAlert({
       </div>
       {skipping ? (
         <SkipFinalBackupDialog
+          instanceId={kind === "volume" ? undefined : resourceId}
           name={name}
           pending={retry.isPending}
           subject={subject}
@@ -201,6 +202,7 @@ const subjects: Record<ResourceDeletionTarget["kind"], string> = {
 }
 
 function SkipFinalBackupDialog({
+  instanceId,
   name,
   onConfirm,
   onOpenChange,
@@ -208,12 +210,13 @@ function SkipFinalBackupDialog({
   subject,
 }: {
   name: string
+  instanceId: string | undefined
   onConfirm: (confirmation: DeleteConfirmation) => void
   onOpenChange: (open: boolean) => void
   pending: boolean
   subject: string
 }) {
-  const confirmation = useDeleteConfirmation(name)
+  const confirmation = useDeleteConfirmation(name, instanceId, false)
   return (
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">

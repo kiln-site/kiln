@@ -1,3 +1,5 @@
+import { matchingPolicies } from "./security-policies"
+import { effectiveRules } from "@/lib/security-policies"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 
 import {
@@ -220,7 +222,7 @@ export const inspectCliAuthorizationEffect = Effect.fn("cli.device.inspect")(
 
 export const approveCliAuthorizationEffect = Effect.fn("cli.device.approve")(
   function* (input: {
-    duration: CliAccessDuration
+    duration: CliAccessDuration | number
     mode: CliAccessMode
     user: AuthenticatedUser
     userCode: string
@@ -255,7 +257,28 @@ export const approveCliAuthorizationEffect = Effect.fn("cli.device.approve")(
     const credentialId = randomUUID()
     const accessToken = `${cliAccessTokenPrefix}${randomBytes(32).toString("base64url")}`
     const now = yield* Clock.currentTimeMillis
-    const credentialExpiresAt = expirationForDuration(input.duration, now)
+    const limit =
+      input.mode === "full_access"
+        ? effectiveRules(yield* matchingPolicies(input.user.id)).cliHours
+        : null
+    // A custom maximum shown at approval can change before submission.
+    // Never let a stale selection extend the duration allowed for this account.
+    if (
+      typeof input.duration === "number" &&
+      (!limit || input.duration !== limit)
+    ) {
+      return yield* invalidGrant(
+        "The CLI write limit changed. Refresh before approving."
+      )
+    }
+    const requestedExpiry =
+      typeof input.duration === "number"
+        ? now + input.duration * 3600000
+        : expirationForDuration(input.duration, now)
+    const credentialExpiresAt =
+      limit && requestedExpiry
+        ? Math.min(requestedExpiry, now + limit * 3600000)
+        : requestedExpiry
     yield* database.transaction("cli.device.approve", (transaction) =>
       Effect.gen(function* () {
         const rows = yield* transaction.queryRows<CliDeviceRow>(

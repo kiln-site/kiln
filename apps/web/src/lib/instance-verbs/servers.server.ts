@@ -293,6 +293,10 @@ export const servers = {
       catch: (denied) => denied,
     })
     yield* requireDeleteConfirmationEffect({
+      instance: target,
+      credentialId: input.credentialId,
+      finalBackup: input.createBackup,
+      headers: input.headers,
       confirmation: input.confirmation,
       name: yield* instanceDeletionNameEffect(relay, target.id),
       password: input.password,

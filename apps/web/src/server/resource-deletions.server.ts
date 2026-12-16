@@ -1,3 +1,7 @@
+import { verifyAction } from "./policy-verification.server"
+import { deletionRules } from "@/effect/security-policies"
+import { instanceKind } from "@workspace/contracts"
+import { getRequest } from "@tanstack/react-start/server"
 import { relayVolumesSchema, type AccessPermission } from "@workspace/contracts"
 
 import { listAppRecordsEffect } from "@/effect/managed-apps"
@@ -176,14 +180,40 @@ export async function retryResourceDeletionHandler(
     deletion.relayDeletingAt !== null || deletion.relayDeletedAt !== null
   const finalBackup = input.finalBackup && !started && input.kind !== "app"
   if (finalBackup) await requireFinalBackupPermission(input, user)
-  if (!finalBackup && deletion.finalBackup && !started) {
+  const check =
+    !started && input.kind !== "volume"
+      ? await runAppEffect(
+          "policy.retry",
+          deletionRules(
+            user.id,
+            {
+              resourceType: input.kind,
+              resourceId: input.resourceId,
+              relayId: input.relayId,
+            },
+            finalBackup
+          )
+        )
+      : null
+  if (!started && !finalBackup && deletion.finalBackup) {
     await requireDeleteConfirmation({
+      ...(input.kind === "volume"
+        ? {}
+        : {
+            instance: {
+              kind: instanceKind(input.kind),
+              id: input.resourceId,
+              relayId: input.relayId,
+            },
+            finalBackup,
+            headers: getRequest().headers,
+          }),
       confirmation: input.confirmation ?? "",
       name: await resourceName(input),
       password: input.password ?? "",
       user,
     })
-  }
+  } else if (check) await verifyAction(user, check)
   // Only from the attempt read above: one kept or retried meanwhile, while
   // this request was checking, is refused.
   await requestResourceDeletion({

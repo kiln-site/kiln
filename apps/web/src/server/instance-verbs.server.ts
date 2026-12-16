@@ -291,7 +291,10 @@ export const instanceDelete = operation<InstanceTarget & DeleteInput>()<
         (verbs) => verbs.delete,
         (subject) => `${subject} isn't deleted this way`
       )
-      const deletion = yield* verb(asker, target, args.input)
+      const deletion = yield* verb(asker, target, {
+        ...args.input,
+        credentialId: args.actor.credentialId,
+      })
       // Only a game server, an App or a database has the verb.
       if (!Schema.is(ResourceKind)(target.kind) || target.relayId === null) {
         return yield* Effect.die(new Error(`A ${target.kind} can't be deleted`))

@@ -152,17 +152,31 @@ interface CreateAppIds {
 // The volumes its Brick's folders are kept on are settled with them: they
 // are lanes it holds too.
 export const withNewAppIdsEffect = Effect.fn("apps.create.reserveIds")(
-  function* (input: CreateAppInput, user: AuthenticatedUser) {
+  function* (
+    input: CreateAppInput,
+    user: AuthenticatedUser,
+    credentialId?: string | null
+  ) {
     const folders = yield* promiseEffect(() =>
       appBrickFolders(input.brick, user)
     )
     const requestKey = `app.create:${user.id}:${input.idempotencyKey}`
-    const id = yield* reserveInstanceIdEffect("app", requestKey)
+    const id = yield* reserveInstanceIdEffect(
+      "app",
+      requestKey,
+      null,
+      credentialId
+    )
     const databaseId =
       input.database?.kind === "existing"
         ? input.database.id
         : input.database
-          ? yield* reserveInstanceIdEffect("database", `${requestKey}:database`)
+          ? yield* reserveInstanceIdEffect(
+              "database",
+              `${requestKey}:database`,
+              null,
+              credentialId
+            )
           : null
     return {
       ...input,
@@ -173,10 +187,10 @@ export const withNewAppIdsEffect = Effect.fn("apps.create.reserveIds")(
   }
 )
 
-function withNewAppIds(input: CreateAppInput, user: AuthenticatedUser) {
+function withNewAppIds(input: CreateAppInput, caller: PersonCaller) {
   return runAppEffect(
     "apps.create.reserveIds",
-    withNewAppIdsEffect(input, user)
+    withNewAppIdsEffect(input, caller.user, caller.credentialId)
   )
 }
 
@@ -269,7 +283,7 @@ export async function createAppFor(caller: PersonCaller, data: CreateAppInput) {
   const { builds, deployable, web, tagged, ...created } =
     await runOperationPromise(
       createAppOperation,
-      await withNewAppIds({ ...data, source }, caller.user),
+      await withNewAppIds({ ...data, source }, caller),
       caller
     )
   const notice = await applyInstallTags(caller, tagged)

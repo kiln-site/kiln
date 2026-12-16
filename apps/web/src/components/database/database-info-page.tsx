@@ -1,3 +1,4 @@
+import { EffectivePolicies } from "@/components/security-policies"
 import * as React from "react"
 import { databaseEngineSupportsBrowsing } from "@workspace/contracts"
 import { useQuery } from "@tanstack/react-query"
@@ -119,6 +120,7 @@ export function DatabaseInfoPage() {
           }}
         />
       ) : null}
+      <EffectivePolicies id={database.id} />
       {can("database.delete") ? (
         <DatabaseDangerZone
           canWipe={database.hasCredentials}

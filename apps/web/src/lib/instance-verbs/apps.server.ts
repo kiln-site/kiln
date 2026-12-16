@@ -254,6 +254,10 @@ export const apps = {
     })
     const app = yield* savedApp(target)
     yield* requireDeleteConfirmationEffect({
+      instance: target,
+      credentialId: input.credentialId,
+      finalBackup: input.createBackup,
+      headers: input.headers,
       confirmation: input.confirmation,
       name: app.name,
       password: input.password,

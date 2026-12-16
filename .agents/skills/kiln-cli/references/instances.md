@@ -54,7 +54,10 @@ backup. A destination ID can replace `local`. If a final backup is unavailable
 require explicit authorization for `--no-backup`. Check App volumes.
 
 Let the user supply the account password privately at the prompt or use
-`--password-stdin` with a protected input. JSON deletion requires the latter.
+`--password-stdin` with a protected input. For instances that explicitly allow passwordless cleanup, pass
+`--no-password` instead. JSON mode requires one of those flags. The Agent
+cleanup preset exempts only the CLI link that created the instance.
+Stronger rules can require a backup, require a code in Hearth, or block deletion.
 Check completion in Hearth. Never retry a password blindly.
 
 ## Groups

@@ -14,7 +14,7 @@ import {
 import { CliAccessError } from "@/effect/errors"
 import { databaseTableName } from "@/lib/database-config"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertUser, selectRows } from "@/test/seed"
+import { insertRows, insertUser, selectRows } from "@/test/seed"
 
 vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
 
@@ -65,6 +65,49 @@ const setUserStatus = (status: "enabled" | "disabled") =>
 
 describeMysql("CLI identity eligibility", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "limits write links from issuance even when the CLI requests a longer duration",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* TestClock.setTime(now)
+          yield* insertUser(principal.user.id, {
+            emailVerified: false,
+            manuallyVerifiedAt,
+          })
+          const policy = {
+            id: "8e96b08d-20e9-4df7-b893-080602c450ec",
+            revision: 1,
+            target: "user",
+            subject: principal.user.id,
+            name: "Agent",
+            deletion: null,
+            move: null,
+            access: null,
+            preventDelete: false,
+            finalBackup: false,
+            cliHours: 2,
+          }
+          yield* insertRows("security_policy", {
+            id: policy.id,
+            revision: 1,
+            target: policy.target,
+            subject: policy.subject,
+            definition: JSON.stringify(policy),
+          })
+          const { accessToken, credentialId } = yield* linkCli
+          yield* TestClock.setTime(now + 7199999)
+          assert.strictEqual(
+            (yield* authenticateCliTokenEffect(accessToken)).credentialId,
+            credentialId
+          )
+          yield* TestClock.setTime(now + 7200001)
+          assert.instanceOf(
+            yield* authenticateCliTokenEffect(accessToken).pipe(Effect.flip),
+            CliAccessError
+          )
+        })
+    )
     it.effect(
       "preserves the credential while disabled and resumes after enabling",
       () =>

@@ -22,6 +22,7 @@ import {
   ScrollText,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   SquareChevronRight,
   Table2,
@@ -791,6 +792,7 @@ export const kilnDestinations = [
 export const kilnInfoSections = [
   { icon: LayoutDashboard, label: "Overview", to: "/kiln/info" },
   { icon: Users, label: "Users", to: "/kiln/info/users" },
+  { icon: ShieldCheck, label: "Policies", to: "/kiln/info/policies" },
   { icon: BellRing, label: "Alerts", to: "/kiln/info/alerts" },
   { icon: Variable, label: "Variables", to: "/kiln/info/variables" },
   { icon: ShieldAlert, label: "Security", to: "/kiln/info/security" },

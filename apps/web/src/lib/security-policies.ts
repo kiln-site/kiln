@@ -1,0 +1,114 @@
+import { resourceTypeSchema } from "@workspace/contracts"
+import { z } from "zod"
+
+export const verification = z.enum(["none", "password", "twoFactor"])
+export type Verification = z.infer<typeof verification>
+export const verificationLabels = {
+  none: "No prompt",
+  creator: "Creating CLI exempt",
+  password: "Password",
+  twoFactor: "Two-factor code",
+}
+export const targetLabels = {
+  all: "All instances",
+  resource: "Instance",
+  tag: "Tag",
+  kind: "Instance type",
+  relay: "Relay",
+  user: "User",
+  accounts: "All users",
+}
+export const typeLabels = {
+  instance: "Game servers",
+  database: "Databases",
+  app: "Apps",
+}
+export const policySchema = z
+  .strictObject({
+    id: z.uuid(),
+    revision: z.int().nonnegative(),
+    name: z.string().trim().min(1).max(80),
+    target: z.enum(
+      Object.keys(targetLabels) as Array<keyof typeof targetLabels>
+    ),
+    subject: z.string().max(128),
+    deletion: verification.or(z.literal("creator")).nullable(),
+    move: verification.nullable(),
+    access: verification.nullable(),
+    finalBackup: z.boolean(),
+    preventDelete: z.boolean(),
+    cliHours: z.int().min(1).max(8760).nullable(),
+  })
+  .refine(
+    (p) =>
+      p.target === "all" || p.target === "accounts" ? !p.subject : !!p.subject,
+    "Choose a target."
+  )
+  .refine(
+    (p) =>
+      p.target !== "kind" || resourceTypeSchema.safeParse(p.subject).success,
+    "Choose an instance type."
+  )
+  .refine(
+    (p) =>
+      p.cliHours === null || p.target === "user" || p.target === "accounts",
+    "CLI limits apply to users."
+  )
+  .refine(
+    (p) =>
+      p.deletion ||
+      p.move ||
+      p.access ||
+      p.finalBackup ||
+      p.preventDelete ||
+      p.cliHours,
+    "Choose at least one rule."
+  )
+export type SecurityPolicy = z.infer<typeof policySchema>
+export type PolicyTarget = SecurityPolicy["target"]
+
+export function strongest(
+  checks: Array<Verification | null>,
+  fallback?: Verification
+): Verification
+export function strongest(
+  checks: Array<Verification | "creator" | null>,
+  fallback?: Verification
+): Verification | "creator"
+export function strongest(
+  checks: Array<Verification | "creator" | null>,
+  fallback: Verification = "none"
+): Verification | "creator" {
+  return checks.includes("twoFactor")
+    ? "twoFactor"
+    : checks.includes("password")
+      ? "password"
+      : checks.includes("creator")
+        ? "creator"
+        : checks.includes("none")
+          ? "none"
+          : fallback
+}
+export function effectiveRules(policies: SecurityPolicy[]) {
+  const hours = policies.flatMap((p) =>
+    p.cliHours === null ? [] : [p.cliHours]
+  )
+  return {
+    deletion: strongest(
+      policies.map((p) => p.deletion),
+      "password"
+    ),
+    move: strongest(policies.map((p) => p.move)),
+    access: strongest(policies.map((p) => p.access)),
+    finalBackup: policies.some((p) => p.finalBackup),
+    preventDelete: policies.some((p) => p.preventDelete),
+    cliHours: hours.length ? Math.min(...hours) : null,
+  }
+}
+export const proofHeader = "x-kiln-policy-proof"
+export const challengeHeader = "x-kiln-policy-challenge"
+export const policyMutation = z.strictObject({
+  policy: policySchema,
+  remove: z.boolean(),
+  proof: z.string().max(128),
+})

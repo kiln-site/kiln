@@ -102,7 +102,8 @@ export class InstanceDirectory extends Context.Service<
     readonly reserve: (
       kind: DirectoryKind,
       requestKey?: string | null,
-      relayId?: string | null
+      relayId?: string | null,
+      creatorCredentialId?: string | null
     ) => Effect.Effect<string, DatabaseError>
     /**
      * Reserves an ID something else chose, such as the one a Relay made for
@@ -163,7 +164,8 @@ export class InstanceDirectory extends Context.Service<
       const reserve = Effect.fn("InstanceDirectory.reserve")(function* (
         kind: DirectoryKind,
         requestKey: string | null = null,
-        relayId: string | null = null
+        relayId: string | null = null,
+        creatorCredentialId: string | null = null
       ) {
         if (requestKey !== null) {
           const existing = yield* reservedFor(requestKey)
@@ -174,9 +176,16 @@ export class InstanceDirectory extends Context.Service<
           const result = yield* database.execute(
             "instanceIds.reserve",
             `INSERT IGNORE INTO ${table}
-               (id, kind, relay_id, request_key, created_at)
-             VALUES (?, ?, ?, ?, ?)`,
-            [id, kind, relayId, requestKey, yield* Clock.currentTimeMillis]
+               (id, kind, relay_id, request_key, created_at,creator_credential_id)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [
+              id,
+              kind,
+              relayId,
+              requestKey,
+              yield* Clock.currentTimeMillis,
+              creatorCredentialId,
+            ]
           )
           if (result.affectedRows === 1) return id
           // Another reservation for this request may have won the race.
@@ -296,10 +305,11 @@ export class InstanceDirectory extends Context.Service<
 export const reserveInstanceIdEffect = (
   kind: DirectoryKind,
   requestKey: string | null = null,
-  relayId: string | null = null
+  relayId: string | null = null,
+  creatorCredentialId: string | null = null
 ) =>
   InstanceDirectory.use((directory) =>
-    directory.reserve(kind, requestKey, relayId)
+    directory.reserve(kind, requestKey, relayId, creatorCredentialId)
   )
 
 /** Claims an ID for a Relay; see `InstanceDirectory.claim`. */
