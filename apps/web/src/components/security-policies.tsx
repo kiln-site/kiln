@@ -52,11 +52,12 @@ import {
   type SecurityPolicy,
   type Verification,
 } from "@/lib/security-policies"
-import { instancePolicyOptions, policyKey } from "@/lib/security-policy-queries"
 import {
-  getSecurityPolicies,
-  updateSecurityPolicy,
-} from "@/server/security-policies"
+  instancePolicyOptions,
+  policyDirectoryOptions,
+  policyKey,
+} from "@/lib/security-policy-queries"
+import { updateSecurityPolicy } from "@/server/security-policies"
 
 const actions = { deletion: "Delete", move: "Move", access: "Change access" }
 const keys = <T extends object>(value: T) =>
@@ -127,10 +128,9 @@ export function SecurityPoliciesPage() {
   })
   const [draft, edit] = React.useState<SecurityPolicy | null>(null)
   const [searchStore] = React.useState(createDataTableSearchStore)
-  const { data, isPending, error, refetch, isRefetching } = useQuery({
-    queryKey: [...policyKey, "directory"],
-    queryFn: () => getSecurityPolicies(),
-  })
+  const { data, isPending, error, refetch, isRefetching } = useQuery(
+    policyDirectoryOptions()
+  )
   const rows = React.useMemo(
     () =>
       data?.policies.map((policy) => ({
