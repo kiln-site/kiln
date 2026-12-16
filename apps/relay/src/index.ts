@@ -121,7 +121,7 @@ import {
   relayStorageSyncSchema,
   relayVolumeCreateSchema,
   relayVolumeDeleteSchema,
-  relayDockerCleanupRequestSchema,
+  relayDockerCleanupInputSchema,
   relayDockerPolicyWriteSchema,
   relayAppVolumesImportSchema,
   relayAppVolumesKeepSchema,
@@ -3060,13 +3060,19 @@ async function executeControlRequest(
       )
     case "relay.docker.storage":
       return runRelayEffect("relay.docker.storage", dockerCleanup.storage())
-    case "relay.docker.cleanup":
+    case "relay.docker.cleanup": {
+      const input = relayDockerCleanupInputSchema.parse(request.payload)
+      if (input.mode === "scheduled") {
+        return runRelayEffect(
+          "relay.docker.cleanup",
+          dockerCleanup.pass({ kind: "worker" })
+        )
+      }
       return runRelayEffect(
         "relay.docker.cleanup",
-        dockerCleanup.startCleanup(
-          relayDockerCleanupRequestSchema.parse(request.payload)
-        )
+        dockerCleanup.startCleanup(input)
       )
+    }
     case "relay.storage.sync": {
       const parsed = relayStorageSyncSchema.safeParse(request.payload)
       if (!parsed.success) throw new Error("Invalid storage grants")

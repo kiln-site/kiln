@@ -410,10 +410,10 @@ export class DockerCleanup {
 
   /**
    * A pass: what finished updates left, each kept container again in its
-   * owner's lane, then images. Work in the way leaves its part for the next
-   * pass.
+   * owner's lane, then images. A timer leaves busy work for its next pass.
+   * A schedule from Hearth waits for cleanup and reports how it ended.
    */
-  pass(caller: RelayCaller): Effect.Effect<void> {
+  pass(caller: RelayCaller): Effect.Effect<DockerCleanupResult> {
     return this.#cleanup(
       {
         appId: null,
@@ -421,8 +421,8 @@ export class DockerCleanup {
         request: { buildCache: false, unknownImages: false },
       },
       caller,
-      true
-    ).pipe(Effect.asVoid)
+      caller.kind === "timer"
+    )
   }
 
   /**

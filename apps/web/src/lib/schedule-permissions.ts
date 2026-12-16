@@ -39,6 +39,7 @@ export function scheduleActionPermission(
       : securityNotifyPermissions[
           target.kind === "node" ? "relay" : target.kind
         ]
+  if (action.type === "docker_cleanup") return "relay.configure"
   if (action.type === "wait") return null
   if (action.type === "console_command") {
     if (target.kind === "instance") return "instance.console.write"

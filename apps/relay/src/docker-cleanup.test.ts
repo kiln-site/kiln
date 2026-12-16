@@ -373,7 +373,12 @@ describe("unused images", () => {
     // The game server is deleted, and so is the person's container.
     fakeDocker.removeContainer(server.name)
     fakeDocker.removeContainer(theirs.name)
-    await pass()
+    // A schedule from Hearth must respect the grace period, even though a
+    // manual cleanup would already remove the game server's image.
+    const scheduled = await Effect.runPromise(
+      harness.cleanup.pass({ kind: "worker" })
+    )
+    expect(scheduled).toMatchObject({ images: 0, error: null })
     expect(fakeDocker.images.has("ghcr.io/example/yolks:java_21")).toBe(true)
 
     vi.useFakeTimers({

@@ -272,3 +272,7 @@ apply.
 an instance, a Relay and its images, or Kiln to scan everything. The scanner
 respects its pause setting. Schedule history records the request, with
 findings in Security. A Relay is distinct from the Kiln installation.
+
+**Docker cleanup** waits for each selected Relay to apply its automatic
+cleanup policy. It keeps the grace period and cache limits, leaves manual
+destructive options off, and does not replace the Relay’s own timer.

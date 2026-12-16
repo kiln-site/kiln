@@ -12,6 +12,7 @@ import {
 } from "./backups.js"
 
 export const scheduleActionTypeSchema = z.enum([
+  "docker_cleanup",
   "security_scan",
   "check_updates",
   "deploy",
@@ -32,6 +33,7 @@ export const scheduleExecutors: Record<
   deploy: "hearth",
   check_updates: "hearth",
   security_scan: "hearth",
+  docker_cleanup: "hearth",
   console_command: "relay",
   backup: "relay",
   power: "relay",
@@ -177,6 +179,11 @@ export const scheduleWaitActionSchema = z
   .strict()
 
 export const scheduleActionSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    id: scheduleActionIdSchema,
+    type: z.literal("docker_cleanup"),
+    targetKeys: scheduleActionTargetKeysSchema,
+  }),
   z.strictObject({
     id: scheduleActionIdSchema,
     type: z.literal("security_scan"),
@@ -766,7 +773,8 @@ export function scheduleActionSupportsTarget(
       target.kind === "database"
     )
   if (action.type === "security_scan") return target.kind !== "volume"
-  if (target.kind === "node") return false
+  if (target.kind === "node") return action.type === "docker_cleanup"
+  if (action.type === "docker_cleanup") return false
   if (action.type === "check_updates") return target.kind !== "volume"
   if (action.type === "wait") return true
   // A game server's goes to its console; a database's runs in its

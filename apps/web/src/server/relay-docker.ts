@@ -1,6 +1,8 @@
-import { createServerFn } from "@tanstack/react-start"
+import { createServerFn, createServerOnlyFn } from "@tanstack/react-start"
 import {
   relayDockerCleanupRequestSchema,
+  relayDockerCleanupResultSchema,
+  type RelayDockerCleanupInput,
   relayDockerPolicySchema,
   relayDockerPolicyWriteSchema,
   relayDockerCleanupStartSchema,
@@ -17,6 +19,7 @@ import { exclusive, partKey, relayKey } from "@/operations/lanes"
 import {
   operation,
   runOperationPromise,
+  type PersonCaller,
   signedIn,
 } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
@@ -104,38 +107,63 @@ export const saveRelayDockerPolicy = createServerFn({ method: "POST" })
     })
   )
 
-// Starts a cleanup on the Relay that removes what its hourly passes would,
-// without waiting a day for images no Kiln container uses, and what the
-// person chose besides. It runs in the background; the storage figures
-// show it until it's done, and the Relay runs one at a time.
-const cleanUpRelayDockerOperation = operation<z.infer<typeof cleanupSchema>>()({
-  name: "relay.docker.cleanup",
-  doing: "Cleaning up this Relay's Docker",
-  authorize: configureDocker,
-  locks: ({ input }) => [
-    exclusive(partKey(relayKey(input.relayId), "docker-cleanup")),
-  ],
-  run: ({ context: { relay }, input, subject }) =>
-    promiseEffect(async () =>
-      relayDockerCleanupStartSchema.parse(
-        await databaseRpc(
-          relay,
-          "relay.docker.cleanup",
-          {
-            buildCache: input.buildCache,
-            unknownImages: input.unknownImages,
-          },
-          30_000,
-          subject
+// Both forms hold the same lane and use the Relay's cleanup policy. An
+// interactive request returns as soon as the Relay starts its worker. A
+// scheduled pass reports its result before the schedule continues.
+const cleanupOperation = <Input extends { relayId: string }, Result>(
+  request: (input: Input) => RelayDockerCleanupInput,
+  timeoutMs: number,
+  read: (response: unknown) => Result
+) =>
+  operation<Input>()({
+    name: "relay.docker.cleanup",
+    doing: "Cleaning up this Relay's Docker",
+    authorize: configureDocker,
+    locks: ({ input }) => [
+      exclusive(partKey(relayKey(input.relayId), "docker-cleanup")),
+    ],
+    run: ({ context: { relay }, input, subject }) =>
+      promiseEffect(async () =>
+        read(
+          await databaseRpc(
+            relay,
+            "relay.docker.cleanup",
+            request(input),
+            timeoutMs,
+            subject
+          )
         )
-      )
-    ),
-  audit: ({ input }) => ({
-    id: input.relayId,
-    kind: "relay",
-    relayId: input.relayId,
+      ),
+    audit: ({ input }) => ({
+      id: input.relayId,
+      kind: "relay",
+      relayId: input.relayId,
+    }),
+  })
+
+const cleanUpRelayDockerOperation = cleanupOperation(
+  ({ buildCache, unknownImages }: z.infer<typeof cleanupSchema>) => ({
+    mode: "manual",
+    buildCache,
+    unknownImages,
   }),
-})
+  30_000,
+  (response) => relayDockerCleanupStartSchema.parse(response)
+)
+
+const scheduledCleanup = cleanupOperation(
+  () => ({ mode: "scheduled" }),
+  10 * 60_000,
+  (response) => {
+    const { error } = relayDockerCleanupResultSchema.parse(response)
+    if (error !== null) throw new Error(error || "Docker cleanup failed")
+  }
+)
+
+export const runScheduledDockerCleanup = createServerOnlyFn(
+  (caller: PersonCaller, relayId: string) =>
+    runOperationPromise(scheduledCleanup, { relayId }, caller)
+)
 
 export const cleanUpRelayDocker = createServerFn({ method: "POST" })
   .validator(cleanupSchema)

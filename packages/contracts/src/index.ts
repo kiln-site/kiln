@@ -949,6 +949,15 @@ export const relayDockerCleanupRequestSchema = z.strictObject({
   // Unused images no Kiln container ran, such as ones pulled by hand.
   unknownImages: z.boolean(),
 })
+// Only an interactive cleanup may bypass the grace period or remove
+// images and build cache outside the Relay's cleanup policy.
+export const relayDockerCleanupInputSchema = z.discriminatedUnion("mode", [
+  relayDockerCleanupRequestSchema.extend({ mode: z.literal("manual") }),
+  z.strictObject({ mode: z.literal("scheduled") }),
+])
+export type RelayDockerCleanupInput = z.infer<
+  typeof relayDockerCleanupInputSchema
+>
 export const relayDockerCleanupResultSchema = z.object({
   buildCacheBytes: z.number().int().nonnegative(),
   containers: z.number().int().nonnegative(),
