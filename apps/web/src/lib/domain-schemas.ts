@@ -48,7 +48,7 @@ export const badWordsPattern = "{{bad-words}}"
 
 export const defaultDomainBlacklistPatterns = [
   badWordsPattern,
-  "^(admin|api|ftp|mail|status|support|www)$",
+  "^(admin|api|ftp|mail|profiles|status|support|www)$",
 ] as const
 
 export function validateBlacklistPatterns(

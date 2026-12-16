@@ -316,7 +316,7 @@ is assigned. Unmarking a domain stops new addresses under it without
 touching existing ones.
 
 A connection with vanity domains can reserve names on them with
-case-insensitive regular expressions, so nobody else takes `admin` or `www`.
+case-insensitive regular expressions, so nobody else takes `admin`, `profiles` or `www`.
 A `{{bad-words}}` line reserves profanity, from the English list in the
 [`obscenity`](https://github.com/jo3-l/obscenity) package Kiln ships with,
 however it's disguised (`sh1t`, `f-u-c-k`). Reserved names bind everyone but
