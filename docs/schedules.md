@@ -342,12 +342,15 @@ everyone else's schedules.
 | Automation                     | Does                                   | Default          | Bounds              |
 | ------------------------------ | -------------------------------------- | ---------------- | ------------------- |
 | Kiln release checks            | Check for updates on Kiln              | Every 15 minutes | 15 minutes to a day |
+| Update Kiln                    | Update Kiln on Kiln                    | Daily, 00:30 UTC | A day to a week     |
 | Instance update checks         | Check for updates on All instances     | Every hour       | An hour to a day    |
 | Security inventory             | Refresh software inventory on Kiln     | Daily, 02:30 UTC | 6 hours to a day    |
 | Vulnerability database refresh | Refresh vulnerability database on Kiln | Every 6 hours    | An hour to a day    |
 
 **Kiln release checks** refreshes the release feed and tells
-administrators of a newer stable release. It never installs anything.
+administrators of a newer stable release. **Update Kiln** installs it on
+Hearth and every Relay; see
+[Versioning and updates](versioning-and-updates.md).
 **Instance update checks** asks every connected Relay about each instance
 that checks for updates; see [Instance updates](instance-updates.md#checks).
 The security automations ask the scanner for a new host inventory on every

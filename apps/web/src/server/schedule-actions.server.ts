@@ -39,6 +39,7 @@ export interface PersonScheduleStep extends ScheduleStep {
 export async function runHearthStep(step: ScheduleStep): Promise<void> {
   if (step.action.type === "check_updates") return scheduleCheckUpdates(step)
   if (step.action.type === "security_scan") return scheduleSecurityScan(step)
+  if (step.action.type === "update_kiln") return scheduleKilnUpdate(step)
   const { user } = step.caller
   // Only the actions above can act for Kiln itself.
   if (!user) throw new Error("Kiln's own automations can't run this action")
@@ -50,6 +51,5 @@ export async function runHearthStep(step: ScheduleStep): Promise<void> {
     return scheduleSync(person, step.action.referenceId)
   if (step.action.type === "run_schedule")
     return scheduleRunSchedule(person, step.action.referenceId)
-  if (step.action.type === "update_kiln") return scheduleKilnUpdate(person)
   throw new Error("This action cannot run in Hearth")
 }

@@ -39,12 +39,25 @@ export const systemSchedules: ReadonlyArray<SystemSchedule> = [
     id: "3126c8fb-ad64-4841-9dba-abc89257a221",
     name: "Kiln release checks",
     description:
-      "Checks for Kiln releases and tells administrators about a new stable version. It never installs one.",
+      "Checks for Kiln releases and tells administrators about a new stable version. Update Kiln installs it.",
     cron: "*/15 * * * *",
     minMinutes: 15,
     maxMinutes: 24 * 60,
     actions: [
       { id: "58d74040-0432-476a-a823-cbd21bf083a1", type: "check_updates" },
+    ],
+    target: "kiln",
+  },
+  {
+    id: "fe5edab9-b96a-4371-8a3b-19bdca18c4a7",
+    name: "Update Kiln",
+    description:
+      "Installs a new stable Kiln release on Hearth and every Relay behind it. When Kiln is current, it does nothing.",
+    cron: "30 0 * * *",
+    minMinutes: 24 * 60,
+    maxMinutes: 7 * 24 * 60,
+    actions: [
+      { id: "179dbb4d-e8f5-4670-9327-057f1453b8b9", type: "update_kiln" },
     ],
     target: "kiln",
   },

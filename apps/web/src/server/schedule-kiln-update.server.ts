@@ -18,7 +18,7 @@ import { currentActingUser } from "@/operations/acting-user"
 import { durableOperation, startDurableOperation } from "@/operations/durable"
 import { exclusive, hearthKey, partKey, relayKey } from "@/operations/lanes"
 import { relayCommand } from "@/operations/relay-command"
-import type { PersonScheduleStep } from "./schedule-actions.server"
+import type { ScheduleStep } from "./schedule-actions.server"
 import { inspectKilnForUpdate } from "./updates"
 
 const Batch = Schema.Struct({
@@ -41,6 +41,13 @@ const administrator = (id: string) =>
     )
   )
 
+// Who the Relays' audit names: the administrator whose schedule this is,
+// rechecked on each send, or nobody when Hearth updates itself.
+const subjectFor = (actorId: string | null) =>
+  actorId === null
+    ? Effect.succeed(undefined)
+    : administrator(actorId).pipe(Effect.map((user) => relaySubject({ user })))
+
 class KilnUpdateError extends Schema.TaggedError<KilnUpdateError>()(
   "KilnUpdateError",
   { message: Schema.String }
@@ -54,7 +61,8 @@ export const scheduledKilnUpdate = durableOperation({
   version: 1,
   doing: () => "Updating Kiln",
   input: Schema.Struct({
-    actorId: Schema.String,
+    // Null when Kiln's own Update Kiln automation started it.
+    actorId: Schema.NullOr(Schema.String),
     aliases: Schema.Array(Schema.String),
     batches: Schema.Array(Batch),
     expiresAt: Schema.Number,
@@ -89,9 +97,7 @@ export const scheduledKilnUpdate = durableOperation({
             operation: "relay.update.apply",
             relayId: batch.relayId,
             payload: systemUpdateRequest(manifest, batch.targets, id),
-            subject: administrator(actorId).pipe(
-              Effect.map((user) => relaySubject({ user }))
-            ),
+            subject: subjectFor(actorId),
             timeoutMs: 15 * 60_000,
           }).pipe(
             Effect.timeoutOrElse({
@@ -142,15 +148,23 @@ export const scheduledKilnUpdate = durableOperation({
     }),
 })
 
+/**
+ * Installs the latest stable release on Hearth and every Relay that is
+ * behind it, as an administrator's schedule or as Kiln's own Update Kiln
+ * automation, which has no person behind it.
+ */
 export async function scheduleKilnUpdate({
   caller: { user },
   runId,
   target,
-}: PersonScheduleStep): Promise<void> {
-  if (!isPlatformAdmin(user) || target.kind !== "relay") {
+}: ScheduleStep): Promise<void> {
+  if ((user && !isPlatformAdmin(user)) || target.kind !== "relay") {
     throw new Error("Only a platform administrator can update Kiln")
   }
   if (import.meta.env.VITE_KILN_RELEASE_BUILD !== true) {
+    // A development build has no release to move to, so Kiln's own
+    // automation has nothing to do there.
+    if (!user) return
     throw new Error("Scheduled updates require a release build of Kiln")
   }
   const { failed, releases } = await runAppEffect(
@@ -177,7 +191,7 @@ export async function scheduleKilnUpdate({
       yield* startDurableOperation(
         scheduledKilnUpdate,
         {
-          actorId: user.id,
+          actorId: user?.id ?? null,
           aliases: latest.aliases,
           batches,
           expiresAt: (yield* Clock.currentTimeMillis) + 30 * 60_000,
@@ -185,8 +199,8 @@ export async function scheduleKilnUpdate({
           previousVersion,
         },
         {
-          actorId: user.id,
-          authorize: administrator(user.id),
+          actorId: user?.id ?? null,
+          ...(user && { authorize: administrator(user.id) }),
           idempotencyKey: runId,
           initiator: "system",
         }

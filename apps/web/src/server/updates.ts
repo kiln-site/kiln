@@ -111,11 +111,12 @@ async function requireUpdateAccess() {
   return requireEligibleResourceUser()
 }
 
+/** The Relays a person may update, or every one when Hearth updates itself. */
 async function updateRelaysForUser(
-  user: Awaited<ReturnType<typeof requireEligibleResourceUser>>
+  user: Awaited<ReturnType<typeof requireEligibleResourceUser>> | null
 ): Promise<Array<PersistedRelay>> {
   const relays = (await listPersistedRelays()).filter((relay) => relay.enabled)
-  if (isPlatformAdmin(user)) return relays
+  if (!user || isPlatformAdmin(user)) return relays
   const grants = await listUserGrants(user.id)
   const allowed = new Set(
     grants.flatMap((grant) =>
@@ -561,10 +562,11 @@ const findHearthTarget = Effect.fnUntraced(function* (
 // schedule run instead of leaving a partially upgraded installation.
 export const inspectKilnForUpdate = createServerOnlyFn(
   async (
-    user: Awaited<ReturnType<typeof requireEligibleResourceUser>>,
+    // Null when Kiln's own Update Kiln automation asks.
+    user: Awaited<ReturnType<typeof requireEligibleResourceUser>> | null,
     releases: Parameters<typeof compareLatestReleaseVersion>[1]
   ) => {
-    if (!isPlatformAdmin(user))
+    if (user && !isPlatformAdmin(user))
       throw new Error("Only a platform administrator can update Kiln")
     const [relays, connection] = await Promise.all([
       updateRelaysForUser(user),

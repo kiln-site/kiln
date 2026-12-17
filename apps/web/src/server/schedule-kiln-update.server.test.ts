@@ -32,14 +32,16 @@ vi.mock("@/lib/relay-connection", async (original) => ({
 }))
 afterAll(() => disposeAppRuntime())
 
-const runAfterRestart = (role: string, version: string) =>
+// Who started the update: an administrator's schedule, by their role, or
+// Hearth itself, for Kiln's own Update Kiln automation.
+const runAfterRestart = (role: string | null, version: string) =>
   Effect.gen(function* () {
     installed.clear()
     yield* resetDatabase
-    yield* insertUser("owner", { role, emailVerifiedAt: new Date(1) })
+    if (role) yield* insertUser("owner", { role, emailVerifiedAt: new Date(1) })
     yield* insertRelay("host")
     yield* insertRelay("remote")
-    const actorId = "owner"
+    const actorId = role ? "owner" : null
     const id = yield* startDurableOperation(
       scheduledKilnUpdate,
       {
@@ -105,6 +107,13 @@ describeMysql("scheduled Kiln updates after Hearth replacement", () => {
           )
           expect(installed).toEqual(new Map([["remote", version]]))
         })
+    )
+    it.effect("continues Kiln's own update with no administrator", () =>
+      Effect.gen(function* () {
+        const version = import.meta.env.VITE_KILN_VERSION
+        expect((yield* runAfterRestart(null, version))?.state).toBe("succeeded")
+        expect(installed).toEqual(new Map([["remote", version]]))
+      })
     )
     it.effect(
       "keeps Relays in place on a different release or after the administrator loses access",
