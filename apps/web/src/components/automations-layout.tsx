@@ -178,7 +178,8 @@ function scheduleScopeOptions(
     if (
       !target.available ||
       target.kind === "volume" ||
-      target.kind === "relay"
+      target.kind === "relay" ||
+      target.kind === "all"
     )
       continue
     options.push({

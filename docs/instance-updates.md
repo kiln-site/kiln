@@ -6,9 +6,12 @@ database, and a game server. Each has an **Updates** row on its Info page.
 
 ## Checks
 
-Registries have no way to subscribe to a tag, so Hearth asks. About every
-hour it checks the instances that are due, sending each Relay
-`instance.image.check` requests of up to 16 instances of one kind.
+Registries have no way to subscribe to a tag, so Hearth asks. Kiln's
+**Instance update checks** [automation](schedules.md#kiln-automations) checks
+every instance that checks for updates, hourly by default and at most
+hourly, on every connected Relay. It sends each Relay `instance.image.check`
+requests of up to 16 instances of one kind. A Relay that's away is checked
+on the next run after it's back.
 Instances naming the same image share one registry lookup, four at a time.
 The Relay compares the digest the tag names with the one the container
 runs. Docker Hub doesn't count these lookups against its pull limits.

@@ -2,7 +2,7 @@ import { tagPickerItem, useTagCreation, useTags } from "@/components/tags"
 import { resourceMembers } from "@/lib/tags"
 import { instanceKind, type ResourceType } from "@workspace/contracts"
 import * as React from "react"
-import { ChevronsUpDown } from "lucide-react"
+import { ChevronsUpDown, Layers } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 
@@ -12,6 +12,7 @@ import {
   DrawerPopoverTrigger,
 } from "@/components/drawer-popover"
 import { GroupPickerCard } from "@/components/group-picker-card"
+import { IdentityName } from "@/components/identity-name"
 import { InstanceCard } from "@/components/instance-card"
 import { InstancePickerContent } from "@/components/instance-picker"
 import { VolumePickerCard } from "@/components/volumes/volume-field"
@@ -30,8 +31,11 @@ import {
 export interface PickerTarget {
   id: string
   key: string
-  /** `platform` is Kiln itself, kept on the Relay `relayId`. */
-  kind: ResourceType | "platform" | "volume" | "relay"
+  /**
+   * `platform` is Kiln itself, kept on the Relay `relayId`; `all` is every
+   * game server, database and App, as they are when it runs.
+   */
+  kind: ResourceType | "all" | "platform" | "volume" | "relay"
   name: string
   relayId: string
   relayName: string
@@ -178,7 +182,8 @@ export const TargetPicker = React.memo(function TargetPicker({
           // One height whatever is chosen, and no wider than its field.
           className="h-12.5 w-full min-w-0 justify-between gap-3 px-2 py-1.5 font-normal"
         >
-          {onlyItem?.identity.kind === "tag" ? (
+          {onlyItem?.identity.kind === "tag" ||
+          onlyItem?.identity.kind === "group" ? (
             onlyItem.card
           ) : onlyItem?.identity.kind === "volume" ? (
             <VolumePickerCard
@@ -250,6 +255,7 @@ export const TargetPicker = React.memo(function TargetPicker({
 })
 
 const kindLabels: Record<PickerTarget["kind"], string> = {
+  all: "All instances",
   app: "App",
   database: "Database",
   instance: "Game Server",
@@ -278,6 +284,28 @@ export function targetPickerItem(target: PickerTarget): AnyInstancePickerItem {
       name: target.name,
       searchText: `relay ${target.name} ${target.id}`,
     }
+  if (target.kind === "all") {
+    const meta = unavailable
+      ? "Unavailable"
+      : "Every game server, database and App, as they are when it runs"
+    return {
+      ...row,
+      card: (
+        <IdentityName
+          className="min-w-0 flex-1 gap-2 text-left"
+          icon={<Layers aria-hidden className="size-4" />}
+          iconClassName="border-0 bg-muted/55"
+          meta={meta}
+          name={target.name}
+          nameClassName="type-control-sm"
+        />
+      ),
+      identity: { id: target.key, kind: "group" },
+      meta,
+      name: target.name,
+      searchText: "all instances every game server database app",
+    }
+  }
   if (target.kind === "platform") {
     return {
       ...row,

@@ -74,7 +74,9 @@ export function scheduleExecutionIssue(
   if (!runsInHearth(actions))
     return targets.some((t) => t.kind === "node")
       ? "Choose a Hearth action for Relay targets."
-      : null
+      : targets.some((t) => t.kind === "all")
+        ? "Choose a Hearth action for All instances."
+        : null
   if (
     actions.some((a) => a.type === "sync") &&
     !targets.some((t) => t.kind === "relay")
@@ -261,8 +263,11 @@ export type ScheduleAction = z.infer<typeof scheduleActionSchema>
 
 // A `relay` target is Kiln itself, backed up on that Relay. A `volume` is
 // a Kiln volume on its Relay, which only a backup step reaches.
-// A node selects the Relay itself for host operations.
+// A node selects the Relay itself for host operations. `all` is every game
+// server, database and App on every Relay, as they are when a step runs; its
+// `relayId` is Kiln's host's, as Kiln's own target's is.
 export const scheduleTargetKindSchema = z.enum([
+  "all",
   "node",
   "instance",
   "database",
@@ -573,7 +578,7 @@ export const relayScheduleProjectionSchema = scheduleDefinitionSchema
     targets: z
       .array(
         scheduleTargetSchema.extend({
-          kind: scheduleTargetKindSchema.exclude(["node"]),
+          kind: scheduleTargetKindSchema.exclude(["node", "all"]),
         })
       )
       .min(1)
@@ -864,6 +869,8 @@ export function scheduleActionSupportsTarget(
   },
   target: Pick<ScheduleTarget, "kind">
 ): boolean {
+  if (target.kind === "all")
+    return action.type === "check_updates" || action.type === "wait"
   if (action.type === "deploy")
     return (
       target.kind === "instance" ||

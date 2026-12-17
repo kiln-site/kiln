@@ -25,5 +25,6 @@ export function scheduleTargetKindLabel(kind: ScheduleTarget["kind"]) {
   if (kind === "app") return "App"
   if (kind === "volume") return "Volume"
   if (kind === "relay") return "Kiln"
+  if (kind === "all") return "All instances"
   return "Relay"
 }

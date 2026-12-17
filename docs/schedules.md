@@ -52,6 +52,11 @@ Steps, each run on every target it supports:
   scheduled backups are admitted, named, and cataloged.
 - **Wait**: pauses the whole sequence, from milliseconds to days.
 
+**All instances** is one target for every game server, database and App on
+every Relay, as they are when the step runs, so it names no instance and
+takes in ones made later. Only platform administrators can choose it, and
+only **Check for updates** runs on it.
+
 A step on a target it doesn't support, such as a command on Kiln, power on
 a volume, or an incremental backup of a database, is recorded as
 `skipped_unsupported`; one
@@ -334,9 +339,17 @@ leave. After downtime, its one overdue occurrence runs late instead of being
 missed. Hearth keeps its latest 50 runs, apart from the latest 1,000 runs of
 everyone else's schedules.
 
-| Automation          | Does                      | Default          | Bounds              |
-| ------------------- | ------------------------- | ---------------- | ------------------- |
-| Kiln release checks | Check for updates on Kiln | Every 15 minutes | 15 minutes to a day |
+| Automation                     | Does                                   | Default          | Bounds              |
+| ------------------------------ | -------------------------------------- | ---------------- | ------------------- |
+| Kiln release checks            | Check for updates on Kiln              | Every 15 minutes | 15 minutes to a day |
+| Instance update checks         | Check for updates on All instances     | Every hour       | An hour to a day    |
+| Security inventory             | Refresh software inventory on Kiln     | Daily, 02:30 UTC | 6 hours to a day    |
+| Vulnerability database refresh | Refresh vulnerability database on Kiln | Every 6 hours    | An hour to a day    |
 
 **Kiln release checks** refreshes the release feed and tells
 administrators of a newer stable release. It never installs anything.
+**Instance update checks** asks every connected Relay about each instance
+that checks for updates; see [Instance updates](instance-updates.md#checks).
+The security automations ask the scanner for a new host inventory on every
+Relay and for new vulnerability data; see [Security](security.md). While
+scans are paused they do nothing.

@@ -2,6 +2,8 @@ import { instanceKind } from "@workspace/contracts"
 
 import { PermissionDeniedError } from "@/effect/errors"
 import { isPlatformAdmin } from "@/lib/access-control"
+import { checkAllInstanceUpdates } from "@/lib/instance-updates.server"
+import { runOperationPromise } from "@/operations/operation"
 import { runInstanceUpdateCheck } from "./instance-updates"
 import type { ScheduleStep } from "./schedule-actions.server"
 import { runReleaseCheck } from "./updates"
@@ -22,10 +24,15 @@ export async function scheduleCheckUpdates({
     if (checked.failed) throw new Error("Could not check for Kiln releases")
     return
   }
-  if (target.kind === "node" || target.kind === "volume") {
-    throw new Error("Choose an instance or the whole Kiln installation")
+  if (target.kind === "all") {
+    await runOperationPromise(checkAllInstanceUpdates, undefined, caller)
+    return
   }
-  if (!caller.user) throw new Error("Kiln's own automations check all of Kiln")
+  if (target.kind === "node" || target.kind === "volume") {
+    throw new Error("Choose an instance, All instances, or Kiln")
+  }
+  if (!caller.user)
+    throw new Error("Kiln's own automations check Kiln or All instances")
 
   // Record failures in the instance's Updates view before reporting them
   // to the schedule, so the operator can review the failure there.

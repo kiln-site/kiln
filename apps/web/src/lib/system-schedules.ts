@@ -30,8 +30,8 @@ export interface SystemSchedule {
   /** The most minutes allowed between two runs. */
   readonly maxMinutes: number
   readonly actions: ReadonlyArray<ScheduleAction>
-  /** Kiln itself, the installation-wide target. */
-  readonly target: "kiln"
+  /** Kiln itself, or every game server, database and App. */
+  readonly target: "kiln" | "all"
 }
 
 export const systemSchedules: ReadonlyArray<SystemSchedule> = [
@@ -48,7 +48,57 @@ export const systemSchedules: ReadonlyArray<SystemSchedule> = [
     ],
     target: "kiln",
   },
+  {
+    id: "d5edad38-5e8b-4e4e-948e-a8e7625a929b",
+    name: "Instance update checks",
+    description:
+      "Checks every game server, database and App for a newer image, and starts the updates each is set to take on its own.",
+    cron: "0 * * * *",
+    minMinutes: 60,
+    maxMinutes: 24 * 60,
+    actions: [
+      { id: "dd7a828b-1748-4d2a-85f0-a52aff5f860d", type: "check_updates" },
+    ],
+    target: "all",
+  },
+  {
+    id: "cc7938f3-9d7f-4bf0-9f54-9ef1e075bf66",
+    name: "Security inventory",
+    description:
+      "Lists the packages installed on each Relay's host, so security scans see what changed outside Kiln.",
+    cron: "30 2 * * *",
+    minMinutes: 6 * 60,
+    maxMinutes: 24 * 60,
+    actions: [
+      {
+        id: "57ef3e39-b226-473e-a701-186dda5d318a",
+        mode: "inventory",
+        type: "security_scan",
+      },
+    ],
+    target: "kiln",
+  },
+  {
+    id: "086139ea-7839-4b86-aa12-5970a1d8172c",
+    name: "Vulnerability database refresh",
+    description:
+      "Downloads new vulnerability data and checks every inventory against it.",
+    cron: "10 */6 * * *",
+    minMinutes: 60,
+    maxMinutes: 24 * 60,
+    actions: [
+      {
+        id: "91663326-1c7a-4da1-a50b-40f2b9670017",
+        mode: "database",
+        type: "security_scan",
+      },
+    ],
+    target: "kiln",
+  },
 ]
+
+/** The All instances target's name, as the picker and history show it. */
+export const allInstancesName = "All instances"
 
 export function systemSchedule(id: string) {
   return systemSchedules.find((job) => job.id === id)
@@ -73,6 +123,15 @@ export function systemScheduleTargets(
     case "kiln":
       return [
         { id: kilnRelayId, kind: "relay", name: "Kiln", relayId: kilnRelayId },
+      ]
+    case "all":
+      return [
+        {
+          id: kilnRelayId,
+          kind: "all",
+          name: allInstancesName,
+          relayId: kilnRelayId,
+        },
       ]
   }
 }

@@ -35,7 +35,7 @@ export function scheduleActionPermission(
   if (action.type === "deploy") return "instance.deploy"
   if (action.type === "check_updates") return "instance.deploy"
   if (action.type === "security_scan")
-    return target.kind === "volume"
+    return target.kind === "volume" || target.kind === "all"
       ? null
       : securityNotifyPermissions[
           target.kind === "node" ? "relay" : target.kind
@@ -125,6 +125,9 @@ export function scheduleAuthorizationFailure(input: {
   for (const target of input.targets) {
     if (target.kind === "relay" && !isPlatformAdmin(input.user)) {
       return "Only a platform administrator can schedule actions for Kiln"
+    }
+    if (target.kind === "all" && !isPlatformAdmin(input.user)) {
+      return "Only a platform administrator can schedule actions for All instances"
     }
     if (
       !hasScheduleTargetPermission({

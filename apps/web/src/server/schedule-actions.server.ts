@@ -38,12 +38,12 @@ export interface PersonScheduleStep extends ScheduleStep {
 // enters the same operation as its interactive counterpart.
 export async function runHearthStep(step: ScheduleStep): Promise<void> {
   if (step.action.type === "check_updates") return scheduleCheckUpdates(step)
+  if (step.action.type === "security_scan") return scheduleSecurityScan(step)
   const { user } = step.caller
   // Only the actions above can act for Kiln itself.
   if (!user) throw new Error("Kiln's own automations can't run this action")
   const person = { ...step, caller: { ...step.caller, user } }
   if (step.action.type === "deploy") return scheduleDeploy(person)
-  if (step.action.type === "security_scan") return scheduleSecurityScan(person)
   if (step.action.type === "docker_cleanup")
     return scheduleDockerCleanup(person)
   if (step.action.type === "sync")
