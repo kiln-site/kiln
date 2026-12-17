@@ -254,6 +254,10 @@ function TagEffectIcons({ lines }: { lines: ReadonlyArray<TagEffectLine> }) {
   )
 }
 
+// The card's most rows. Past that, the last one counts the rest, so it never
+// outgrows the screen.
+const detailRows = 10
+
 function TagEffectDetails({
   name,
   lines,
@@ -261,21 +265,30 @@ function TagEffectDetails({
   name: string
   lines: ReadonlyArray<TagEffectLine>
 }) {
+  const shown =
+    lines.length > detailRows ? lines.slice(0, detailRows - 1) : lines
+  const more = lines.length - shown.length
   return (
     <span className="block">
       <span className="type-technical-label block text-muted-foreground">
         {name}
       </span>
       <span className="mt-2 grid gap-1.5">
-        {lines.map((line) => {
+        {shown.map((line, index) => {
           const { Icon, className } = topics[line.topics[0] ?? "backup"]
           return (
-            <span key={line.text} className="type-meta flex items-start gap-2">
+            // Two schedules can read the same.
+            <span key={index} className="type-meta flex items-start gap-2">
               <Icon className={`mt-0.5 size-3.5 shrink-0 ${className}`} />
               <span className="text-foreground">{line.text}</span>
             </span>
           )
         })}
+        {more ? (
+          <span className="type-meta pl-5.5 text-muted-foreground">
+            +{more} more
+          </span>
+        ) : null}
       </span>
     </span>
   )

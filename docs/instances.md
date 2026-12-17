@@ -188,7 +188,8 @@ how many effects there are, or "Label only". Hovering the row, or reaching
 it with the arrow keys, opens a card with each effect in full: the schedules
 that follow the tag, with their steps and timing in the viewer's time zone,
 a paused one marked so, and the retention the tag guarantees, as in "Backs
-up every day at 2:00 AM" and "Keeps backups at least 30 days". Rows stay two
+up every day at 2:00 AM" and "Keeps backups at least 30 days". The card
+holds ten rows; with more effects, its last row counts the rest. Rows stay two
 lines, as tall as an instance's. Only administrators, who can see schedules,
 are told; the picker reads it when opened, and schedule, tag and retention
 changes refresh it. A feature that acts on tags adds its own kind of effect.
