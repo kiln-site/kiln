@@ -177,8 +177,34 @@ describeMysql("Kiln automations", () => {
           ])
           expect(yield* relaysOf).toEqual([kilnRelayId])
 
-          // Their Relay turned off, they need the host, and move to it.
+          // One added since, as an upgrade adds them, joins the others
+          // there without needing the host.
           const db = yield* Database
+          for (const table of [
+            "schedule_action",
+            "schedule_target",
+            "schedule_tag",
+          ])
+            yield* db.execute(
+              "test.forgetAutomation",
+              `DELETE FROM ${databaseTableName(table)} WHERE schedule_id = ?`,
+              [releases!.id]
+            )
+          yield* db.execute(
+            "test.forgetAutomation",
+            `DELETE FROM ${databaseTableName("schedule")} WHERE id = ?`,
+            [releases!.id]
+          )
+          expect(yield* ensureOn(null)).toEqual({
+            changed: true,
+            needsHost: false,
+          })
+          expect((yield* automations).map(({ id }) => id).sort()).toEqual(
+            systemSchedules.map(({ id }) => id).sort()
+          )
+          expect(yield* relaysOf).toEqual([kilnRelayId])
+
+          // Their Relay turned off, they need the host, and move to it.
           yield* db.execute(
             "test.disableRelay",
             `UPDATE ${databaseTableName("relay")} SET enabled = FALSE WHERE id = ?`,

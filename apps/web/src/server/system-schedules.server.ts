@@ -223,14 +223,23 @@ export const ensureSystemSchedules = operation<{
     Effect.gen(function* () {
       const db = yield* Database
       const now = yield* Clock.currentTimeMillis
-      const results: Array<Ensured> = []
-      for (const job of systemSchedules) {
-        results.push(
-          yield* db.transaction("schedules.ensureSystem", (tx) =>
-            ensureOne(tx, job, input.hostRelayId, now)
-          )
+      const ensure = (job: SystemSchedule, hostRelayId: string | null) =>
+        db.transaction("schedules.ensureSystem", (tx) =>
+          ensureOne(tx, job, hostRelayId, now)
         )
-      }
+      const ensured = new Map<SystemSchedule, Ensured>()
+      for (const job of systemSchedules)
+        ensured.set(job, yield* ensure(job, input.hostRelayId))
+      // One added since the others were made joins them on Kiln's Relay,
+      // without asking the Relays where Kiln runs.
+      const [placed] = [...ensured.values()].flatMap((result) =>
+        result.status === "needsHost" ? [] : [result.relayId]
+      )
+      if (placed)
+        for (const [job, result] of ensured)
+          if (result.status === "needsHost")
+            ensured.set(job, yield* ensure(job, placed))
+      const results = [...ensured.values()]
       const changed = results.flatMap((result) =>
         result.status === "changed" ? [result.relayId] : []
       )
