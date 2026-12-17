@@ -1,0 +1,152 @@
+import {
+  scheduleRunsWithin,
+  scheduleTargetKey,
+  type ScheduleAction,
+  type ScheduleDefinition,
+  type ScheduleTarget,
+} from "@workspace/contracts/schedules"
+
+export const systemDeleteRefusal =
+  "Kiln needs this automation to run. It can’t be deleted."
+
+/** Who owns Kiln's own automations: Kiln, not any one administrator. */
+export const systemOwner = "kiln:system"
+/** How many runs Hearth keeps of each of Kiln's own automations. */
+export const systemHistoryLimit = 50
+
+/**
+ * An automation Kiln runs for itself. Each is an ordinary schedule of
+ * ordinary actions, which Hearth creates and repairs. People may change when
+ * it runs, within its bounds, and turn it off, but not delete it or change
+ * what it does or what it targets.
+ */
+export interface SystemSchedule {
+  readonly id: string
+  readonly name: string
+  readonly description: string
+  readonly cron: string
+  /** The fewest minutes allowed between two runs. */
+  readonly minMinutes: number
+  /** The most minutes allowed between two runs. */
+  readonly maxMinutes: number
+  readonly actions: ReadonlyArray<ScheduleAction>
+  /** Kiln itself, the installation-wide target. */
+  readonly target: "kiln"
+}
+
+export const systemSchedules: ReadonlyArray<SystemSchedule> = [
+  {
+    id: "3126c8fb-ad64-4841-9dba-abc89257a221",
+    name: "Kiln release checks",
+    description:
+      "Checks for Kiln releases and tells administrators about a new stable version. It never installs one.",
+    cron: "*/15 * * * *",
+    minMinutes: 15,
+    maxMinutes: 24 * 60,
+    actions: [
+      { id: "58d74040-0432-476a-a823-cbd21bf083a1", type: "check_updates" },
+    ],
+    target: "kiln",
+  },
+]
+
+export function systemSchedule(id: string) {
+  return systemSchedules.find((job) => job.id === id)
+}
+
+/** Kiln's own automation, when Kiln owns this schedule. */
+export function kilnAutomation(schedule: {
+  readonly id: string
+  readonly createdBy: string
+}) {
+  return schedule.createdBy === systemOwner
+    ? systemSchedule(schedule.id)
+    : undefined
+}
+
+/** The targets a Kiln automation runs on, given the Relay on Kiln's host. */
+export function systemScheduleTargets(
+  job: SystemSchedule,
+  kilnRelayId: string
+): Array<ScheduleTarget> {
+  switch (job.target) {
+    case "kiln":
+      return [
+        { id: kilnRelayId, kind: "relay", name: "Kiln", relayId: kilnRelayId },
+      ]
+  }
+}
+
+function minutesLabel(minutes: number) {
+  if (minutes % (24 * 60) === 0) {
+    const days = minutes / (24 * 60)
+    return days === 1 ? "once a day" : `every ${days} days`
+  }
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60
+    return hours === 1 ? "every hour" : `every ${hours} hours`
+  }
+  return `every ${minutes} minutes`
+}
+
+/** "Runs at most every 15 minutes and at least once a day." */
+export function systemTimingBounds(job: SystemSchedule) {
+  return `Runs at most ${minutesLabel(job.minMinutes)} and at least ${minutesLabel(job.maxMinutes)}.`
+}
+
+/**
+ * Why a cron expression falls outside a Kiln automation's bounds, or null
+ * when it doesn't. Kiln needs these to run often enough, and no more often
+ * than its services allow.
+ */
+export function systemTimingIssue(
+  job: SystemSchedule,
+  cron: string,
+  from: number = Date.now()
+): string | null {
+  const within = scheduleRunsWithin(cron, from, {
+    minGapMs: job.minMinutes * 60_000,
+    maxGapMs: job.maxMinutes * 60_000,
+  })
+  if (!within)
+    return `Choose a time that ${systemTimingBounds(job).replace(/^Runs/u, "runs")}`
+  return null
+}
+
+/** JSON with sorted keys, to compare what two definitions say. */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.entries(item).sort(([a], [b]) => a.localeCompare(b))
+        )
+      : item
+  )
+}
+
+export type SystemSchedulePlan = Pick<
+  ScheduleDefinition,
+  "actions" | "continueOnFailure" | "cron" | "enabled" | "name" | "targets"
+>
+
+/**
+ * Why an edit of a Kiln automation can't be saved, or null when it only
+ * changes its timing, within its bounds.
+ */
+export function systemEditIssue(
+  job: SystemSchedule,
+  existing: SystemSchedulePlan,
+  next: SystemSchedulePlan & { readonly tagIds?: ReadonlyArray<string> }
+): string | null {
+  const targets = (plan: SystemSchedulePlan) =>
+    canonicalJson(plan.targets.map(scheduleTargetKey).sort())
+  if (
+    next.name !== existing.name ||
+    Boolean(next.continueOnFailure) !== Boolean(existing.continueOnFailure) ||
+    next.tagIds?.length ||
+    canonicalJson(next.actions) !== canonicalJson(existing.actions) ||
+    targets(next) !== targets(existing)
+  )
+    return "Kiln runs this automation. Only its timing can change."
+  return systemTimingIssue(job, next.cron)
+}

@@ -317,6 +317,51 @@ export function nextScheduleOccurrence(
     .toDate()
 }
 
+// One minute, hour or weekday field of numbers or day names, as values,
+// ranges, steps and lists. Not `H`, which picks a different time each time
+// the expression is read.
+const weeklyCronField =
+  /^(?:\*|\d+|[a-z]{3})(?:-(?:\d+|[a-z]{3}))?(?:\/\d+)?(?:,(?:\*|\d+|[a-z]{3})(?:-(?:\d+|[a-z]{3}))?(?:\/\d+)?)*$/iu
+
+/**
+ * Whether a cron expression runs no more often than every `minGapMs` and at
+ * least every `maxGapMs`, judged over the next few weeks. Only expressions
+ * that repeat every week qualify, with any day of the month in any month, so
+ * those weeks show every gap there will ever be. A first run further off
+ * than `maxGapMs` counts as a gap, so a yearly expression can't pass as a
+ * daily one.
+ */
+export function scheduleRunsWithin(
+  expression: string,
+  after: Date | number,
+  bounds: { readonly minGapMs: number; readonly maxGapMs: number }
+): boolean {
+  if (!validateScheduleCron(expression)) return false
+  const [minute, hour, day, month, weekday] =
+    normalizeScheduleCron(expression).split(/\s+/u)
+  if (
+    day !== "*" ||
+    month !== "*" ||
+    ![minute, hour, weekday].every((field) => weeklyCronField.test(field!))
+  )
+    return false
+  const start = new Date(after).getTime()
+  const until = start + Math.max(38 * 86_400_000, 2 * bounds.maxGapMs)
+  const occurrences = CronExpressionParser.parse(
+    normalizeScheduleCron(expression),
+    { currentDate: new Date(start), tz: "UTC" }
+  )
+  let previous = occurrences.next().getTime()
+  if (previous - start > bounds.maxGapMs) return false
+  while (previous < until) {
+    const next = occurrences.next().getTime()
+    const gap = next - previous
+    if (gap < bounds.minGapMs || gap > bounds.maxGapMs) return false
+    previous = next
+  }
+  return true
+}
+
 export const scheduleInputSchema = z.object({
   actions: z.array(scheduleActionSchema).min(1).max(32),
   // Keeps running a target's later actions after one fails. Optional here
@@ -837,6 +882,31 @@ export function scheduleTargetKey(
   target: Pick<ScheduleTarget, "id" | "kind" | "relayId">
 ) {
   return `${target.relayId}:${target.kind}:${target.id}`
+}
+
+/**
+ * A step once the targets whose keys `removed` matches are gone: one that
+ * named some of them names the rest, and one that named only them keeps an
+ * empty list rather than running on every target. A command forgets the
+ * services it ran in on them.
+ */
+export function scheduleActionWithoutTargets(
+  action: ScheduleAction,
+  removed: (key: string) => boolean
+): ScheduleAction {
+  const scoped =
+    action.type === "wait" || action.targetKeys === undefined
+      ? action
+      : {
+          ...action,
+          targetKeys: action.targetKeys.filter((key) => !removed(key)),
+        }
+  if (scoped.type !== "console_command" || !scoped.services) return scoped
+  const services = Object.fromEntries(
+    Object.entries(scoped.services).filter(([key]) => !removed(key))
+  )
+  const { services: _all, ...rest } = scoped
+  return Object.keys(services).length > 0 ? { ...rest, services } : rest
 }
 
 /**

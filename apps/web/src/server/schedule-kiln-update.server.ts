@@ -18,7 +18,7 @@ import { currentActingUser } from "@/operations/acting-user"
 import { durableOperation, startDurableOperation } from "@/operations/durable"
 import { exclusive, hearthKey, partKey, relayKey } from "@/operations/lanes"
 import { relayCommand } from "@/operations/relay-command"
-import type { ScheduleStep } from "./schedule-actions.server"
+import type { PersonScheduleStep } from "./schedule-actions.server"
 import { inspectKilnForUpdate } from "./updates"
 
 const Batch = Schema.Struct({
@@ -146,7 +146,7 @@ export async function scheduleKilnUpdate({
   caller: { user },
   runId,
   target,
-}: ScheduleStep): Promise<void> {
+}: PersonScheduleStep): Promise<void> {
   if (!isPlatformAdmin(user) || target.kind !== "relay") {
     throw new Error("Only a platform administrator can update Kiln")
   }

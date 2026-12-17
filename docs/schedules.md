@@ -300,3 +300,35 @@ Success means the updater accepted the work. Check Updates for rollout
 progress.
 If Hearth is being replaced, its new process must report the pinned version
 before the remaining Relays can update. The plan expires after 30 minutes.
+
+## Kiln automations
+
+Kiln runs some of its own maintenance as ordinary schedules, marked **Kiln
+automation** in Automations → Schedules. Each uses the same actions and
+targets you can choose, runs through the same clock and keeps the same
+history. Hearth creates them once the Relay on Kiln's host is connected, or
+when Hearth runs apart from every Relay, on the first enabled Relay. It puts
+back what they do and target if that changes, for example when their Relay
+is deleted.
+
+Deleting a Relay deletes the schedules that target only its instances and
+no tag. A schedule that keeps other targets stops naming the deleted ones in
+its steps.
+
+Administrators open one in the schedule editor like any other. Only its
+timing can change, within the bounds shown under it, and it can be turned
+off and on again. It can't be deleted, but it can be run now, duplicated
+into an ordinary schedule, or run by another schedule's **Run schedule**
+step. Hearth puts back what it does and targets, but leaves it off when
+someone turned it off. A Kiln automation acts as
+Hearth rather than as any one administrator, so it keeps running when people
+leave. After downtime, its one overdue occurrence runs late instead of being
+missed. Hearth keeps its latest 50 runs, apart from the latest 1,000 runs of
+everyone else's schedules.
+
+| Automation          | Does                      | Default          | Bounds              |
+| ------------------- | ------------------------- | ---------------- | ------------------- |
+| Kiln release checks | Check for updates on Kiln | Every 15 minutes | 15 minutes to a day |
+
+**Kiln release checks** refreshes the release feed and tells
+administrators of a newer stable release. It never installs anything.

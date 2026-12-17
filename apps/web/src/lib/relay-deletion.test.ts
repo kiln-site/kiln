@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 
 import { deletePersistedRelayEffect } from "@/lib/relay-registry"
+import { loadSchedules } from "@/server/schedule-deployment.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertGrant,
@@ -138,6 +139,95 @@ describeMysql("Relay deletion", () => {
           assert.deepEqual(
             deployments.map((row) => row.relay_id),
             ["relay-two"]
+          )
+        })
+    )
+
+    it.effect(
+      "leaves schedules that still have targets loadable, and deletes the rest",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          const relayA = "a".repeat(12)
+          const relayB = "b".repeat(12)
+          yield* insertRelay(relayA)
+          yield* insertRelay(relayB)
+          const appA = { id: "1".repeat(12), relayId: relayA }
+          const appB = { id: "2".repeat(12), relayId: relayB }
+          const keyA = `${relayA}:app:${appA.id}`
+          const schedule = (
+            id: string,
+            apps: ReadonlyArray<{ id: string; relayId: string }>
+          ) =>
+            Effect.gen(function* () {
+              yield* insertRows("schedule", {
+                cron_expression: "0 0 * * *",
+                created_at: 0,
+                created_by: "user",
+                id,
+                name: id,
+                revision: 1,
+                updated_at: 0,
+              })
+              yield* insertRows(
+                "schedule_target",
+                apps.map((app) => ({
+                  created_at: 0,
+                  relay_id: app.relayId,
+                  schedule_id: id,
+                  target_id: app.id,
+                  target_kind: "app",
+                  target_name: app.id,
+                }))
+              )
+              // A command run only on the App on Relay A, in its web
+              // service.
+              yield* insertRows("schedule_action", {
+                action_config: JSON.stringify({
+                  authorizedTargets: 2,
+                  command: "./migrate",
+                  id: `${id.slice(0, -12)}a00000000001`,
+                  services: { [keyA]: "web" },
+                  targetKeys: [keyA],
+                  type: "console_command",
+                }),
+                action_type: "console_command",
+                created_at: 0,
+                id: `${id.slice(0, -12)}a00000000001`,
+                position: 0,
+                schedule_id: id,
+              })
+            })
+          const both = "5d8f43a2-6a0e-4d36-9c11-3b1f4f5e2a10"
+          const onlyA = "6d8f43a2-6a0e-4d36-9c11-3b1f4f5e2a10"
+          yield* schedule(both, [appA, appB])
+          yield* schedule(onlyA, [appA])
+          assert.strictEqual((yield* Effect.promise(loadSchedules)).length, 2)
+
+          yield* deletePersistedRelayEffect(relayA)
+
+          const schedules = yield* Effect.promise(loadSchedules)
+          assert.deepEqual(
+            schedules.map(({ actions, id, targets }) => ({
+              actions,
+              id,
+              targets: targets.map((target) => target.id),
+            })),
+            [
+              {
+                actions: [
+                  {
+                    authorizedTargets: 2,
+                    command: "./migrate",
+                    id: "5d8f43a2-6a0e-4d36-9c11-a00000000001",
+                    targetKeys: [],
+                    type: "console_command",
+                  },
+                ],
+                id: both,
+                targets: [appB.id],
+              },
+            ]
           )
         })
     )

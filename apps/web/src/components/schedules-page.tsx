@@ -1,6 +1,12 @@
 import { tagsQuery, useTags } from "@/components/tags"
 import { resourceMembers } from "@/lib/tags"
 import { supportsTagTargets } from "@/lib/schedule-tags"
+import {
+  kilnAutomation,
+  systemDeleteRefusal,
+  systemTimingBounds,
+  systemTimingIssue,
+} from "@/lib/system-schedules"
 import * as React from "react"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import {
@@ -679,9 +685,11 @@ function scheduleTableItem(
     )
   )
   return {
-    canDelete: schedule.targets.every(
-      (target) => optionMap.get(scheduleTargetKey(target))?.canDelete
-    ),
+    canDelete:
+      !kilnAutomation(schedule) &&
+      schedule.targets.every(
+        (target) => optionMap.get(scheduleTargetKey(target))?.canDelete
+      ),
     canDuplicate: canOperateSchedule(schedule, optionMap, "canCreate"),
     canEdit: canOperateSchedule(schedule, optionMap, "canUpdate"),
     canRun:
@@ -714,6 +722,7 @@ const ScheduleName = React.memo(function ScheduleName({
     <IdentityName
       icon={<ListTodo className="size-4" aria-hidden="true" />}
       meta={[
+        ...(kilnAutomation(schedule) ? ["Kiln automation"] : []),
         scheduleActionSummary(schedule),
         ...labels,
         ...(!schedule.targets.length ? ["Waiting for matches"] : []),
@@ -835,6 +844,7 @@ const ScheduleActions = React.memo(function ScheduleActions({
       }),
   })
 
+  const kiln = kilnAutomation(schedule)
   const running = pendingActions.includes("run")
   const updatingEnabled = pendingActions.includes("enabled")
   const duplicating = pendingActions.includes("duplicate")
@@ -888,6 +898,25 @@ const ScheduleActions = React.memo(function ScheduleActions({
           </TooltipTrigger>
           <TooltipContent side="bottom" sideOffset={6}>
             Delete schedule
+          </TooltipContent>
+        </Tooltip>
+      ) : kiln && canEdit ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            {/* Focusable, so the reason reaches keyboard users too. */}
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              className="cursor-not-allowed text-muted-foreground/50 hover:bg-transparent hover:text-muted-foreground/50"
+              aria-disabled
+              aria-label={`${schedule.name} can’t be deleted`}
+            >
+              <Trash2 />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" sideOffset={6}>
+            {systemDeleteRefusal}
           </TooltipContent>
         </Tooltip>
       ) : null}
@@ -2369,6 +2398,7 @@ function ScheduleEditorDialog({
 }) {
   const queryClient = useQueryClient()
   const existing = mode.kind === "edit" ? mode.schedule : null
+  const kiln = existing ? kilnAutomation(existing) : undefined
   const permissionKey = mode.kind === "create" ? "canCreate" : "canUpdate"
   // Volumes are their Relays' to list, asked for only while editing.
   const { data: volumeOptions } = useQuery({
@@ -2427,6 +2457,13 @@ function ScheduleEditorDialog({
     () => cronDescription(cron, timeZone),
     [cron, timeZone]
   )
+  const timingNote = React.useMemo(() => {
+    if (!kiln) return null
+    const issue = cronSummary === null ? null : systemTimingIssue(kiln, cron)
+    return issue
+      ? { text: issue, invalid: true }
+      : { text: systemTimingBounds(kiln), invalid: false }
+  }, [kiln, cron, cronSummary])
   const selectedOptions = React.useMemo(
     () =>
       editorOptions.filter(
@@ -2472,6 +2509,7 @@ function ScheduleEditorDialog({
   )
   const canSave =
     !executionIssue &&
+    !timingNote?.invalid &&
     name.trim().length > 0 &&
     cronSummary !== null &&
     (selectedOptions.length > 0 || tagIds.length > 0) &&
@@ -2582,12 +2620,23 @@ function ScheduleEditorDialog({
       <DialogContent className="grid h-[min(90dvh,56rem)] max-h-none grid-rows-[auto_minmax(0,1fr)] gap-4 overflow-hidden sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>
-            {existing ? "Edit schedule" : "Create schedule"}
+            {kiln
+              ? "Edit Kiln automation"
+              : existing
+                ? "Edit schedule"
+                : "Create schedule"}
           </DialogTitle>
-          <DialogDescription className="sr-only">
-            Configure when this schedule runs, which targets it applies to, and
-            the actions it performs.
-          </DialogDescription>
+          {kiln ? (
+            <DialogDescription>
+              {kiln.description} Kiln runs it, so only when it runs can change,
+              and it can be turned off.
+            </DialogDescription>
+          ) : (
+            <DialogDescription className="sr-only">
+              Configure when this schedule runs, which targets it applies to,
+              and the actions it performs.
+            </DialogDescription>
+          )}
         </DialogHeader>
 
         <form
@@ -2599,6 +2648,8 @@ function ScheduleEditorDialog({
           className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto] gap-5"
         >
           <ScheduleEditorFields
+            locked={Boolean(kiln)}
+            timingNote={timingNote}
             liveTags={{
               ids: tagIds,
               onChange: (next) => {
@@ -2698,6 +2749,8 @@ function ScheduleEditorDialog({
 }
 
 const ScheduleEditorFields = React.memo(function ScheduleEditorFields({
+  locked,
+  timingNote,
   tags,
   liveTags,
   actionSelectionValid,
@@ -2723,6 +2776,8 @@ const ScheduleEditorFields = React.memo(function ScheduleEditorFields({
   onNameChange,
   onTargetToggle,
 }: {
+  locked: boolean
+  timingNote: { readonly text: string; readonly invalid: boolean } | null
   tags: React.ReactNode
   liveTags: LiveTags
   actionSelectionValid: boolean
@@ -2753,81 +2808,88 @@ const ScheduleEditorFields = React.memo(function ScheduleEditorFields({
       <ScheduleDetailsFields
         cron={cron}
         cronSummary={cronSummary}
+        locked={locked}
         name={name}
+        timingNote={timingNote}
         onCronChange={onCronChange}
         onNameChange={onNameChange}
       />
-      <EditorSection
-        aside={
-          <span className="type-code text-muted-foreground">
-            {selectedOptionsCount} selected
-          </span>
-        }
-        title="Targets"
-      >
-        <ScheduleTargetSelector
-          liveTags={liveTags}
-          options={options}
-          permissionKey={permissionKey}
-          selectedTargets={selectedTargets}
-          onToggle={onTargetToggle}
-        />
-        {tags}
-        {selectedOptions.some((option) => !option.available) ? (
-          <p className="type-meta mt-2 text-destructive" role="alert">
-            Remove unavailable targets before saving this schedule.
-          </p>
-        ) : null}
-      </EditorSection>
-      <EditorSection
-        className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)]"
-        contentClassName="grid min-h-0 grid-rows-[minmax(0,1fr)_auto]"
-        aside={
-          <div className="flex items-center gap-3">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <label className="type-meta flex cursor-pointer items-center gap-2 text-muted-foreground">
-                  <Switch
-                    checked={continueOnFailure}
-                    onCheckedChange={onContinueOnFailureChange}
-                  />
-                  Continue on failure
-                </label>
-              </TooltipTrigger>
-              <TooltipContent>
-                Run the remaining actions even if one fails or times out
-              </TooltipContent>
-            </Tooltip>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={onActionAdd}
-            >
-              <Plus className="size-3.5" />
-              Add Action
-            </Button>
-          </div>
-        }
-        title="Actions"
-      >
-        <ScheduleActionsEditor
-          actions={actions}
-          appVolumes={appVolumes}
-          hideHeader
-          permissionKey={permissionKey}
-          selectedOptions={selectedOptions}
-          storage={storage}
-          onChange={onActionChange}
-          onMove={onActionMove}
-          onRemove={onActionRemove}
-          onReorder={onActionReorder}
-        />
-        <ScheduleActionValidationMessage
-          actions={actions}
-          valid={actionSelectionValid}
-        />
-      </EditorSection>
+      {/* What a Kiln automation does and targets is Kiln's. */}
+      <fieldset disabled={locked} className="contents">
+        <EditorSection
+          aside={
+            <span className="type-code text-muted-foreground">
+              {selectedOptionsCount} selected
+            </span>
+          }
+          title="Targets"
+        >
+          <ScheduleTargetSelector
+            liveTags={liveTags}
+            options={options}
+            permissionKey={permissionKey}
+            selectedTargets={selectedTargets}
+            onToggle={onTargetToggle}
+          />
+          {tags}
+          {selectedOptions.some((option) => !option.available) ? (
+            <p className="type-meta mt-2 text-destructive" role="alert">
+              Remove unavailable targets before saving this schedule.
+            </p>
+          ) : null}
+        </EditorSection>
+        <EditorSection
+          className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)]"
+          contentClassName="grid min-h-0 grid-rows-[minmax(0,1fr)_auto]"
+          aside={
+            locked ? null : (
+              <div className="flex items-center gap-3">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <label className="type-meta flex cursor-pointer items-center gap-2 text-muted-foreground">
+                      <Switch
+                        checked={continueOnFailure}
+                        onCheckedChange={onContinueOnFailureChange}
+                      />
+                      Continue on failure
+                    </label>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    Run the remaining actions even if one fails or times out
+                  </TooltipContent>
+                </Tooltip>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onActionAdd}
+                >
+                  <Plus className="size-3.5" />
+                  Add Action
+                </Button>
+              </div>
+            )
+          }
+          title="Actions"
+        >
+          <ScheduleActionsEditor
+            actions={actions}
+            appVolumes={appVolumes}
+            hideHeader
+            permissionKey={permissionKey}
+            selectedOptions={selectedOptions}
+            storage={storage}
+            onChange={onActionChange}
+            onMove={onActionMove}
+            onRemove={onActionRemove}
+            onReorder={onActionReorder}
+          />
+          <ScheduleActionValidationMessage
+            actions={actions}
+            valid={actionSelectionValid}
+          />
+        </EditorSection>
+      </fieldset>
     </div>
   )
 })
@@ -2915,13 +2977,19 @@ function timeInputMinutes(value: string) {
 const ScheduleDetailsFields = React.memo(function ScheduleDetailsFields({
   cron,
   cronSummary,
+  locked,
   name,
+  timingNote,
   onCronChange,
   onNameChange,
 }: {
   cron: string
   cronSummary: string | null
+  /** Kiln's own automation, whose name stays Kiln's. */
+  locked: boolean
   name: string
+  /** A Kiln automation's timing bounds, or why the timing is outside them. */
+  timingNote: { readonly text: string; readonly invalid: boolean } | null
   onCronChange: React.Dispatch<React.SetStateAction<string>>
   onNameChange: React.Dispatch<React.SetStateAction<string>>
 }) {
@@ -2955,6 +3023,7 @@ const ScheduleDetailsFields = React.memo(function ScheduleDetailsFields({
             aria-label="Schedule name"
             {...notALoginField}
             name="schedule-name"
+            disabled={locked}
             value={name}
             maxLength={120}
             placeholder="Daily server backup"
@@ -3067,6 +3136,14 @@ const ScheduleDetailsFields = React.memo(function ScheduleDetailsFields({
             : (cronSummary ?? "Enter a valid five-part cron expression.")}
         </div>
       </div>
+      {timingNote ? (
+        <p
+          className={`type-meta ${timingNote.invalid ? "text-destructive" : "text-muted-foreground"}`}
+          role={timingNote.invalid ? "alert" : undefined}
+        >
+          {timingNote.text}
+        </p>
+      ) : null}
       {showsDaylightSaving && showsTime ? (
         <p className="type-meta text-muted-foreground">
           Schedules run on UTC, so this local time moves an hour when daylight

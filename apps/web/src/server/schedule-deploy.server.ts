@@ -2,12 +2,12 @@ import { instanceKind, resourceTypeSchema } from "@workspace/contracts"
 
 import { runOperationPromise } from "@/operations/operation"
 import { instanceDeploy } from "@/server/instance-verbs.server"
-import type { ScheduleStep } from "./schedule-actions.server"
+import type { PersonScheduleStep } from "./schedule-actions.server"
 
 export async function scheduleDeploy({
   target,
   caller,
-}: ScheduleStep): Promise<void> {
+}: PersonScheduleStep): Promise<void> {
   const resource = resourceTypeSchema.safeParse(target.kind)
   if (!resource.success) {
     throw new Error("Only Apps, databases and game servers can be deployed")

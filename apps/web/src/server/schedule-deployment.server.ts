@@ -1,4 +1,9 @@
 import { waitingSchedule } from "@/lib/schedule-tags"
+import {
+  systemHistoryLimit,
+  systemOwner,
+  systemSchedules,
+} from "@/lib/system-schedules"
 import { randomUUID } from "node:crypto"
 
 import { Clock, Effect, Exit, Result } from "effect"
@@ -103,19 +108,9 @@ interface SettingValueRow extends RowDataPacket {
  */
 export async function seedDefaultKilnBackupSchedule(): Promise<string | null> {
   if (!(await defaultKilnBackupsPending())) return null
-  // Only a Relay that reports this installation backs it up: another Kiln
-  // can run beside it.
+  const relayId = await kilnHostRelayId()
+  if (!relayId) return null
   const installationId = kilnInstallationId()
-  const [{ kilnPlatformHosts }, { selectKilnHost }] = await Promise.all([
-    import("@/server/platform-access.server"),
-    import("@/lib/kiln-host"),
-  ])
-  const own = (await kilnPlatformHosts()).filter(
-    (host) => host.status?.installationId === installationId
-  )
-  const kilnHost = selectKilnHost({ hosts: own, installationId })
-  if (!kilnHost) return null
-  const { relayId } = kilnHost
   const schedule = scheduleDefinitionSchema.parse({
     actions: [
       {
@@ -202,6 +197,23 @@ export async function seedDefaultKilnBackupSchedule(): Promise<string | null> {
   await deploySchedule(schedule, owner)
   publishScheduleCollectionChange([relayId])
   return schedule.id
+}
+
+/**
+ * The Relay on Kiln's own host, which a schedule's Kiln target names, or
+ * null until it's connected. Only a Relay that reports this installation
+ * counts: another Kiln can run beside it.
+ */
+export async function kilnHostRelayId(): Promise<string | null> {
+  const installationId = kilnInstallationId()
+  const [{ kilnPlatformHosts }, { selectKilnHost }] = await Promise.all([
+    import("@/server/platform-access.server"),
+    import("@/lib/kiln-host"),
+  ])
+  const own = (await kilnPlatformHosts()).filter(
+    (host) => host.status?.installationId === installationId
+  )
+  return selectKilnHost({ hosts: own, installationId })?.relayId ?? null
 }
 
 async function defaultKilnBackupsPending(): Promise<boolean> {
@@ -1056,11 +1068,25 @@ export async function loadSchedules() {
                 acknowledged_revision, status, next_run_at, last_error
            FROM ${databaseTable("schedule_deployment")}`
     ),
+    // Kiln's own frequent automations keep their own few runs, so they
+    // never push a person's runs out of history.
     databasePool.query<ScheduleRunRow[]>(
-      `SELECT schedule_id, relay_id, run_json
-           FROM ${databaseTable("schedule_run")}
-          ORDER BY scheduled_at DESC
-          LIMIT 1000`
+      `(SELECT run.schedule_id, run.relay_id, run.run_json
+           FROM ${databaseTable("schedule_run")} run
+           LEFT JOIN ${databaseTable("schedule")} schedule
+             ON schedule.id = run.schedule_id
+          WHERE schedule.created_by IS NULL OR schedule.created_by <> ?
+          ORDER BY run.scheduled_at DESC
+          LIMIT 1000)
+       UNION ALL
+       (SELECT run.schedule_id, run.relay_id, run.run_json
+           FROM ${databaseTable("schedule_run")} run
+           JOIN ${databaseTable("schedule")} schedule
+             ON schedule.id = run.schedule_id
+          WHERE schedule.created_by = ?
+          ORDER BY run.scheduled_at DESC
+          LIMIT ${systemSchedules.length * systemHistoryLimit})`,
+      [systemOwner, systemOwner]
     ),
   ])
   const tagsBySchedule = groupRows(bindingRows[0], (row) => row.schedule_id)

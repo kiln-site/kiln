@@ -29,6 +29,10 @@ import type {
   RelayPairingRequestContract,
   RelayPairingResponseContract,
 } from "@workspace/contracts"
+import {
+  scheduleActionSchema,
+  scheduleActionWithoutTargets,
+} from "@workspace/contracts/schedules"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { loadedKilnInstallationId } from "@/effect/installation"
@@ -44,6 +48,7 @@ import {
   type RelayControlDirection,
 } from "@/lib/relay-control-endpoint"
 import { relayNameForNewPairing } from "@/lib/relay-names"
+import { systemOwner } from "@/lib/system-schedules"
 import { CredentialError, ResourceNotFoundError } from "@/effect/errors"
 import { runAppEffect } from "@/effect/runtime"
 import { databasePool } from "@/lib/database"
@@ -1273,6 +1278,68 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
           `DELETE FROM ${databaseTable("tunnel_gateway")} WHERE relay_id = ?`,
           [id]
         )
+        // Its schedule targets go with it. A schedule that targets only
+        // this Relay and no tag is left with nothing to run, so it's
+        // deleted, as when its last target is. One of Kiln's own comes back
+        // on the next Relay Kiln runs on, on or off as it was.
+        yield* transaction.execute(
+          `UPDATE ${databaseTable("schedule")} schedule
+              SET schedule.enabled = IF(schedule.created_by = ?,
+                                        schedule.enabled, FALSE),
+                  schedule.deleted_at = ?,
+                  schedule.revision = schedule.revision + 1,
+                  schedule.updated_at = ?
+            WHERE schedule.deleted_at IS NULL
+              AND EXISTS (
+                SELECT 1 FROM ${databaseTable("schedule_target")} target
+                 WHERE target.schedule_id = schedule.id
+                   AND target.relay_id = ?
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ${databaseTable("schedule_target")} target
+                 WHERE target.schedule_id = schedule.id
+                   AND target.relay_id <> ?
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ${databaseTable("schedule_tag")} tag
+                 WHERE tag.schedule_id = schedule.id
+              )`,
+          [systemOwner, now, now, id, id]
+        )
+        // One that keeps other targets stops naming this Relay's in its
+        // steps, which may name only selected targets.
+        const kept = yield* transaction.queryRows<
+          RowDataPacket & { action_config: unknown; id: string }
+        >(
+          `SELECT action.id, action.action_config
+             FROM ${databaseTable("schedule_action")} action
+             JOIN ${databaseTable("schedule")} schedule
+               ON schedule.id = action.schedule_id
+            WHERE schedule.deleted_at IS NULL
+              AND EXISTS (
+                SELECT 1 FROM ${databaseTable("schedule_target")} target
+                 WHERE target.schedule_id = schedule.id
+                   AND target.relay_id = ?
+              )
+            FOR UPDATE`,
+          [id]
+        )
+        for (const row of kept) {
+          const action = scheduleActionSchema.parse(
+            typeof row.action_config === "string"
+              ? JSON.parse(row.action_config)
+              : row.action_config
+          )
+          const scoped = scheduleActionWithoutTargets(action, (key) =>
+            key.startsWith(`${id}:`)
+          )
+          if (JSON.stringify(scoped) !== JSON.stringify(action))
+            yield* transaction.execute(
+              `UPDATE ${databaseTable("schedule_action")}
+                  SET action_config = ? WHERE id = ?`,
+              [JSON.stringify(scoped), row.id]
+            )
+        }
         // Its instances leave their groups with it.
         yield* removeRelayFromInstanceGroups(transaction, id)
         yield* transaction.execute(

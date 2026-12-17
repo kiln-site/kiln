@@ -38,7 +38,7 @@ import { exclusive, hearthKey, partKey, relayKey } from "@/operations/lanes"
 import {
   operation,
   runOperationPromise,
-  type PersonCaller,
+  type OperationCaller,
   signedIn,
 } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
@@ -695,23 +695,21 @@ export type LatestKilnReleases = Awaited<
 const checkReleases = operation<void>()({
   name: "updates.checkReleases",
   doing: "Checking for Kiln releases",
+  // Checks spend Hearth's GitHub requests, so only those who can update
+  // something may ask for one. Kiln's own automation checks as Hearth.
   authorize: ({ user }) =>
-    signedIn(user).pipe(
-      Effect.tap((person) =>
-        promiseEffect(async () => {
-          // Checks spend Hearth's GitHub requests, so only those who can
-          // update something may ask for one.
-          if (
-            !isPlatformAdmin(person) &&
-            (await updateRelaysForUser(person)).length === 0
-          ) {
-            throw PermissionDeniedError.make({
-              message: "You don't have permission to update Kiln",
-            })
-          }
+    promiseEffect(async () => {
+      if (
+        user &&
+        !isPlatformAdmin(user) &&
+        (await updateRelaysForUser(user)).length === 0
+      ) {
+        throw PermissionDeniedError.make({
+          message: "You don't have permission to update Kiln",
         })
-      )
-    ),
+      }
+      return user
+    }),
   locks: () => [],
   run: ({ context: user }) =>
     promiseEffect(async () => {
@@ -720,14 +718,15 @@ const checkReleases = operation<void>()({
         checkKilnReleasesEffect()
       )
       // The admin who checked sees what it found; the others hear of it now.
-      if (!checked.failed && isPlatformAdmin(user)) {
+      // When Kiln checks for itself, every administrator hears of it.
+      if (!checked.failed && (user === null || isPlatformAdmin(user))) {
         const { notifyLatestKilnReleaseEffect } =
           await import("@/lib/kiln-update-notifications")
         await runAppEffect(
           "updates.check-releases.notify",
           notifyLatestKilnReleaseEffect(
             import.meta.env.VITE_KILN_VERSION,
-            user.id
+            user?.id ?? null
           ).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Could not announce Kiln releases", cause)
@@ -737,10 +736,11 @@ const checkReleases = operation<void>()({
       }
       return checked
     }),
-  audit: () => ({ id: "releases", kind: "platform" }),
+  // Kiln's own checks show in its automation's history, not Activity.
+  audit: ({ user }) => (user ? { id: "releases", kind: "platform" } : null),
 })
 
-export const runReleaseCheck = createServerOnlyFn((caller: PersonCaller) =>
+export const runReleaseCheck = createServerOnlyFn((caller: OperationCaller) =>
   runOperationPromise(checkReleases, undefined, caller)
 )
 

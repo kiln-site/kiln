@@ -55,6 +55,7 @@ import {
   interruptHearthSchedules,
   startHearthSchedules,
 } from "./server/hearth-schedules.server"
+import { startSystemSchedules } from "./server/system-schedules.server"
 import { startOperationsEngine } from "./operations/startup"
 import {
   startBackupMaintenance,
@@ -223,6 +224,7 @@ startDnsWorker()
 await runAppEffect("schedules.startup", interruptHearthSchedules())
 startOperationsEngine()
 startHearthSchedules()
+startSystemSchedules()
 // After the lanes close for startup, so what it queues waits behind the
 // operations a previous Hearth left running.
 forkPromise(wakePendingAuthorizationDelivery, (cause) => {

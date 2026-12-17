@@ -11,8 +11,9 @@ export async function scheduleCheckUpdates({
   caller,
 }: ScheduleStep): Promise<void> {
   if (target.kind === "relay") {
-    // Hearth and all Relays share one release feed.
-    if (!isPlatformAdmin(caller.user)) {
+    // Hearth and all Relays share one release feed. Kiln's own automation
+    // checks it as Hearth.
+    if (caller.user && !isPlatformAdmin(caller.user)) {
       throw PermissionDeniedError.make({
         message: "Only an administrator can schedule Kiln update checks",
       })
@@ -24,14 +25,18 @@ export async function scheduleCheckUpdates({
   if (target.kind === "node" || target.kind === "volume") {
     throw new Error("Choose an instance or the whole Kiln installation")
   }
+  if (!caller.user) throw new Error("Kiln's own automations check all of Kiln")
 
   // Record failures in the instance's Updates view before reporting them
   // to the schedule, so the operator can review the failure there.
-  const { answers, unchecked } = await runInstanceUpdateCheck(caller, {
-    instanceId: target.id,
-    kind: instanceKind(target.kind),
-    relayId: target.relayId,
-  })
+  const { answers, unchecked } = await runInstanceUpdateCheck(
+    { ...caller, user: caller.user },
+    {
+      instanceId: target.id,
+      kind: instanceKind(target.kind),
+      relayId: target.relayId,
+    }
+  )
   if (unchecked) throw new Error("This instance does not check for updates")
   const result = answers.find(
     (answer) => answer.subject.id === target.id

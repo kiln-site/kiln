@@ -1,5 +1,5 @@
 import type { RowDataPacket } from "mysql2/promise"
-import { Clock, Effect, Option, Schedule, Schema } from "effect"
+import { Clock, Effect, Option, Schema } from "effect"
 
 import {
   compareKilnReleaseVersions,
@@ -352,17 +352,6 @@ export function startKilnUpdateNotifications() {
     recordStartedKilnVersionEffect(currentVersion).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("Could not record the started Kiln version", cause)
-      ),
-      Effect.andThen(
-        notifyLatestKilnReleaseEffect(currentVersion).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Could not check for Kiln releases", cause)
-          ),
-          // Also how the sidebar's update button, which reads only what
-          // Hearth has, learns of a release while nobody opens the updater.
-          // One GitHub request each, well inside its hourly limit.
-          Effect.repeat(Schedule.spaced("15 minutes"))
-        )
       )
     )
   )

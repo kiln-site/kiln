@@ -13,9 +13,12 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 
 export interface ScheduleStep {
   readonly action: ScheduleAction
-  /** Admit as scheduled work while authorizing and auditing the owner. */
+  /**
+   * Admit as scheduled work while authorizing and auditing the owner, or,
+   * for Kiln's own automations, as Hearth's own work with no person.
+   */
   readonly caller: {
-    readonly user: AuthenticatedUser
+    readonly user: AuthenticatedUser | null
     readonly initiator: "system"
   }
   readonly target: ScheduleTarget
@@ -23,17 +26,30 @@ export interface ScheduleStep {
   readonly runId: string
 }
 
+/** A step of a person's schedule, acting for them. */
+export interface PersonScheduleStep extends ScheduleStep {
+  readonly caller: {
+    readonly user: AuthenticatedUser
+    readonly initiator: "system"
+  }
+}
+
 // Keep dispatch on the trusted side of the control connection. Each action
 // enters the same operation as its interactive counterpart.
 export async function runHearthStep(step: ScheduleStep): Promise<void> {
-  if (step.action.type === "deploy") return scheduleDeploy(step)
   if (step.action.type === "check_updates") return scheduleCheckUpdates(step)
-  if (step.action.type === "security_scan") return scheduleSecurityScan(step)
-  if (step.action.type === "docker_cleanup") return scheduleDockerCleanup(step)
+  const { user } = step.caller
+  // Only the actions above can act for Kiln itself.
+  if (!user) throw new Error("Kiln's own automations can't run this action")
+  const person = { ...step, caller: { ...step.caller, user } }
+  if (step.action.type === "deploy") return scheduleDeploy(person)
+  if (step.action.type === "security_scan") return scheduleSecurityScan(person)
+  if (step.action.type === "docker_cleanup")
+    return scheduleDockerCleanup(person)
   if (step.action.type === "sync")
-    return scheduleSync(step, step.action.referenceId)
+    return scheduleSync(person, step.action.referenceId)
   if (step.action.type === "run_schedule")
-    return scheduleRunSchedule(step, step.action.referenceId)
-  if (step.action.type === "update_kiln") return scheduleKilnUpdate(step)
+    return scheduleRunSchedule(person, step.action.referenceId)
+  if (step.action.type === "update_kiln") return scheduleKilnUpdate(person)
   throw new Error("This action cannot run in Hearth")
 }

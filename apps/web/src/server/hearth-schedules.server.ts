@@ -24,6 +24,11 @@ import { developmentBypassUserId } from "@/lib/development-bypass"
 import { developmentBypassEnabled } from "@/lib/environment"
 import { scheduleSettingsKey } from "@/lib/schedule-lanes"
 import { scheduleAuthorizationFailure } from "@/lib/schedule-permissions"
+import {
+  systemHistoryLimit,
+  systemOwner,
+  systemSchedule,
+} from "@/lib/system-schedules"
 import { currentActingUser } from "@/operations/acting-user"
 import { outsideOperation } from "@/operations/current"
 import { shared } from "@/operations/lanes"
@@ -81,7 +86,28 @@ const claim = operation<Claim>()({
             [schedule.id]
           )
           if (active && due === undefined) return
-          const missed = active || (due !== undefined && now - due >= 60_000)
+          // Kiln's own automations keep their latest runs. Make room for this
+          // one under the clock's row lock, never removing a running one.
+          const kiln = schedule.createdBy === systemOwner
+          if (kiln) {
+            const expired = yield* tx.queryRows<RowDataPacket & { id: string }>(
+              `SELECT id FROM ${t("schedule_run")}
+                WHERE schedule_id=? AND relay_id IS NULL AND status<>'running'
+                ORDER BY scheduled_at DESC, id DESC
+                LIMIT 1000 OFFSET ${systemHistoryLimit - 1}`,
+              [schedule.id]
+            )
+            if (expired.length)
+              yield* tx.execute(
+                `DELETE FROM ${t("schedule_run")}
+                  WHERE schedule_id=? AND id IN (${expired.map(() => "?").join(",")})`,
+                [schedule.id, ...expired.map(({ id }) => id)]
+              )
+          }
+          // Kiln needs its own automations to run: after downtime, the one
+          // overdue occurrence runs late rather than being missed.
+          const missed =
+            active || (!kiln && due !== undefined && now - due >= 60_000)
           const run = scheduleRunSchema.parse({
             id: randomBytes(16).toString("hex"),
             scheduleId: schedule.id,
@@ -124,6 +150,13 @@ const authorizeStep = Effect.fn("schedules.authorizeStep")(function* (
   )
   if (!row)
     return yield* Effect.fail(new Error("The schedule changed while running"))
+  // Kiln's own automations act as Hearth. Only Kiln creates them, and
+  // nobody can change what they do or target (`saveSchedule`).
+  if (schedule.createdBy === systemOwner) {
+    if (!systemSchedule(schedule.id))
+      return yield* Effect.fail(new Error("Unknown Kiln automation"))
+    return null
+  }
   const user =
     schedule.createdBy === developmentBypassUserId && developmentBypassEnabled()
       ? yield* promiseEffect(async () =>
