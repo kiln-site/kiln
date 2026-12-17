@@ -11,6 +11,7 @@ import {
   scheduleActionTypeSchema,
   scheduleExecutionIssue,
   scheduleActionSchema,
+  scheduleActionWithoutTargets,
   relayScheduleOverviewSchema,
   scheduleDefinitionSchema,
   scheduleActionsForSave,
@@ -830,31 +831,14 @@ export const removeDeletedResourceFromSchedules = createServerOnlyFn(
                   continue
                 }
                 const schedule = scheduleDefinitionSchema.parse({
-                  // An action that named it names the rest; one that named
-                  // only it keeps an empty list rather than running on all. A
-                  // command forgets the service it ran in on a deleted App.
-                  actions: actions.map((action) => {
-                    const parsed = scheduleActionSchema.parse(
-                      jsonValue(action.action_config)
+                  actions: actions.map((action) =>
+                    scheduleActionWithoutTargets(
+                      scheduleActionSchema.parse(
+                        jsonValue(action.action_config)
+                      ),
+                      (key) => key === deletedKey
                     )
-                    const scoped =
-                      parsed.type === "wait" || parsed.targetKeys === undefined
-                        ? parsed
-                        : {
-                            ...parsed,
-                            targetKeys: parsed.targetKeys.filter(
-                              (key) => key !== deletedKey
-                            ),
-                          }
-                    if (scoped.type !== "console_command" || !scoped.services)
-                      return scoped
-                    const { [deletedKey]: _deleted, ...services } =
-                      scoped.services
-                    const { services: _all, ...rest } = scoped
-                    return Object.keys(services).length > 0
-                      ? { ...rest, services }
-                      : rest
-                  }),
+                  ),
                   continueOnFailure: Boolean(row.continue_on_failure),
                   cron: row.cron_expression,
                   enabled: Boolean(row.enabled),

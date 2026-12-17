@@ -885,6 +885,31 @@ export function scheduleTargetKey(
 }
 
 /**
+ * A step once the targets whose keys `removed` matches are gone: one that
+ * named some of them names the rest, and one that named only them keeps an
+ * empty list rather than running on every target. A command forgets the
+ * services it ran in on them.
+ */
+export function scheduleActionWithoutTargets(
+  action: ScheduleAction,
+  removed: (key: string) => boolean
+): ScheduleAction {
+  const scoped =
+    action.type === "wait" || action.targetKeys === undefined
+      ? action
+      : {
+          ...action,
+          targetKeys: action.targetKeys.filter((key) => !removed(key)),
+        }
+  if (scoped.type !== "console_command" || !scoped.services) return scoped
+  const services = Object.fromEntries(
+    Object.entries(scoped.services).filter(([key]) => !removed(key))
+  )
+  const { services: _all, ...rest } = scoped
+  return Object.keys(services).length > 0 ? { ...rest, services } : rest
+}
+
+/**
  * Whether a step runs on a target only when Hearth checked it there: its
  * `targetKeys` names the target and it carries `authorizedTargets`.
  * Commands and kills reach databases and Apps now, but stored steps were
