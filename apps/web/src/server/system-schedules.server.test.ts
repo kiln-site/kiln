@@ -76,7 +76,7 @@ const setUp = Effect.gen(function* () {
 describeMysql("Kiln automations", () => {
   layer(TestDatabase)((it) => {
     it.effect(
-      "are created once, keep a chosen time, and get back what was changed underneath them",
+      "are created once, keep a chosen time and being turned off, and get back what was changed underneath them",
       () =>
         Effect.gen(function* () {
           yield* setUp
@@ -115,8 +115,17 @@ describeMysql("Kiln automations", () => {
           yield* ensure
           expect((yield* saved).cron).toBe("7 */2 * * *")
 
-          // Removing the Kiln Relay's target or the step, or turning it off,
-          // outside the editor is put back.
+          // Turned off, it stays off.
+          yield* db.execute(
+            "test.turnOff",
+            `UPDATE ${databaseTableName("schedule")} SET enabled = FALSE, hearth_next_run_at = 0 WHERE id = ?`,
+            [releases!.id]
+          )
+          expect(yield* ensure).toMatchObject({ changed: false })
+          expect((yield* saved).enabled).toBe(false)
+
+          // Removing the Kiln Relay's target or the step, or deleting it,
+          // outside the editor is put back, and a deleted one comes back on.
           for (const table of ["schedule_action", "schedule_target"])
             yield* db.execute(
               "test.tamper",
@@ -199,14 +208,13 @@ describeMysql("Kiln automations", () => {
     )
 
     it.effect(
-      "refuse deletion, turning off, other changes, timing out of bounds and other people",
+      "refuse deletion, other changes, timing out of bounds and other people",
       () =>
         Effect.gen(function* () {
           yield* setUp
           yield* ensure
           expect(yield* refusal(null)).toContain(systemDeleteRefusal)
           const refusals: Array<[Record<string, unknown>, RegExp]> = [
-            [{ enabled: false }, /turned off/],
             [{ name: "Mine now" }, /Only its timing/],
             [
               {
@@ -228,6 +236,7 @@ describeMysql("Kiln automations", () => {
           for (const [change, refused] of refusals)
             expect(yield* refusal(change)).toMatch(refused)
           expect(yield* refusal({ cron: "0 * * * *" })).toBeNull()
+          expect(yield* refusal({ enabled: false })).toBeNull()
 
           people.current = yield* currentActingUser("person", null)
           expect(yield* refusal({ cron: "0 * * * *" })).toMatch(/administrator/)

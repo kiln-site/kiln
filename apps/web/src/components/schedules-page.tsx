@@ -949,7 +949,7 @@ const ScheduleActions = React.memo(function ScheduleActions({
           <DropdownMenuItem onSelect={() => onViewHistory(schedule)}>
             <History /> View history
           </DropdownMenuItem>
-          {canEdit && targetsAvailable && !kiln ? (
+          {canEdit && targetsAvailable ? (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem
@@ -2628,7 +2628,8 @@ function ScheduleEditorDialog({
           </DialogTitle>
           {kiln ? (
             <DialogDescription>
-              {kiln.description} Kiln needs it, so only its timing can change.
+              {kiln.description} Kiln runs it, so only when it runs can change,
+              and it can be turned off.
             </DialogDescription>
           ) : (
             <DialogDescription className="sr-only">
@@ -2702,24 +2703,22 @@ function ScheduleEditorDialog({
           />
 
           <DialogFooter className="flex-row flex-nowrap items-center">
-            {kiln ? null : (
-              <Button
-                aria-label={`Schedule is ${enabled ? "enabled" : "disabled"}. Click to ${enabled ? "disable" : "enable"}.`}
-                aria-pressed={enabled}
-                className={`mr-auto ${enabled ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/15 hover:text-emerald-300 light:bg-emerald-500/20 light:text-emerald-700 light:hover:bg-emerald-500/30 light:hover:text-emerald-700" : "text-muted-foreground"}`}
-                size="sm"
-                type="button"
-                variant="outline"
-                onClick={() => setEnabled((current) => !current)}
-              >
-                {enabled ? (
-                  <CircleCheck className="size-3.5" />
-                ) : (
-                  <CirclePause className="size-3.5" />
-                )}
-                {enabled ? "Enabled" : "Disabled"}
-              </Button>
-            )}
+            <Button
+              aria-label={`Schedule is ${enabled ? "enabled" : "disabled"}. Click to ${enabled ? "disable" : "enable"}.`}
+              aria-pressed={enabled}
+              className={`mr-auto ${enabled ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/15 hover:text-emerald-300 light:bg-emerald-500/20 light:text-emerald-700 light:hover:bg-emerald-500/30 light:hover:text-emerald-700" : "text-muted-foreground"}`}
+              size="sm"
+              type="button"
+              variant="outline"
+              onClick={() => setEnabled((current) => !current)}
+            >
+              {enabled ? (
+                <CircleCheck className="size-3.5" />
+              ) : (
+                <CirclePause className="size-3.5" />
+              )}
+              {enabled ? "Enabled" : "Disabled"}
+            </Button>
             <div className="ml-auto flex items-center gap-2">
               <Button
                 size="sm"

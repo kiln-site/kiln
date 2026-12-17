@@ -316,9 +316,11 @@ no tag. A schedule that keeps other targets stops naming the deleted ones in
 its steps.
 
 Administrators open one in the schedule editor like any other. Only its
-timing can change, within the bounds shown under it. It can't be turned off
-or deleted, but it can be run now, duplicated into an ordinary schedule, or
-run by another schedule's **Run schedule** step. A Kiln automation acts as
+timing can change, within the bounds shown under it, and it can be turned
+off and on again. It can't be deleted, but it can be run now, duplicated
+into an ordinary schedule, or run by another schedule's **Run schedule**
+step. Hearth puts back what it does and targets, but leaves it off when
+someone turned it off. A Kiln automation acts as
 Hearth rather than as any one administrator, so it keeps running when people
 leave. After downtime, its one overdue occurrence runs late instead of being
 missed. Hearth keeps its latest 50 runs, apart from the latest 1,000 runs of

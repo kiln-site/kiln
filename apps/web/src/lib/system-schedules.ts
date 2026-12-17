@@ -17,7 +17,8 @@ export const systemHistoryLimit = 50
 /**
  * An automation Kiln runs for itself. Each is an ordinary schedule of
  * ordinary actions, which Hearth creates and repairs. People may change when
- * it runs, within its bounds, but not what it does or what it targets.
+ * it runs, within its bounds, and turn it off, but not delete it or change
+ * what it does or what it targets.
  */
 export interface SystemSchedule {
   readonly id: string
@@ -139,8 +140,6 @@ export function systemEditIssue(
 ): string | null {
   const targets = (plan: SystemSchedulePlan) =>
     canonicalJson(plan.targets.map(scheduleTargetKey).sort())
-  if (!next.enabled)
-    return "Kiln needs this automation. It can’t be turned off."
   if (
     next.name !== existing.name ||
     Boolean(next.continueOnFailure) !== Boolean(existing.continueOnFailure) ||

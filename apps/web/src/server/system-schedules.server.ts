@@ -143,7 +143,9 @@ const ensureOne = Effect.fnUntraced(function* (
       row && !systemTimingIssue(job, row.cron_expression, now)
         ? row.cron_expression
         : job.cron,
-    enabled: true,
+    // Whether it runs is people's to choose; one deleted underneath it
+    // comes back on.
+    enabled: row && row.deleted_at === null ? Boolean(row.enabled) : true,
     id: job.id,
     name: job.name,
     revision: row ? row.revision + 1 : 1,
@@ -162,10 +164,10 @@ const ensureOne = Effect.fnUntraced(function* (
   )
   const intact =
     row.deleted_at === null &&
-    Boolean(row.enabled) &&
     row.created_by === systemOwner &&
     row.name === job.name &&
-    Boolean(row.hearth_next_run_at) &&
+    // A turned-off schedule has no next run.
+    (!row.enabled || Boolean(row.hearth_next_run_at)) &&
     definition.cron === row.cron_expression &&
     matchesSystemSchedule(
       job,
@@ -186,12 +188,13 @@ const ensureOne = Effect.fnUntraced(function* (
     return { status: "intact", relayId: kilnRelayId } satisfies Ensured
   yield* tx.execute(
     `UPDATE ${t("schedule")}
-        SET name=?, cron_expression=?, enabled=TRUE, continue_on_failure=FALSE,
+        SET name=?, cron_expression=?, enabled=?, continue_on_failure=FALSE,
             revision=?, created_by=?, deleted_at=NULL, updated_at=?
       WHERE id=?`,
     [
       definition.name,
       definition.cron,
+      definition.enabled,
       definition.revision,
       systemOwner,
       now,
