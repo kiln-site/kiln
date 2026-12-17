@@ -855,6 +855,7 @@ const ScheduleActions = React.memo(function ScheduleActions({
       }),
   })
 
+  const system = systemSchedule(schedule.id)
   const running = pendingActions.includes("run")
   const updatingEnabled = pendingActions.includes("enabled")
   const duplicating = pendingActions.includes("duplicate")
@@ -892,22 +893,29 @@ const ScheduleActions = React.memo(function ScheduleActions({
           </TooltipContent>
         </Tooltip>
       ) : null}
-      {canDelete ? (
+      {canDelete || system ? (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
               type="button"
               size="icon-sm"
               variant="ghost"
-              className="text-destructive hover:bg-destructive/10 hover:text-destructive light:hover:bg-destructive/20"
+              className={
+                system
+                  ? "cursor-not-allowed text-muted-foreground/60 hover:bg-transparent hover:text-muted-foreground/60"
+                  : "text-destructive hover:bg-destructive/10 hover:text-destructive light:hover:bg-destructive/20"
+              }
+              aria-disabled={system ? true : undefined}
               aria-label={`Delete ${schedule.name}`}
-              onClick={() => onDelete(schedule)}
+              onClick={canDelete ? () => onDelete(schedule) : undefined}
             >
               <Trash2 />
             </Button>
           </TooltipTrigger>
           <TooltipContent side="bottom" sideOffset={6}>
-            Delete schedule
+            {system
+              ? "Kiln needs this automation to run. It can’t be deleted."
+              : "Delete schedule"}
           </TooltipContent>
         </Tooltip>
       ) : null}
@@ -940,7 +948,7 @@ const ScheduleActions = React.memo(function ScheduleActions({
           <DropdownMenuItem onSelect={() => onViewHistory(schedule)}>
             <History /> View history
           </DropdownMenuItem>
-          {canEdit && targetsAvailable && !systemSchedule(schedule.id) ? (
+          {canEdit && targetsAvailable && !system ? (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem
