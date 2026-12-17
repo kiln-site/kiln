@@ -3065,7 +3065,7 @@ async function executeControlRequest(
       if (input.mode === "scheduled") {
         return runRelayEffect(
           "relay.docker.cleanup",
-          dockerCleanup.pass({ kind: "worker" })
+          dockerCleanup.pass({ kind: "worker" }, input.selection)
         )
       }
       return runRelayEffect(

@@ -3,6 +3,7 @@ import { Result } from "effect"
 import { z } from "zod"
 
 import { appServiceNameSchema } from "./app-keys.js"
+import { dockerCleanupSelectionSchema } from "./docker-cleanup.js"
 import { instanceIdSchema } from "./instance-id.js"
 import {
   backupConsistencySchema,
@@ -230,6 +231,7 @@ export const scheduleActionSchema = z.discriminatedUnion("type", [
   z.strictObject({
     id: scheduleActionIdSchema,
     type: z.literal("docker_cleanup"),
+    selection: dockerCleanupSelectionSchema.optional(),
     targetKeys: scheduleActionTargetKeysSchema,
   }),
   z.strictObject({

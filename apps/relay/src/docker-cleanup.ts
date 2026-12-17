@@ -20,6 +20,7 @@ import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import {
   defaultDockerPolicy,
+  type DockerCleanupSelection,
   relayDockerPolicySchema,
   type RelayDockerPolicy,
   type RelayDockerStorage,
@@ -181,6 +182,7 @@ export interface DockerStorage {
 }
 
 interface CollectInput {
+  readonly selection?: DockerCleanupSelection | null
   readonly onPressure?: (percent: number) => void
   readonly mode: "scheduled" | "beforeBuild" | "manual" | "app"
   readonly request: DockerCleanupRequest
@@ -413,11 +415,15 @@ export class DockerCleanup {
    * owner's lane, then images. A timer leaves busy work for its next pass.
    * A schedule from Hearth waits for cleanup and reports how it ended.
    */
-  pass(caller: RelayCaller): Effect.Effect<DockerCleanupResult> {
+  pass(
+    caller: RelayCaller,
+    selection: DockerCleanupSelection | null = null
+  ): Effect.Effect<DockerCleanupResult> {
     return this.#cleanup(
       {
         appId: null,
         mode: "scheduled",
+        selection,
         request: { buildCache: false, unknownImages: false },
       },
       caller,
@@ -602,21 +608,27 @@ export class DockerCleanup {
         )
       )
     return Effect.gen({ self: this }, function* () {
-      const swept = yield* admit(this.#sweepUpdates, undefined, {
-        error: null,
-        removed: 0,
-      })
-      // A leftover Docker still refuses stays recorded, and counted, for
-      // the next pass: not a failure of this cleanup.
-      let retried = 0
-      for (const leftover of yield* state.listDockerCleanups()) {
-        if (yield* admit(this.#retryRemoval, leftover, false)) retried += 1
+      // A custom step selects only images and cache. Leave containers to
+      // full passes, even when every image category was checked.
+      let containers = 0
+      let error: string | null = null
+      if (!input.selection) {
+        const swept = yield* admit(this.#sweepUpdates, undefined, {
+          error: null,
+          removed: 0,
+        })
+        containers = swept.removed
+        error = swept.error
+        // A leftover Docker still refuses stays recorded for the next pass.
+        for (const leftover of yield* state.listDockerCleanups()) {
+          if (yield* admit(this.#retryRemoval, leftover, false)) containers += 1
+        }
       }
       const collected = yield* admit(this.#collect, input, NOTHING)
       const result = {
         ...collected,
-        containers: swept.removed + retried,
-        error: swept.error ?? collected.error,
+        containers,
+        error: error ?? collected.error,
       }
       const finishedAt = yield* Clock.currentTimeMillis
       this.#lastCleanup = { ...result, finishedAt, requested: !onlyIfFree }
@@ -785,6 +797,12 @@ export class DockerCleanup {
         const automatic =
           input.mode === "scheduled" || input.mode === "beforeBuild"
         const disk = automatic ? yield* this.#disk() : null
+        const { selection } = input
+        if (selection?.minUsedPercent !== undefined) {
+          if (!disk)
+            return { ...NOTHING, error: "Couldn't read Docker disk usage." }
+          if (disk.used < selection.minUsedPercent) return NOTHING
+        }
         const pressure = disk && disk.used >= policy.startPercent ? disk : null
         const now = yield* Clock.currentTimeMillis
         if (
@@ -793,9 +811,21 @@ export class DockerCleanup {
             now - this.#lastPressurePass < PRESSURE_PASS_INTERVAL_MS)
         )
           return NOTHING
-        if (pressure) {
+        // A partial pass must not postpone the Relay's full pressure pass.
+        if (pressure && !selection) {
           this.#lastPressurePass = now
           input.onPressure?.(Math.floor(pressure.used))
+        }
+        const cache = input.request.buildCache
+          ? this.#engine.pruneBuildCache()
+          : pressure && policy.pruneCache && selection?.buildCache !== false
+            ? this.#trimCache(policy)
+            : Effect.succeed({ SpaceReclaimed: 0 })
+        if (selection && !selection.appImages && !selection.managedImages) {
+          return {
+            ...NOTHING,
+            buildCacheBytes: (yield* cache).SpaceReclaimed ?? 0,
+          }
         }
         const critical =
           pressure !== null && pressure.used >= policy.criticalPercent
@@ -823,11 +853,16 @@ export class DockerCleanup {
             input.mode === "manual" || critical ? 0 : UNUSED_IMAGE_GRACE_MS,
           unknownImages: input.request.unknownImages,
         }))
-          .filter(
-            (removal) =>
-              input.appId === null ||
-              (removal.kind === "app" && removal.appId === input.appId)
-          )
+          .filter((removal) => {
+            if (input.appId !== null)
+              return removal.kind === "app" && removal.appId === input.appId
+            if (!selection) return true
+            if (removal.kind === "app") return selection.appImages
+            return (
+              selection.managedImages &&
+              (removal.kind === "unused" || removal.kind === "kiln")
+            )
+          })
           .sort((a, b) => (a.image.Created ?? 0) - (b.image.Created ?? 0))
           .slice(0, limit)
         let removedImages = 0
@@ -849,7 +884,10 @@ export class DockerCleanup {
         }
         // Deployments no longer among their App's newest have nothing more
         // to keep.
-        const deployments = yield* this.#state.listAppDeploymentImages()
+        const deployments =
+          selection?.appImages === false
+            ? []
+            : yield* this.#state.listAppDeploymentImages()
         const kept = keptDeployments(
           deployments,
           yield* Clock.currentTimeMillis,
@@ -877,11 +915,6 @@ export class DockerCleanup {
             ...deploymentIds,
           ])
         }
-        const cache = input.request.buildCache
-          ? this.#engine.pruneBuildCache()
-          : pressure && policy.pruneCache
-            ? this.#trimCache(policy)
-            : Effect.succeed({ SpaceReclaimed: 0 })
         const buildCacheBytes = yield* cache.pipe(
           Effect.map((result) => result.SpaceReclaimed ?? 0),
           Effect.catch((cause) => {
@@ -901,9 +934,10 @@ export class DockerCleanup {
         }
       }).pipe(
         Effect.catch((cause) =>
-          Effect.logWarning("Relay couldn't remove images", cause).pipe(
-            Effect.as({ ...NOTHING, error: errorMessage(cause) })
-          )
+          Effect.logWarning(
+            "Relay couldn't clean up images or build cache",
+            cause
+          ).pipe(Effect.as({ ...NOTHING, error: errorMessage(cause) }))
         )
       ),
   })

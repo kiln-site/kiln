@@ -149,6 +149,14 @@ describe("leftover containers", () => {
     expect(serving?.state.running).toBe(true)
 
     const restarted = await harness.restart()
+    // Targeted steps leave container retries to a full pass.
+    await Effect.runPromise(
+      restarted.cleanup.pass(
+        { kind: "worker" },
+        { managedImages: true, appImages: true, buildCache: true }
+      )
+    )
+    expect(appContainers()).toHaveLength(2)
     await Effect.runPromise(restarted.cleanup.pass({ kind: "timer" }))
 
     expect(appContainers().map((container) => container.id)).toEqual([
@@ -467,6 +475,84 @@ it("expires a burst of superseded builds and keeps the latest failure separately
 })
 
 describe("automatic Docker cleanup", () => {
+  it("limits scheduled cleanup to the selected images and cache above the disk threshold", async () => {
+    const harness = await relayHarness()
+    const database = "postgres:16"
+    fakeDocker.images.set(database, {})
+    fakeDocker.images.set("someone/tool:1", {})
+    await Effect.runPromise(
+      harness.state.noteDockerImagesUsed(
+        [{ imageId: "sha256:" + database, owner: "database:abc" }],
+        Date.now() - 25 * 60 * 60_000
+      )
+    )
+    const tags = []
+    for (const deploymentId of ["20261213000001", "20261213000002"]) {
+      const tag = `kiln-app-${appId}:${deploymentId}`
+      tags.push(tag)
+      fakeDocker.images.set(tag, {
+        "kiln.app.id": appId,
+        "kiln.relay.owner": TEST_NAMESPACE,
+      })
+      await Effect.runPromise(
+        harness.cleanup.recordDeployment({
+          appId,
+          deploymentId,
+          imageIds: [`sha256:${tag}`],
+          failed: false,
+        })
+      )
+    }
+    fakeDocker.apiVersion = "1.48"
+    fakeDocker.buildCache = [{ InUse: false, Size: 42, unusedHours: 72 }]
+    const worker = { kind: "worker" } as const
+    const cache = { managedImages: false, appImages: false, buildCache: true }
+    disk.available = 10
+    await Effect.runPromise(harness.cleanup.pass(worker, cache))
+    expect(fakeDocker.buildCache).toHaveLength(1)
+    await Effect.runPromise(
+      harness.cleanup.savePolicy({
+        previous: defaultDockerPolicy,
+        policy: {
+          ...defaultDockerPolicy,
+          pruneCache: true,
+          appRetention: { [appId]: 1 },
+        },
+      })
+    )
+    const apps = {
+      appImages: true,
+      managedImages: false,
+      buildCache: false,
+      minUsedPercent: 91,
+    }
+    await Effect.runPromise(harness.cleanup.pass(worker, apps))
+    expect([...fakeDocker.images.keys()]).toEqual([
+      database,
+      "someone/tool:1",
+      ...tags,
+    ])
+    disk.available = 9
+    await Effect.runPromise(harness.cleanup.pass(worker, apps))
+    expect([...fakeDocker.images.keys()]).toEqual([
+      database,
+      "someone/tool:1",
+      tags[1],
+    ])
+    expect(fakeDocker.buildCache).toHaveLength(1)
+    await Effect.runPromise(harness.cleanup.pass(worker, cache))
+    expect(fakeDocker.buildCache).toHaveLength(0)
+    expect(fakeDocker.images.has(database)).toBe(true)
+    await Effect.runPromise(
+      harness.cleanup.pass(worker, {
+        managedImages: true,
+        appImages: false,
+        buildCache: false,
+      })
+    )
+    expect([...fakeDocker.images.keys()]).toEqual(["someone/tool:1", tags[1]])
+  })
+
   it("requires opt-in and a bounded Engine, and preserves recent and busy cache before builds", async () => {
     const harness = await relayHarness()
     disk.available = 12

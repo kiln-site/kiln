@@ -160,6 +160,10 @@ import {
 import { ScheduleBackupStep } from "@/components/schedule-backup-step"
 import { ScheduleConfigureButton } from "@/components/schedule-configure-button"
 import {
+  ScheduleCleanupStep,
+  dockerCleanupSummary,
+} from "@/components/schedule-cleanup-step"
+import {
   ScheduleSecurityStep,
   securityScanSummary,
 } from "@/components/schedule-security-step"
@@ -3592,9 +3596,7 @@ const ActionEditor = React.memo(function ActionEditor({
               onChange={changeAction}
             />
           ) : action.type === "docker_cleanup" ? (
-            <span className="type-support truncate text-muted-foreground">
-              Use Relay cleanup settings
-            </span>
+            <ScheduleCleanupStep action={action} onChange={changeAction} />
           ) : action.type === "run_schedule" ? (
             <ReferencedScheduleSelect
               value={action.referenceId}
@@ -4416,6 +4418,7 @@ function actionAuditSummary(
   if (action.type === "console_command") return action.command
   if (action.type === "backup") return action.name
   if (action.type === "wait") return waitDurationLabel(action)
+  if (action.type === "docker_cleanup") return dockerCleanupSummary(action)
   if (action.type === "security_scan") return securityScanSummary(action)
   return action.type === "power" ? action.action : actionLabel(action.type)
 }

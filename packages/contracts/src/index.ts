@@ -20,6 +20,7 @@ import {
 } from "./backups.js"
 import { brickCatalogMetadataShape } from "./brick-catalog.js"
 import { readBrick } from "./brick-conversion.js"
+import { dockerCleanupSelectionSchema } from "./docker-cleanup.js"
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "./git-repository.js"
 import {
   brickIdSchema,
@@ -69,6 +70,7 @@ import {
 } from "./tailscale.js"
 
 export * from "./access-permissions.js"
+export type { DockerCleanupSelection } from "./docker-cleanup.js"
 export * from "./web-routes.js"
 export * from "./relay-protocol.js"
 export * from "./storage-grants.js"
@@ -955,7 +957,10 @@ export const relayDockerCleanupRequestSchema = z.strictObject({
 // images and build cache outside the Relay's cleanup policy.
 export const relayDockerCleanupInputSchema = z.discriminatedUnion("mode", [
   relayDockerCleanupRequestSchema.extend({ mode: z.literal("manual") }),
-  z.strictObject({ mode: z.literal("scheduled") }),
+  z.strictObject({
+    mode: z.literal("scheduled"),
+    selection: dockerCleanupSelectionSchema.nullable(),
+  }),
 ])
 export type RelayDockerCleanupInput = z.infer<
   typeof relayDockerCleanupInputSchema
