@@ -116,6 +116,7 @@ import { cn } from "@workspace/ui/lib/utils"
 
 import { appServices } from "@/components/app/app-presentation"
 import { DataTable } from "@/components/data-table-view"
+import { HearthMark } from "@/components/hearth-mark"
 import {
   DataTableActionGroup,
   DataTableEmptyState,
@@ -188,6 +189,7 @@ import {
   createDataTableSearchStore,
   type DataTableSearchStore,
 } from "@/lib/data-table-search"
+import { useKilnAutomationsHidden } from "@/lib/kiln-automations-hidden"
 import type { DataTableSource } from "@/lib/data-table-source"
 import type {
   AnyInstancePickerItem,
@@ -304,15 +306,32 @@ export const SchedulesPage = React.memo(function SchedulesPage() {
     () => new Map(options.map((option) => [scheduleTargetKey(option), option])),
     [options]
   )
-  const scopedSchedules = React.useMemo(
-    () =>
-      selectedScope
-        ? schedules.filter((schedule) =>
-            scheduleMatchesScope(schedule, selectedScope)
-          )
-        : schedules,
-    [schedules, selectedScope]
-  )
+  const [kilnHidden, setKilnHidden] = useKilnAutomationsHidden()
+  // The Kiln button shows while any Kiln automation exists; the empty state
+  // points to it only when it is what hides this scope's schedules.
+  const { hasKilnAutomations, kilnHidesScoped, scopedSchedules } =
+    React.useMemo(() => {
+      const hasAny = schedules.some(kilnAutomation)
+      if (!selectedScope && !(kilnHidden && hasAny))
+        return {
+          hasKilnAutomations: hasAny,
+          kilnHidesScoped: false,
+          scopedSchedules: schedules,
+        }
+      let hidesAny = false
+      const visible = schedules.filter((schedule) => {
+        if (selectedScope && !scheduleMatchesScope(schedule, selectedScope))
+          return false
+        if (!kilnHidden || !kilnAutomation(schedule)) return true
+        hidesAny = true
+        return false
+      })
+      return {
+        hasKilnAutomations: hasAny,
+        kilnHidesScoped: hidesAny,
+        scopedSchedules: visible,
+      }
+    }, [kilnHidden, schedules, selectedScope])
   const openEdit = React.useCallback(
     (schedule: Schedule) => setEditor({ kind: "edit", schedule }),
     []
@@ -357,13 +376,16 @@ export const SchedulesPage = React.memo(function SchedulesPage() {
         toolbar={
           <ScheduleToolbar
             canCreate={canCreate}
+            kilnHidden={hasKilnAutomations ? kilnHidden : null}
             searchStore={searchStore}
             onCreate={openCreate}
+            onKilnHiddenChange={setKilnHidden}
           />
         }
       >
         <ScheduleTable
           canCreate={canCreate}
+          kilnHidden={kilnHidesScoped}
           optionMap={optionMap}
           schedules={scopedSchedules}
           scope={selectedScope}
@@ -395,12 +417,17 @@ export const SchedulesPage = React.memo(function SchedulesPage() {
 
 const ScheduleToolbar = React.memo(function ScheduleToolbar({
   canCreate,
+  kilnHidden,
   searchStore,
   onCreate,
+  onKilnHiddenChange,
 }: {
   canCreate: boolean
+  /** Null when there are no Kiln automations to hide. */
+  kilnHidden: boolean | null
   searchStore: DataTableSearchStore
   onCreate: () => void
+  onKilnHiddenChange: (hidden: boolean) => void
 }) {
   const search = React.useMemo(
     () => ({
@@ -422,11 +449,53 @@ const ScheduleToolbar = React.memo(function ScheduleToolbar({
           </Button>
         ) : null
       }
+      controls={
+        kilnHidden === null ? undefined : (
+          <HideKilnAutomationsButton
+            hidden={kilnHidden}
+            onHiddenChange={onKilnHiddenChange}
+          />
+        )
+      }
       leading={<ScheduleSyncButton />}
       search={search}
     />
   )
 })
+
+const HideKilnAutomationsButton = React.memo(
+  function HideKilnAutomationsButton({
+    hidden,
+    onHiddenChange,
+  }: {
+    hidden: boolean
+    onHiddenChange: (hidden: boolean) => void
+  }) {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            size="icon"
+            variant="outline"
+            aria-label="Hide Kiln automations"
+            aria-pressed={hidden}
+            className={cn(
+              hidden &&
+                "border-primary/45 bg-primary/8 text-primary-ink hover:border-primary/55 hover:bg-primary/12 hover:text-primary-ink"
+            )}
+            onClick={() => onHiddenChange(!hidden)}
+          >
+            <HearthMark className="size-4" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" sideOffset={6}>
+          {hidden ? "Kiln automations hidden" : "Hide Kiln automations"}
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
+)
 
 const ScheduleSyncButton = React.memo(function ScheduleSyncButton() {
   const { fetchStatus, refetch } = useQuery({
@@ -476,6 +545,7 @@ interface ScheduleTableItem {
 const scheduleColumnHelper = createDataTableColumnHelper<ScheduleTableItem>()
 const ScheduleTable = React.memo(function ScheduleTable({
   canCreate,
+  kilnHidden,
   optionMap,
   schedules,
   scope,
@@ -487,6 +557,8 @@ const ScheduleTable = React.memo(function ScheduleTable({
   onViewRun,
 }: {
   canCreate: boolean
+  /** Whether Kiln automations are left out of `schedules`. */
+  kilnHidden: boolean
   optionMap: ReadonlyMap<string, ScheduleOption>
   schedules: Array<Schedule>
   scope: ScheduleScope | null
@@ -654,9 +726,11 @@ const ScheduleTable = React.memo(function ScheduleTable({
           <span className="block max-w-sm">
             {searchActive
               ? "Try a schedule name, cron expression, action, or target."
-              : scope
-                ? "Choose another scope or create a schedule for it."
-                : "Choose what to run, where to run it and when."}
+              : kilnHidden
+                ? "Kiln automations are hidden. Show them with the Kiln button."
+                : scope
+                  ? "Choose another scope or create a schedule for it."
+                  : "Choose what to run, where to run it and when."}
           </span>
         }
         icon={
@@ -667,11 +741,13 @@ const ScheduleTable = React.memo(function ScheduleTable({
             ? "No schedules match your search"
             : scope
               ? "No schedules in this scope"
-              : "No schedules yet"
+              : kilnHidden
+                ? "No other schedules"
+                : "No schedules yet"
         }
       />
     ),
-    [canCreate, onCreate, scope]
+    [canCreate, kilnHidden, onCreate, scope]
   )
 
   return (
