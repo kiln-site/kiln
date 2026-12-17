@@ -435,6 +435,21 @@ unrecognized: true
     await expect(loadBrickSource(root + "future.yml")).rejects.toThrow(future)
   })
 
+  it("rejects a recipe whose index omits its minimum", async () => {
+    remote.answers.set(
+      url,
+      `format: kiln.catalog/v2
+recipes:
+  - { id: example, name: Example, revision: 1, recipe: current.yml }
+`
+    )
+    remote.answers.set(
+      root + "current.yml",
+      current.replace("id: example", `id: example, minKilnVersion: ${future}`)
+    )
+    await expect(loadBrickCatalogSource(url)).rejects.toThrow("catalog entry")
+  })
+
   it("rejects a recipe whose indexed revision is wrong", async () => {
     remote.answers.set(
       url,

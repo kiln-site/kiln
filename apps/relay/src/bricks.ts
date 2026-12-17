@@ -30,7 +30,7 @@ import {
   tunnelBrickProblem,
 } from "@workspace/contracts"
 
-import { relayBuildVersion } from "./build-info.js"
+import { relayBrickVersion } from "./build-info.js"
 import { BrickRecipeError } from "./effect/errors.js"
 import { writeFileAtomic } from "./effect/atomic-file.js"
 import { promiseEffect, recoverPromise } from "./effect/promise.js"
@@ -38,6 +38,7 @@ import type { IncomingMessage } from "node:http"
 import type {
   Brick,
   BrickCatalogDocument,
+  BrickCatalogEntry,
   BrickReadiness,
   BrickRecipe,
   BrickVariableValue,
@@ -132,7 +133,7 @@ export class BrickCatalog {
     const document = parseCatalog(
       await readDocument(this.#catalogUrl, this.#catalogUrl)
     )
-    const { selected } = selectBrickRecipes(document, relayBuildVersion)
+    const { selected } = selectBrickRecipes(document, relayBrickVersion)
     const listed = await Promise.all(
       selected.map(
         async ({ recipe: reference, entry }): Promise<Brick | null> => {
@@ -140,7 +141,7 @@ export class BrickCatalog {
           // A kind this Relay can't run yet is left out, not an error that
           // hides the rest of the catalog.
           const recipe = await recoverPromise(
-            () => this.#loadRecipe(source, true),
+            () => this.#loadRecipe(source, true, entry),
             (cause) => {
               if (
                 cause instanceof BrickRecipeError &&
@@ -151,12 +152,6 @@ export class BrickCatalog {
               throw cause
             }
           )
-          if (recipe && entry && !matchesBrickEntry(recipe, entry))
-            throw recipeFailure(
-              "invalid_recipe",
-              source.href,
-              "Brick does not match its catalog entry"
-            )
           return recipe && { ...recipe, source: source.href }
         }
       )
@@ -207,7 +202,11 @@ export class BrickCatalog {
     return saveBrickSnapshot(this.#snapshotDirectory, recipe)
   }
 
-  async #loadRecipe(source: URL, fromCatalog: boolean): Promise<BrickRecipe> {
+  async #loadRecipe(
+    source: URL,
+    fromCatalog: boolean,
+    entry?: BrickCatalogEntry
+  ): Promise<BrickRecipe> {
     if (!fromCatalog && source.protocol !== "https:") {
       throw recipeRefusal(
         "insecure_recipe_source",
@@ -219,7 +218,15 @@ export class BrickCatalog {
       await readDocument(source, this.#catalogUrl),
       source
     )
-    requireSupportedVersion(document, source.href)
+    // An indexed recipe was already selected as compatible. If its own
+    // minimum disagrees, the catalog is inconsistent.
+    if (entry && unsupportedBrickRequirement(document, relayBrickVersion))
+      throw recipeFailure(
+        "invalid_recipe",
+        source.href,
+        "Brick does not match its catalog entry"
+      )
+    if (!entry) requireSupportedVersion(document, source.href)
     const parsed = readBrickRecipe(document)
     if (!parsed.success) {
       throw recipeFailure(
@@ -233,6 +240,12 @@ export class BrickCatalog {
           .join("; ")
       )
     }
+    if (entry && !matchesBrickEntry(parsed.data, entry))
+      throw recipeFailure(
+        "invalid_recipe",
+        source.href,
+        "Brick does not match its catalog entry"
+      )
     const recipe = resolveRecipeIconSource(parsed.data, source, fromCatalog)
     runnableBrick(recipe, source.href)
     return recipe
@@ -752,7 +765,7 @@ export function resolveBrick(
 function requireSupportedVersion(document: unknown, source: string): void {
   const minimum = unsupportedBrickRequirement(
     document,
-    relayBuildVersion
+    relayBrickVersion
   )?.minKilnVersion
   if (minimum)
     throw recipeRefusal(

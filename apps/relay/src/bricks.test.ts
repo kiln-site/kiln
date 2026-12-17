@@ -21,7 +21,7 @@ import {
 } from "./bricks.js"
 import type { BrickRecipe } from "@workspace/contracts"
 
-import { relayBuildVersion } from "./build-info.js"
+import { relayBrickVersion } from "./build-info.js"
 import { provisioningErrorMessage } from "./provisioning-errors.js"
 
 const recipe: BrickRecipe = brickRecipeSchema.parse({
@@ -112,6 +112,16 @@ metadata: { id: example, minKilnVersion: ${minimum} }
       await expect(reader.recipe(url("future.yml"))).rejects.toMatchObject({
         code: "unsupported_brick",
       })
+      await writeFile(
+        join(directory, "example.yml"),
+        JSON.stringify({
+          ...recipe,
+          metadata: { ...recipe.metadata, minKilnVersion: minimum },
+        })
+      )
+      await expect(
+        new BrickCatalog(url("index.yml"), directory).catalog()
+      ).rejects.toMatchObject({ code: "invalid_recipe" })
       await expect(
         reader.saveSnapshot({
           ...recipe,
@@ -197,13 +207,25 @@ describe("the official Bricks", () => {
     const catalog = brickCatalogDocumentSchema.parse(await read("index.yml"))
     if (catalog.format !== "kiln.catalog/v2")
       throw new Error("Expected a versioned catalog")
-    const { selected } = selectBrickRecipes(catalog, relayBuildVersion)
+    const { selected } = selectBrickRecipes(catalog, relayBrickVersion)
     const chosen = new Set(selected.map((item) => item.recipe))
     const expected = []
     for (const item of catalog.recipes) {
       // Check even the revisions that this build skips.
       const definition = brickRecipeSchema.parse(await read(item.recipe))
       expect(matchesBrickEntry(definition, item), item.recipe).toBe(true)
+      // A group must work on the first build that can discover it, even
+      // when the latest catalog has newer revisions of its members.
+      if (definition.group) {
+        const members = selectBrickRecipes(
+          catalog,
+          item.minKilnVersion ?? "0.0.0"
+        ).selected.map(({ entry }) => entry?.id)
+        for (const member of Object.values(definition.group.members)) {
+          if ("brick" in member)
+            expect(members, item.recipe).toContain(member.brick)
+        }
+      }
       if (!chosen.has(item.recipe)) continue
       if (definition.kind !== "app" && definition.kind !== "group")
         expected.push(definition.metadata.id)

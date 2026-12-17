@@ -135,14 +135,17 @@ export async function loadBrickCatalogSource(
         options.allowFile === true,
         deadline
       )
+      if (
+        entry &&
+        ("minKilnVersion" in written || !matchesBrickEntry(written, entry))
+      )
+        throw new Error(
+          `${source.href}: Brick does not match its catalog entry`
+        )
       if ("minKilnVersion" in written) {
         missing.add(written.id)
         return null
       }
-      if (entry && !matchesBrickEntry(written, entry))
-        throw new Error(
-          `${source.href}: Brick does not match its catalog entry`
-        )
       const parsedRecipe: BrickRecipe =
         options.distributionRepository && written.deploy?.type === "image"
           ? {

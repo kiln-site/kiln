@@ -30,7 +30,11 @@ const lines = []
 const compatible = []
 const revisions = new Set()
 for (const path of paths) {
-  const { metadata } = await read(path)
+  const metadata = (await read(path))?.metadata
+  if (!metadata)
+    throw new Error(
+      `${path} needs Brick metadata. Use .yaml for carried YAML files.`
+    )
   const { id, name, revision = 1, minKilnVersion } = metadata
   const key = `${id}@${revision}`
   if (revisions.has(key)) throw new Error(`Duplicate Brick ${key}`)

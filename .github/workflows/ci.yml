@@ -208,6 +208,10 @@ jobs:
         env: ${{ matrix.env }}
         run: node scripts/verify.mjs ${{ matrix.stage }} ${{ matrix.arguments }}
 
+      - name: Check recipes against published Kiln schemas
+        if: matrix.stage == 'tests' && github.event_name == 'pull_request' && github.repository == 'kiln-site/kiln'
+        run: node apps/bricks/tests/check-releases.mjs
+
       # One job keeps MySQL's files when it had to pull the image.
       - name: Take MySQL's files
         if: matrix.keeps-mysql && steps.start.outputs.kept != 'true'

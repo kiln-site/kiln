@@ -36,7 +36,8 @@ pnpm --filter @kiln-site/bricks test
 The official catalog is published directly from
 `apps/bricks/index.yml` on this repository's `main` branch. Hearth checks
 again on the next read after five minutes. A recipe-only change runs CI
-without publishing Kiln images or a CLI release.
+without publishing Kiln images or a CLI release. If the preceding Kiln
+release failed, start a fresh Nightly release from `main` to retry it.
 
 ## Official Ember images
 
