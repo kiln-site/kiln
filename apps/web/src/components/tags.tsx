@@ -192,9 +192,10 @@ export function tagPickerItem(
             }
           />
         }
-        meta={meta}
-        // Prose that may wrap, not an ID.
-        metaClassName="whitespace-normal"
+        // One line, like every other row, so tags and instances share a
+        // height. The full sentence stays a hover away.
+        meta={<span title={meta.trim() || undefined}>{meta}</span>}
+        metaClassName="font-sans"
       />
     ),
   }
@@ -251,8 +252,14 @@ export function TagChoices({
     const state = checked?.(t)
     if (state) selected.add(t.id)
     const effect = effects?.[t.id]
+    // Every row keeps its second line, even before the effects arrive.
     const meta =
-      describe?.(t) ?? (effect ? tagEffectsSummary(effect, timeZone) : "")
+      describe?.(t) ??
+      (effect
+        ? tagEffectsSummary(effect, timeZone)
+        : effects
+          ? "No schedules follow this tag"
+          : "\u00a0")
     return {
       ...tagPickerItem(t, meta, !!state),
       ...(state === "mixed" ? { stands: [t.id, "partial"] } : {}),

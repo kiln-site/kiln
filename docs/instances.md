@@ -186,7 +186,9 @@ The tag picker says what tagging sets off, under each tag's name: the
 schedules that follow it, with their steps and timing in the viewer's time
 zone, a paused one marked so, and the backup retention the tag guarantees,
 as in "Backs up every day at 2:00 AM · Keeps backups at least 30 days". A
-tag that sets nothing off shows only its name. Only administrators, who can
+tag that sets nothing off says no schedules follow it. The line is cut to
+fit, with the full sentence on hover, so a tag's row is as tall as an
+instance's in every picker. Only administrators, who can
 see schedules, are told; the picker reads it when opened, and schedule, tag
 and retention changes refresh it.
 
