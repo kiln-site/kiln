@@ -502,12 +502,7 @@ function railDomains(
       vanity: true,
     })
   }
-  // The person's own first, then Kiln's.
-  return domains.sort(
-    (left, right) =>
-      Number(left.shared) - Number(right.shared) ||
-      left.name.localeCompare(right.name)
-  )
+  return domains.sort((left, right) => left.name.localeCompare(right.name))
 }
 
 const railDomainHasWarning = (domain: RailDomain) => domain.error !== null
@@ -518,7 +513,7 @@ const DomainsRail = React.memo(function DomainsRail({
   settings,
 }: {
   onOpenConnection: (connection: DomainConnectionOverview | null) => void
-  settings: Pick<DomainSettings, "connections" | "platformDomains" | "userId">
+  settings: Pick<DomainSettings, "connections" | "platformDomains">
 }) {
   const domains = React.useMemo(() => railDomains(settings), [settings])
   return (
@@ -547,7 +542,6 @@ const DomainsRail = React.memo(function DomainsRail({
                 columns={1}
                 hasWarning={railDomainHasWarning}
                 rows={domains}
-                userId={settings.userId}
                 renderRow={(domain) => (
                   <RailDomainRow
                     key={domain.key}
