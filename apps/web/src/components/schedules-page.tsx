@@ -4307,7 +4307,7 @@ const actionDetails = {
   backup: {
     label: "Backup",
     icon: BackupIcon,
-    description: "Save a local or S3 backup",
+    description: "Create a backup to a destination",
   },
   power: {
     label: "Power",
@@ -4322,7 +4322,7 @@ const actionDetails = {
   deploy: {
     label: "Deploy",
     icon: Rocket,
-    description: "Deploy using saved settings",
+    description: "Redeploy an instance",
   },
   check_updates: {
     label: "Check for updates",
