@@ -39,13 +39,13 @@ import {
   type UpdateSubject,
 } from "@/lib/instance-update-kinds.server"
 import { isPlatformAdmin } from "@/lib/access-control"
-import { relayConnected, relayRpc } from "@/lib/relay-connection"
+import { relayConnectionFailing, relayRpc } from "@/lib/relay-connection"
 import {
   listPersistedRelaysEffect,
   type PersistedRelay,
 } from "@/lib/relay-registry"
 import { notificationAudienceEffect } from "@/lib/resource-audience.server"
-import { outsideOperation } from "@/operations/current"
+import { CurrentOperation, outsideOperation } from "@/operations/current"
 import { resourceKey, shared } from "@/operations/lanes"
 import { inLanes, operation } from "@/operations/operation"
 
@@ -575,8 +575,8 @@ const checkImagesEffect = (
 }
 
 /**
- * Checks every instance that checks for updates, on every Relay that's
- * connected: what Kiln's Instance update checks automation runs. A Relay
+ * Checks every instance that checks for updates, on every Relay Hearth
+ * reaches: what Kiln's Instance update checks automation runs. A Relay
  * that's away is checked on the next run after it's back.
  */
 export const checkAllInstanceUpdates = operation<void>()({
@@ -595,9 +595,14 @@ export const checkAllInstanceUpdates = operation<void>()({
     Effect.gen(function* () {
       const failed = new Set<string>()
       for (const relay of yield* listPersistedRelaysEffect()) {
-        if (!relay.enabled || !relayConnected(relay.id)) continue
+        // One still connecting, as each is when Hearth starts, is waited
+        // for; one Hearth can't reach is checked on a later run.
+        if (!relay.enabled || relayConnectionFailing(relay.id)) continue
         for (const { kind } of updatedKinds) {
           yield* checkImagesEffect(kind, relay, undefined, user?.id).pipe(
+            // Each answer is recorded in its own operation, holding its
+            // instance, which this one doesn't.
+            Effect.provideService(CurrentOperation, null),
             Effect.catchCause((cause) => {
               failed.add(relay.name)
               return logException(Cause.squash(cause), {
