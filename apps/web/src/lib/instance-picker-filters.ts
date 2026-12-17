@@ -53,6 +53,11 @@ export interface InstancePickerItem<
 > {
   /** Drawn in place of an instance's card, for what isn't an instance. */
   card?: ReactNode
+  /**
+   * More than the row's two lines hold, in a card beside it while it's
+   * hovered or reached with the arrow keys.
+   */
+  details?: ReactNode
   disabled?: boolean
   /** Set by the picker from the user's favorites. */
   favorite?: boolean

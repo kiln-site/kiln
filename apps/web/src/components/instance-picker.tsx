@@ -32,6 +32,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from "@workspace/ui/components/hover-card"
 import { Input } from "@workspace/ui/components/input"
 import {
   Popover,
@@ -332,6 +337,31 @@ function InstancePickerContentView<
   }, [includeAllGroup, includeKindGroups, items, onSelectGroup])
   const activeItemIndex =
     activeIndex >= 0 && activeIndex < visibleItems.length ? activeIndex : -1
+  // One row's details at a time: the row the pointer last rested on, else
+  // the highlighted one. Escape shuts them until the pointer or keys move.
+  const [pointerKey, setPointerKey] = React.useState<string | null>(null)
+  const [detailsShut, setDetailsShut] = React.useState(false)
+  // A hover that was still waiting to open when the arrow keys moved.
+  const keyedAt = React.useRef(0)
+  const detailsKey = detailsShut
+    ? null
+    : (pointerKey ?? visibleItems[activeItemIndex]?.key ?? null)
+  const onDetails = React.useCallback(
+    (key: string, change: "open" | "close" | "dismiss") => {
+      if (change === "open") {
+        if (performance.now() - keyedAt.current < detailsOpenDelay) return
+        setDetailsShut(false)
+        setPointerKey(key)
+      } else {
+        if (change === "dismiss") {
+          keyedAt.current = performance.now()
+          setDetailsShut(true)
+        }
+        setPointerKey((current) => (current === key ? null : current))
+      }
+    },
+    []
+  )
 
   const scrollElementRef = React.useRef<HTMLDivElement>(null)
   const rowVirtualizer = useVirtualizer({
@@ -355,6 +385,9 @@ function InstancePickerContentView<
             selectableIndexes.length
       const index = selectableIndexes[next] ?? -1
       setActiveIndex(index)
+      keyedAt.current = performance.now()
+      setPointerKey(null)
+      setDetailsShut(false)
       if (index >= 0) rowVirtualizer.scrollToIndex(index)
     },
     [activeItemIndex, rowVirtualizer, selectableIndexes]
@@ -563,6 +596,8 @@ function InstancePickerContentView<
                 >
                   <InstancePickerRowButton
                     active={virtualRow.index === activeItemIndex}
+                    detailsOpen={detailsKey === item.key}
+                    onDetails={onDetails}
                     id={instancePickerOptionId(listId, item.key)}
                     item={item}
                     locked={pendingKey !== undefined}
@@ -1050,10 +1085,15 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
   pending,
   checked,
   showKind,
+  detailsOpen,
+  onDetails,
 }: {
   active: boolean
   /** Chosen, or for a row that stands for others, how many of them are. */
   checked: "all" | "none" | "some"
+  /** Whether its details show; the picker keeps one open at a time. */
+  detailsOpen: boolean
+  onDetails: (key: string, change: "open" | "close" | "dismiss") => void
   id: string
   item: AnyPickerItem
   locked: boolean
@@ -1068,12 +1108,14 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
   const plain = isInstanceIdentity(identity)
   const kiln = plain && isKilnIdentity(identity)
 
-  return (
+  const detailsId = item.details ? `${id}-details` : undefined
+  const row = (
     <button
       type="button"
       id={id}
       role="option"
       aria-busy={pending || undefined}
+      aria-describedby={detailsId}
       aria-selected={selected}
       tabIndex={-1}
       disabled={item.disabled || locked}
@@ -1124,7 +1166,63 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
       ) : null}
     </button>
   )
+  if (!item.details) return row
+  return (
+    <>
+      <InstancePickerRowDetails
+        open={detailsOpen}
+        onChange={(change) => onDetails(item.key, change)}
+        details={item.details}
+      >
+        {row}
+      </InstancePickerRowDetails>
+      <span id={detailsId} className="sr-only">
+        {item.details}
+      </span>
+    </>
+  )
 })
+
+const detailsOpenDelay = 250
+
+// A row's details, beside it while the pointer rests on it or the arrow keys
+// reach it. Only to read: it lets the pointer through, so a stray click can't
+// land outside the picker and close it.
+function InstancePickerRowDetails({
+  open,
+  onChange,
+  children,
+  details,
+}: {
+  open: boolean
+  onChange: (change: "open" | "close" | "dismiss") => void
+  children: React.ReactElement
+  details: React.ReactNode
+}) {
+  return (
+    <HoverCard
+      open={open}
+      onOpenChange={(next) => onChange(next ? "open" : "close")}
+      openDelay={detailsOpenDelay}
+      closeDelay={60}
+    >
+      <HoverCardTrigger asChild>{children}</HoverCardTrigger>
+      <HoverCardContent
+        side="right"
+        align="start"
+        sideOffset={10}
+        collisionPadding={8}
+        aria-hidden="true"
+        // Escape closes the card, then the next one the picker.
+        onEscapeKeyDown={() => onChange("dismiss")}
+        // Never bigger than the room beside the row.
+        className="pointer-events-none z-[80] max-h-(--radix-hover-card-content-available-height) w-72 max-w-(--radix-hover-card-content-available-width) overflow-hidden"
+      >
+        {details}
+      </HoverCardContent>
+    </HoverCard>
+  )
+}
 
 // A row is chosen or not; one that stands for others is as chosen as they.
 function rowChecked(

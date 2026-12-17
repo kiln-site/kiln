@@ -37,7 +37,7 @@ export const AddDatabasePane = React.memo(function AddDatabasePane({
   onClose: () => void
   onKindChange: (kind: AddableKind) => void
 }) {
-  const tags = useNewInstanceTags()
+  const tags = useNewInstanceTags("database")
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: relays = NO_RELAYS } = useQuery({

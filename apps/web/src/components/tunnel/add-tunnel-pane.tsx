@@ -109,7 +109,7 @@ function NewTunnelForm({
   )
   const [reuse, setReuse] = React.useState("")
   const source = sources.find((t) => t.id === reuse)
-  const tags = useNewInstanceTags()
+  const tags = useNewInstanceTags("tunnel")
   const add = useAddTunnel({ onClose, onPendingChange, tagIds: tags.ids })
   const ready =
     brick !== null &&

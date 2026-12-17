@@ -7,7 +7,7 @@ import {
   useQueryClient,
   queryOptions,
 } from "@tanstack/react-query"
-import { Tag } from "lucide-react"
+import { Hourglass, Power, Tag, Variable } from "lucide-react"
 import {
   Tooltip,
   TooltipContent,
@@ -30,14 +30,37 @@ import {
   DrawerPopoverTrigger,
 } from "@/components/drawer-popover"
 import { tagName, type TagChange } from "@/lib/tags"
+import { BackupIcon } from "@/components/backup-icon"
+import {
+  tagEffectLines,
+  tagEffectTopics,
+  type TagEffectLine,
+  type TagEffectTopic,
+  type TagSubjectKind,
+} from "@/lib/tag-effects"
 import { queryKeys } from "@/lib/query-options"
-import { getTags, updateTags } from "@/server/tags"
+import { useBrowserTimeZone } from "@/lib/schedule-timing"
+import { getTagEffects, getTags, updateTags } from "@/server/tags"
 
 export const tagsQuery = queryOptions({
   queryKey: queryKeys.instanceTags,
   queryFn: ({ signal }) => getTags({ signal }),
   staleTime: 5000,
 })
+// What each tag sets off, read only while a picker is open.
+const tagEffectsQuery = queryOptions({
+  queryKey: queryKeys.instanceTagEffects,
+  queryFn: ({ signal }) => getTagEffects({ signal }),
+  staleTime: 30_000,
+})
+// Read before a picker opens, so its rows don't grow a line once they show.
+function usePrefetchTagEffects() {
+  const client = useQueryClient()
+  return React.useCallback(
+    () => void client.prefetchQuery(tagEffectsQuery),
+    [client]
+  )
+}
 type Entry = Awaited<ReturnType<typeof getTags>>["tags"][number]
 const empty: Entry[] = []
 const tagDrawerClassName =
@@ -157,7 +180,8 @@ const newTagPrompt: TagItem = pickerCreateItem({
 export function tagPickerItem(
   { id, name }: Pick<Entry, "id" | "name">,
   meta: string,
-  checked = false
+  checked = false,
+  effects?: ReadonlyArray<TagEffectLine>
 ): TagItem {
   return {
     identity: { kind: "tag", id },
@@ -165,22 +189,116 @@ export function tagPickerItem(
     name,
     meta: "",
     card: (
-      <PickerCard
-        name={name}
-        icon={
-          <Tag
-            className={
-              checked
-                ? "size-4 text-primary-ink"
-                : "size-4 text-muted-foreground"
-            }
-          />
-        }
-        meta={meta}
-        metaClassName={undefined}
-      />
+      <span className="flex min-w-0 flex-1 items-center gap-2">
+        <PickerCard
+          name={name}
+          icon={
+            <Tag
+              className={
+                checked
+                  ? "size-4 text-primary-ink"
+                  : "size-4 text-muted-foreground"
+              }
+            />
+          }
+          meta={meta}
+          metaClassName="font-sans"
+        />
+        {effects?.length ? <TagEffectIcons lines={effects} /> : null}
+      </span>
     ),
+    ...(effects?.length
+      ? { details: <TagEffectDetails name={name} lines={effects} /> }
+      : {}),
   }
+}
+
+const topics: Record<
+  TagEffectTopic,
+  { Icon: React.ComponentType<{ className?: string }>; className: string }
+> = {
+  backup: { Icon: BackupIcon, className: "text-sky-400 light:text-sky-600" },
+  power: { Icon: Power, className: "text-amber-400 light:text-amber-600" },
+  retention: {
+    Icon: Hourglass,
+    className: "text-emerald-400 light:text-emerald-600",
+  },
+  variables: {
+    Icon: Variable,
+    className: "text-violet-400 light:text-violet-600",
+  },
+}
+// Past three kinds, two icons and a count, so a row never grows.
+const visibleTopics = 3
+
+function TagEffectIcons({ lines }: { lines: ReadonlyArray<TagEffectLine> }) {
+  const all = tagEffectTopics(lines)
+  const shown =
+    all.length > visibleTopics ? all.slice(0, visibleTopics - 1) : all
+  const more = all.length - shown.length
+  return (
+    // The details say the same in words.
+    <span className="flex shrink-0 items-center gap-1" aria-hidden="true">
+      {shown.map((topic) => {
+        const { Icon, className } = topics[topic]
+        return (
+          <span
+            key={topic}
+            className="grid size-5 place-items-center rounded-[5px] border border-border/70"
+          >
+            <Icon className={`size-3 ${className}`} />
+          </span>
+        )
+      })}
+      {more ? (
+        <span className="type-meta grid h-5 min-w-5 place-items-center rounded-[5px] border border-border/70 px-1 text-muted-foreground">
+          +{more}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
+// The card's most rows. Past that, the last one counts the rest, so it never
+// outgrows the screen.
+const detailRows = 10
+
+function TagEffectDetails({
+  name,
+  lines,
+}: {
+  name: string
+  lines: ReadonlyArray<TagEffectLine>
+}) {
+  const shown =
+    lines.length > detailRows ? lines.slice(0, detailRows - 1) : lines
+  const more = lines.length - shown.length
+  return (
+    <span className="block">
+      <span className="type-technical-label block wrap-anywhere text-muted-foreground">
+        {name}
+      </span>
+      <span className="mt-2 grid gap-1.5">
+        {shown.map((line, index) => {
+          const { Icon, className } = topics[line.topics[0] ?? "backup"]
+          return (
+            // Two schedules can read the same.
+            <span key={index} className="type-meta flex items-start gap-2">
+              <Icon className={`mt-0.5 size-3.5 shrink-0 ${className}`} />
+              <span className="min-w-0 wrap-anywhere text-foreground">
+                {line.text}
+              </span>
+            </span>
+          )
+        })}
+        {more ? (
+          <span className="type-meta pl-5.5 text-muted-foreground">
+            +{more} more
+          </span>
+        ) : null}
+      </span>
+    </span>
+  )
 }
 
 export function useTagCreation(tags: Entry[], select?: (id: string) => void) {
@@ -212,6 +330,7 @@ export function TagChoices({
   editor,
   describe,
   footer,
+  kinds,
 }: {
   tags: Entry[]
   checked?: (t: Entry) => boolean | "mixed"
@@ -219,19 +338,44 @@ export function TagChoices({
   editor?: (tag: Entry, back: () => void) => React.ReactNode
   describe?: (tag: Entry) => string
   footer?: React.ReactNode
+  /** What's being tagged, so only effects that reach it show. */
+  kinds?: ReadonlyArray<TagSubjectKind>
 }) {
   const [edit, setEdit] = React.useState<Entry>()
   const create = useTagCreation(tags, toggle)
+  const { admin } = useTags()
+  const { data: effects } = useQuery({
+    ...tagEffectsQuery,
+    enabled: admin && !describe,
+  })
+  const timeZone = useBrowserTimeZone()
+  const kindsKey = kinds?.join()
+  // Formatting parses each cron, so not again on every check.
+  const linesByTag = React.useMemo(() => {
+    const reach = kindsKey?.split(",") as Array<TagSubjectKind> | undefined
+    const lines = new Map<string, Array<TagEffectLine>>()
+    for (const [id, list] of Object.entries(effects ?? {}))
+      lines.set(id, tagEffectLines(list, timeZone, reach))
+    return lines
+  }, [effects, timeZone, kindsKey])
   if (edit && editor) return editor(edit, () => setEdit(undefined))
   const selected = new Set<string>()
   const items: TagItem[] = tags.map((t) => {
     const state = checked?.(t)
     if (state) selected.add(t.id)
-    const count = t.members.length
+    const lines = linesByTag.get(t.id) ?? []
+    // Every row keeps its second line, even before the effects arrive.
     const meta =
-      describe?.(t) ?? count + (count === 1 ? " instance" : " instances")
+      describe?.(t) ??
+      (!effects
+        ? "\u00a0"
+        : lines.length
+          ? `${lines.length} ${lines.length === 1 ? "effect" : "effects"}`
+          : effects[t.id]?.length
+            ? "No effect here"
+            : "Label only")
     return {
-      ...tagPickerItem(t, meta, !!state),
+      ...tagPickerItem(t, meta, !!state, describe ? undefined : lines),
       ...(state === "mixed" ? { stands: [t.id, "partial"] } : {}),
     }
   })
@@ -287,6 +431,7 @@ export function TagMenu({
 }) {
   const { admin } = useTags()
   const [open, setOpen] = React.useState(false)
+  const prefetch = usePrefetchTagEffects()
   if (!admin) return null
   return (
     <DrawerPopover open={open} onOpenChange={setOpen}>
@@ -295,6 +440,8 @@ export function TagMenu({
           <DrawerPopoverTrigger asChild>
             <Button
               type="button"
+              onFocus={prefetch}
+              onPointerEnter={prefetch}
               aria-label={label}
               variant="outline"
               className="shrink-0"
@@ -331,6 +478,8 @@ export function TagButton({
 }) {
   const { tags, admin } = useTags()
   const [open, setOpen] = React.useState(false)
+  const prefetchEffects = usePrefetchTagEffects()
+  const prefetch = admin ? prefetchEffects : undefined
   const selected = tags.filter((t) => subjects.some((s) => contains(t, s)))
   const label = selected.map((t) => t.name).join(", ")
   if (!admin && (!compact || !selected.length)) return null
@@ -341,6 +490,8 @@ export function TagButton({
           <DrawerPopoverTrigger asChild>
             <Button
               type="button"
+              onFocus={prefetch}
+              onPointerEnter={prefetch}
               variant={compact && !profile ? "ghost" : "outline"}
               size={compact ? "icon-sm" : "sm"}
               className={
@@ -434,6 +585,7 @@ function TagEditor({
       tags={tags}
       checked={checked}
       toggle={toggle}
+      kinds={[...new Set(selection.map((s) => s.kind))]}
       footer={
         add.length + remove.length > 0 ? (
           <div className="grid max-h-48 shrink-0 gap-2 overflow-auto border-t p-3">
@@ -467,12 +619,16 @@ function TagEditor({
 export function TagField({
   value,
   onChange,
+  kind,
 }: {
   value: string[]
   onChange: (ids: string[]) => void
+  /** What the tags will go on. */
+  kind: TagSubjectKind
 }) {
   const [open, setOpen] = React.useState(false)
   const { admin, tags } = useTags()
+  const prefetch = usePrefetchTagEffects()
   if (!admin) return null
   const selected = tags.filter((t) => value.includes(t.id))
   return (
@@ -481,6 +637,8 @@ export function TagField({
         <DrawerPopoverTrigger asChild>
           <Button
             type="button"
+            onFocus={prefetch}
+            onPointerEnter={prefetch}
             variant="outline"
             size="sm"
             className="max-w-full justify-start"
@@ -501,6 +659,7 @@ export function TagField({
         >
           <TagChoices
             tags={tags}
+            kinds={[kind]}
             checked={(t) => value.includes(t.id)}
             toggle={(id) =>
               onChange(
@@ -520,10 +679,10 @@ export function showTagWarning({ tagWarning }: { tagWarning?: string }) {
   if (tagWarning) showToast({ type: "warning", message: tagWarning })
 }
 
-export function useNewInstanceTags() {
+export function useNewInstanceTags(kind: InstanceKind) {
   const [ids, setIds] = React.useState<string[]>([])
   return {
-    field: <TagField value={ids} onChange={setIds} />,
+    field: <TagField value={ids} onChange={setIds} kind={kind} />,
     ids,
   }
 }

@@ -81,6 +81,7 @@ const hearthRealtimeQueryScopes = {
   ],
   "backup-settings": [
     exact(["backups", "tag-retention"]),
+    exact(queryKeys.instanceTagEffects),
     prefix(["backups", "policy"]),
     prefix(["backups", "usage"]),
   ],
@@ -121,6 +122,8 @@ const hearthRealtimeQueryScopes = {
   ],
   // Which group an instance is in, on the pages of its members.
   "instance-groups": groupQueries,
+  // What a tag sets off follows schedules, retention and variables, never
+  // membership, so tag edits leave it be.
   "instance-tags": [
     exact(queryKeys.instanceTags),
     prefix(["shared-values"]),
@@ -168,7 +171,11 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.updateIndicator),
   ],
   "resource-deletions": [prefix(["resource-deletion"])],
-  schedules: [exact(queryKeys.schedules.all)],
+  // A tag picker says what each tag's schedules do.
+  schedules: [
+    exact(queryKeys.schedules.all),
+    exact(queryKeys.instanceTagEffects),
+  ],
   security: [prefix(["security"])],
   tailscale: [exact(queryKeys.tunnels), exact(queryKeys.instanceTags)],
   // Only the sidebar's button: the updater holds its own reads still while
