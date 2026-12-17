@@ -82,6 +82,7 @@ import {
 
 import { tagIds } from "@/lib/tags"
 import { waitingSchedule } from "@/lib/schedule-tags"
+import { allInstancesName, systemOwner } from "@/lib/system-schedules"
 import { refuseKilnAutomationChange } from "@/server/system-schedules.server"
 import { tagKey } from "@/server/tag-membership.server"
 import { saveTagSelection } from "@/server/schedule-tags.server"
@@ -256,8 +257,13 @@ function scheduleOptions(
     context.relays.map((relay) => [relay.id, relay.name])
   )
   return targets.flatMap((target) => {
-    // Kiln's backups are platform administrators' alone.
-    if (target.kind === "relay" && !isPlatformAdmin(user)) return []
+    // Kiln's backups, and what reaches every instance, are platform
+    // administrators' alone.
+    if (
+      (target.kind === "relay" || target.kind === "all") &&
+      !isPlatformAdmin(user)
+    )
+      return []
     if (
       !hasScheduleTargetPermission({
         grants,
@@ -1035,11 +1041,22 @@ function requireScheduleAuthorization(input: {
 
 async function loadTargetDirectory(): Promise<Array<ScheduleTarget>> {
   const [rows] = await databasePool.query<TargetDirectoryRow[]>(
-    // A Relay target is Kiln itself, backed up on that Relay.
+    // A Relay target is Kiln itself, backed up on that Relay. All instances
+    // is kept where Kiln's own automations are.
     `SELECT relay.id AS id, 'relay' AS kind, 'Kiln' AS name,
             relay.id AS relay_id
        FROM ${databaseTable("relay")} relay
       WHERE relay.enabled = TRUE
+      UNION ALL
+     (SELECT relay.id, 'all', ?, relay.id
+        FROM ${databaseTable("schedule_target")} target
+        JOIN ${databaseTable("schedule")} schedule
+          ON schedule.id = target.schedule_id
+         AND schedule.created_by = ? AND schedule.deleted_at IS NULL
+        JOIN ${databaseTable("relay")} relay
+          ON relay.id = target.relay_id AND relay.enabled = TRUE
+       ORDER BY relay.id
+       LIMIT 1)
       UNION ALL
      SELECT relay.id, 'node', relay.name, relay.id
        FROM ${databaseTable("relay")} relay
@@ -1062,7 +1079,8 @@ async function loadTargetDirectory(): Promise<Array<ScheduleTarget>> {
        FROM ${databaseTable("app")} app
        JOIN ${databaseTable("relay")} relay ON relay.id = app.relay_id
       WHERE relay.enabled = TRUE
-      ORDER BY relay_id, kind, name`
+      ORDER BY relay_id, kind, name`,
+    [allInstancesName, systemOwner]
   )
   return rows.map((row) =>
     scheduleTargetSchema.parse({

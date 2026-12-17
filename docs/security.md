@@ -84,12 +84,14 @@ Relay stays covered:
    producing an SBOM (a Syft JSON document). An image is identified by its
    content-addressed ID, so each one is inventoried once; redeploying to a new
    image inventories that image. The host's packages change outside Kiln, so
-   its inventory is collected again once a day, or when someone scans now.
+   Kiln's **Security inventory** [automation](schedules.md#kiln-automations)
+   asks for a new host inventory daily by default, as does scanning now.
 2. **Matching, in Hearth.** Hearth keeps every inventory in its database and
    checks each against [Grype](https://github.com/anchore/grype)'s
    vulnerability database: when it arrives, and all of them again whenever
-   that database changes, which Hearth looks for every six hours. Anchore
-   rebuilds it daily from distribution advisories (Debian, Ubuntu, Alpine,
+   that database changes. Kiln's **Vulnerability database refresh**
+   [automation](schedules.md#kiln-automations) looks for a new one every six
+   hours by default. Anchore rebuilds it daily from distribution advisories (Debian, Ubuntu, Alpine,
    Red Hat, and others), GitHub's advisories for language packages, NVD (which
    catches software built from source, like PHP in the official `php`
    images), CISA's known exploited list, and EPSS.

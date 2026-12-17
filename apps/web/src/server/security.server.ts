@@ -529,10 +529,13 @@ export const refreshSecurity = operation<Refresh>()({
       return relays.length > 0
     }),
   changed: (requested) => requested,
-  audit: ({ input }) =>
-    input.mode === "inventory" && input.relayId
-      ? { kind: "relay", id: input.relayId, relayId: input.relayId }
-      : { kind: "security", id: input.mode },
+  // Kiln's own refreshes show in its automations' history.
+  audit: ({ input, user }) =>
+    user === null
+      ? null
+      : input.mode === "inventory" && input.relayId
+        ? { kind: "relay", id: input.relayId, relayId: input.relayId }
+        : { kind: "security", id: input.mode },
 })
 
 async function scanSecurityNowFor(

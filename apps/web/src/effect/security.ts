@@ -27,7 +27,7 @@ import { hearthSettings, readHearthSetting } from "@/lib/settings"
 const HOST_SBOM = "host"
 // An inventory that failed is asked for again after this long.
 const INVENTORY_RETRY_MS = 6 * 60 * 60_000
-// The host's packages change; its inventory is collected again this often.
+// The oldest cached inventory we'll accept for a newly paired host.
 export const HOST_INVENTORY_MAX_AGE_MS = 24 * 60 * 60_000
 // A check that failed is tried again this long after.
 const MATCH_RETRY_MS = 60 * 60_000
@@ -205,8 +205,8 @@ export interface DueInventory {
 
 /**
  * The Relay's inventories Hearth should ask for: images it has none of yet,
- * failures due another try, its host when that's old, and any someone
- * asked to scan again.
+ * failures due another try, and any expressly requested, including by
+ * Kiln's Security inventory automation.
  */
 export const dueInventoriesEffect = Effect.fn("security.dueInventories")(
   function* (relayId: string) {
@@ -233,20 +233,9 @@ export const dueInventoriesEffect = Effect.fn("security.dueInventories")(
                    OR inventory_attempted_at < ?))
             OR (document IS NULL
                  AND (inventory_attempted_at IS NULL
-                   OR inventory_attempted_at < ?))
-            OR (sbom_key = ? AND collected_at < ?
-                 AND (inventory_attempted_at IS NULL
                    OR inventory_attempted_at < ?)))
         ORDER BY sbom_key = ? DESC, sbom_key`,
-      [
-        relayId,
-        now - INVENTORY_RETRY_MS,
-        now - INVENTORY_RETRY_MS,
-        HOST_SBOM,
-        now - HOST_INVENTORY_MAX_AGE_MS,
-        now - INVENTORY_RETRY_MS,
-        HOST_SBOM,
-      ]
+      [relayId, now - INVENTORY_RETRY_MS, now - INVENTORY_RETRY_MS, HOST_SBOM]
     )
     return rows.map((row): DueInventory => ({
       collectedAt: row.collected_at === null ? null : Number(row.collected_at),

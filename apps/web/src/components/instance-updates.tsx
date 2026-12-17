@@ -313,7 +313,7 @@ function InstanceUpdatesDialog({
           <DialogTitle>Updates</DialogTitle>
           <DialogDescription>
             {updates.brickOnly ? (
-              "Kiln checks its Brick every hour for a newer revision."
+              "Kiln checks its Brick for a newer revision, hourly by default."
             ) : (
               <>
                 Kiln checks{" "}
@@ -324,7 +324,7 @@ function InstanceUpdatesDialog({
                 ) : (
                   "its image"
                 )}{" "}
-                every hour for a newer one.
+                for a newer one, hourly by default.
               </>
             )}
           </DialogDescription>

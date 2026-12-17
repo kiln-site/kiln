@@ -151,6 +151,38 @@ export const latestKilnReleasesEffect = Effect.fn("releases.listLatest")(
 )
 
 /**
+ * The newest releases, as `latestKilnReleasesEffect` gives them, and the
+ * newest stable release Hearth knows of even when more nightlies than that
+ * have shipped since it, so a scheduled update on `:latest` never takes a
+ * run of nightlies for a repository with no stable release.
+ */
+export const scheduledKilnReleasesEffect = Effect.fn("releases.listScheduled")(
+  function* () {
+    const latest = yield* latestKilnReleasesEffect()
+    if (latest.releases.some((release) => release.channel === "stable"))
+      return latest
+    const database = yield* Database
+    const [stable] = yield* database.queryRows<ReleaseRow>(
+      "releases.newestStable",
+      `SELECT tag, version, name, channel, aliases, notes, url, manifest_url, published_at
+         FROM ${databaseTable("system_release")}
+        WHERE channel = 'stable'
+        ORDER BY published_at DESC, tag DESC
+        LIMIT 1`
+    )
+    return stable
+      ? {
+          ...latest,
+          releases: orderKilnReleases([
+            ...latest.releases,
+            publicRelease(stable),
+          ]),
+        }
+      : latest
+  }
+)
+
+/**
  * One page of release history older than `cursor`, newest first. Hearth
  * fetches older pages from GitHub only when someone reaches the end of the
  * releases it already has.
@@ -240,73 +272,75 @@ export const recordComponentVersionsEffect = Effect.fn(
 // The span includes waiting for another request's check, which this one
 // then shares; `releases.github` says whether this one asked GitHub.
 const syncReleaseFeed = (maxAgeMs: number) =>
-  feedLock.withPermits(1)(
-  Effect.gen(function* () {
-    const repository = kilnGitRepository()
-    const now = yield* Clock.currentTimeMillis
-    const stored = yield* loadFeedState
-    const current = stored?.repository === repository ? stored : null
-    if (current && now - current.checkedAt < maxAgeMs) {
-      yield* Effect.annotateCurrentSpan("releases.github", false)
-      return { failed: current.failed === true, state: current }
-    }
-    yield* Effect.annotateCurrentSpan("releases.github", true)
+  feedLock
+    .withPermits(1)(
+      Effect.gen(function* () {
+        const repository = kilnGitRepository()
+        const now = yield* Clock.currentTimeMillis
+        const stored = yield* loadFeedState
+        const current = stored?.repository === repository ? stored : null
+        if (current && now - current.checkedAt < maxAgeMs) {
+          yield* Effect.annotateCurrentSpan("releases.github", false)
+          return { failed: current.failed === true, state: current }
+        }
+        yield* Effect.annotateCurrentSpan("releases.github", true)
 
-    const database = yield* Database
-    if (!current) {
-      // A different repository is a different release history.
-      yield* database.execute(
-        "releases.clear",
-        `DELETE FROM ${databaseTable("system_release")}`
-      )
-    }
-    const checked = yield* catchUpWithGitHub(current).pipe(
-      Effect.tap(() => resolvePendingAliases),
-      Effect.map(({ added, historyPage }) => ({
-        added,
-        failed: false,
-        historyPage,
-      })),
-      Effect.catch((error) =>
-        // Serve what Hearth has, and wait out the interval before asking
-        // again rather than spending the rate limit on retries.
-        current
-          ? Effect.logWarning(
-              "Could not check GitHub for Kiln releases",
-              error
-            ).pipe(
-              Effect.as({
-                added: 0,
-                failed: true,
-                historyPage: current.historyPage,
-              })
-            )
-          : Effect.fail(error)
-      )
-    )
-    const next: FeedState = {
-      checkedAt: now,
-      failed: checked.failed,
-      historyPage: checked.historyPage,
-      repository,
-    }
-    yield* saveFeedState(next)
-    // The sidebar's update button reads the releases Hearth has.
-    if (checked.added > 0) {
-      publishRealtimeChange({
-        audience: { kind: "authenticated" },
-        topics: ["updates"],
-        type: "hearth.invalidate",
+        const database = yield* Database
+        if (!current) {
+          // A different repository is a different release history.
+          yield* database.execute(
+            "releases.clear",
+            `DELETE FROM ${databaseTable("system_release")}`
+          )
+        }
+        const checked = yield* catchUpWithGitHub(current).pipe(
+          Effect.tap(() => resolvePendingAliases),
+          Effect.map(({ added, historyPage }) => ({
+            added,
+            failed: false,
+            historyPage,
+          })),
+          Effect.catch((error) =>
+            // Serve what Hearth has, and wait out the interval before asking
+            // again rather than spending the rate limit on retries.
+            current
+              ? Effect.logWarning(
+                  "Could not check GitHub for Kiln releases",
+                  error
+                ).pipe(
+                  Effect.as({
+                    added: 0,
+                    failed: true,
+                    historyPage: current.historyPage,
+                  })
+                )
+              : Effect.fail(error)
+          )
+        )
+        const next: FeedState = {
+          checkedAt: now,
+          failed: checked.failed,
+          historyPage: checked.historyPage,
+          repository,
+        }
+        yield* saveFeedState(next)
+        // The sidebar's update button reads the releases Hearth has.
+        if (checked.added > 0) {
+          publishRealtimeChange({
+            audience: { kind: "authenticated" },
+            topics: ["updates"],
+            type: "hearth.invalidate",
+          })
+        }
+        yield* Effect.annotateCurrentSpan("releases.failed", checked.failed)
+        return { failed: checked.failed, state: next }
       })
-    }
-    yield* Effect.annotateCurrentSpan("releases.failed", checked.failed)
-    return { failed: checked.failed, state: next }
-  })
-).pipe(
-    Effect.withSpan("releases.sync", {
-      attributes: { "releases.maxAgeMs": maxAgeMs },
-    })
-  )
+    )
+    .pipe(
+      Effect.withSpan("releases.sync", {
+        attributes: { "releases.maxAgeMs": maxAgeMs },
+      })
+    )
 
 const catchUpWithGitHub = Effect.fnUntraced(function* (
   current: FeedState | null

@@ -52,6 +52,11 @@ Steps, each run on every target it supports:
   scheduled backups are admitted, named, and cataloged.
 - **Wait**: pauses the whole sequence, from milliseconds to days.
 
+**All instances** is one target for every game server, database and App on
+every Relay, as they are when the step runs, so it names no instance and
+takes in ones made later. Only platform administrators can choose it, and
+only **Check for updates** runs on it.
+
 A step on a target it doesn't support, such as a command on Kiln, power on
 a volume, or an incremental backup of a database, is recorded as
 `skipped_unsupported`; one
@@ -303,7 +308,8 @@ starting the child again.
 **Update Kiln** must be the last step. If another schedule calls it, that
 call must also be last, all the way up the chain. It requires a platform
 administrator, a supported release build, and an eligible installation.
-It checks enabled Relays, pins one release, and submits a durable update.
+It checks enabled Relays, pins the newest release on the channel Kiln
+follows (`:latest` or `:latest-nightly`), and submits a durable update.
 Success means the updater accepted the work. Check Updates for rollout
 progress.
 If Hearth is being replaced, its new process must report the pinned version
@@ -321,22 +327,38 @@ is deleted.
 
 Deleting a Relay deletes the schedules that target only its instances and
 no tag. A schedule that keeps other targets stops naming the deleted ones in
-its steps.
+its steps. **All instances** isn't any one Relay's: it's kept where Kiln's
+automations are, and moves with them, or to another enabled Relay when its
+Relay is deleted.
 
 Administrators open one in the schedule editor like any other. Only its
-timing can change, within the bounds shown under it, and it can be turned
-off and on again. It can't be deleted, but it can be run now, duplicated
-into an ordinary schedule, or run by another schedule's **Run schedule**
-step. Hearth puts back what it does and targets, but leaves it off when
-someone turned it off. A Kiln automation acts as
+timing can change, within the bounds shown under it, and it must repeat
+every week: no month, day of the month or `H`. It can be turned off and on
+again. It can't be deleted, but it can be run now, duplicated into an
+ordinary schedule, or run by another schedule's **Run schedule** step.
+Hearth puts back what it does and targets, but leaves it off when someone
+turned it off. A Kiln automation acts as
 Hearth rather than as any one administrator, so it keeps running when people
 leave. After downtime, its one overdue occurrence runs late instead of being
-missed. Hearth keeps its latest 50 runs, apart from the latest 1,000 runs of
-everyone else's schedules.
+missed, except for Update Kiln, which waits for its next time so an update
+never lands outside the window people chose. Hearth keeps its latest 50
+runs, apart from the latest 1,000 runs of everyone else's schedules.
 
-| Automation          | Does                      | Default          | Bounds              |
-| ------------------- | ------------------------- | ---------------- | ------------------- |
-| Kiln release checks | Check for updates on Kiln | Every 15 minutes | 15 minutes to a day |
+| Automation                     | Does                                   | Default          | Bounds              |
+| ------------------------------ | -------------------------------------- | ---------------- | ------------------- |
+| Kiln release checks            | Check for updates on Kiln              | Every 15 minutes | 15 minutes to a day |
+| Update Kiln                    | Update Kiln on Kiln                    | Daily, 00:30 UTC | A day to a week     |
+| Instance update checks         | Check for updates on All instances     | Every hour       | An hour to a day    |
+| Security inventory             | Refresh software inventory on Kiln     | Daily, 02:30 UTC | 6 hours to a day    |
+| Vulnerability database refresh | Refresh vulnerability database on Kiln | Every 6 hours    | An hour to a day    |
 
 **Kiln release checks** refreshes the release feed and tells
-administrators of a newer stable release. It never installs anything.
+administrators of a newer stable release. **Update Kiln** installs a newer
+release on the channel Kiln follows on Hearth and every Relay; see
+[Versioning and updates](versioning-and-updates.md).
+**Instance update checks** asks every Relay Hearth reaches about each
+instance that checks for updates, waiting for one still connecting after
+Hearth starts; see [Instance updates](instance-updates.md#checks).
+The security automations ask the scanner for a new host inventory on every
+Relay and for new vulnerability data; see [Security](security.md). While
+scans are paused they do nothing.

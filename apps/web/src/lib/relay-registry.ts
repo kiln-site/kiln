@@ -48,6 +48,7 @@ import {
   type RelayControlDirection,
 } from "@/lib/relay-control-endpoint"
 import { relayNameForNewPairing } from "@/lib/relay-names"
+import { keepAllInstancesOn } from "@/lib/schedule-all-instances.server"
 import { systemOwner } from "@/lib/system-schedules"
 import { CredentialError, ResourceNotFoundError } from "@/effect/errors"
 import { runAppEffect } from "@/effect/runtime"
@@ -1278,6 +1279,17 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
           `DELETE FROM ${databaseTable("tunnel_gateway")} WHERE relay_id = ?`,
           [id]
         )
+        // All instances is kept on a Relay only to have somewhere to keep
+        // it, so it moves to another, and the steps that name it with it.
+        const [heir] = yield* transaction.queryRows<
+          RowDataPacket & { id: string }
+        >(
+          `SELECT id FROM ${databaseTable("relay")}
+            WHERE id <> ? AND enabled = TRUE
+            ORDER BY name, created_at LIMIT 1`,
+          [id]
+        )
+        if (heir) yield* keepAllInstancesOn(transaction, heir.id, now, id)
         // Its schedule targets go with it. A schedule that targets only
         // this Relay and no tag is left with nothing to run, so it's
         // deleted, as when its last target is. One of Kiln's own comes back

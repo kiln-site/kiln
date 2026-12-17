@@ -105,9 +105,11 @@ const claim = operation<Claim>()({
               )
           }
           // Kiln needs its own automations to run: after downtime, the one
-          // overdue occurrence runs late rather than being missed.
+          // overdue occurrence runs late rather than being missed, unless it
+          // waits for its next time, as an update does.
+          const runsLate = kiln && !systemSchedule(schedule.id)?.skipsMissed
           const missed =
-            active || (!kiln && due !== undefined && now - due >= 60_000)
+            active || (!runsLate && due !== undefined && now - due >= 60_000)
           const run = scheduleRunSchema.parse({
             id: randomBytes(16).toString("hex"),
             scheduleId: schedule.id,

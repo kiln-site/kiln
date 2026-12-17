@@ -68,11 +68,13 @@ import {
 //
 // Every 15 minutes Hearth asks each Relay what it runs, which costs it one
 // container listing, and asks for an inventory of each image it hasn't seen,
-// and of the host once a day. Inventories stay in Hearth's database, so a
-// Relay that's unreachable is still covered by what it last reported.
+// and of the host when Kiln's Security inventory automation asks for one.
+// Inventories stay in Hearth's database, so a Relay that's unreachable is
+// still covered by what it last reported.
 //
 // Grype checks each new inventory, and every inventory again whenever its
-// vulnerability database changes, which Hearth looks for every six hours.
+// vulnerability database changes, which Kiln's Vulnerability database
+// refresh automation asks it to look for.
 // Findings nobody has heard of go to the people who can act on them.
 //
 // A platform administrator can pause all of it: no Relay is asked for
@@ -84,7 +86,6 @@ const sweepInterval = "2 minutes"
 const syncIntervalMs = 15 * 60_000
 // After the host was busy, how soon to ask again.
 const busyRetryMs = 5 * 60_000
-const databaseCheckIntervalMs = 6 * 60 * 60_000
 // How long one sweep spends collecting from one Relay, and checking
 // inventories, before it moves on. What's left continues in the next sweep,
 // which comes at once, so a slow Relay or a new vulnerability database can't
@@ -100,7 +101,7 @@ declare global {
   var kilnSecuritySweep: Fiber.Fiber<void> | undefined
   var kilnSecuritySynced: Map<string, number> | undefined
   var kilnSecurityDatabase:
-    | { builtAt: number | null; checkedAt: number; failure: string | null }
+    | { builtAt: number | null; failure: string | null }
     | undefined
   var kilnSecurityWake: Queue.Queue<void> | undefined
 }
@@ -191,9 +192,8 @@ const collectInventoryEffect = Effect.fn("Security.collectInventory")(
             kind: "image",
           }
     const now = yield* Clock.currentTimeMillis
-    // An image's inventory never changes; the host's is wanted newer than
-    // the one Hearth has, than a day old, and than whatever asked for it: one
-    // the Relay collected before a package update doesn't show that update.
+    // Reuse image inventories. A host inventory must be newer than the
+    // previous one and than any package update or request for one.
     const collectedAfter =
       target.kind === "image"
         ? null
@@ -326,19 +326,12 @@ const currentDatabaseEffect = Effect.fnUntraced(function* (
   requestedAt: number | null
 ) {
   const grype = yield* Grype
-  const now = yield* Clock.currentTimeMillis
   const state = (globalThis.kilnSecurityDatabase ??= {
     builtAt: null,
-    checkedAt: 0,
     failure: null,
   })
   if (state.builtAt === null) state.builtAt = yield* grype.databaseBuiltAt()
-  if (
-    state.builtAt === null ||
-    requestedAt !== null ||
-    now - state.checkedAt >= databaseCheckIntervalMs
-  ) {
-    state.checkedAt = now
+  if (state.builtAt === null || requestedAt !== null) {
     const updated = yield* grype.updateDatabase().pipe(Effect.result)
     if (updated._tag === "Failure") {
       if (state.failure !== updated.failure.message) {

@@ -200,7 +200,9 @@ function BackupConfigurationForm({
       // An App is backed up as its volumes.
       ({ kind }) =>
         kind === "app" ||
-        (kind !== "relay" && backupTargetSupportsIncremental(kind))
+        (kind !== "relay" &&
+          kind !== "all" &&
+          backupTargetSupportsIncremental(kind))
     )
   // Kiln's own backup goes only where the platform keeps its own.
   const platformChosen = chosen.some(({ kind }) => kind === "platform")

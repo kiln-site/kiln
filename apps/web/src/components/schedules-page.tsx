@@ -37,6 +37,7 @@ import {
   FolderSync,
   GripVertical,
   History,
+  Layers,
   ListTodo,
   LoaderCircle,
   Pencil,
@@ -1318,7 +1319,8 @@ function scheduleHistoryRuns(
 /** A schedule or sync target, by the kind the instance picker uses. */
 interface HistoryTarget {
   id: string
-  kind: InstancePickerKind | "volume"
+  /** `all` is every game server, database and App. */
+  kind: InstancePickerKind | "volume" | "all"
   name: string
   /** Kiln itself, distinct from a Relay on which it runs. */
   platform?: boolean
@@ -1418,7 +1420,7 @@ function historyTargetCounts(
     else if (target.kind === "app") counts.apps += 1
     else if (target.kind === "database") counts.databases += 1
     else if (target.kind === "volume") counts.volumes += 1
-    else if (!target.platform) counts.relays += 1
+    else if (target.kind === "relay" && !target.platform) counts.relays += 1
   }
   return counts
 }
@@ -1427,6 +1429,7 @@ function scheduleHistoryTarget(
   target: ScheduleTarget,
   relayName?: string
 ): HistoryTarget {
+  if (target.kind === "all") return { ...target, kind: "all", relayName }
   return {
     id: target.kind === "relay" ? target.relayId : target.id,
     kind:
@@ -1860,9 +1863,14 @@ const HistoryTargets = React.memo(function HistoryTargets({
           aria-label={`${targets.length} ${targets.length === 1 ? "target" : "targets"} for ${name}`}
           className="type-meta relative z-10 -mx-1.5 flex h-8 min-w-0 items-center gap-3 rounded-md px-1.5 text-muted-foreground transition-colors outline-none hover:bg-muted/55 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-muted/55"
         >
-          {targets.some((target) => target.platform) ? (
+          {targets.some(
+            (target) => target.platform || target.kind === "all"
+          ) ? (
             <span className="text-foreground">
-              Kiln{targets.length > 1 ? ` + ${targets.length - 1}` : ""}
+              {targets.some((target) => target.platform)
+                ? "Kiln"
+                : "All instances"}
+              {targets.length > 1 ? ` + ${targets.length - 1}` : ""}
             </span>
           ) : (
             <InstanceKindCounts counts={counts} />
@@ -1934,11 +1942,11 @@ function historyTargetPickerItem(
   servers: ReadonlyMap<string, HistoryTargetServer> | undefined,
   runRelayName: string
 ): AnyInstancePickerItem {
-  if (target.kind === "volume") {
+  if (target.kind === "volume" || target.kind === "all") {
     return targetPickerItem({
       id: target.id,
       key: `${target.kind}:${target.relayId}:${target.id}`,
-      kind: "volume",
+      kind: target.kind,
       name: target.name,
       relayId: target.relayId,
       relayName: target.relayName ?? runRelayName,
@@ -4302,7 +4310,9 @@ function TargetIcon({
       ? ServerKindIcon
       : kind === "volume"
         ? VolumeKindIcon
-        : instanceKindIcons[kind === "node" ? "relay" : kind]
+        : kind === "all"
+          ? Layers
+          : instanceKindIcons[kind === "node" ? "relay" : kind]
   return <Icon className={className} aria-hidden="true" />
 }
 

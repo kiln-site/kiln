@@ -41,10 +41,6 @@ import {
 import { resumeTunnelDeletion } from "./lib/tunnel-deletion.server"
 import { reconcileResourceDeletions } from "./lib/resource-deletion.server"
 import {
-  startInstanceUpdateChecks,
-  stopInstanceUpdateChecks,
-} from "./lib/instance-updates.server"
-import {
   startIconDetection,
   stopIconDetection,
 } from "./lib/icon-detection.server"
@@ -107,7 +103,6 @@ forkPromise(
 startInstanceDirectorySync()
 startGitHubSyncPolling()
 startAppDeploymentPolling()
-startInstanceUpdateChecks()
 startIconDetection()
 startSecurityScans()
 startRelayMetrics(relayConnectionsCapacity, relayPassthroughUsages)
@@ -257,7 +252,6 @@ export function shutdownHearth(): Promise<void> {
     stopInstanceDirectorySync(),
     stopGitHubSyncPolling(),
     stopAppDeploymentPolling(),
-    stopInstanceUpdateChecks(),
     stopIconDetection(),
     stopBackupMaintenance(),
     stopPollingWorkers(),

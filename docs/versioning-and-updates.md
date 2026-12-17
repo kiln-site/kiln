@@ -71,6 +71,21 @@ every 15 minutes by default, so the sidebar's update button shows a new
 release without anyone opening the dialog. Hearth refuses to start an update
 when its latest release is no longer the one the person confirmed.
 
+The [Update Kiln](schedules.md#kiln-automations) automation installs a new
+release by itself, daily at 00:30 UTC by default: Hearth first, then every
+Relay behind it, under the rules below for one-click updates. It stays on
+the channel Kiln follows by its image tag: with Hearth on `:latest` it
+installs only stable releases, the newest one Hearth knows of however many
+nightlies have shipped since, and nothing before the first stable release;
+on `:latest-nightly` it installs the newest release of either kind. When Hearth's container
+is out of sight or pinned, the tag every updatable Relay shares decides, and
+when that can't be told the run fails without installing anything. An
+administrator's scheduled Update Kiln action does the same. Administrators who
+would rather update by hand can turn Update Kiln off in Automations →
+Schedules. It does
+nothing when Kiln is current, or on a development build. When a target can't
+be updated, the run fails with the reason and nothing is installed.
+
 One-click updates are enabled only when all of these are true:
 
 1. The target is a Hearth or Relay image from the configured distribution.

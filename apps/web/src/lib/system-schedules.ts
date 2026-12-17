@@ -30,8 +30,13 @@ export interface SystemSchedule {
   /** The most minutes allowed between two runs. */
   readonly maxMinutes: number
   readonly actions: ReadonlyArray<ScheduleAction>
-  /** Kiln itself, the installation-wide target. */
-  readonly target: "kiln"
+  /**
+   * Skip an occurrence missed while Hearth was down, rather than running it
+   * late: an update waits for the time people chose for it.
+   */
+  readonly skipsMissed?: true
+  /** Kiln itself, or every game server, database and App. */
+  readonly target: "kiln" | "all"
 }
 
 export const systemSchedules: ReadonlyArray<SystemSchedule> = [
@@ -39,7 +44,7 @@ export const systemSchedules: ReadonlyArray<SystemSchedule> = [
     id: "3126c8fb-ad64-4841-9dba-abc89257a221",
     name: "Kiln release checks",
     description:
-      "Checks for Kiln releases and tells administrators about a new stable version. It never installs one.",
+      "Checks for Kiln releases and tells administrators about a new stable version. Update Kiln installs it.",
     cron: "*/15 * * * *",
     minMinutes: 15,
     maxMinutes: 24 * 60,
@@ -48,7 +53,71 @@ export const systemSchedules: ReadonlyArray<SystemSchedule> = [
     ],
     target: "kiln",
   },
+  {
+    id: "fe5edab9-b96a-4371-8a3b-19bdca18c4a7",
+    name: "Update Kiln",
+    description:
+      "Installs a new Kiln release on Hearth and every Relay behind it, from the channel Kiln follows: stable on :latest, nightly on :latest-nightly. When Kiln is current, it does nothing.",
+    cron: "30 0 * * *",
+    minMinutes: 24 * 60,
+    maxMinutes: 7 * 24 * 60,
+    actions: [
+      { id: "179dbb4d-e8f5-4670-9327-057f1453b8b9", type: "update_kiln" },
+    ],
+    skipsMissed: true,
+    target: "kiln",
+  },
+  {
+    id: "d5edad38-5e8b-4e4e-948e-a8e7625a929b",
+    name: "Instance update checks",
+    description:
+      "Checks every game server, database and App for a newer image, and starts the updates each is set to take on its own.",
+    cron: "0 * * * *",
+    minMinutes: 60,
+    maxMinutes: 24 * 60,
+    actions: [
+      { id: "dd7a828b-1748-4d2a-85f0-a52aff5f860d", type: "check_updates" },
+    ],
+    target: "all",
+  },
+  {
+    id: "cc7938f3-9d7f-4bf0-9f54-9ef1e075bf66",
+    name: "Security inventory",
+    description:
+      "Lists the packages installed on each Relay's host, so security scans see what changed outside Kiln.",
+    cron: "30 2 * * *",
+    minMinutes: 6 * 60,
+    maxMinutes: 24 * 60,
+    actions: [
+      {
+        id: "57ef3e39-b226-473e-a701-186dda5d318a",
+        mode: "inventory",
+        type: "security_scan",
+      },
+    ],
+    target: "kiln",
+  },
+  {
+    id: "086139ea-7839-4b86-aa12-5970a1d8172c",
+    name: "Vulnerability database refresh",
+    description:
+      "Downloads new vulnerability data and checks every inventory against it.",
+    cron: "10 */6 * * *",
+    minMinutes: 60,
+    maxMinutes: 24 * 60,
+    actions: [
+      {
+        id: "91663326-1c7a-4da1-a50b-40f2b9670017",
+        mode: "database",
+        type: "security_scan",
+      },
+    ],
+    target: "kiln",
+  },
 ]
+
+/** The All instances target's name, as the picker and history show it. */
+export const allInstancesName = "All instances"
 
 export function systemSchedule(id: string) {
   return systemSchedules.find((job) => job.id === id)
@@ -73,6 +142,15 @@ export function systemScheduleTargets(
     case "kiln":
       return [
         { id: kilnRelayId, kind: "relay", name: "Kiln", relayId: kilnRelayId },
+      ]
+    case "all":
+      return [
+        {
+          id: kilnRelayId,
+          kind: "all",
+          name: allInstancesName,
+          relayId: kilnRelayId,
+        },
       ]
   }
 }

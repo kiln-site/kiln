@@ -16,6 +16,7 @@ import { forkAppWorker } from "@/effect/runtime"
 import { databaseTable as t } from "@/lib/database-config"
 import { isPlatformAdmin } from "@/lib/access-control"
 import { listPersistedRelaysEffect } from "@/lib/relay-registry"
+import { keepAllInstancesOn } from "@/lib/schedule-all-instances.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { scheduleSettingsKey } from "@/lib/schedule-lanes"
 import {
@@ -223,17 +224,36 @@ export const ensureSystemSchedules = operation<{
     Effect.gen(function* () {
       const db = yield* Database
       const now = yield* Clock.currentTimeMillis
-      const results: Array<Ensured> = []
-      for (const job of systemSchedules) {
-        results.push(
-          yield* db.transaction("schedules.ensureSystem", (tx) =>
-            ensureOne(tx, job, input.hostRelayId, now)
-          )
+      const ensure = (job: SystemSchedule, hostRelayId: string | null) =>
+        db.transaction("schedules.ensureSystem", (tx) =>
+          ensureOne(tx, job, hostRelayId, now)
         )
-      }
+      const ensured = new Map<SystemSchedule, Ensured>()
+      for (const job of systemSchedules)
+        ensured.set(job, yield* ensure(job, input.hostRelayId))
+      // One added since the others were made joins them on Kiln's Relay,
+      // without asking the Relays where Kiln runs.
+      const [placed] = [...ensured.values()].flatMap((result) =>
+        result.status === "needsHost" ? [] : [result.relayId]
+      )
+      if (placed)
+        for (const [job, result] of ensured)
+          if (result.status === "needsHost")
+            ensured.set(job, yield* ensure(job, placed))
+      const results = [...ensured.values()]
       const changed = results.flatMap((result) =>
         result.status === "changed" ? [result.relayId] : []
       )
+      // Everyone's All instances goes where Kiln's is, as when that moved
+      // off a Relay that was turned off.
+      const anchor = [...ensured].find(([job]) => job.target === "all")?.[1]
+      if (anchor && anchor.status !== "needsHost") {
+        const moved = yield* db.transaction(
+          "schedules.keepAllInstances",
+          (tx) => keepAllInstancesOn(tx, anchor.relayId, now)
+        )
+        if (moved.length) changed.push(anchor.relayId)
+      }
       publishScheduleCollectionChange(changed)
       return {
         changed: changed.length > 0,

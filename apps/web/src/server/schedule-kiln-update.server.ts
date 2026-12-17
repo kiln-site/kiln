@@ -2,23 +2,17 @@ import { relaySubject } from "@workspace/contracts"
 import { Clock, Effect, Result, Schema } from "effect"
 import { DurableClock } from "effect/workflow"
 
-import {
-  kilnReleaseManifestEffect,
-  ReleaseManifestSchema,
-} from "@/effect/github-releases"
-import { latestKilnReleasesEffect } from "@/effect/kiln-release-feed"
+import { ReleaseManifestSchema } from "@/effect/github-releases"
+import { scheduledKilnReleasesEffect } from "@/effect/kiln-release-feed"
 import { runAppEffect } from "@/effect/runtime"
 import { isPlatformAdmin } from "@/lib/access-control"
 import { compareLatestReleaseVersion } from "@/lib/release-version"
-import {
-  systemUpdateRequest,
-  validateUpdateManifest,
-} from "@/lib/update-manifest"
+import { systemUpdateRequest } from "@/lib/update-manifest"
 import { currentActingUser } from "@/operations/acting-user"
 import { durableOperation, startDurableOperation } from "@/operations/durable"
 import { exclusive, hearthKey, partKey, relayKey } from "@/operations/lanes"
 import { relayCommand } from "@/operations/relay-command"
-import type { PersonScheduleStep } from "./schedule-actions.server"
+import type { ScheduleStep } from "./schedule-actions.server"
 import { inspectKilnForUpdate } from "./updates"
 
 const Batch = Schema.Struct({
@@ -41,6 +35,13 @@ const administrator = (id: string) =>
     )
   )
 
+// Who the Relays' audit names: the administrator whose schedule this is,
+// rechecked on each send, or nobody when Hearth updates itself.
+const subjectFor = (actorId: string | null) =>
+  actorId === null
+    ? Effect.succeed(undefined)
+    : administrator(actorId).pipe(Effect.map((user) => relaySubject({ user })))
+
 class KilnUpdateError extends Schema.TaggedError<KilnUpdateError>()(
   "KilnUpdateError",
   { message: Schema.String }
@@ -54,7 +55,8 @@ export const scheduledKilnUpdate = durableOperation({
   version: 1,
   doing: () => "Updating Kiln",
   input: Schema.Struct({
-    actorId: Schema.String,
+    // Null when Kiln's own Update Kiln automation started it.
+    actorId: Schema.NullOr(Schema.String),
     aliases: Schema.Array(Schema.String),
     batches: Schema.Array(Batch),
     expiresAt: Schema.Number,
@@ -89,9 +91,7 @@ export const scheduledKilnUpdate = durableOperation({
             operation: "relay.update.apply",
             relayId: batch.relayId,
             payload: systemUpdateRequest(manifest, batch.targets, id),
-            subject: administrator(actorId).pipe(
-              Effect.map((user) => relaySubject({ user }))
-            ),
+            subject: subjectFor(actorId),
             timeoutMs: 15 * 60_000,
           }).pipe(
             Effect.timeoutOrElse({
@@ -142,42 +142,51 @@ export const scheduledKilnUpdate = durableOperation({
     }),
 })
 
+/**
+ * Installs the latest release on the channel Kiln follows, stable or
+ * nightly, on Hearth and every Relay that is behind it, as an
+ * administrator's schedule or as Kiln's own Update Kiln automation, which
+ * has no person behind it.
+ */
 export async function scheduleKilnUpdate({
   caller: { user },
   runId,
   target,
-}: PersonScheduleStep): Promise<void> {
-  if (!isPlatformAdmin(user) || target.kind !== "relay") {
+}: ScheduleStep): Promise<void> {
+  if ((user && !isPlatformAdmin(user)) || target.kind !== "relay") {
     throw new Error("Only a platform administrator can update Kiln")
   }
   if (import.meta.env.VITE_KILN_RELEASE_BUILD !== true) {
+    // A development build has no release to move to, so Kiln's own
+    // automation has nothing to do there.
+    if (!user) return
     throw new Error("Scheduled updates require a release build of Kiln")
   }
-  const { failed, releases } = await runAppEffect(
+  const feed = await runAppEffect(
     "Updates.latest",
-    latestKilnReleasesEffect()
+    scheduledKilnReleasesEffect()
+  )
+  if (feed.failed) throw new Error("Could not check the latest Kiln release")
+  const previousVersion = import.meta.env.VITE_KILN_VERSION
+  // The releases on the channel Kiln follows, what's behind on it, and the
+  // newest release's manifest, which names the build it was promoted from.
+  const { batches, manifest, releases } = await inspectKilnForUpdate(
+    user,
+    feed.releases
   )
   const latest = releases[0]
-  if (failed || !latest)
-    throw new Error("Could not check the latest Kiln release")
-  const previousVersion = import.meta.env.VITE_KILN_VERSION
+  if (!latest) return
   const comparison = compareLatestReleaseVersion(previousVersion, releases)
   if (comparison === null || comparison < 0)
     throw new Error("Cannot verify an upgrade to this release")
-  const batches = await inspectKilnForUpdate(user, releases)
-  if (batches.length === 0) return
-  const manifest = await runAppEffect(
-    "Updates.manifest",
-    kilnReleaseManifestEffect(latest.tag)
-  )
-  validateUpdateManifest(manifest, latest.version, "relay")
+  if (batches.length === 0 || !manifest) return
   await runAppEffect(
     "Schedules.updateKiln",
     Effect.gen(function* () {
       yield* startDurableOperation(
         scheduledKilnUpdate,
         {
-          actorId: user.id,
+          actorId: user?.id ?? null,
           aliases: latest.aliases,
           batches,
           expiresAt: (yield* Clock.currentTimeMillis) + 30 * 60_000,
@@ -185,8 +194,8 @@ export async function scheduleKilnUpdate({
           previousVersion,
         },
         {
-          actorId: user.id,
-          authorize: administrator(user.id),
+          actorId: user?.id ?? null,
+          ...(user && { authorize: administrator(user.id) }),
           idempotencyKey: runId,
           initiator: "system",
         }

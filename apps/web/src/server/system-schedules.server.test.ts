@@ -18,7 +18,7 @@ import { currentActingUser } from "@/operations/acting-user"
 import { runOperation } from "@/operations/operation"
 import { Database } from "@/effect/database"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRelay, insertUser } from "@/test/seed"
+import { insertRelay, insertRows, insertUser } from "@/test/seed"
 import { loadSchedules } from "./schedule-deployment.server"
 import {
   ensureSystemSchedules,
@@ -177,8 +177,34 @@ describeMysql("Kiln automations", () => {
           ])
           expect(yield* relaysOf).toEqual([kilnRelayId])
 
-          // Their Relay turned off, they need the host, and move to it.
+          // One added since, as an upgrade adds them, joins the others
+          // there without needing the host.
           const db = yield* Database
+          for (const table of [
+            "schedule_action",
+            "schedule_target",
+            "schedule_tag",
+          ])
+            yield* db.execute(
+              "test.forgetAutomation",
+              `DELETE FROM ${databaseTableName(table)} WHERE schedule_id = ?`,
+              [releases!.id]
+            )
+          yield* db.execute(
+            "test.forgetAutomation",
+            `DELETE FROM ${databaseTableName("schedule")} WHERE id = ?`,
+            [releases!.id]
+          )
+          expect(yield* ensureOn(null)).toEqual({
+            changed: true,
+            needsHost: false,
+          })
+          expect((yield* automations).map(({ id }) => id).sort()).toEqual(
+            systemSchedules.map(({ id }) => id).sort()
+          )
+          expect(yield* relaysOf).toEqual([kilnRelayId])
+
+          // Their Relay turned off, they need the host, and move to it.
           yield* db.execute(
             "test.disableRelay",
             `UPDATE ${databaseTableName("relay")} SET enabled = FALSE WHERE id = ?`,
@@ -219,6 +245,72 @@ describeMysql("Kiln automations", () => {
             [releases!.id]
           )
           expect(Number(clock?.hearth_next_run_at)).toBe(0)
+        })
+    )
+
+    it.effect(
+      "keep everyone's All instances where Kiln's is when that moves",
+      () =>
+        Effect.gen(function* () {
+          yield* setUp
+          yield* insertRelay(otherRelayId, { enabled: true })
+          yield* ensure
+          // Someone's own check of every instance, kept where Kiln's is.
+          const id = "7d8f43a2-6a0e-4d36-9c11-3b1f4f5e2a10"
+          const actionId = "7d8f43a2-6a0e-4d36-9c11-a00000000001"
+          yield* insertRows("schedule", {
+            cron_expression: "15 */3 * * *",
+            created_at: 0,
+            created_by: "admin",
+            id,
+            name: "Updates",
+            revision: 1,
+            updated_at: 0,
+          })
+          yield* insertRows("schedule_target", {
+            created_at: 0,
+            relay_id: kilnRelayId,
+            schedule_id: id,
+            target_id: kilnRelayId,
+            target_kind: "all",
+            target_name: "All instances",
+          })
+          yield* insertRows("schedule_action", {
+            action_config: JSON.stringify({
+              id: actionId,
+              targetKeys: [`${kilnRelayId}:all:${kilnRelayId}`],
+              type: "check_updates",
+            }),
+            action_type: "check_updates",
+            created_at: 0,
+            id: actionId,
+            position: 0,
+            schedule_id: id,
+          })
+
+          // Kiln's Relay turned off, Kiln's automations move, and it with
+          // them.
+          const db = yield* Database
+          yield* db.execute(
+            "test.disableRelay",
+            `UPDATE ${databaseTableName("relay")} SET enabled = FALSE WHERE id = ?`,
+            [kilnRelayId]
+          )
+          yield* ensureOn(otherRelayId)
+          const mine = (yield* promiseEffect(loadSchedules)).find(
+            (schedule) => schedule.id === id
+          )
+          expect(mine).toMatchObject({
+            actions: [
+              {
+                id: actionId,
+                targetKeys: [`${otherRelayId}:all:${otherRelayId}`],
+                type: "check_updates",
+              },
+            ],
+            cron: "15 */3 * * *",
+            targets: [{ id: otherRelayId, kind: "all", relayId: otherRelayId }],
+          })
         })
     )
 

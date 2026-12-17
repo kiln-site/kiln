@@ -130,6 +130,35 @@ export function newerStableRelease<
     : null
 }
 
+/**
+ * The channel a Kiln container follows by its image's tag, or null for one
+ * pinned to a version or digest. A promoted stable release keeps the version
+ * its nightly was built as, so the tag, not the version, says which it is.
+ */
+export function kilnImageChannel(
+  image: string
+): "latest" | "latest-nightly" | null {
+  if (image.endsWith(":latest-nightly")) return "latest-nightly"
+  return image.endsWith(":latest") ? "latest" : null
+}
+
+/**
+ * The releases an update may install on Kiln following `channel`: any
+ * release on `latest-nightly`, and only stable ones on `latest`. Before the
+ * first stable release `latest` runs a nightly, which a scheduled update
+ * leaves alone rather than guess that none exists.
+ */
+export function channelReleases<
+  TRelease extends { channel: "nightly" | "stable" },
+>(
+  channel: "latest" | "latest-nightly",
+  releases: ReadonlyArray<TRelease>
+): Array<TRelease> {
+  return channel === "latest"
+    ? releases.filter((release) => release.channel === "stable")
+    : [...releases]
+}
+
 export function findKilnRelease<TRelease extends ReleaseVersionMetadata>(
   releases: ReadonlyArray<TRelease>,
   version: string | null

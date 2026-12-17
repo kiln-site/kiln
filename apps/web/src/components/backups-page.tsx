@@ -1768,7 +1768,9 @@ function CreateBackupDialog({
             destination === "local" ? null : destination
           ),
           targets: chosen.flatMap((target) =>
-            target.kind === "app" || target.kind === "relay"
+            target.kind === "app" ||
+            target.kind === "relay" ||
+            target.kind === "all"
               ? []
               : [{ id: target.id, kind: target.kind, relayId: target.relayId }]
           ),
