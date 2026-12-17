@@ -27,7 +27,10 @@ function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
-    if (listeners.size === 0) window.removeEventListener("storage", onStorage)
+    if (listeners.size > 0) return
+    window.removeEventListener("storage", onStorage)
+    // Unwatched, it may change elsewhere: read it again on return.
+    hidden = undefined
   }
 }
 
