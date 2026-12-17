@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from "node:crypto"
 
-import { readBrick, type Brick } from "@workspace/contracts"
+import {
+  readBrick,
+  supportsBrickVersion,
+  type Brick,
+} from "@workspace/contracts"
 import { Clock, Effect, Result } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
@@ -31,7 +35,12 @@ export const listCustomBricksEffect = Effect.fn("customBricks.list")(function* (
     // link Kiln wouldn't take now is left out until it is saved again: on
     // GitHub it may have been read at a commit only a fork has.
     const parsed = readBrick(value)
-    return parsed.success && brickLinkProblem(parsed.data.source) === null
+    return parsed.success &&
+      brickLinkProblem(parsed.data.source) === null &&
+      supportsBrickVersion(
+        import.meta.env.VITE_KILN_VERSION,
+        parsed.data.metadata.minKilnVersion
+      )
       ? [parsed.data]
       : []
   })

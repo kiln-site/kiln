@@ -396,7 +396,7 @@ export function loadConfig(
     brickCatalogUrl:
       legacyFileCatalogUrl?.protocol === "file:"
         ? legacyFileCatalogUrl.href
-        : kilnGitRepositoryRawUrl(gitRepository, "apps/bricks/current.yml"),
+        : kilnGitRepositoryRawUrl(gitRepository, "apps/bricks/index.yml"),
     bootstrapToken: bootstrapToken(read),
     join: read(joinLink),
     browserOrigin:

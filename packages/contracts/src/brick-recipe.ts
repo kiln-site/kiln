@@ -1,3 +1,7 @@
+import {
+  compareKilnReleaseVersions,
+  isKilnReleaseVersion,
+} from "./release-version.js"
 import { instanceTagsSchema } from "./instance-tags.js"
 import { appVariableReference } from "./app-environment.js"
 import { sourceReference, instanceAliasSchema } from "./instance-alias.js"
@@ -248,6 +252,43 @@ const keywords = z
   .max(12)
   .optional()
 
+const minimumKilnSchema = z
+  .string()
+  .max(64)
+  .regex(/^\d+\.\d+\.\d+(?:-nightly\.\d{8}\.\d{6})?$/u)
+  .refine(
+    isKilnReleaseVersion,
+    "Expected a Kiln release version, including the full timestamp for a nightly"
+  )
+
+export function supportsBrickVersion(
+  version: string,
+  minimum?: string
+): boolean {
+  if (minimum === undefined) return true
+  const order = compareKilnReleaseVersions(version, minimum)
+  return order === 0 || order === 1
+}
+
+// Inspect just the requirement before interpreting any newer recipe fields.
+const requirement = z.object({
+  metadata: z.object({
+    id: brickIdSchema,
+    minKilnVersion: minimumKilnSchema.optional(),
+  }),
+})
+export function unsupportedBrickRequirement(
+  document: unknown,
+  version: string
+) {
+  const read = requirement.safeParse(document)
+  if (!read.success) return null
+  const { id, minKilnVersion } = read.data.metadata
+  return minKilnVersion && !supportsBrickVersion(version, minKilnVersion)
+    ? { id, minKilnVersion }
+    : null
+}
+
 export const brickMetadataSchema = z.strictObject({
   id: brickIdSchema,
   name: z.string().min(1).max(80),
@@ -257,6 +298,7 @@ export const brickMetadataSchema = z.strictObject({
    * offered. 1 without it.
    */
   revision: z.number().int().min(1).max(1_000_000).optional(),
+  minKilnVersion: minimumKilnSchema.optional(),
   /** One line for the catalog. */
   summary: z.string().min(1).max(280),
   author: z.string().min(1).max(80),
@@ -299,7 +341,7 @@ export const brickKeywords = ({ metadata }: Pick<Brick, "metadata">) =>
 // schema. Its installed Bricks still follow the same repository and file.
 export const brickCatalogPath = (path: string) =>
   path.replace(
-    /^apps\/bricks\/current\/([^/]+\.yml)$/u,
+    /^apps\/bricks\/(?:current|versions\/\d+)\/([^/]+\.yml)$/u,
     "apps/bricks/bricks/$1"
   )
 
@@ -317,7 +359,7 @@ export function brickSourceLineage(source: string): string {
     )
   if (!match)
     return source.replace(
-      /^(file:\/\/.*\/apps\/bricks\/)current\/([^/]+\.yml)$/u,
+      /^(file:\/\/.*\/apps\/bricks\/)(?:current|versions\/\d+)\/([^/]+\.yml)$/u,
       "$1bricks/$2"
     )
   return `github:${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}:${brickCatalogPath(match[3]!)}`

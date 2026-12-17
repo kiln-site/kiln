@@ -5,8 +5,10 @@ something. This Kiln monorepo app contains the official catalog, reusable
 Ember container runtimes, and the public specification.
 
 ```text
-current.yml           the official catalog
-current/             the official Bricks, in kiln.brick/v2
+index.yml            generated catalog for version-aware readers
+current.yml          generated catalog for older readers
+current/             recipes with no minimum Kiln version
+versions/<revision>/ recipes that require a particular Kiln build or later
 embers/              reusable OCI runtimes
 schema/              machine-readable format schemas
 docs/                format and authoring documentation
@@ -23,7 +25,7 @@ can run a new one without being updated.
 
 `catalog.yml`, `recipes/`, `bricks.yml` and `bricks/` are frozen. Relays that haven't updated yet read
 them from this repository's `main` branch, so they stay until those Relays
-are gone. Change a Brick in `current/` only.
+are gone. See the [contribution guide](CONTRIBUTING.md) before adding a recipe.
 
 ## Validate locally
 
@@ -32,7 +34,10 @@ pnpm --filter @kiln-site/bricks test
 ```
 
 The official catalog is published directly from
-`apps/bricks/current.yml` on this repository's `main` branch.
+`apps/bricks/index.yml` on this repository's `main` branch. Hearth checks
+again on the next read after five minutes. A recipe-only change runs CI
+without publishing Kiln images or a CLI release. If the preceding Kiln
+release failed, start a fresh Nightly release from `main` to retry it.
 
 ## Official Ember images
 

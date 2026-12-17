@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/*.test.mjs && bash -n embers/java/entrypoint.sh embers/steamcmd/entrypoint.sh"
+    "catalog": "node catalog.mjs",
+    "test": "node catalog.mjs --check && node --test tests/*.test.mjs && bash -n embers/java/entrypoint.sh embers/steamcmd/entrypoint.sh"
   },
   "devDependencies": {
     "ajv": "8.20.0",

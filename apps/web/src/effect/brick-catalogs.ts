@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 
-import { readRelayCatalog } from "@workspace/contracts"
+import { readRelayCatalog, supportsBrickVersion } from "@workspace/contracts"
 import type { RelayCatalog } from "@workspace/contracts"
 import { Clock, Effect, Result } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
@@ -269,7 +269,18 @@ function decodeCatalogRow(row: CatalogRow) {
     publishedBy: row.published_by,
     revisionSha: row.revision_sha,
     revisionUrl: row.revision_url,
-    snapshot: read.success && untrusted === null ? read.data : null,
+    snapshot:
+      read.success && untrusted === null
+        ? {
+            ...read.data,
+            bricks: read.data.bricks.filter((brick) =>
+              supportsBrickVersion(
+                import.meta.env.VITE_KILN_VERSION,
+                brick.metadata.minKilnVersion
+              )
+            ),
+          }
+        : null,
     snapshotSha256: row.snapshot_sha256,
     source: row.source,
     statusError: read.success

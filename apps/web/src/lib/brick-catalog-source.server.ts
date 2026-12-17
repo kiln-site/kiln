@@ -9,6 +9,9 @@ import {
   brickIdExceedsRecommendedLength,
   kilnDefaultEmberImage,
   brickCatalogDocumentSchema,
+  matchesBrickEntry,
+  selectBrickRecipes,
+  unsupportedBrickRequirement,
   brickRecipeSchema,
   parseYaml,
   readBrickRecipe,
@@ -19,6 +22,7 @@ import {
 } from "@workspace/contracts"
 import type {
   Brick,
+  BrickCatalogEntry,
   BrickDeploy,
   BrickRecipe,
   RelayCatalog,
@@ -65,6 +69,7 @@ function brickIconRetryDelay(failures: number): number {
 }
 
 export interface LoadedBrickCatalog {
+  unavailable: Array<BrickCatalogEntry>
   revisionSha: string | null
   revisionUrl: string | null
   snapshot: RelayCatalog
@@ -109,10 +114,15 @@ export async function loadBrickCatalogSource(
       resolvedSource.catalogUrl
     )
   )
-  const loadedBricks = await mapConcurrent(
-    document.recipes,
+  const { selected, unavailable } = selectBrickRecipes(
+    document,
+    import.meta.env.VITE_KILN_VERSION
+  )
+  const missing = new Set(unavailable.map((item) => item.id))
+  const loaded = await mapConcurrent(
+    selected,
     FETCH_CONCURRENCY,
-    async (reference): Promise<Brick> => {
+    async ({ recipe: reference, entry }): Promise<Brick | null> => {
       const source = new URL(reference, resolvedSource.catalogUrl)
       if (!listedByItsRepository(source, resolvedSource.tree)) {
         throw new Error(
@@ -125,6 +135,17 @@ export async function loadBrickCatalogSource(
         options.allowFile === true,
         deadline
       )
+      if (
+        entry &&
+        ("minKilnVersion" in written || !matchesBrickEntry(written, entry))
+      )
+        throw new Error(
+          `${source.href}: Brick does not match its catalog entry`
+        )
+      if ("minKilnVersion" in written) {
+        missing.add(written.id)
+        return null
+      }
       const parsedRecipe: BrickRecipe =
         options.distributionRepository && written.deploy?.type === "image"
           ? {
@@ -146,10 +167,16 @@ export async function loadBrickCatalogSource(
       return { ...recipe, source: source.href }
     }
   )
-  // Every kind: whatever lists them for one kind asks for that kind.
-  const bricks = loadedBricks.map((brick) =>
-    resolveGroupApps(brick, loadedBricks)
+  const loadedBricks = loaded.filter((brick) => brick !== null)
+  // A group cannot be installed without the App recipes it inherits.
+  const available = loadedBricks.filter(
+    (brick) =>
+      !Object.values(brick.group?.members ?? {}).some(
+        (member) => "brick" in member && missing.has(member.brick)
+      )
   )
+  // Every kind: whatever lists them for one kind asks for that kind.
+  const bricks = available.map((brick) => resolveGroupApps(brick, loadedBricks))
   const ids = new Set<string>()
   for (const brick of bricks) {
     if (ids.has(brick.metadata.id)) {
@@ -178,6 +205,7 @@ export async function loadBrickCatalogSource(
   }
   return {
     ...resolvedSource,
+    unavailable,
     snapshot,
     snapshotSha256: createHash("sha256").update(encoded).digest("hex"),
     overlongBrickIds: loadedBricks.flatMap((brick) =>
@@ -196,10 +224,17 @@ async function readRecipe(
   catalog: URL,
   allowFile: boolean,
   signal: AbortSignal
-): Promise<BrickRecipe> {
-  const read = readBrickRecipe(
-    readYaml(await readDocument(source, catalog, allowFile, signal), source)
+): Promise<BrickRecipe | { id: string; minKilnVersion: string }> {
+  const document = readYaml(
+    await readDocument(source, catalog, allowFile, signal),
+    source
   )
+  const minimum = unsupportedBrickRequirement(
+    document,
+    import.meta.env.VITE_KILN_VERSION
+  )
+  if (minimum) return minimum
+  const read = readBrickRecipe(document)
   if (!read.success) {
     throw new Error(
       `${source.href}: ${read.error.issues
@@ -281,11 +316,10 @@ export async function resolveBrickLink(
 export async function loadBrickSource(input: string): Promise<Brick> {
   const signal = AbortSignal.timeout(CATALOG_LOAD_TIMEOUT_MS)
   const { read, source } = await resolveBrickLink(input, signal)
-  const recipe = resolveRecipeIconSource(
-    await readRecipe(read, read, false, signal),
-    read,
-    false
-  )
+  const written = await readRecipe(read, read, false, signal)
+  if ("minKilnVersion" in written)
+    throw new Error(`Requires Kiln ${written.minKilnVersion} or newer`)
+  const recipe = resolveRecipeIconSource(written, read, false)
   return hydrateBrickIcon(
     { ...recipe, source },
     { signal: AbortSignal.timeout(ICON_HYDRATION_TIMEOUT_MS) }
