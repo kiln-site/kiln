@@ -23,6 +23,13 @@ const release = (
   version,
 })
 
+// A nightly a day, from the first of January 2026.
+const nightOf = (night: number) =>
+  new Date(Date.UTC(2026, 0, 1 + night))
+    .toISOString()
+    .slice(0, 10)
+    .replaceAll("-", "")
+
 describeMysql("Kiln's release feed for scheduled updates", () => {
   layer(TestDatabase)((it) => {
     it.effect(
@@ -47,7 +54,7 @@ describeMysql("Kiln's release feed for scheduled updates", () => {
             release("0.1.0", "stable", 1_000),
             ...Array.from({ length: 150 }, (_, night) =>
               release(
-                `0.2.0-nightly.20260101.${String(night).padStart(6, "0")}`,
+                `0.2.0-nightly.${nightOf(night)}.120000`,
                 "nightly",
                 2_000 + night
               )
@@ -58,7 +65,7 @@ describeMysql("Kiln's release feed for scheduled updates", () => {
             channelReleases("latest", releases).map(({ version }) => version)
           ).toEqual(["0.1.0"])
           expect(channelReleases("latest-nightly", releases)[0]?.version).toBe(
-            "0.2.0-nightly.20260101.000149"
+            `0.2.0-nightly.${nightOf(149)}.120000`
           )
         })
     )
