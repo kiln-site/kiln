@@ -1225,28 +1225,31 @@ function InstancePickerEmptyState({
   searching: boolean
 }) {
   return (
-    <div className="px-4 py-6 text-center">
-      <p className="type-control-sm">
-        {message ??
-          (searching
-            ? "Nothing matches your search"
-            : favoritesOnly
-              ? "No favorites yet"
-              : "Nothing matches these filters")}
-      </p>
-      {filtered ? (
-        <button
-          type="button"
-          className="type-meta mt-1 text-muted-foreground underline underline-offset-2 outline-none hover:text-foreground"
-          onClick={onClearFilters}
-        >
-          {favoritesOnly ? "Show everything" : "Clear filters"}
-        </button>
-      ) : message === undefined ? (
-        <p className="type-meta mt-1 text-muted-foreground">
-          Try a name, version, or ID.
+    // Gives up height like the list it stands in for, so a footer stays.
+    <div className="min-h-0 shrink overflow-y-auto">
+      <div className="px-4 py-6 text-center">
+        <p className="type-control-sm">
+          {message ??
+            (searching
+              ? "Nothing matches your search"
+              : favoritesOnly
+                ? "No favorites yet"
+                : "Nothing matches these filters")}
         </p>
-      ) : null}
+        {filtered ? (
+          <button
+            type="button"
+            className="type-meta mt-1 text-muted-foreground underline underline-offset-2 outline-none hover:text-foreground"
+            onClick={onClearFilters}
+          >
+            {favoritesOnly ? "Show everything" : "Clear filters"}
+          </button>
+        ) : message === undefined ? (
+          <p className="type-meta mt-1 text-muted-foreground">
+            Try a name, version, or ID.
+          </p>
+        ) : null}
+      </div>
     </div>
   )
 }
