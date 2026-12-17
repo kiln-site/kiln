@@ -15,10 +15,19 @@ function read(): boolean {
   return hidden
 }
 
+// Another tab changed it: read it again.
+function onStorage(event: StorageEvent) {
+  if (event.key !== null && event.key !== storageKey) return
+  hidden = undefined
+  for (const listener of listeners) listener()
+}
+
 function subscribe(listener: () => void) {
+  if (listeners.size === 0) window.addEventListener("storage", onStorage)
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
+    if (listeners.size === 0) window.removeEventListener("storage", onStorage)
   }
 }
 

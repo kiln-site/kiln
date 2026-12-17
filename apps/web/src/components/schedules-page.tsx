@@ -307,21 +307,31 @@ export const SchedulesPage = React.memo(function SchedulesPage() {
     [options]
   )
   const [kilnHidden, setKilnHidden] = useKilnAutomationsHidden()
-  const hasKilnAutomations = React.useMemo(
-    () => schedules.some(kilnAutomation),
-    [schedules]
-  )
-  const scopedSchedules = React.useMemo(
-    () =>
-      selectedScope || kilnHidden
-        ? schedules.filter(
-            (schedule) =>
-              !(kilnHidden && kilnAutomation(schedule)) &&
-              (!selectedScope || scheduleMatchesScope(schedule, selectedScope))
-          )
-        : schedules,
-    [kilnHidden, schedules, selectedScope]
-  )
+  // The Kiln button shows while any Kiln automation exists; the empty state
+  // points to it only when it is what hides this scope's schedules.
+  const { hasKilnAutomations, kilnHidesScoped, scopedSchedules } =
+    React.useMemo(() => {
+      const hasAny = schedules.some(kilnAutomation)
+      if (!selectedScope && !(kilnHidden && hasAny))
+        return {
+          hasKilnAutomations: hasAny,
+          kilnHidesScoped: false,
+          scopedSchedules: schedules,
+        }
+      let hidesAny = false
+      const visible = schedules.filter((schedule) => {
+        if (selectedScope && !scheduleMatchesScope(schedule, selectedScope))
+          return false
+        if (!kilnHidden || !kilnAutomation(schedule)) return true
+        hidesAny = true
+        return false
+      })
+      return {
+        hasKilnAutomations: hasAny,
+        kilnHidesScoped: hidesAny,
+        scopedSchedules: visible,
+      }
+    }, [kilnHidden, schedules, selectedScope])
   const openEdit = React.useCallback(
     (schedule: Schedule) => setEditor({ kind: "edit", schedule }),
     []
@@ -375,7 +385,7 @@ export const SchedulesPage = React.memo(function SchedulesPage() {
       >
         <ScheduleTable
           canCreate={canCreate}
-          kilnHidden={hasKilnAutomations && kilnHidden}
+          kilnHidden={kilnHidesScoped}
           optionMap={optionMap}
           schedules={scopedSchedules}
           scope={selectedScope}
