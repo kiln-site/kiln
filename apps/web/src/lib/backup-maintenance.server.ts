@@ -144,6 +144,14 @@ export function startBackupMaintenance(): void {
   const sweep = seedDefaultSchedule().pipe(
     logFailure("backupMaintenance.seedDefault"),
     Effect.andThen(
+      promiseEffect(() => import("@/server/default-tag-schedules.server")).pipe(
+        Effect.flatMap(({ seedDefaultTagSchedules }) =>
+          seedDefaultTagSchedules()
+        ),
+        logFailure("backupMaintenance.seedDefaultTags")
+      )
+    ),
+    Effect.andThen(
       catalogScheduledBackups().pipe(logFailure("backupMaintenance.catalog"))
     ),
     Effect.andThen(

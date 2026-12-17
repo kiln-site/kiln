@@ -126,6 +126,7 @@ import { hearthHttps } from "./0126_hearth_https"
 import { hearthSchedules } from "./0127_hearth_schedules"
 import { scheduleNodes } from "./0128_schedule_nodes"
 import { scheduleAllInstances } from "./0129_schedule_all_instances"
+import { defaultTagSchedules } from "./0130_default_tag_schedules"
 import { tunnelHttps } from "@/migrations/0125_tunnel_https"
 import { tagTargets } from "./0124_tag_targets"
 
@@ -258,4 +259,5 @@ export const migrations: ReadonlyArray<Migration> = [
   hearthSchedules,
   scheduleNodes,
   scheduleAllInstances,
+  defaultTagSchedules,
 ]
