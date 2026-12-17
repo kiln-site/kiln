@@ -3,7 +3,10 @@ import { relayIdSchema } from "@workspace/contracts"
 import { Effect, Option } from "effect"
 import { z } from "zod"
 
-import { kilnReleaseManifestEffect } from "@/effect/github-releases"
+import {
+  kilnReleaseManifestEffect,
+  type PublicKilnRelease,
+} from "@/effect/github-releases"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import {
   checkKilnReleasesEffect,
@@ -27,8 +30,10 @@ import { grantHasPermission } from "@/lib/permissions"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { listPersistedRelays } from "@/lib/relay-registry"
 import {
+  channelReleases,
   compareLatestReleaseVersion,
   findKilnRelease,
+  kilnImageChannel,
 } from "@/lib/release-version"
 import {
   systemUpdateRequest,
@@ -508,6 +513,7 @@ const findHearthTarget = Effect.fnUntraced(function* (
         inspection.component === "hearth" && inspection.sameInstallation
           ? {
               container: inspection.container,
+              currentImage: inspection.currentImage,
               currentVersion: inspection.currentVersion,
               eligible: inspection.eligible,
               reason: inspection.reason,
@@ -559,77 +565,101 @@ const findHearthTarget = Effect.fnUntraced(function* (
 
 // Unattended updates check the whole installation before replacing anything.
 // An unreachable or externally managed outdated Relay should surface in the
-// schedule run instead of leaving a partially upgraded installation.
+// schedule run instead of leaving a partially upgraded installation. They
+// stay on the channel Kiln follows: the tag of Hearth's container, or with
+// that out of sight or pinned, the tag every updatable Relay shares.
 export const inspectKilnForUpdate = createServerOnlyFn(
   async (
     // Null when Kiln's own Update Kiln automation asks.
     user: Awaited<ReturnType<typeof requireEligibleResourceUser>> | null,
-    releases: Parameters<typeof compareLatestReleaseVersion>[1]
+    feed: ReadonlyArray<PublicKilnRelease>
   ) => {
     if (user && !isPlatformAdmin(user))
       throw new Error("Only a platform administrator can update Kiln")
-    const [relays, connection] = await Promise.all([
+    const [relays, connection, hostname] = await Promise.all([
       updateRelaysForUser(user),
       import("@/lib/relay-connection"),
+      getContainerHostname(),
     ])
+    const [hearth, inspections] = await runAppEffect(
+      "Updates.inspectKiln",
+      Effect.all(
+        [
+          findHearthTarget(relays, hostname, connection),
+          Effect.forEach(
+            relays,
+            (relay) =>
+              inspectSystem(relay, {}, connection).pipe(
+                Effect.map((inspection) => ({ inspection, relay }))
+              ),
+            { concurrency: 8 }
+          ),
+        ],
+        { concurrency: 2 }
+      )
+    )
+    const hearthChannel = hearth && kilnImageChannel(hearth.currentImage)
+    const channels = new Set(
+      hearthChannel
+        ? [hearthChannel]
+        : inspections.flatMap(({ inspection }) =>
+            inspection.component === "relay" && inspection.eligible
+              ? [kilnImageChannel(inspection.currentImage)]
+              : []
+          )
+    )
+    const [channel] = channels
+    if (channels.size !== 1 || !channel) {
+      throw new Error(
+        "Can't tell whether Kiln follows stable or nightly releases: run Hearth from :latest or :latest-nightly, or every Relay from the same one"
+      )
+    }
+    const releases = channelReleases(channel, feed)
     const updateHearth = hearthBehindLatest(releases)
-    const hearth = updateHearth
-      ? await runAppEffect(
-          "Updates.findHearth",
-          findHearthTarget(relays, await getContainerHostname(), connection)
-        )
-      : null
     if (updateHearth && !hearth?.eligible) {
       throw new Error(
         hearth?.reason ??
           "Hearth updates require a paired Relay on the same Docker host"
       )
     }
-    const groups = await runAppEffect(
-      "Updates.inspectKiln",
-      Effect.forEach(
-        relays,
-        (relay) =>
-          Effect.gen(function* () {
-            const inspection = yield* inspectSystem(relay, {}, connection)
-            const comparison = compareLatestReleaseVersion(
-              connection.relayConnectionNode(relay.id)?.version ??
-                inspection.currentVersion,
-              releases
-            )
-            const targets: Array<{
-              component: "hearth" | "relay"
-              targetContainer: string
-            }> = []
-            if (hearth?.relayId === relay.id) {
-              targets.push({
-                component: "hearth",
-                targetContainer: hearth.container,
-              })
-            }
-            if (comparison !== 0) {
-              if (
-                comparison !== 1 ||
-                inspection.component !== "relay" ||
-                !inspection.eligible
-              ) {
-                return yield* Effect.fail(
-                  new Error(
-                    `${relay.name}: ${inspection.reason ?? "Cannot verify an upgrade to this release"}`
-                  )
-                )
-              }
-              targets.push({
-                component: "relay",
-                targetContainer: inspection.container,
-              })
-            }
-            return { relayId: relay.id, targets }
-          }),
-        { concurrency: 8 }
+    const batches: Array<{
+      relayId: string
+      targets: Array<{
+        component: "hearth" | "relay"
+        targetContainer: string
+      }>
+    }> = []
+    const refused: Array<string> = []
+    for (const { inspection, relay } of inspections) {
+      const comparison = compareLatestReleaseVersion(
+        connection.relayConnectionNode(relay.id)?.version ??
+          inspection.currentVersion,
+        releases
       )
-    )
-    return groups.filter(({ targets }) => targets.length > 0)
+      const targets: (typeof batches)[number]["targets"] = []
+      if (updateHearth && hearth?.relayId === relay.id) {
+        targets.push({ component: "hearth", targetContainer: hearth.container })
+      }
+      if (comparison !== 0) {
+        if (
+          comparison !== 1 ||
+          inspection.component !== "relay" ||
+          !inspection.eligible
+        ) {
+          refused.push(
+            `${relay.name}: ${inspection.reason ?? "Cannot verify an upgrade to this release"}`
+          )
+          continue
+        }
+        targets.push({
+          component: "relay",
+          targetContainer: inspection.container,
+        })
+      }
+      if (targets.length > 0) batches.push({ relayId: relay.id, targets })
+    }
+    if (refused.length > 0) throw new Error(refused.join("; "))
+    return { batches, releases }
   }
 )
 

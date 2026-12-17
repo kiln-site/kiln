@@ -308,8 +308,8 @@ starting the child again.
 **Update Kiln** must be the last step. If another schedule calls it, that
 call must also be last, all the way up the chain. It requires a platform
 administrator, a supported release build, and an eligible installation.
-It checks enabled Relays, pins the newest release on Hearth's channel
-(stable, or on a nightly the newest nightly), and submits a durable update.
+It checks enabled Relays, pins the newest release on the channel Kiln
+follows (`:latest` or `:latest-nightly`), and submits a durable update.
 Success means the updater accepted the work. Check Updates for rollout
 progress.
 If Hearth is being replaced, its new process must report the pinned version
@@ -352,7 +352,7 @@ runs, apart from the latest 1,000 runs of everyone else's schedules.
 
 **Kiln release checks** refreshes the release feed and tells
 administrators of a newer stable release. **Update Kiln** installs a newer
-release on Hearth's channel on Hearth and every Relay; see
+release on the channel Kiln follows on Hearth and every Relay; see
 [Versioning and updates](versioning-and-updates.md).
 **Instance update checks** asks every Relay Hearth reaches about each
 instance that checks for updates, waiting for one still connecting after

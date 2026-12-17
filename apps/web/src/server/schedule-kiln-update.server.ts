@@ -9,10 +9,7 @@ import {
 import { latestKilnReleasesEffect } from "@/effect/kiln-release-feed"
 import { runAppEffect } from "@/effect/runtime"
 import { isPlatformAdmin } from "@/lib/access-control"
-import {
-  compareLatestReleaseVersion,
-  sameChannelReleases,
-} from "@/lib/release-version"
+import { compareLatestReleaseVersion } from "@/lib/release-version"
 import {
   systemUpdateRequest,
   validateUpdateManifest,
@@ -152,9 +149,10 @@ export const scheduledKilnUpdate = durableOperation({
 })
 
 /**
- * Installs the latest release on Hearth's channel, stable or nightly, on
- * Hearth and every Relay that is behind it, as an administrator's schedule or as Kiln's own Update Kiln
- * automation, which has no person behind it.
+ * Installs the latest release on the channel Kiln follows, stable or
+ * nightly, on Hearth and every Relay that is behind it, as an
+ * administrator's schedule or as Kiln's own Update Kiln automation, which
+ * has no person behind it.
  */
 export async function scheduleKilnUpdate({
   caller: { user },
@@ -173,13 +171,13 @@ export async function scheduleKilnUpdate({
   const feed = await runAppEffect("Updates.latest", latestKilnReleasesEffect())
   if (feed.failed) throw new Error("Could not check the latest Kiln release")
   const previousVersion = import.meta.env.VITE_KILN_VERSION
-  const releases = sameChannelReleases(previousVersion, feed.releases)
+  // The releases on the channel Kiln follows, and what's behind on it.
+  const { batches, releases } = await inspectKilnForUpdate(user, feed.releases)
   const latest = releases[0]
   if (!latest) throw new Error("Could not check the latest Kiln release")
   const comparison = compareLatestReleaseVersion(previousVersion, releases)
   if (comparison === null || comparison < 0)
     throw new Error("Cannot verify an upgrade to this release")
-  const batches = await inspectKilnForUpdate(user, releases)
   if (batches.length === 0) return
   const manifest = await runAppEffect(
     "Updates.manifest",
