@@ -341,16 +341,22 @@ function InstancePickerContentView<
   // the highlighted one. Escape shuts them until the pointer or keys move.
   const [pointerKey, setPointerKey] = React.useState<string | null>(null)
   const [detailsShut, setDetailsShut] = React.useState(false)
+  // A hover that was still waiting to open when the arrow keys moved.
+  const keyedAt = React.useRef(0)
   const detailsKey = detailsShut
     ? null
     : (pointerKey ?? visibleItems[activeItemIndex]?.key ?? null)
   const onDetails = React.useCallback(
     (key: string, change: "open" | "close" | "dismiss") => {
       if (change === "open") {
+        if (performance.now() - keyedAt.current < detailsOpenDelay) return
         setDetailsShut(false)
         setPointerKey(key)
       } else {
-        if (change === "dismiss") setDetailsShut(true)
+        if (change === "dismiss") {
+          keyedAt.current = performance.now()
+          setDetailsShut(true)
+        }
         setPointerKey((current) => (current === key ? null : current))
       }
     },
@@ -379,6 +385,7 @@ function InstancePickerContentView<
             selectableIndexes.length
       const index = selectableIndexes[next] ?? -1
       setActiveIndex(index)
+      keyedAt.current = performance.now()
       setPointerKey(null)
       setDetailsShut(false)
       if (index >= 0) rowVirtualizer.scrollToIndex(index)
@@ -1176,6 +1183,8 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
   )
 })
 
+const detailsOpenDelay = 250
+
 // A row's details, beside it while the pointer rests on it or the arrow keys
 // reach it. Only to read: it lets the pointer through, so a stray click can't
 // land outside the picker and close it.
@@ -1194,7 +1203,7 @@ function InstancePickerRowDetails({
     <HoverCard
       open={open}
       onOpenChange={(next) => onChange(next ? "open" : "close")}
-      openDelay={250}
+      openDelay={detailsOpenDelay}
       closeDelay={60}
     >
       <HoverCardTrigger asChild>{children}</HoverCardTrigger>

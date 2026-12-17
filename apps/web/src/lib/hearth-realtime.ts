@@ -122,9 +122,10 @@ const hearthRealtimeQueryScopes = {
   ],
   // Which group an instance is in, on the pages of its members.
   "instance-groups": groupQueries,
+  // What a tag sets off follows schedules, retention and variables, never
+  // membership, so tag edits leave it be.
   "instance-tags": [
     exact(queryKeys.instanceTags),
-    exact(queryKeys.instanceTagEffects),
     prefix(["shared-values"]),
     prefix(["backups", "runs"]),
   ],
