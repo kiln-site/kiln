@@ -615,6 +615,8 @@ export const inspectKilnForUpdate = createServerOnlyFn(
       )
     }
     const releases = channelReleases(channel, feed)
+    // No release on its channel, so nothing to install.
+    if (releases.length === 0) return { batches: [], releases }
     const updateHearth = hearthBehindLatest(releases)
     if (updateHearth && !hearth?.eligible) {
       throw new Error(

@@ -144,9 +144,9 @@ export function kilnImageChannel(
 
 /**
  * The releases an update may install on Kiln following `channel`: any
- * release on `latest-nightly`, and on `latest` only stable ones, or every
- * release until there is a stable one, as `latest` follows nightlies until
- * then.
+ * release on `latest-nightly`, and only stable ones on `latest`. Before the
+ * first stable release `latest` runs a nightly, which a scheduled update
+ * leaves alone rather than guess that none exists.
  */
 export function channelReleases<
   TRelease extends { channel: "nightly" | "stable" },
@@ -154,8 +154,9 @@ export function channelReleases<
   channel: "latest" | "latest-nightly",
   releases: ReadonlyArray<TRelease>
 ): Array<TRelease> {
-  const stable = releases.filter((release) => release.channel === "stable")
-  return channel === "latest" && stable.length > 0 ? stable : [...releases]
+  return channel === "latest"
+    ? releases.filter((release) => release.channel === "stable")
+    : [...releases]
 }
 
 export function findKilnRelease<TRelease extends ReleaseVersionMetadata>(

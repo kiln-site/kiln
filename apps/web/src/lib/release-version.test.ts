@@ -81,8 +81,8 @@ describe("scheduled Kiln updates", () => {
     expect(compareLatestReleaseVersion(promoted, releases)).toBe(1)
   })
 
-  it("follow nightlies on :latest until there's a stable release", () => {
+  it("leave Kiln on :latest alone until there's a stable release", () => {
     const nightlies = feed.filter((release) => release.channel === "nightly")
-    expect(channelReleases("latest", nightlies)).toEqual(nightlies)
+    expect(channelReleases("latest", nightlies)).toEqual([])
   })
 })
