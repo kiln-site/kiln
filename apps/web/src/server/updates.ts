@@ -614,9 +614,36 @@ export const inspectKilnForUpdate = createServerOnlyFn(
         "Can't tell whether Kiln follows stable or nightly releases: run Hearth from :latest or :latest-nightly, or every Relay from the same one"
       )
     }
-    const releases = channelReleases(channel, feed)
+    const listed = channelReleases(channel, feed)
+    const [newest] = listed
     // No release on its channel, so nothing to install.
-    if (releases.length === 0) return { batches: [], releases }
+    if (!newest) return { batches: [], manifest: null, releases: listed }
+    const versionOf = ({ inspection, relay }: (typeof inspections)[number]) =>
+      connection.relayConnectionNode(relay.id)?.version ??
+      inspection.currentVersion
+    const behind =
+      hearthBehindLatest(listed) ||
+      inspections.some(
+        (found) => compareLatestReleaseVersion(versionOf(found), listed) !== 0
+      )
+    if (!behind) return { batches: [], manifest: null, releases: listed }
+    // A promoted stable runs the nightly version it was built as, which its
+    // manifest names, so what already runs that build is current too.
+    const manifest = await runAppEffect(
+      "Updates.manifest",
+      kilnReleaseManifestEffect(newest.tag)
+    )
+    validateUpdateManifest(manifest, newest.version, "relay")
+    const releases =
+      manifest.imageVersion === undefined
+        ? listed
+        : [
+            {
+              ...newest,
+              aliases: [...newest.aliases, manifest.imageVersion],
+            },
+            ...listed.slice(1),
+          ]
     const updateHearth = hearthBehindLatest(releases)
     if (updateHearth && !hearth?.eligible) {
       throw new Error(
@@ -632,12 +659,9 @@ export const inspectKilnForUpdate = createServerOnlyFn(
       }>
     }> = []
     const refused: Array<string> = []
-    for (const { inspection, relay } of inspections) {
-      const comparison = compareLatestReleaseVersion(
-        connection.relayConnectionNode(relay.id)?.version ??
-          inspection.currentVersion,
-        releases
-      )
+    for (const found of inspections) {
+      const { inspection, relay } = found
+      const comparison = compareLatestReleaseVersion(versionOf(found), releases)
       const targets: (typeof batches)[number]["targets"] = []
       if (updateHearth && hearth?.relayId === relay.id) {
         targets.push({ component: "hearth", targetContainer: hearth.container })
@@ -673,7 +697,7 @@ export const inspectKilnForUpdate = createServerOnlyFn(
       batches.push({ relayId: relay.id, targets })
     }
     if (refused.length > 0) throw new Error(refused.join("; "))
-    return { batches, releases }
+    return { batches, manifest, releases }
   }
 )
 

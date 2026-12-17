@@ -2,18 +2,12 @@ import { relaySubject } from "@workspace/contracts"
 import { Clock, Effect, Result, Schema } from "effect"
 import { DurableClock } from "effect/workflow"
 
-import {
-  kilnReleaseManifestEffect,
-  ReleaseManifestSchema,
-} from "@/effect/github-releases"
+import { ReleaseManifestSchema } from "@/effect/github-releases"
 import { scheduledKilnReleasesEffect } from "@/effect/kiln-release-feed"
 import { runAppEffect } from "@/effect/runtime"
 import { isPlatformAdmin } from "@/lib/access-control"
 import { compareLatestReleaseVersion } from "@/lib/release-version"
-import {
-  systemUpdateRequest,
-  validateUpdateManifest,
-} from "@/lib/update-manifest"
+import { systemUpdateRequest } from "@/lib/update-manifest"
 import { currentActingUser } from "@/operations/acting-user"
 import { durableOperation, startDurableOperation } from "@/operations/durable"
 import { exclusive, hearthKey, partKey, relayKey } from "@/operations/lanes"
@@ -174,32 +168,18 @@ export async function scheduleKilnUpdate({
   )
   if (feed.failed) throw new Error("Could not check the latest Kiln release")
   const previousVersion = import.meta.env.VITE_KILN_VERSION
-  // The releases on the channel Kiln follows, and what's behind on it.
-  const { batches, releases } = await inspectKilnForUpdate(user, feed.releases)
+  // The releases on the channel Kiln follows, what's behind on it, and the
+  // newest release's manifest, which names the build it was promoted from.
+  const { batches, manifest, releases } = await inspectKilnForUpdate(
+    user,
+    feed.releases
+  )
   const latest = releases[0]
   if (!latest) return
   const comparison = compareLatestReleaseVersion(previousVersion, releases)
   if (comparison === null || comparison < 0)
     throw new Error("Cannot verify an upgrade to this release")
-  if (batches.length === 0) return
-  const manifest = await runAppEffect(
-    "Updates.manifest",
-    kilnReleaseManifestEffect(latest.tag)
-  )
-  validateUpdateManifest(manifest, latest.version, "relay")
-  // Hearth may run this build already, by the nightly version it was
-  // promoted from, before it has learned the release's aliases. Then only
-  // its Relays are behind, the one beside it included.
-  const plan =
-    previousVersion === manifest.imageVersion
-      ? batches.flatMap((batch) => {
-          const targets = batch.targets.filter(
-            (target) => target.component !== "hearth"
-          )
-          return targets.length ? [{ ...batch, targets }] : []
-        })
-      : batches
-  if (plan.length === 0) return
+  if (batches.length === 0 || !manifest) return
   await runAppEffect(
     "Schedules.updateKiln",
     Effect.gen(function* () {
@@ -208,7 +188,7 @@ export async function scheduleKilnUpdate({
         {
           actorId: user?.id ?? null,
           aliases: latest.aliases,
-          batches: plan,
+          batches,
           expiresAt: (yield* Clock.currentTimeMillis) + 30 * 60_000,
           manifest,
           previousVersion,
