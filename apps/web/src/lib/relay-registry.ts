@@ -48,6 +48,7 @@ import {
   type RelayControlDirection,
 } from "@/lib/relay-control-endpoint"
 import { relayNameForNewPairing } from "@/lib/relay-names"
+import { systemOwner } from "@/lib/system-schedules"
 import { CredentialError, ResourceNotFoundError } from "@/effect/errors"
 import { runAppEffect } from "@/effect/runtime"
 import { databasePool } from "@/lib/database"
@@ -1280,10 +1281,12 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
         // Its schedule targets go with it. A schedule that targets only
         // this Relay and no tag is left with nothing to run, so it's
         // deleted, as when its last target is. One of Kiln's own comes back
-        // on the next Relay Kiln runs on.
+        // on the next Relay Kiln runs on, on or off as it was.
         yield* transaction.execute(
           `UPDATE ${databaseTable("schedule")} schedule
-              SET schedule.enabled = FALSE, schedule.deleted_at = ?,
+              SET schedule.enabled = IF(schedule.created_by = ?,
+                                        schedule.enabled, FALSE),
+                  schedule.deleted_at = ?,
                   schedule.revision = schedule.revision + 1,
                   schedule.updated_at = ?
             WHERE schedule.deleted_at IS NULL
@@ -1301,7 +1304,7 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
                 SELECT 1 FROM ${databaseTable("schedule_tag")} tag
                  WHERE tag.schedule_id = schedule.id
               )`,
-          [now, now, id, id]
+          [systemOwner, now, now, id, id]
         )
         // One that keeps other targets stops naming this Relay's in its
         // steps, which may name only selected targets.

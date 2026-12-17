@@ -50,9 +50,9 @@ import {
 
 /**
  * Refuses a person's change to one of Kiln's own automations: deleting it
- * (`next` null), turning it off, or changing anything but its timing, which
- * must stay within its bounds and only an administrator may change. Other
- * schedules pass. Saving and deleting a schedule ask this first.
+ * (`next` null), or changing anything but its timing, which must stay
+ * within its bounds, and whether it runs. Only an administrator may change
+ * those. Other schedules pass. Saving and deleting a schedule ask this first.
  */
 export function refuseKilnAutomationChange(
   existing: SystemSchedulePlan & {
@@ -143,9 +143,9 @@ const ensureOne = Effect.fnUntraced(function* (
       row && !systemTimingIssue(job, row.cron_expression, now)
         ? row.cron_expression
         : job.cron,
-    // Whether it runs is people's to choose; one deleted underneath it
-    // comes back on.
-    enabled: row && row.deleted_at === null ? Boolean(row.enabled) : true,
+    // Whether it runs is people's to choose, kept when it was deleted
+    // underneath it, as with its Relay; a new one starts on.
+    enabled: row ? Boolean(row.enabled) : true,
     id: job.id,
     name: job.name,
     revision: row ? row.revision + 1 : 1,

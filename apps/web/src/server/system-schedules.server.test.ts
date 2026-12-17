@@ -1,5 +1,6 @@
 import { layer } from "@effect/vitest"
 import { Effect } from "effect"
+import type { RowDataPacket } from "mysql2/promise"
 import { afterAll, expect } from "vite-plus/test"
 
 import { promiseEffect } from "@/effect/promise"
@@ -25,8 +26,8 @@ import {
 } from "./system-schedules.server"
 
 // Kiln's own automations are ordinary schedules Kiln owns. People may change
-// when they run, within bounds, and nothing else: not what they do, what
-// they target, or whether they exist or run at all.
+// when they run, within bounds, and turn them off, and nothing else: not
+// what they do, what they target, or whether they exist.
 
 const people = { current: null as AuthenticatedUser | null }
 
@@ -125,7 +126,7 @@ describeMysql("Kiln automations", () => {
           expect((yield* saved).enabled).toBe(false)
 
           // Removing the Kiln Relay's target or the step, or deleting it,
-          // outside the editor is put back, and a deleted one comes back on.
+          // outside the editor is put back, still off.
           for (const table of ["schedule_action", "schedule_target"])
             yield* db.execute(
               "test.tamper",
@@ -134,14 +135,14 @@ describeMysql("Kiln automations", () => {
             )
           yield* db.execute(
             "test.tamper",
-            `UPDATE ${databaseTableName("schedule")} SET enabled = FALSE, deleted_at = 1 WHERE id = ?`,
+            `UPDATE ${databaseTableName("schedule")} SET deleted_at = 1 WHERE id = ?`,
             [releases!.id]
           )
           yield* ensure
           expect(yield* saved).toMatchObject({
             actions: releases!.actions,
             cron: "7 */2 * * *",
-            enabled: true,
+            enabled: false,
             targets: [{ id: kilnRelayId, kind: "relay" }],
           })
         })
@@ -190,7 +191,12 @@ describeMysql("Kiln automations", () => {
           expect(yield* relaysOf).toEqual([otherRelayId])
 
           // Their Relay deleted, schedules still load, and they come back
-          // on the next host.
+          // on the next host, one turned off still off.
+          yield* db.execute(
+            "test.turnOff",
+            `UPDATE ${databaseTableName("schedule")} SET enabled = FALSE, hearth_next_run_at = 0 WHERE id = ?`,
+            [releases!.id]
+          )
           yield* deletePersistedRelayEffect(otherRelayId)
           expect(yield* automations).toEqual([])
           yield* db.execute(
@@ -204,6 +210,15 @@ describeMysql("Kiln automations", () => {
             systemSchedules.map(({ id }) => id).sort()
           )
           expect(yield* relaysOf).toEqual([kilnRelayId])
+          expect((yield* saved).enabled).toBe(false)
+          const [clock] = yield* db.queryRows<
+            RowDataPacket & { hearth_next_run_at: number | string }
+          >(
+            "test.clock",
+            `SELECT hearth_next_run_at FROM ${databaseTableName("schedule")} WHERE id = ?`,
+            [releases!.id]
+          )
+          expect(Number(clock?.hearth_next_run_at)).toBe(0)
         })
     )
 
