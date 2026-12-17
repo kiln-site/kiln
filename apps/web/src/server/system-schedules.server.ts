@@ -36,7 +36,9 @@ import {
 // creates each once the Relay on Kiln's host is connected, as it does Kiln's
 // daily backup, and puts back what it does and targets if that changed: a
 // removed Relay takes its targets with it. Its timing is whatever someone
-// chose within the automation's bounds.
+// chose within the automation's bounds. Their targets stay on the Relay they
+// name while it's enabled; only one that's missing or gone asks the Relays
+// which is Kiln's host.
 
 /** Whether a schedule does and targets exactly what a Kiln automation does. */
 function matchesSystemSchedule(
@@ -63,10 +65,15 @@ interface ScheduleRow extends RowDataPacket {
   revision: number
 }
 
+/** What ensuring one automation did, and on which Relay. */
+type Ensured =
+  | { readonly status: "intact" | "changed"; readonly relayId: string }
+  | { readonly status: "needsHost" }
+
 const ensureOne = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
   job: SystemSchedule,
-  kilnRelayId: string,
+  hostRelayId: string | null,
   now: number
 ) {
   const [row] = yield* tx.queryRows<ScheduleRow>(
@@ -75,6 +82,24 @@ const ensureOne = Effect.fnUntraced(function* (
        FROM ${t("schedule")} WHERE id=? FOR UPDATE`,
     [job.id]
   )
+  const targets = yield* tx.queryRows<
+    RowDataPacket & {
+      enabled: number | null
+      relay_id: string
+      target_id: string
+      target_kind: string
+    }
+  >(
+    `SELECT target.target_id, target.target_kind, target.relay_id,
+            relay.enabled
+       FROM ${t("schedule_target")} target
+       LEFT JOIN ${t("relay")} relay ON relay.id = target.relay_id
+      WHERE target.schedule_id=?`,
+    [job.id]
+  )
+  const kept = targets.find((target) => Boolean(target.enabled))?.relay_id
+  const kilnRelayId = kept ?? hostRelayId
+  if (!kilnRelayId) return { status: "needsHost" } satisfies Ensured
   const definition = scheduleDefinitionSchema.parse({
     actions: job.actions,
     continueOnFailure: false,
@@ -91,20 +116,13 @@ const ensureOne = Effect.fnUntraced(function* (
   })
   if (!row) {
     yield* insertSchedule(tx, definition, systemOwner, now)
-    return true
+    return { status: "changed", relayId: kilnRelayId } satisfies Ensured
   }
   const actions = yield* tx.queryRows<
     RowDataPacket & { action_config: unknown }
   >(
     `SELECT action_config FROM ${t("schedule_action")}
       WHERE schedule_id=? ORDER BY position`,
-    [job.id]
-  )
-  const targets = yield* tx.queryRows<
-    RowDataPacket & { target_id: string; target_kind: string; relay_id: string }
-  >(
-    `SELECT target_id, target_kind, relay_id FROM ${t("schedule_target")}
-      WHERE schedule_id=?`,
     [job.id]
   )
   const intact =
@@ -129,7 +147,8 @@ const ensureOne = Effect.fnUntraced(function* (
       },
       kilnRelayId
     )
-  if (intact) return false
+  if (intact)
+    return { status: "intact", relayId: kilnRelayId } satisfies Ensured
   yield* tx.execute(
     `UPDATE ${t("schedule")}
         SET name=?, cron_expression=?, enabled=TRUE, continue_on_failure=FALSE,
@@ -147,12 +166,16 @@ const ensureOne = Effect.fnUntraced(function* (
   for (const table of ["schedule_action", "schedule_target", "schedule_tag"])
     yield* tx.execute(`DELETE FROM ${t(table)} WHERE schedule_id=?`, [job.id])
   yield* insertScheduleParts(tx, definition, now)
-  return true
+  return { status: "changed", relayId: kilnRelayId } satisfies Ensured
 })
 
-/** Creates, or puts back, each of Kiln's own automations. */
+/**
+ * Creates, or puts back, each of Kiln's own automations, on the Relay its
+ * targets name, or else Kiln's host's. Reports whether one needs the host
+ * and wasn't given it.
+ */
 export const ensureSystemSchedules = operation<{
-  readonly kilnRelayId: string
+  readonly hostRelayId: string | null
 }>()({
   name: "schedule.ensureSystem",
   doing: "Preparing Kiln's automations",
@@ -162,23 +185,37 @@ export const ensureSystemSchedules = operation<{
     Effect.gen(function* () {
       const db = yield* Database
       const now = yield* Clock.currentTimeMillis
-      let changed = false
+      const results: Array<Ensured> = []
       for (const job of systemSchedules) {
-        const repaired = yield* db.transaction("schedules.ensureSystem", (tx) =>
-          ensureOne(tx, job, input.kilnRelayId, now)
+        results.push(
+          yield* db.transaction("schedules.ensureSystem", (tx) =>
+            ensureOne(tx, job, input.hostRelayId, now)
+          )
         )
-        changed ||= repaired
       }
-      if (changed) publishScheduleCollectionChange([input.kilnRelayId])
-      return changed
+      const changed = results.flatMap((result) =>
+        result.status === "changed" ? [result.relayId] : []
+      )
+      publishScheduleCollectionChange(changed)
+      return {
+        changed: changed.length > 0,
+        needsHost: results.some((result) => result.status === "needsHost"),
+      }
     }),
-  changed: (changed) => changed,
+  changed: ({ changed }) => changed,
 })
 
 const ensureKilnAutomations = Effect.fn("schedules.ensureSystem")(function* () {
-  const kilnRelayId = yield* promiseEffect(kilnHostRelayId)
-  if (!kilnRelayId) return
-  yield* runOperation(ensureSystemSchedules, { kilnRelayId }, { user: null })
+  const { needsHost } = yield* runOperation(
+    ensureSystemSchedules,
+    { hostRelayId: null },
+    { user: null }
+  )
+  if (!needsHost) return
+  // Asking which Relay is Kiln's host costs a request to each.
+  const hostRelayId = yield* promiseEffect(kilnHostRelayId)
+  if (hostRelayId)
+    yield* runOperation(ensureSystemSchedules, { hostRelayId }, { user: null })
 })
 
 /** Keeps Kiln's own automations in place, from when Hearth starts. */
@@ -190,7 +227,7 @@ export function startSystemSchedules() {
           operation: "schedules.ensureSystem",
         })
       ),
-      Effect.repeat(Schedule.spaced("1 minute")),
+      Effect.repeat(Schedule.spaced("5 minutes")),
       Effect.asVoid
     )
   )

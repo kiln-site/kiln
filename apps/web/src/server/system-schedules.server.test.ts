@@ -10,6 +10,7 @@ import {
   systemDeleteRefusal,
   systemOwner,
   systemSchedules,
+  systemScheduleTargets,
 } from "@/lib/system-schedules"
 import { currentActingUser } from "@/operations/acting-user"
 import { runOperation } from "@/operations/operation"
@@ -29,12 +30,15 @@ const people = { current: null as AuthenticatedUser | null }
 afterAll(() => disposeAppRuntime())
 
 const kilnRelayId = "k".repeat(12)
+const otherRelayId = "o".repeat(12)
 const [releases] = systemSchedules
-const ensure = runOperation(
-  ensureSystemSchedules,
-  { kilnRelayId },
-  { user: null }
-)
+const ensureOn = (hostRelayId: string | null) =>
+  runOperation(ensureSystemSchedules, { hostRelayId }, { user: null })
+const ensure = ensureOn(kilnRelayId)
+const automations = Effect.gen(function* () {
+  const schedules = yield* promiseEffect(loadSchedules)
+  return schedules.filter((schedule) => schedule.createdBy === systemOwner)
+})
 const saved = Effect.gen(function* () {
   const schedules = yield* promiseEffect(loadSchedules)
   return schedules.find((schedule) => schedule.id === releases!.id)!
@@ -63,7 +67,7 @@ const edit = (change: Record<string, unknown>) =>
 
 const setUp = Effect.gen(function* () {
   yield* resetDatabase
-  yield* insertRelay(kilnRelayId)
+  yield* insertRelay(kilnRelayId, { enabled: true })
   yield* insertUser("admin", { role: "admin", emailVerifiedAt: new Date(1) })
   yield* insertUser("person", { role: "user", emailVerifiedAt: new Date(1) })
   people.current = yield* currentActingUser("admin", null)
@@ -77,6 +81,21 @@ describeMysql("Kiln automations", () => {
         Effect.gen(function* () {
           yield* setUp
           yield* ensure
+          expect(
+            (yield* automations).map(({ actions, targets }) => ({
+              actions,
+              targets: targets.map(({ kind }) => kind),
+            }))
+          ).toEqual(
+            expect.arrayContaining(
+              systemSchedules.map((job) => ({
+                actions: job.actions,
+                targets: systemScheduleTargets(job, kilnRelayId).map(
+                  ({ kind }) => kind
+                ),
+              }))
+            )
+          )
           expect(yield* saved).toMatchObject({
             actions: releases!.actions,
             createdBy: systemOwner,
@@ -123,6 +142,50 @@ describeMysql("Kiln automations", () => {
             enabled: true,
             targets: [{ id: kilnRelayId, kind: "relay" }],
           })
+        })
+    )
+
+    it.effect(
+      "wait for Kiln's host, then stay on their Relay until it's gone",
+      () =>
+        Effect.gen(function* () {
+          yield* setUp
+          yield* insertRelay(otherRelayId, { enabled: true })
+          // Until Hearth knows Kiln's host, there's nothing to put them on.
+          expect(yield* ensureOn(null)).toEqual({
+            changed: false,
+            needsHost: true,
+          })
+          expect(yield* automations).toEqual([])
+
+          yield* ensure
+          // Kept where they are, with no need to ask for the host again.
+          expect(yield* ensureOn(null)).toEqual({
+            changed: false,
+            needsHost: false,
+          })
+          expect(yield* ensureOn(otherRelayId)).toMatchObject({
+            changed: false,
+          })
+          const relaysOf = Effect.map(automations, (schedules) => [
+            ...new Set(
+              schedules.flatMap(({ targets }) => targets.map((t) => t.relayId))
+            ),
+          ])
+          expect(yield* relaysOf).toEqual([kilnRelayId])
+
+          // Their Relay turned off, they need the host, and move to it.
+          const db = yield* Database
+          yield* db.execute(
+            "test.disableRelay",
+            `UPDATE ${databaseTableName("relay")} SET enabled = FALSE WHERE id = ?`,
+            [kilnRelayId]
+          )
+          expect(yield* ensureOn(null)).toMatchObject({ needsHost: true })
+          expect(yield* ensureOn(otherRelayId)).toMatchObject({
+            changed: true,
+          })
+          expect(yield* relaysOf).toEqual([otherRelayId])
         })
     )
 
