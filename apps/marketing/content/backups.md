@@ -22,7 +22,7 @@ kiln backups list '<server-id>'
 
 This example saves locally. For offsite storage, replace `local` with a destination ID. Record the completed backup UUID. Treat temporary download links like credentials.
 
-Choose a [tag](/tags) in the target picker to back up its current members once. Tap the tag icon on a completed backup to label it. In **Runs → Tag retention**, choose a tag and set how many days to keep matching backups.
+Choose a [tag](/tags) in the target picker to back up its current members once. Tap the tag icon on a completed backup to label it. In **Settings**, choose an instance or tag to set retention and platform ceilings.
 
 ## Check coverage
 

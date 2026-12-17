@@ -328,7 +328,6 @@ export function TagChoices({
   checked,
   toggle,
   editor,
-  describe,
   footer,
   kinds,
 }: {
@@ -336,7 +335,6 @@ export function TagChoices({
   checked?: (t: Entry) => boolean | "mixed"
   toggle?: (id: string) => void
   editor?: (tag: Entry, back: () => void) => React.ReactNode
-  describe?: (tag: Entry) => string
   footer?: React.ReactNode
   /** What's being tagged, so only effects that reach it show. */
   kinds?: ReadonlyArray<TagSubjectKind>
@@ -346,7 +344,7 @@ export function TagChoices({
   const { admin } = useTags()
   const { data: effects } = useQuery({
     ...tagEffectsQuery,
-    enabled: admin && !describe,
+    enabled: admin,
   })
   const timeZone = useBrowserTimeZone()
   const kindsKey = kinds?.join()
@@ -365,17 +363,15 @@ export function TagChoices({
     if (state) selected.add(t.id)
     const lines = linesByTag.get(t.id) ?? []
     // Every row keeps its second line, even before the effects arrive.
-    const meta =
-      describe?.(t) ??
-      (!effects
-        ? "\u00a0"
-        : lines.length
-          ? `${lines.length} ${lines.length === 1 ? "effect" : "effects"}`
-          : effects[t.id]?.length
-            ? "No effect here"
-            : "Label only")
+    const meta = !effects
+      ? "\u00a0"
+      : lines.length
+        ? `${lines.length} ${lines.length === 1 ? "effect" : "effects"}`
+        : effects[t.id]?.length
+          ? "No effect here"
+          : "Label only"
     return {
-      ...tagPickerItem(t, meta, !!state, describe ? undefined : lines),
+      ...tagPickerItem(t, meta, !!state, lines),
       ...(state === "mixed" ? { stands: [t.id, "partial"] } : {}),
     }
   })

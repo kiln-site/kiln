@@ -212,6 +212,30 @@ const repositoryId = "44444444-4444-4444-8444-444444444444"
 describeMysql("Scheduled backups, checked before they run", () => {
   // Migrating a fresh database can take a while on a busy host.
   layer(TestDatabase)((it) => {
+    it.effect("applies tag ceilings to an explicitly scheduled backup", () =>
+      Effect.gen(function* () {
+        yield* seed
+        yield* insertRows("tag", { id: "cap", name: "cap" })
+        yield* insertRows("backup_tag_retention", {
+          tag_id: "cap",
+          admin_size_limit_bytes: 2048,
+        })
+        yield* insertRows("tag_member", { tag_id: "cap", subject_id: capped })
+        yield* insertRows("tag", { id: "disabled", name: "disabled" })
+        yield* insertRows("backup_tag_retention", {
+          tag_id: "disabled",
+          admin_quantity_limit: 0,
+        })
+        yield* insertRows("tag_member", {
+          tag_id: "disabled",
+          subject_id: turnedOff,
+        })
+        yield* deploy(backupSchedule({ kind: "local" }, [turnedOff, capped]))
+        const sent = executions()
+        assert.isOk(sent[turnedOff]?.refusal)
+        assert.strictEqual(sent[capped]?.maxBytes, 2048)
+      })
+    )
     it.effect(
       "refuses, in the schedule it sends, a backup Hearth would refuse by hand",
       () =>

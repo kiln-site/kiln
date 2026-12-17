@@ -10,6 +10,8 @@ import { databaseTable } from "@/lib/database-config"
  */
 export type ScheduleInvalidationScope =
   | { everyBackup: true }
+  | { tagId: string }
+  | { subjectIds: readonly string[] }
   | { storageId: string }
   | {
       backupOnly?: boolean
@@ -31,6 +33,24 @@ export const invalidateScheduleDeploymentsEffect = Effect.fnUntraced(function* (
   scope: ScheduleInvalidationScope
 ) {
   const now = yield* Clock.currentTimeMillis
+  // Explicit schedules also inherit limits when the target gains a tag.
+  if ("tagId" in scope || "subjectIds" in scope) {
+    const values = "tagId" in scope ? [scope.tagId] : scope.subjectIds
+    if (!values.length) return
+    const subjects =
+      "tagId" in scope
+        ? `SELECT subject_id FROM ${databaseTable("tag_member")} WHERE tag_id=?`
+        : values.map(() => "?").join(",")
+    yield* transaction.execute(
+      `UPDATE ${databaseTable("schedule_deployment")} d
+       JOIN ${databaseTable("schedule_target")} t ON t.schedule_id=d.schedule_id AND t.relay_id=d.relay_id
+       JOIN ${databaseTable("schedule_action")} a ON a.schedule_id=d.schedule_id AND a.action_type='backup'
+       SET d.status='pending', d.desired_generation=d.desired_generation+1, d.updated_at=?
+       WHERE t.target_kind IN ('instance','database') AND t.target_id IN (${subjects})`,
+      [now, ...values]
+    )
+    return
+  }
   if ("everyBackup" in scope) {
     yield* transaction.execute(
       `UPDATE ${databaseTable("schedule_deployment")} deployment

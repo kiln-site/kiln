@@ -80,7 +80,7 @@ const hearthRealtimeQueryScopes = {
     prefix(["app-deployments", "summary"]),
   ],
   "backup-settings": [
-    exact(["backups", "tag-retention"]),
+    exact(queryKeys.backups.tagRetention),
     exact(queryKeys.instanceTagEffects),
     prefix(["backups", "policy"]),
     prefix(["backups", "usage"]),
@@ -125,6 +125,8 @@ const hearthRealtimeQueryScopes = {
   // What a tag sets off follows schedules, retention and variables, never
   // membership, so tag edits leave it be.
   "instance-tags": [
+    prefix(["backups", "policy"]),
+    prefix(["backups", "usage"]),
     exact(queryKeys.instanceTags),
     prefix(["shared-values"]),
     prefix(["backups", "runs"]),

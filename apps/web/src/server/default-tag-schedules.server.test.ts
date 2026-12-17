@@ -1,3 +1,9 @@
+import { emptyLimits } from "@/lib/backup-limits"
+import { tagBackupPolicies } from "@/migrations/0131_tag_backup_policies"
+import {
+  listTagRetention,
+  setTagRetention,
+} from "./backup-tag-retention.server"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
@@ -62,6 +68,44 @@ const live = Effect.map(schedules, (rows) =>
 describeMysql("Kiln's tag schedules", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "upgrades only starter tags that have no rule and preserves minimum ages on retry",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* markPending
+          yield* insertUser("alice", {
+            role: "admin",
+            emailVerifiedAt: new Date(0),
+          })
+          yield* seedDefaultTagSchedules()
+          const sql = yield* SqlClient.SqlClient
+          const tags = yield* selectRows<{ id: string; name: string }>("tag")
+          const tagId = (name: string) => tags.find((t) => t.name === name)!.id
+          const table = sql(databaseTableName("backup_tag_retention"))
+          yield* sql`DELETE FROM ${table}`
+          yield* insertRows("backup_tag_retention", {
+            tag_id: tagId("backup:weekly"),
+            minimum_days: 90,
+          })
+          const action = sql(databaseTableName("schedule_action"))
+          yield* sql`UPDATE ${action} SET action_config=JSON_SET(action_config,'$.mode','full') WHERE action_type='backup'`
+          yield* tagBackupPolicies.run
+          yield* tagBackupPolicies.run
+          const policies = yield* listTagRetention()
+          assert.deepStrictEqual(policies[tagId("backup:weekly")], {
+            ...emptyLimits,
+            minimumDays: 90,
+          })
+          assert.isUndefined(policies[tagId("restart:weekly")])
+          const daily = yield* scheduleNamed("Daily backups")
+          const [row] = yield* sql<{
+            mode: string
+          }>`SELECT JSON_UNQUOTE(JSON_EXTRACT(action_config,'$.mode')) AS mode FROM ${action} WHERE schedule_id=${daily.id}`
+          assert.equal(row?.mode, "incremental")
+          assert.equal(policies[tagId("backup:daily")]?.quantityLimit, 30)
+        })
+    )
+    it.effect(
       "are added once, beside tags already in use, and follow their tag",
       () =>
         Effect.gen(function* () {
@@ -103,6 +147,11 @@ describeMysql("Kiln's tag schedules", () => {
           yield* sql`UPDATE ${sql(databaseTableName("schedule"))}
             SET deleted_at = 1 WHERE id = ${hourly.id}`
           const hourlyTag = tags.find((tag) => tag.name === "backup:hourly")!
+          yield* runOperation(
+            setTagRetention,
+            { id: hourlyTag.id, policy: emptyLimits },
+            { user: alice }
+          )
           yield* runOperation(
             changeTags,
             { action: "delete", id: hourlyTag.id },

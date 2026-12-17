@@ -31,11 +31,15 @@ Platform administrators manage tags. Choose **Tags** above the table to rename o
 
 In a [Kiln file](/kiln-file#add-tags-at-setup), put `tags: [production]` at the top level for the App or under a database for that database. [Bricks](/bricks#set-default-tags) can give every new instance default tags. Kiln creates missing names and reuses existing tags. When someone other than a platform administrator installs a Brick, Kiln skips its default tags and shows a warning. Catalog keywords only help you find a Brick.
 
-## Protect a backup
+## Set backup retention
 
 In [New Backup](/backups), pick **production** to select current matches for this run. An App selects the volumes it uses. To label the resulting backup, tap the tag icon on the completed run.
 
-To keep backups longer, open **Backups → Runs → Tag retention**, select the tag and enter a number of days. This protects tagged backups and the backups of tagged game servers and databases. For shared App volumes, tag the backup itself. The longest protection wins, subject to platform limits. Removing protection can allow older backups to expire at the next cleanup.
+In **Backups → Settings**, choose an instance or tag. Set the number of newest backups to keep, their total space and their age. Platform administrators can also set a **Platform ceiling** or turn off backups. Clear the fields and leave backups enabled to remove a tag’s rule.
+
+Each blank instance field uses the highest matching tag value. For example, if two tags specify 7 and 30 days, the instance inherits 30 days. Enter 14 days on the instance to override that default. The lowest platform ceiling always applies. Reducing limits can expire older backups at the next cleanup.
+
+The starter backup tags use incremental backups stored locally on the Relay. Each defaults to 30 backups, 100 GiB and 30 days per target. The first limit reached wins. Rules apply to tagged game servers, databases and individual backups. For shared App volumes, tag the backup itself or configure the volume directly.
 
 ## Share a value with tagged Apps
 

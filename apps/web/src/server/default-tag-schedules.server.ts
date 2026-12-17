@@ -61,7 +61,7 @@ const tagSchedules: ReadonlyArray<{
 const localBackup = (name: string): ScheduleAction => ({
   destination: { kind: "local" },
   id: randomUUID(),
-  mode: "full",
+  mode: "incremental",
   name,
   type: "backup",
 })
@@ -119,8 +119,16 @@ export const addDefaultTagSchedules = operation<void>()({
               `INSERT INTO ${t("tag")} (id,name) VALUES (?,?)`,
               [tagId, preset.tag]
             )
+            const step = preset.step()
+            if (step.type === "backup") {
+              yield* tx.execute(
+                `INSERT INTO ${t("backup_tag_retention")}
+                  (tag_id,retention_days,quantity_limit,size_limit_bytes) VALUES (?,30,30,?)`,
+                [tagId, 100 * 1024 ** 3]
+              )
+            }
             const schedule = waitingSchedule.parse({
-              actions: scheduleActionsForSave([preset.step()]),
+              actions: scheduleActionsForSave([step]),
               cron: preset.cron,
               enabled: true,
               id: randomUUID(),
@@ -155,7 +163,7 @@ export const addDefaultTagSchedules = operation<void>()({
     })
     publishRealtimeChange({
       audience: { kind: "platform-admins" },
-      topics: ["schedules"],
+      topics: ["schedules", "backup-settings"],
       type: "hearth.invalidate",
     })
   },

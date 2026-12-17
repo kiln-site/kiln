@@ -1263,10 +1263,25 @@ the maintainers' tailnet; see
 
 Ceph RGW works through the S3-compatible destination.
 
-## Tag protection
+## Tag retention
 
-Backups stores a minimum age in `backup_tag_retention`, keyed by tag ID.
-Ordinary retention checks that rule before expiring a backup. Use the longest period on the backup itself or its game server or
-database. App volumes can be shared, so tag those backups individually.
-Platform ceilings still apply. Tag protection never initiates cleanup on
-a target without a policy and never prevents manual deletion.
+In Backups → Settings a platform administrator can select a tag in the same
+picker as an instance. Each tag can set count, size and age defaults and
+platform ceilings. The Allow backups switch controls admission. Save with all
+limits blank and backups allowed to remove the rule.
+
+A game server or database inherits the largest specified tag default in each
+blank field. An explicit target value overrides that default. All platform
+ceilings apply, so the smallest specified ceiling in each field wins. Manual
+and scheduled backup admission use the same limits as cleanup. Count and size
+are per target, newest first. The newest backup and final-deletion backups
+still survive cleanup. A tag on an individual backup affects only that backup
+at cleanup, ranked among its target’s backups. App volumes can be shared, so
+configure each volume or tag individual backups.
+
+Migration 131 seeds count 30, 100 GiB and age 30 days on existing starter
+backup tags without a policy, identified by the schedule IDs recorded during
+setup. These limits may expire existing backups. Untouched starter schedules
+waiting for their first target switch to incremental local backups. Existing
+minimum-age protections remain in force until an administrator explicitly
+replaces or removes them. Platform ceilings still apply to those protections.

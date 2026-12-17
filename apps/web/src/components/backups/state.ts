@@ -16,6 +16,7 @@ export type BackupAvailabilityDestination = {
   provider: string | null
 }
 export interface BackupFilters {
+  tag?: string
   kind?: "app" | "database" | "relay" | "server"
   relay?: string
   search?: string

@@ -24,6 +24,7 @@ import {
   getBackupUsage,
   getUnfinishedRestores,
 } from "@/server/backups"
+import {getTagRetention} from "@/server/backup-tag-retention"
 import { getBackupStorage } from "@/server/backup-storage"
 import { getKilnInstallationId } from "@/server/kiln-settings"
 import { getKilnPlatform } from "@/server/platform"
@@ -178,6 +179,7 @@ export const queryKeys = {
   activity: (from?: string, to?: string) => ["activity", { from, to }] as const,
   backups: {
     runs: backupRunsQueryKey,
+    tagRetention: ["backups", "tag-retention"] as const,
     policy: (relayId: string, target: BackupTarget) =>
       ["backups", "policy", relayId, target.kind, target.id] as const,
     storage: ["backups", "storage"] as const,
@@ -542,6 +544,14 @@ export function backupUsageQueryOptions(relayId: string, target: BackupTarget) {
     queryFn: () => getBackupUsage({ data: { relayId, target } }),
     retry: false,
     staleTime: Infinity,
+  })
+}
+
+export function tagRetentionQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.backups.tagRetention,
+    queryFn: () => getTagRetention(),
+    staleTime: 5000,
   })
 }
 

@@ -187,9 +187,9 @@ each kind of effect, such as backups, power, backup retention and shared
 variables, and says how many effects there are, or "Label only". Hovering
 the row, or reaching it with the arrow keys, opens a card with each effect in
 full: the schedules that follow the tag, with their steps and timing in the
-viewer's time zone, a paused one marked so, the retention the tag guarantees
-and the variables it shares, as in "Backs up every day at 2:00 AM" and "Keeps
-backups at least 30 days, within platform limits". Escape closes the card,
+viewer's time zone, a paused one marked so, the backup limits the tag sets
+and the variables it shares, as in "Backs up every day at 2:00 AM" and "Retention
+defaults · 30 backups · 100 GiB · 30 days". Escape closes the card,
 then the picker. The card holds ten rows; with more effects, its last row
 counts the rest. Rows stay two lines, as tall as an instance's.
 

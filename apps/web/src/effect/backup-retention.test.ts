@@ -2,7 +2,10 @@ import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 
 import { TestClock } from "effect/testing"
-import { reserveBackupDeleteEffect } from "@/effect/backups"
+import {
+  getBackupUsageEffect,
+  reserveBackupDeleteEffect,
+} from "@/effect/backups"
 import { expiredBackupsEffect } from "@/effect/backup-retention"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertBackup, insertRows } from "@/test/seed"
@@ -76,14 +79,14 @@ describeMysql("backup retention", () => {
             ["limit", 21],
           ] as const)
             yield* insertAged(id, age, 100)
-          const before = yield* expiredBackupsEffect(now)
+          assert.include(yield* expired, "special")
           yield* insertRows("tag", {
             id: "weekly",
             name: "weekly",
           })
           yield* insertRows("backup_tag_retention", {
             tag_id: "weekly",
-            retention_days: 7,
+            minimum_days: 7,
           })
           yield* insertRows("tag", {
             id: "monthly",
@@ -91,7 +94,7 @@ describeMysql("backup retention", () => {
           })
           yield* insertRows("backup_tag_retention", {
             tag_id: "monthly",
-            retention_days: 30,
+            minimum_days: 30,
           })
           yield* insertRows("tag_member", {
             tag_id: "weekly",
@@ -105,11 +108,9 @@ describeMysql("backup retention", () => {
           assert.deepStrictEqual(yield* expired, ["limit", "expired"])
           yield* TestClock.setTime(now)
           for (const id of ["special", "recent"]) {
-            const candidate = before.find((b) => b.backupId === id)!
             const refusal = yield* Effect.flip(
               reserveBackupDeleteEffect({
                 backupId: id,
-                adminLimit: candidate.adminLimit,
                 requestedBy: null,
                 taskId: "retention",
               })
@@ -118,6 +119,82 @@ describeMysql("backup retention", () => {
               "code" in refusal && refusal.code === "backup_unavailable"
             )
           }
+        })
+    )
+    it.effect(
+      "inherits each tag limit without a policy row and rechecks after a change",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          for (const [id, days, count, size] of [
+            ["daily", 10, 2, 500],
+            ["weekly", 30, 4, 200],
+          ] as const) {
+            yield* insertRows("tag", { id, name: id })
+            yield* insertRows("backup_tag_retention", {
+              tag_id: id,
+              retention_days: days,
+              quantity_limit: count,
+              size_limit_bytes: size,
+            })
+            yield* insertRows("tag_member", {
+              tag_id: id,
+              subject_id: "instance-one",
+            })
+          }
+          for (const age of [1, 2, 12, 25, 28, 40])
+            yield* insertAged(String(age), age, 100)
+          assert.deepStrictEqual(yield* expired, ["40", "28"])
+          assert.equal(
+            (yield* getBackupUsageEffect(
+              "relay-one",
+              "instance",
+              "instance-one"
+            )).quantityLimit,
+            4
+          )
+          yield* insertPolicy({ quantity_limit: 6 })
+          assert.deepStrictEqual(yield* expired, ["40"])
+          yield* TestClock.setTime(now)
+          assert.isTrue(
+            yield* Effect.isFailure(
+              reserveBackupDeleteEffect({
+                backupId: "28",
+                requestedBy: null,
+                taskId: "retention",
+              })
+            )
+          )
+          yield* insertRows("tag", { id: "cap", name: "cap" })
+          yield* insertRows("backup_tag_retention", {
+            tag_id: "cap",
+            admin_size_limit_bytes: 250,
+          })
+          yield* insertRows("tag_member", {
+            tag_id: "cap",
+            subject_id: "instance-one",
+          })
+          assert.deepStrictEqual(yield* expired, ["40", "28", "25", "12"])
+        })
+    )
+    it.effect(
+      "applies a directly tagged backup's policy only to that backup",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertAged("recent", 1, 100)
+          yield* insertAged("old", 15, 100)
+          yield* insertAged("untagged", 16, 100)
+          yield* insertRows("tag", { id: "daily", name: "daily" })
+          yield* insertRows("backup_tag_retention", {
+            tag_id: "daily",
+            retention_days: 10,
+          })
+          yield* insertRows("tag_member", {
+            tag_id: "daily",
+            subject_id: "old",
+          })
+          assert.deepStrictEqual(yield* expired, ["old"])
         })
     )
     it.effect("keeps every backup of a target without retention", () =>
