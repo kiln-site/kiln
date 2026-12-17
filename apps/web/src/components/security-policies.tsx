@@ -199,23 +199,33 @@ export function SecurityPoliciesPage() {
             header: "Policy",
             sortFn: "text",
             cell: ({ row: { original: r } }) => (
-              <button
-                type="button"
-                onClick={() => edit(r.policy)}
-                className="grid min-w-0 text-left after:absolute after:inset-0"
-              >
-                <DataTableTextCell
-                  className="font-medium"
-                  value={r.policy.name}
-                />
-                <DataTableTextCell
-                  className="text-muted-foreground md:hidden"
-                  value={
-                    r.target.label +
-                    (r.excluded.label ? " · Except " + r.excluded.label : "")
-                  }
-                />
-              </button>
+              <div className="grid min-w-0">
+                <button
+                  type="button"
+                  onClick={() => edit(r.policy)}
+                  className="min-w-0 text-left after:absolute after:inset-0"
+                >
+                  <DataTableTextCell
+                    className="font-medium"
+                    value={r.policy.name}
+                  />
+                </button>
+                <div className="flex min-w-0 items-center gap-1.5 md:hidden">
+                  <PolicyTargetsCell
+                    summary={r.target}
+                    name={r.policy.name}
+                    compact
+                  />
+                  {r.excluded.label && (
+                    <PolicyTargetsCell
+                      summary={r.excluded}
+                      name={r.policy.name}
+                      excluded
+                      compact
+                    />
+                  )}
+                </div>
+              </div>
             ),
             meta: dataTableColumnMeta({ width: "minmax(0,1.25fr)" }),
           }),
@@ -224,7 +234,10 @@ export function SecurityPoliciesPage() {
             header: "Target",
             sortFn: "text",
             cell: ({ row }) => (
-              <PolicyTargetsCell summary={row.original.target} />
+              <PolicyTargetsCell
+                summary={row.original.target}
+                name={row.original.policy.name}
+              />
             ),
             meta: dataTableColumnMeta({
               hideBelow: "md",
@@ -236,7 +249,11 @@ export function SecurityPoliciesPage() {
             header: "Excluded",
             sortFn: "text",
             cell: ({ row }) => (
-              <PolicyTargetsCell summary={row.original.excluded} />
+              <PolicyTargetsCell
+                summary={row.original.excluded}
+                name={row.original.policy.name}
+                excluded
+              />
             ),
             meta: dataTableColumnMeta({
               hideBelow: "md",
@@ -248,16 +265,21 @@ export function SecurityPoliciesPage() {
             sortFn: "text",
             cell: ({ row }) => <DataTableTextCell value={row.original.rules} />,
             meta: dataTableColumnMeta({
-              hideBelow: "md",
+              hideBelow: "xl",
               width: "minmax(0,1.15fr)",
             }),
           }),
           helper.accessor((r) => r.policy.enabled, {
             id: "enabled",
-            header: "Enabled",
+            header: () => (
+              <>
+                <span className="lg:hidden">On</span>
+                <span className="hidden lg:inline">Enabled</span>
+              </>
+            ),
             cell: ({ row }) => <PolicySwitch policy={row.original.policy} />,
             meta: dataTableColumnMeta(
-              { width: "7.25rem" },
+              { width: { base: "5.75rem", lg: "7.25rem" } },
               { cellClassName: "relative z-10 px-4" }
             ),
           }),
@@ -278,7 +300,7 @@ export function SecurityPoliciesPage() {
               </DataTableActionGroup>
             ),
             meta: dataTableColumnMeta(
-              { width: "3.25rem" },
+              { width: { base: "2.75rem", lg: "3.25rem" } },
               { cellClassName: "relative z-10 px-2" }
             ),
           }),

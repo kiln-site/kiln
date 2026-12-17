@@ -1,12 +1,15 @@
 import {
-  InstanceKindCounts,
-  type InstanceKindCountValues,
-} from "@/components/instance-kind-counts"
+  TargetCountsPopover,
+  countTargets,
+  accountPickerItem,
+  type ListedTarget,
+} from "@/components/target-counts-popover"
+import { useIsMobile } from "@workspace/ui/hooks/use-mobile"
 import { DataTableTextCell } from "@/components/data-table"
 import * as React from "react"
-import { Tag, Layers, ListFilter, UserRound } from "lucide-react"
+import { Tag, Layers, ListFilter } from "lucide-react"
 import { useRouteContext } from "@tanstack/react-router"
-import { scopeType, resourceKinds } from "@workspace/contracts"
+import { instanceKind, scopeType, resourceKinds } from "@workspace/contracts"
 import {
   InstancePickerField,
   PickerCard,
@@ -63,76 +66,131 @@ export function policyTargetName(
 // Index the directory once per query. An instance belonging to two
 // excluded tags contributes only once to the totals.
 export function policyTargetSummary(options: Directory, userId: string) {
-  const kinds = new Map(options.resource.map((r) => [r.id, r.kind]))
+  const relayNames = new Map(options.relay.map((r) => [r.id, r.name]))
+  const resources = new Map(
+    options.resource.map((r) => [
+      r.id,
+      {
+        ...r,
+        kind: instanceKind(r.kind),
+        relayName: relayNames.get(r.relayId),
+      },
+    ])
+  )
+  const relays = new Map(
+    options.relay.map((r) => [
+      r.id,
+      {
+        ...r,
+        kind: "relay" as const,
+        relayId: r.id,
+      },
+    ])
+  )
+  const accounts = new Map(
+    options.user.map((u) => [u.id, { ...u, kind: "account" as const }])
+  )
   const tags = new Map(options.tag.map((t) => [t.id, t.members]))
   return (refs: PolicyScopeRef[]) => {
-    const ids = new Set<string>()
-    const users = new Set<string>()
-    const counts: Partial<InstanceKindCountValues> = {}
+    const matches = new Set<ListedTarget>()
     for (const ref of refs) {
       switch (ref.target) {
-        case "user":
-          users.add(ref.subject)
+        case "user": {
+          const user = accounts.get(ref.subject)
+          if (user) matches.add(user)
           break
+        }
         case "accounts":
-          counts.accounts = options.user.length
+          for (const user of accounts.values()) matches.add(user)
           break
         case "relays":
-          counts.relays = options.relay.length
+          for (const relay of relays.values()) matches.add(relay)
           break
         case "relay":
-          if (options.relay.some((r) => r.id === ref.subject))
-            ids.add(ref.subject)
+        case "resource": {
+          const item = (ref.target === "relay" ? relays : resources).get(
+            ref.subject
+          )
+          if (item) matches.add(item)
           break
-        case "resource":
-          if (kinds.has(ref.subject)) ids.add(ref.subject)
-          break
+        }
         case "tag":
-          for (const id of tags.get(ref.subject) ?? [])
-            if (kinds.has(id)) ids.add(id)
+          for (const id of tags.get(ref.subject) ?? []) {
+            const item = resources.get(id)
+            if (item) matches.add(item)
+          }
           break
         case "kind":
         case "all":
-          for (const r of options.resource)
-            if (ref.target === "all" || r.kind === ref.subject) ids.add(r.id)
+          for (const r of resources.values())
+            if (ref.target === "all" || scopeType(r.kind) === ref.subject)
+              matches.add(r)
           break
       }
     }
-    if (users.size) counts.accounts = users.size
-    if (refs.some((r) => ["tag", "resource", "all", "kind"].includes(r.target)))
-      Object.assign(counts, { apps: 0, databases: 0, instances: 0 })
-    for (const id of ids) {
-      const kind = kinds.get(id)
-      const field = kind ? (`${kind}s` as const) : "relays"
-      counts[field] = (counts[field] ?? 0) + 1
-    }
-    const tag = refs.some((r) => r.target === "tag")
-    const label = refs
-      .map((r) => policyTargetName(r, options, userId))
-      .join(", ")
-    return { counts, tag, label }
+    const targets = [...matches]
+    const counts = countTargets(targets, {
+      ...(refs.some((r) =>
+        ["tag", "resource", "all", "kind"].includes(r.target)
+      ) && { apps: 0, databases: 0, instances: 0 }),
+      ...(refs.some((r) => r.target === "relays" || r.target === "relay") && {
+        relays: 0,
+      }),
+      ...(refs.some((r) => r.target === "accounts" || r.target === "user") && {
+        accounts: 0,
+      }),
+    })
+    const names = refs.map((r) => policyTargetName(r, options, userId))
+    const tag = refs[0]?.target === "tag"
+    const first = tag ? names[0]?.replace(/^Tag · /, "") : names[0]
+    return { counts, targets, tag, names, first, label: names.join(", ") }
   }
 }
 
 export type TargetSummary = ReturnType<ReturnType<typeof policyTargetSummary>>
-export function PolicyTargetsCell({ summary }: { summary: TargetSummary }) {
+export function PolicyTargetsCell({
+  summary,
+  name,
+  excluded = false,
+  compact = false,
+}: {
+  summary: TargetSummary
+  name: string
+  excluded?: boolean
+  compact?: boolean
+}) {
+  const mobile = useIsMobile()
+  if (mobile !== compact) return null
   if (!summary.label)
     return <DataTableTextCell value="—" className="text-muted-foreground" />
   return (
-    <div className="grid min-w-0 gap-0.5">
-      <div className="flex min-w-0 items-center gap-1.5">
-        {summary.tag ? (
-          <Tag className="size-3.5 shrink-0 text-muted-foreground" />
-        ) : null}
-        <DataTableTextCell
-          value={summary.label.replace(/^Tag · /, "")}
-          title={summary.label}
-        />
-      </div>
-      <span className="type-meta flex items-center gap-2 text-muted-foreground">
-        <InstanceKindCounts counts={summary.counts} />
-      </span>
-    </div>
+    <TargetCountsPopover
+      name={name}
+      title={excluded ? "Excluded targets" : "Targets"}
+      counts={summary.counts}
+      targets={summary.targets}
+      compact={compact}
+      label={
+        <span className="flex max-w-full min-w-0 items-center gap-1 md:gap-1.5">
+          {compact && excluded && (
+            <>
+              <span className="min-[420px]:hidden">−</span>
+              <span className="hidden min-[420px]:inline">Except</span>
+            </>
+          )}
+          {summary.tag && <Tag className="size-3.5 shrink-0" />}
+          <span className="truncate text-foreground">{summary.first}</span>
+          {summary.names.length > 1 && (
+            <span className="shrink-0">+{summary.names.length - 1}</span>
+          )}
+        </span>
+      }
+      header={
+        <div className="type-meta max-h-28 overflow-auto border-b px-3 py-2 wrap-anywhere text-muted-foreground">
+          {summary.label}
+        </div>
+      }
+    />
   )
 }
 type Item = AnyPickerItem & { scope: PolicyScopeRef }
@@ -164,24 +222,10 @@ export function PolicyTargetPicker({
       ...options.user.filter((u) => u.id !== user.id),
     ]) {
       const name = person.id === user.id ? "Your account" : person.name
-      add(
-        {
-          identity: { kind: "account", id: person.id },
-          name,
-          key: person.id,
-          meta: person.email,
-          searchText: person.name + " " + person.email,
-          card: (
-            <PickerCard
-              icon={<UserRound className="size-4" />}
-              name={name}
-              meta={person.email}
-              metaClassName="font-sans"
-            />
-          ),
-        },
-        { target: "user", subject: person.id }
-      )
+      add(accountPickerItem(person, name), {
+        target: "user",
+        subject: person.id,
+      })
     }
     if (!accountsOnly) {
       for (const tag of options.tag)

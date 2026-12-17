@@ -127,9 +127,10 @@ import {
   DataTableWorkspace,
 } from "@/components/data-table-workspace"
 import {
-  InstanceKindCounts,
-  type InstanceKindCountValues,
-} from "@/components/instance-kind-counts"
+  TargetCountsPopover,
+  countTargets,
+  type InstanceTarget,
+} from "@/components/target-counts-popover"
 import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item"
 import { IdentityName } from "@/components/identity-name"
 import type { IdentityStatusPresentation } from "@/components/identity-name"
@@ -191,10 +192,7 @@ import {
 } from "@/lib/data-table-search"
 import { useKilnAutomationsHidden } from "@/lib/kiln-automations-hidden"
 import type { DataTableSource } from "@/lib/data-table-source"
-import type {
-  AnyInstancePickerItem,
-  InstancePickerKind,
-} from "@/lib/instance-picker-filters"
+import type { AnyInstancePickerItem } from "@/lib/instance-picker-filters"
 import { notALoginField } from "@/lib/not-a-login-field"
 import {
   appVolumes as readAppVolumes,
@@ -537,8 +535,8 @@ interface ScheduleTableItem {
   canRun: boolean
   lastRun: ScheduleRun | null
   schedule: Schedule
-  targetCounts: InstanceKindCountValues
-  targets: ReadonlyArray<HistoryTarget>
+  targetCounts: ReturnType<typeof countTargets>
+  targets: ReadonlyArray<InstanceTarget>
   targetsAvailable: boolean
 }
 
@@ -645,7 +643,7 @@ const ScheduleTable = React.memo(function ScheduleTable({
             header: "Targets",
             sortFn: sortFn_basic,
             cell: ({ row }) => (
-              <HistoryTargets
+              <TargetCountsPopover
                 counts={row.original.targetCounts}
                 name={row.original.schedule.name}
                 relayName=""
@@ -784,7 +782,7 @@ function scheduleTableItem(
       canOperateSchedule(schedule, optionMap, "canExecute"),
     lastRun: scheduleLastRun(schedule, scope),
     schedule,
-    targetCounts: historyTargetCounts(targets),
+    targetCounts: countTargets(targets),
     targets,
     targetsAvailable: schedule.targets.every(
       (target) => optionMap.get(scheduleTargetKey(target))?.available
@@ -1392,27 +1390,14 @@ function scheduleHistoryRuns(
   return runs.sort((left, right) => right.scheduledAt - left.scheduledAt)
 }
 
-/** A schedule or sync target, by the kind the instance picker uses. */
-interface HistoryTarget {
-  id: string
-  /** `all` is every game server, database and App. */
-  kind: InstancePickerKind | "volume" | "all"
-  name: string
-  /** Kiln itself, distinct from a Relay on which it runs. */
-  platform?: boolean
-  relayId: string
-  /** Falls back to the Relay that ran it. */
-  relayName?: string
-}
-
 interface HistoryEntryBase {
   durationMs: number
   name: string
   relayId: string | null
   relayName: string
   startedAt: number
-  targetCounts: InstanceKindCountValues
-  targets: ReadonlyArray<HistoryTarget>
+  targetCounts: ReturnType<typeof countTargets>
+  targets: ReadonlyArray<InstanceTarget>
 }
 
 /** Schedule runs and sync runs, newest first. */
@@ -1474,7 +1459,7 @@ function historyEntryBase(
   run: { finishedAt: number; startedAt: number },
   relayId: string | null,
   relayName: string,
-  targets: ReadonlyArray<HistoryTarget>
+  targets: ReadonlyArray<InstanceTarget>
 ): HistoryEntryBase {
   return {
     durationMs: Math.max(0, run.finishedAt - run.startedAt),
@@ -1482,30 +1467,15 @@ function historyEntryBase(
     relayId,
     relayName,
     startedAt: run.startedAt,
-    targetCounts: historyTargetCounts(targets),
+    targetCounts: countTargets(targets),
     targets,
   }
-}
-
-function historyTargetCounts(
-  targets: ReadonlyArray<HistoryTarget>
-): InstanceKindCountValues {
-  const counts = { apps: 0, databases: 0, instances: 0, relays: 0, volumes: 0 }
-  for (const target of targets) {
-    if (target.kind === "server") counts.instances += 1
-    else if (target.kind === "app") counts.apps += 1
-    else if (target.kind === "database") counts.databases += 1
-    else if (target.kind === "volume") counts.volumes += 1
-    else if (target.kind === "relay" && !target.platform) counts.relays += 1
-  }
-  return counts
 }
 
 function scheduleHistoryTarget(
   target: ScheduleTarget,
   relayName?: string
-): HistoryTarget {
-  if (target.kind === "all") return { ...target, kind: "all", relayName }
+): InstanceTarget {
   return {
     id: target.kind === "relay" ? target.relayId : target.id,
     kind:
@@ -1666,7 +1636,7 @@ const ScheduleHistoryTable = React.memo(function ScheduleHistoryTable({
             header: "Targets",
             sortFn: sortFn_basic,
             cell: ({ row }) => (
-              <HistoryTargets
+              <TargetCountsPopover
                 counts={row.original.targetCounts}
                 name={row.original.name}
                 relayName={row.original.relayName}
@@ -1917,203 +1887,6 @@ const HistoryStarted = React.memo(function HistoryStarted({
     </span>
   )
 })
-
-const HistoryTargets = React.memo(function HistoryTargets({
-  counts,
-  name,
-  relayName,
-  targets,
-}: {
-  counts: InstanceKindCountValues
-  name: string
-  relayName: string
-  targets: ReadonlyArray<HistoryTarget>
-}) {
-  const [open, setOpen] = React.useState(false)
-  const close = React.useCallback(() => setOpen(false), [])
-  return (
-    <DrawerPopover open={open} onOpenChange={setOpen}>
-      <DrawerPopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label={`${targets.length} ${targets.length === 1 ? "target" : "targets"} for ${name}`}
-          className="type-meta relative z-10 -mx-1.5 flex h-8 min-w-0 items-center gap-3 rounded-md px-1.5 text-muted-foreground transition-colors outline-none hover:bg-muted/55 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-muted/55"
-        >
-          {targets.some(
-            (target) => target.platform || target.kind === "all"
-          ) ? (
-            <span className="text-foreground">
-              {targets.some((target) => target.platform)
-                ? "Kiln"
-                : "All instances"}
-              {targets.length > 1 ? ` + ${targets.length - 1}` : ""}
-            </span>
-          ) : (
-            <InstanceKindCounts counts={counts} />
-          )}
-        </button>
-      </DrawerPopoverTrigger>
-      <DrawerPopoverContent
-        title="Targets"
-        aria-label="Targets"
-        align="start"
-        sideOffset={6}
-        className="w-72 max-w-[calc(100vw-1rem)] overflow-hidden p-0"
-      >
-        <HistoryTargetPicker
-          relayName={relayName}
-          targets={targets}
-          onNavigate={close}
-        />
-      </DrawerPopoverContent>
-    </DrawerPopover>
-  )
-})
-
-const noSelectedTargets: ReadonlySet<string> = new Set()
-
-const HistoryTargetPicker = React.memo(function HistoryTargetPicker({
-  relayName,
-  targets,
-  onNavigate,
-}: {
-  relayName: string
-  targets: ReadonlyArray<HistoryTarget>
-  onNavigate: () => void
-}) {
-  const navigate = useNavigate()
-  const { data: servers } = useQuery({
-    ...relaySnapshotQueryOptions(),
-    select: selectHistoryTargetServers,
-  })
-  const items = React.useMemo(
-    () =>
-      targets.map((target) =>
-        historyTargetPickerItem(target, servers, relayName)
-      ),
-    [relayName, servers, targets]
-  )
-  const select = React.useCallback(
-    (item: AnyInstancePickerItem) => {
-      onNavigate()
-      void navigate({ href: historyTargetHref(item.identity) })
-    },
-    [navigate, onNavigate]
-  )
-  return (
-    <InstancePickerContent
-      ariaLabel="Targets"
-      emptyMessage="No targets"
-      favoritesFilter={false}
-      includeKindGroups={false}
-      items={items}
-      selectedKeys={noSelectedTargets}
-      onSelect={select}
-    />
-  )
-})
-
-function historyTargetPickerItem(
-  target: HistoryTarget,
-  servers: ReadonlyMap<string, HistoryTargetServer> | undefined,
-  runRelayName: string
-): AnyInstancePickerItem {
-  if (target.kind === "volume" || target.kind === "all") {
-    return targetPickerItem({
-      id: target.id,
-      key: `${target.kind}:${target.relayId}:${target.id}`,
-      kind: target.kind,
-      name: target.name,
-      relayId: target.relayId,
-      relayName: target.relayName ?? runRelayName,
-    })
-  }
-  const server =
-    target.kind === "server"
-      ? servers?.get(`${target.relayId}:${target.id}`)
-      : undefined
-  const relayName = server?.relayName ?? target.relayName ?? runRelayName
-  const kindLabel =
-    target.kind === "server"
-      ? "Game Server"
-      : target.kind === "database"
-        ? "Database"
-        : target.kind === "app"
-          ? "App"
-          : target.platform
-            ? "Kiln"
-            : "Relay"
-  return {
-    identity:
-      target.kind === "server"
-        ? {
-            brickId: server?.brickId,
-            id: target.id,
-            implementation: server?.implementation,
-            kind: "server",
-            relayId: target.relayId,
-          }
-        : target.kind === "relay"
-          ? {
-              id: target.relayId,
-              kind: "relay",
-              platform: target.platform,
-              relayId: target.relayId,
-              source: "fleet",
-            }
-          : { id: target.id, kind: target.kind, relayId: target.relayId },
-    key: `${target.kind}:${target.relayId}:${target.id}`,
-    meta: target.platform
-      ? `On ${relayName}`
-      : target.kind === "relay"
-        ? "Relay"
-        : `${server?.implementation ?? kindLabel} · ${relayName}`,
-    name: server?.name ?? target.name,
-    searchText: `${kindLabel} ${relayName} ${target.id}`,
-  }
-}
-
-// Each workspace route takes the instance's ID. A volume has no page of its
-// own: its Relay's Volumes lists it.
-function historyTargetHref(identity: AnyInstancePickerItem["identity"]) {
-  if (identity.kind === "volume") {
-    return `/relay/${encodeURIComponent(identity.relayId)}/volumes`
-  }
-  if (identity.kind === "group") return "/automations/history"
-  if (identity.kind === "server") {
-    return `/server/${encodeURIComponent(identity.id)}`
-  }
-  if (identity.kind === "database") {
-    return `/db/${encodeURIComponent(identity.id)}`
-  }
-  if (identity.kind === "app") return `/app/${encodeURIComponent(identity.id)}`
-  if (identity.kind === "tunnel") {
-    return `/tunnel/${encodeURIComponent(identity.id)}`
-  }
-  if (identity.platform) return "/kiln/info"
-  return `/relay/${encodeURIComponent(identity.relayId)}`
-}
-
-interface HistoryTargetServer {
-  brickId?: string
-  implementation: string
-  name: string
-  relayName: string
-}
-
-function selectHistoryTargetServers(snapshot: RelaySnapshot) {
-  return new Map<string, HistoryTargetServer>(
-    snapshot.instances.map((instance) => [
-      `${instance.relayId}:${instance.id}`,
-      {
-        brickId: instance.brickId,
-        implementation: instance.implementation,
-        name: instance.name,
-        relayName: instance.relayName,
-      },
-    ])
-  )
-}
 
 function selectHistoryRelayNames(options: Array<ScheduleOption>) {
   return new Map(options.map((option) => [option.relayId, option.relayName]))
