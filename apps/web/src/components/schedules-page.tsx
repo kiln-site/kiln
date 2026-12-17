@@ -4338,7 +4338,7 @@ const actionDetails = {
   security_scan: {
     label: "Security scan",
     icon: ShieldCheck,
-    description: "Scan for known vulnerabilities",
+    description: "Scan vulnerabilities or refresh inventory",
   },
   docker_cleanup: {
     label: "Docker cleanup",
@@ -4369,6 +4369,8 @@ const scheduleActionItems = scheduleActionTypeSchema.options.map((type) => {
     identity: { kind: "action" as const, id: type },
     name: label,
     meta: description,
+    searchText:
+      type === "security_scan" ? "refresh vulnerability database" : undefined,
     card: (
       <PickerPlaceholder
         icon={<ActionIcon type={type} className="size-4" />}
