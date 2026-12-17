@@ -80,7 +80,9 @@ nightlies have shipped since, and nothing before the first stable release;
 on `:latest-nightly` it installs the newest release of either kind. When Hearth's container
 is out of sight or pinned, the tag every updatable Relay shares decides, and
 when that can't be told the run fails without installing anything. An
-administrator's scheduled Update Kiln action does the same. It does
+administrator's scheduled Update Kiln action does the same. Administrators who
+would rather update by hand can turn Update Kiln off in Automations →
+Schedules. It does
 nothing when Kiln is current, or on a development build. When a target can't
 be updated, the run fails with the reason and nothing is installed.
 

@@ -48,6 +48,7 @@ import {
   type RelayControlDirection,
 } from "@/lib/relay-control-endpoint"
 import { relayNameForNewPairing } from "@/lib/relay-names"
+import { keepAllInstancesOn } from "@/lib/schedule-all-instances.server"
 import { systemOwner } from "@/lib/system-schedules"
 import { CredentialError, ResourceNotFoundError } from "@/effect/errors"
 import { runAppEffect } from "@/effect/runtime"
@@ -1288,49 +1289,7 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
             ORDER BY name, created_at LIMIT 1`,
           [id]
         )
-        if (heir) {
-          const from = `${id}:all:${id}`
-          const to = `${heir.id}:all:${heir.id}`
-          const naming = yield* transaction.queryRows<
-            RowDataPacket & { action_config: unknown; id: string }
-          >(
-            `SELECT action.id, action.action_config
-               FROM ${databaseTable("schedule_action")} action
-               JOIN ${databaseTable("schedule_target")} target
-                 ON target.schedule_id = action.schedule_id
-              WHERE target.relay_id = ? AND target.target_kind = 'all'
-              FOR UPDATE`,
-            [id]
-          )
-          for (const row of naming) {
-            const action = scheduleActionSchema.parse(
-              typeof row.action_config === "string"
-                ? JSON.parse(row.action_config)
-                : row.action_config
-            )
-            if (action.type === "wait" || !action.targetKeys?.includes(from))
-              continue
-            yield* transaction.execute(
-              `UPDATE ${databaseTable("schedule_action")}
-                  SET action_config = ? WHERE id = ?`,
-              [
-                JSON.stringify({
-                  ...action,
-                  targetKeys: action.targetKeys.map((key) =>
-                    key === from ? to : key
-                  ),
-                }),
-                row.id,
-              ]
-            )
-          }
-          yield* transaction.execute(
-            `UPDATE ${databaseTable("schedule_target")}
-                SET relay_id = ?, target_id = ?
-              WHERE relay_id = ? AND target_kind = 'all'`,
-            [heir.id, heir.id, id]
-          )
-        }
+        if (heir) yield* keepAllInstancesOn(transaction, heir.id, now, id)
         // Its schedule targets go with it. A schedule that targets only
         // this Relay and no tag is left with nothing to run, so it's
         // deleted, as when its last target is. One of Kiln's own comes back

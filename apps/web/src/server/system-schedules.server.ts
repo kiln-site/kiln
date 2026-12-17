@@ -16,6 +16,7 @@ import { forkAppWorker } from "@/effect/runtime"
 import { databaseTable as t } from "@/lib/database-config"
 import { isPlatformAdmin } from "@/lib/access-control"
 import { listPersistedRelaysEffect } from "@/lib/relay-registry"
+import { keepAllInstancesOn } from "@/lib/schedule-all-instances.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { scheduleSettingsKey } from "@/lib/schedule-lanes"
 import {
@@ -243,6 +244,16 @@ export const ensureSystemSchedules = operation<{
       const changed = results.flatMap((result) =>
         result.status === "changed" ? [result.relayId] : []
       )
+      // Everyone's All instances goes where Kiln's is, as when that moved
+      // off a Relay that was turned off.
+      const anchor = [...ensured].find(([job]) => job.target === "all")?.[1]
+      if (anchor && anchor.status !== "needsHost") {
+        const moved = yield* db.transaction(
+          "schedules.keepAllInstances",
+          (tx) => keepAllInstancesOn(tx, anchor.relayId, now)
+        )
+        if (moved.length) changed.push(anchor.relayId)
+      }
       publishScheduleCollectionChange(changed)
       return {
         changed: changed.length > 0,

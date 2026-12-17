@@ -327,8 +327,9 @@ is deleted.
 
 Deleting a Relay deletes the schedules that target only its instances and
 no tag. A schedule that keeps other targets stops naming the deleted ones in
-its steps. **All instances** isn't any one Relay's, so it moves to another
-enabled Relay instead.
+its steps. **All instances** isn't any one Relay's: it's kept where Kiln's
+automations are, and moves with them, or to another enabled Relay when its
+Relay is deleted.
 
 Administrators open one in the schedule editor like any other. Only its
 timing can change, within the bounds shown under it, and it must repeat
