@@ -231,5 +231,74 @@ describeMysql("Relay deletion", () => {
           )
         })
     )
+
+    it.effect(
+      "moves All instances to another Relay with the steps that name it",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          const relayA = "a".repeat(12)
+          const relayB = "b".repeat(12)
+          yield* insertRelay(relayA)
+          yield* insertRelay(relayB)
+          const id = "7d8f43a2-6a0e-4d36-9c11-3b1f4f5e2a10"
+          const actionId = "7d8f43a2-6a0e-4d36-9c11-a00000000001"
+          yield* insertRows("schedule", {
+            cron_expression: "15 */3 * * *",
+            created_at: 0,
+            created_by: "user",
+            id,
+            name: "Updates",
+            revision: 1,
+            updated_at: 0,
+          })
+          yield* insertRows("schedule_target", {
+            created_at: 0,
+            relay_id: relayA,
+            schedule_id: id,
+            target_id: relayA,
+            target_kind: "all",
+            target_name: "All instances",
+          })
+          yield* insertRows("schedule_action", {
+            action_config: JSON.stringify({
+              id: actionId,
+              targetKeys: [`${relayA}:all:${relayA}`],
+              type: "check_updates",
+            }),
+            action_type: "check_updates",
+            created_at: 0,
+            id: actionId,
+            position: 0,
+            schedule_id: id,
+          })
+
+          yield* deletePersistedRelayEffect(relayA)
+
+          const [schedule] = yield* Effect.promise(loadSchedules)
+          assert.deepEqual(
+            schedule && {
+              actions: schedule.actions,
+              cron: schedule.cron,
+              targets: schedule.targets.map(({ id, kind, relayId }) => ({
+                id,
+                kind,
+                relayId,
+              })),
+            },
+            {
+              actions: [
+                {
+                  id: actionId,
+                  targetKeys: [`${relayB}:all:${relayB}`],
+                  type: "check_updates",
+                },
+              ],
+              cron: "15 */3 * * *",
+              targets: [{ id: relayB, kind: "all", relayId: relayB }],
+            }
+          )
+        })
+    )
   })
 })
