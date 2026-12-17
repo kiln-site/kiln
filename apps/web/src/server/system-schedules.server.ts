@@ -10,17 +10,24 @@ import { Cause, Clock, Effect, Schedule } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
+import { PermissionDeniedError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import { forkAppWorker } from "@/effect/runtime"
 import { databaseTable as t } from "@/lib/database-config"
+import { isPlatformAdmin } from "@/lib/access-control"
+import type { AuthenticatedUser } from "@/lib/auth-session"
 import { scheduleSettingsKey } from "@/lib/schedule-lanes"
 import {
   canonicalJson,
+  systemDeleteRefusal,
+  systemEditIssue,
+  systemSchedule,
   systemOwner,
   systemSchedules,
   systemScheduleTargets,
   systemTimingIssue,
   type SystemSchedule,
+  type SystemSchedulePlan,
 } from "@/lib/system-schedules"
 import { exclusive } from "@/operations/lanes"
 import { operation, runOperation } from "@/operations/operation"
@@ -39,6 +46,33 @@ import {
 // chose within the automation's bounds. Their targets stay on the Relay they
 // name while it's enabled; only one that's missing or gone asks the Relays
 // which is Kiln's host.
+
+/**
+ * Refuses a person's change to one of Kiln's own automations: deleting it
+ * (`next` null), turning it off, or changing anything but its timing, which
+ * must stay within its bounds and only an administrator may change. Other
+ * schedules pass. Saving and deleting a schedule ask this first.
+ */
+export function refuseKilnAutomationChange(
+  existing: SystemSchedulePlan & {
+    readonly createdBy: string
+    readonly id: string
+  },
+  next:
+    | (SystemSchedulePlan & { readonly tagIds?: ReadonlyArray<string> })
+    | null,
+  person: AuthenticatedUser
+): void {
+  if (existing.createdBy !== systemOwner) return
+  if (next === null) throw new Error(systemDeleteRefusal)
+  const job = systemSchedule(existing.id)
+  if (!job || !isPlatformAdmin(person))
+    throw PermissionDeniedError.make({
+      message: "Only an administrator can change Kiln’s automations",
+    })
+  const refused = systemEditIssue(job, existing, next)
+  if (refused) throw new Error(refused)
+}
 
 /** Whether a schedule does and targets exactly what a Kiln automation does. */
 function matchesSystemSchedule(

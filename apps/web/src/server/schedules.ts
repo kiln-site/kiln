@@ -81,13 +81,7 @@ import {
 
 import { tagIds } from "@/lib/tags"
 import { waitingSchedule } from "@/lib/schedule-tags"
-import {
-  systemDeleteRefusal,
-  systemEditIssue,
-  systemOwner,
-  systemSchedule,
-} from "@/lib/system-schedules"
-import { PermissionDeniedError } from "@/effect/errors"
+import { refuseKilnAutomationChange } from "@/server/system-schedules.server"
 import { tagKey } from "@/server/tag-membership.server"
 import { saveTagSelection } from "@/server/schedule-tags.server"
 const scheduleWriteSchema = scheduleInputSchema.safeExtend({
@@ -468,7 +462,7 @@ export const createSchedule = createServerFn({ method: "POST" })
     )
   )
 
-export const saveSchedule = operation<ScheduleUpdate>()({
+const saveSchedule = operation<ScheduleUpdate>()({
   name: "schedule.update",
   doing: "Saving this schedule",
   authorize: ({ input, user }) =>
@@ -510,20 +504,11 @@ export const saveSchedule = operation<ScheduleUpdate>()({
             definition.targets
           )
           if (issue) throw new Error(issue)
-          // Kiln's own automations: administrators may change only when
-          // they run, within their bounds.
-          if (existing.createdBy === systemOwner) {
-            const job = systemSchedule(existing.id)
-            if (!job || !isPlatformAdmin(person))
-              throw PermissionDeniedError.make({
-                message: "Only an administrator can change Kiln’s automations",
-              })
-            const refused = systemEditIssue(job, existing, {
-              ...definition,
-              tagIds: input.tagIds,
-            })
-            if (refused) throw new Error(refused)
-          }
+          refuseKilnAutomationChange(
+            existing,
+            { ...definition, tagIds: input.tagIds },
+            person
+          )
           requireScheduleAuthorization({
             actions: definition.actions,
             grants,
@@ -600,23 +585,25 @@ export const updateSchedule = createServerFn({ method: "POST" })
     })
   )
 
-export const removeSchedule = operation<ScheduleId>()({
+const removeSchedule = operation<ScheduleId>()({
   name: "schedule.delete",
   doing: "Deleting this schedule",
   authorize: ({ input, user }) =>
     scheduleFor(user, input.id).pipe(
       Effect.tap(({ grants, person, schedule }) =>
-        schedule.createdBy === systemOwner
-          ? Effect.fail(new Error(systemDeleteRefusal))
-          : Effect.sync(() =>
-              requireScheduleAuthorization({
-                actions: [],
-                grants,
-                schedulePermission: "schedule.delete",
-                targets: schedule.targets,
-                user: person,
-              })
-            )
+        Effect.try({
+          try: () => {
+            refuseKilnAutomationChange(schedule, null, person)
+            requireScheduleAuthorization({
+              actions: [],
+              grants,
+              schedulePermission: "schedule.delete",
+              targets: schedule.targets,
+              user: person,
+            })
+          },
+          catch: (cause) => cause,
+        })
       )
     ),
   locks: ({ input }) => [exclusive(scheduleKey(input.id))],

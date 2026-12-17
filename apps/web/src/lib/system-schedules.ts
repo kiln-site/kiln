@@ -123,7 +123,7 @@ export function canonicalJson(value: unknown): string {
   )
 }
 
-type Plan = Pick<
+export type SystemSchedulePlan = Pick<
   ScheduleDefinition,
   "actions" | "continueOnFailure" | "cron" | "enabled" | "name" | "targets"
 >
@@ -134,10 +134,10 @@ type Plan = Pick<
  */
 export function systemEditIssue(
   job: SystemSchedule,
-  existing: Plan,
-  next: Plan & { readonly tagIds?: ReadonlyArray<string> }
+  existing: SystemSchedulePlan,
+  next: SystemSchedulePlan & { readonly tagIds?: ReadonlyArray<string> }
 ): string | null {
-  const targets = (plan: Plan) =>
+  const targets = (plan: SystemSchedulePlan) =>
     canonicalJson(plan.targets.map(scheduleTargetKey).sort())
   if (!next.enabled)
     return "Kiln needs this automation. It can’t be turned off."

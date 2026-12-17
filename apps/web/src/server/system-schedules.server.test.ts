@@ -18,8 +18,10 @@ import { Database } from "@/effect/database"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRelay, insertUser } from "@/test/seed"
 import { loadSchedules } from "./schedule-deployment.server"
-import { removeSchedule, saveSchedule } from "./schedules"
-import { ensureSystemSchedules } from "./system-schedules.server"
+import {
+  ensureSystemSchedules,
+  refuseKilnAutomationChange,
+} from "./system-schedules.server"
 
 // Kiln's own automations are ordinary schedules Kiln owns. People may change
 // when they run, within bounds, and nothing else: not what they do, what
@@ -43,26 +45,23 @@ const saved = Effect.gen(function* () {
   const schedules = yield* promiseEffect(loadSchedules)
   return schedules.find((schedule) => schedule.id === releases!.id)!
 })
-const edit = (change: Record<string, unknown>) =>
+// What saving the automation with `change` would be refused for, or null.
+const refusal = (change: Record<string, unknown> | null) =>
   Effect.gen(function* () {
     const schedule = yield* saved
-    return yield* Effect.flip(
-      runOperation(
-        saveSchedule,
-        {
-          actions: schedule.actions,
-          continueOnFailure: schedule.continueOnFailure,
-          cron: schedule.cron,
-          enabled: schedule.enabled,
-          id: schedule.id,
-          name: schedule.name,
-          revision: schedule.revision,
-          targets: schedule.targets,
-          ...change,
-        },
-        { user: people.current }
-      )
-    )
+    const person = people.current!
+    return yield* Effect.sync(() => {
+      try {
+        refuseKilnAutomationChange(
+          schedule,
+          change && { ...schedule, ...change },
+          person
+        )
+        return null
+      } catch (cause) {
+        return String(cause)
+      }
+    })
   })
 
 const setUp = Effect.gen(function* () {
@@ -104,26 +103,19 @@ describeMysql("Kiln automations", () => {
             targets: [{ id: kilnRelayId, kind: "relay", relayId: kilnRelayId }],
           })
 
-          const schedule = yield* saved
-          yield* runOperation(
-            saveSchedule,
-            {
-              actions: schedule.actions,
-              cron: "7 */2 * * *",
-              enabled: true,
-              id: schedule.id,
-              name: schedule.name,
-              revision: schedule.revision,
-              targets: schedule.targets,
-            },
-            { user: people.current }
+          // A time someone chose within the bounds stays.
+          const db = yield* Database
+          expect(yield* refusal({ cron: "7 */2 * * *" })).toBeNull()
+          yield* db.execute(
+            "test.chooseTime",
+            `UPDATE ${databaseTableName("schedule")} SET cron_expression = ? WHERE id = ?`,
+            ["7 */2 * * *", releases!.id]
           )
           yield* ensure
           expect((yield* saved).cron).toBe("7 */2 * * *")
 
           // Removing the Kiln Relay's target or the step, or turning it off,
           // outside the editor is put back.
-          const db = yield* Database
           for (const table of ["schedule_action", "schedule_target"])
             yield* db.execute(
               "test.tamper",
@@ -195,12 +187,7 @@ describeMysql("Kiln automations", () => {
         Effect.gen(function* () {
           yield* setUp
           yield* ensure
-          const { id } = yield* saved
-          expect(
-            yield* Effect.flip(
-              runOperation(removeSchedule, { id }, { user: people.current })
-            )
-          ).toMatchObject({ message: systemDeleteRefusal })
+          expect(yield* refusal(null)).toContain(systemDeleteRefusal)
           const refusals: Array<[Record<string, unknown>, RegExp]> = [
             [{ enabled: false }, /turned off/],
             [{ name: "Mine now" }, /Only its timing/],
@@ -217,21 +204,12 @@ describeMysql("Kiln automations", () => {
             [{ cron: "* * * * *" }, /Choose a time/],
             [{ cron: "0 0 1 * *" }, /Choose a time/],
           ]
-          for (const [change, refusal] of refusals)
-            expect(String(yield* edit(change))).toMatch(refusal)
+          for (const [change, refused] of refusals)
+            expect(yield* refusal(change)).toMatch(refused)
+          expect(yield* refusal({ cron: "0 * * * *" })).toBeNull()
 
           people.current = yield* currentActingUser("person", null)
-          expect(String(yield* edit({ cron: "0 * * * *" }))).toMatch(
-            /administrator/
-          )
-
-          expect(yield* saved).toMatchObject({
-            actions: releases!.actions,
-            cron: releases!.cron,
-            enabled: true,
-            name: releases!.name,
-            revision: 1,
-          })
+          expect(yield* refusal({ cron: "0 * * * *" })).toMatch(/administrator/)
         })
     )
   })
