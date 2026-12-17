@@ -97,16 +97,26 @@ describeMysql("Kiln's tag schedules", () => {
           for (const row of yield* schedules)
             assert.strictEqual(row.created_by, "alice")
 
-          // Deleting one sticks.
+          // Deleting one, and its tag, sticks.
           const hourly = yield* scheduleNamed("Hourly backups")
           const sql = yield* SqlClient.SqlClient
           yield* sql`UPDATE ${sql(databaseTableName("schedule"))}
             SET deleted_at = 1 WHERE id = ${hourly.id}`
+          const hourlyTag = tags.find((tag) => tag.name === "backup:hourly")!
+          yield* runOperation(
+            changeTags,
+            { action: "delete", id: hourlyTag.id },
+            { user: alice }
+          )
           yield* seedDefaultTagSchedules()
           assert.deepStrictEqual(yield* live, [
             "Weekly backups",
             "Weekly restart",
           ])
+          assert.sameMembers(
+            (yield* selectRows<{ name: string }>("tag")).map((tag) => tag.name),
+            ["backup:daily", "backup:weekly", "restart:weekly"]
+          )
 
           // Tagging an App is all it takes for it to be backed up weekly.
           yield* createAppRecordEffect({

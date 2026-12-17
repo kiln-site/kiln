@@ -4,7 +4,7 @@ import {
   scheduleActionsForSave,
   type ScheduleAction,
 } from "@workspace/contracts/schedules"
-import { Clock, Effect } from "effect"
+import { Clock, Effect, Exit } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 import { z } from "zod"
 
@@ -146,7 +146,8 @@ export const addDefaultTagSchedules = operation<void>()({
       )
     }),
   changed: (added) => Boolean(added?.length),
-  publish: () => {
+  publish: ({ exit }) => {
+    if (!Exit.isSuccess(exit) || !exit.value?.length) return
     publishRealtimeChange({
       audience: { kind: "authenticated" },
       topics: ["instance-tags"],
