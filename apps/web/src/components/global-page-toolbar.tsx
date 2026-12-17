@@ -68,7 +68,11 @@ const sectionTitles: Record<PageSection, string> = {
 function SectionRouteTitle({ section }: { section: PageSection }) {
   const title = useRouterState({
     select: (state) =>
-      sectionPageFromPathname(section, state.location.pathname),
+      section === "access"
+        ? state.location.search.tab === "presets"
+          ? "Presets"
+          : "Users"
+        : sectionPageFromPathname(section, state.location.pathname),
   })
   if (!title) return null
 
@@ -88,6 +92,7 @@ function sectionPageFromPathname(
 ): string | null {
   if (
     section !== "infra" &&
+    section !== "backups" &&
     section !== "settings" &&
     section !== "automations"
   ) {
