@@ -1,3 +1,9 @@
+import { SystemScheduleDialog } from "@/components/system-schedule-dialog"
+import {
+  intervalLabel,
+  systemSchedule,
+  systemTiming,
+} from "@/lib/system-schedules"
 import { tagsQuery, useTags } from "@/components/tags"
 import { resourceMembers } from "@/lib/tags"
 import { supportsTagTargets } from "@/lib/schedule-tags"
@@ -296,6 +302,8 @@ export const SchedulesPage = React.memo(function SchedulesPage() {
         : schedules,
     [schedules, selectedScope]
   )
+  const systemEditor =
+    editor?.kind === "edit" ? systemSchedule(editor.schedule.id) : undefined
   const openEdit = React.useCallback(
     (schedule: Schedule) => setEditor({ kind: "edit", schedule }),
     []
@@ -359,7 +367,13 @@ export const SchedulesPage = React.memo(function SchedulesPage() {
         />
       </DataTableWorkspace>
 
-      {editor ? (
+      {systemEditor && editor?.kind === "edit" ? (
+        <SystemScheduleDialog
+          job={systemEditor}
+          schedule={editor.schedule}
+          onClose={() => setEditor(null)}
+        />
+      ) : editor ? (
         <ScheduleEditorDialog
           mode={editor}
           options={options}
@@ -678,15 +692,20 @@ function scheduleTableItem(
       optionMap.get(scheduleTargetKey(target))?.relayName
     )
   )
+  const system = Boolean(systemSchedule(schedule.id))
   return {
-    canDelete: schedule.targets.every(
-      (target) => optionMap.get(scheduleTargetKey(target))?.canDelete
-    ),
-    canDuplicate: canOperateSchedule(schedule, optionMap, "canCreate"),
-    canEdit: canOperateSchedule(schedule, optionMap, "canUpdate"),
+    canDelete:
+      !system &&
+      schedule.targets.every(
+        (target) => optionMap.get(scheduleTargetKey(target))?.canDelete
+      ),
+    canDuplicate:
+      !system && canOperateSchedule(schedule, optionMap, "canCreate"),
+    canEdit: system || canOperateSchedule(schedule, optionMap, "canUpdate"),
     canRun:
-      schedule.targets.length > 0 &&
-      canOperateSchedule(schedule, optionMap, "canExecute"),
+      system ||
+      (schedule.targets.length > 0 &&
+        canOperateSchedule(schedule, optionMap, "canExecute")),
     lastRun: scheduleLastRun(schedule, scope),
     schedule,
     targetCounts: historyTargetCounts(targets),
@@ -714,6 +733,7 @@ const ScheduleName = React.memo(function ScheduleName({
     <IdentityName
       icon={<ListTodo className="size-4" aria-hidden="true" />}
       meta={[
+        ...(systemSchedule(schedule.id) ? ["System"] : []),
         scheduleActionSummary(schedule),
         ...labels,
         ...(!schedule.targets.length ? ["Waiting for matches"] : []),
@@ -920,7 +940,7 @@ const ScheduleActions = React.memo(function ScheduleActions({
           <DropdownMenuItem onSelect={() => onViewHistory(schedule)}>
             <History /> View history
           </DropdownMenuItem>
-          {canEdit && targetsAvailable ? (
+          {canEdit && targetsAvailable && !systemSchedule(schedule.id) ? (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem
@@ -961,14 +981,19 @@ const ScheduleTiming = React.memo(function ScheduleTiming({
 }) {
   const timeZone = useBrowserTimeZone()
   const label = React.useMemo(() => {
+    const job = systemSchedule(schedule.id)
     const preset = schedulePresetFromCron(schedule.cron, timeZone, Date.now())
+    if (job && !preset) {
+      const text = intervalLabel(systemTiming(job, schedule.cron).interval)
+      return { long: text, short: text }
+    }
     return preset
       ? {
           long: schedulePresetLabel(preset),
           short: schedulePresetShortLabel(preset),
         }
       : null
-  }, [schedule.cron, timeZone])
+  }, [schedule.id, schedule.cron, timeZone])
   const nextRun = scheduleNextRun(schedule)
   return (
     <span className="flex min-w-0 flex-col items-start">
@@ -3798,7 +3823,8 @@ function ReferencedScheduleSelect({
   value: string
   onChange: (id: string) => void
 }) {
-  const { data } = useQuery(schedulesQueryOptions())
+  const { data: schedules } = useQuery(schedulesQueryOptions())
+  const data = schedules?.filter((schedule) => !systemSchedule(schedule.id))
   if (!data?.length)
     return (
       <span className="type-support text-muted-foreground">
@@ -4672,6 +4698,7 @@ function scheduleTargetMatchesScope(
 function scheduleSearchText(schedule: Schedule) {
   return [
     schedule.name,
+    systemSchedule(schedule.id) ? "System" : "",
     schedule.cron,
     ...schedule.actions.flatMap((action) => [
       actionLabel(action.type),

@@ -1,3 +1,5 @@
+import { systemSchedule, systemSchedules } from "@/lib/system-schedules"
+import { systemOwner } from "@/server/system-schedules.server"
 import { waitingSchedule } from "@/lib/schedule-tags"
 import { randomUUID } from "node:crypto"
 
@@ -1056,11 +1058,24 @@ export async function loadSchedules() {
                 acknowledged_revision, status, next_run_at, last_error
            FROM ${databaseTable("schedule_deployment")}`
     ),
+    // Frequent housekeeping must not push a person's runs out of history.
     databasePool.query<ScheduleRunRow[]>(
-      `SELECT schedule_id, relay_id, run_json
+      `(SELECT schedule_id, relay_id, run_json
            FROM ${databaseTable("schedule_run")}
-          ORDER BY scheduled_at DESC
-          LIMIT 1000`
+          WHERE schedule_id NOT IN (?)
+          ORDER BY scheduled_at DESC LIMIT 1000)
+       ${systemSchedules
+         .map(
+           () => `UNION ALL (SELECT schedule_id, relay_id, run_json
+          FROM ${databaseTable("schedule_run")}
+          WHERE schedule_id = ? AND relay_id IS NULL
+          ORDER BY scheduled_at DESC LIMIT 50)`
+         )
+         .join(" ")}`,
+      [
+        systemSchedules.map((job) => job.id),
+        ...systemSchedules.map((job) => job.id),
+      ]
     ),
   ])
   const tagsBySchedule = groupRows(bindingRows[0], (row) => row.schedule_id)
@@ -1072,25 +1087,33 @@ export async function loadSchedules() {
   )
   const runsBySchedule = groupRows(runRows[0], (row) => row.schedule_id)
   return scheduleRows[0].map((row) => {
+    const job = systemSchedule(row.id)
+    if (job && row.created_by !== systemOwner)
+      throw new Error("Reserved system schedule ID")
     const tagIds = (tagsBySchedule.get(row.id) ?? []).map((b) => b.tag_id)
     const definition = (
       tagIds.length ? waitingSchedule : scheduleDefinitionSchema
     ).parse({
-      actions: (actionsBySchedule.get(row.id) ?? []).map((action) =>
-        scheduleActionSchema.parse(jsonValue(action.action_config))
-      ),
+      actions: job
+        ? [job.action]
+        : (actionsBySchedule.get(row.id) ?? []).map((action) =>
+            scheduleActionSchema.parse(jsonValue(action.action_config))
+          ),
       continueOnFailure: Boolean(row.continue_on_failure),
       cron: row.cron_expression,
       enabled: Boolean(row.enabled),
       id: row.id,
-      name: row.name,
+      name: job?.name ?? row.name,
       revision: row.revision,
-      targets: (targetsBySchedule.get(row.id) ?? []).map((target) => ({
-        id: target.target_id,
-        kind: target.target_kind,
-        name: target.target_name,
-        relayId: target.relay_id,
-      })),
+      // System work follows the installation even with no paired Relay.
+      targets: job
+        ? [{ id: "kiln", relayId: "kiln", name: "Kiln", kind: "relay" }]
+        : (targetsBySchedule.get(row.id) ?? []).map((target) => ({
+            id: target.target_id,
+            kind: target.target_kind,
+            name: target.target_name,
+            relayId: target.relay_id,
+          })),
     })
     return {
       ...definition,

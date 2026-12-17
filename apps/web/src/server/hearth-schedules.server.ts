@@ -1,3 +1,10 @@
+import { systemSchedule } from "@/lib/system-schedules"
+import {
+  publishSystemSchedules,
+  runSystemJob,
+  seedSystemSchedules,
+  systemOwner,
+} from "@/server/system-schedules.server"
 import { randomBytes } from "node:crypto"
 
 import { logException } from "@workspace/telemetry"
@@ -81,7 +88,13 @@ const claim = operation<Claim>()({
             [schedule.id]
           )
           if (active && due === undefined) return
-          const missed = active || (due !== undefined && now - due >= 60_000)
+          // Coalesce overdue maintenance into one check after downtime. User
+          // schedules retain their existing missed-occurrence semantics.
+          const missed =
+            active ||
+            (!systemSchedule(schedule.id) &&
+              due !== undefined &&
+              now - due >= 60_000)
           const run = scheduleRunSchema.parse({
             id: randomBytes(16).toString("hex"),
             scheduleId: schedule.id,
@@ -189,6 +202,30 @@ const execute = Effect.fn("schedules.execute")(function* (
     run.finishedAt = yield* Clock.currentTimeMillis
     return yield* writeRun(run)
   }
+  const job = systemSchedule(schedule.id)
+  if (job && schedule.createdBy === systemOwner) {
+    const item = run.targetRuns[0]!
+    const result = yield* Effect.result(runSystemJob(job))
+    const error = Result.isFailure(result)
+      ? result.failure instanceof Error
+        ? result.failure.message.slice(0, 2000)
+        : "System task failed"
+      : null
+    const skipped = Result.isSuccess(result) && !result.success
+    run.finishedAt = item.finishedAt = yield* Clock.currentTimeMillis
+    item.error = error
+    run.status = item.status = error ? "failed" : skipped ? "noop" : "succeeded"
+    item.attempts.push({
+      id: scheduleStableId(item.id, job.action.id),
+      actionId: job.action.id,
+      actionType: job.action.type,
+      startedAt: run.startedAt,
+      finishedAt: run.finishedAt,
+      status: skipped ? "skipped_policy" : error ? "failed" : "succeeded",
+      error,
+    })
+    return yield* writeRun(run)
+  }
   for (const action of schedule.actions) {
     const startedAt = yield* Clock.currentTimeMillis
     if (action.type === "wait") {
@@ -294,9 +331,11 @@ export async function startHearthSchedule(schedule: Definition, due?: number) {
           ),
           Effect.ensuring(
             Effect.sync(() =>
-              publishScheduleCollectionChange(
-                schedule.targets.map((t) => t.relayId)
-              )
+              systemSchedule(schedule.id)
+                ? publishSystemSchedules()
+                : publishScheduleCollectionChange(
+                    schedule.targets.map((t) => t.relayId)
+                  )
             )
           )
         )
@@ -347,6 +386,15 @@ export const interruptHearthSchedules = Effect.fn("schedules.recover")(
 )
 
 export function startHearthSchedules() {
+  forkAppWorker(
+    runOperation(seedSystemSchedules, undefined, { user: null }).pipe(
+      Effect.tapCause((cause) =>
+        logException(Cause.squash(cause), { operation: "schedules.seedSystem" })
+      ),
+      Effect.retry(Schedule.spaced("10 seconds")),
+      Effect.orDie
+    )
+  )
   forkAppWorker(
     runDueSchedules().pipe(
       Effect.catchCause((cause) =>

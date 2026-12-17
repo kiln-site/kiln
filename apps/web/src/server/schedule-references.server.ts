@@ -1,3 +1,4 @@
+import { systemSchedule } from "@/lib/system-schedules"
 import type { ScheduleDefinition } from "@workspace/contracts/schedules"
 
 type Plan = Pick<ScheduleDefinition, "id" | "name" | "actions">
@@ -19,6 +20,8 @@ export function validateScheduleReferences(
     path.add(schedule.id)
     for (const action of schedule.actions) {
       if (action.type !== "run_schedule") continue
+      if (systemSchedule(action.referenceId))
+        throw new Error("A system schedule cannot run as a step.")
       const child = byId.get(action.referenceId)
       if (!child)
         throw new Error(

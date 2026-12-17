@@ -148,7 +148,7 @@ export const readInstallationUsageEffect = Effect.fn("Installation.usage.read")(
                  WHERE schedule.enabled = 1 AND schedule.deleted_at IS NULL
                    AND action.action_type = 'backup') AS backups_scheduled,
                EXISTS (SELECT 1 FROM ${table("schedule")}
-                 WHERE enabled = 1 AND deleted_at IS NULL) AS schedules,
+                 WHERE enabled = 1 AND deleted_at IS NULL AND created_by <> 'kiln:system') AS schedules,
                EXISTS (SELECT 1 FROM ${table("backup_storage")}
                  WHERE kind = 's3' AND enabled = 1 AND deleting = 0)
                  AS backup_storage_s3,

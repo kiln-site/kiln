@@ -300,3 +300,23 @@ Success means the updater accepted the work. Check Updates for rollout
 progress.
 If Hearth is being replaced, its new process must report the pinned version
 before the remaining Relays can update. The plan expires after 30 minutes.
+
+## System schedules
+
+Administrators can find built-in jobs by searching for **System** in
+Automations → Schedules. Choose the name to adjust the frequency and time,
+or use **Run now** and **View history** as on a personal schedule. Use
+defaults restores the original timing when saved. Times are stored in UTC.
+
+Hearth keeps these schedules enabled. Their actions and installation-wide
+scope are fixed. They cannot be deleted or called from another schedule.
+Their clocks and revisions survive restarts, even if the administrator who
+edited them leaves. After downtime, one overdue check runs on the next
+tick. An interrupted occurrence is never replayed. The history list includes
+the latest 50 runs per system schedule separately from the latest 1,000
+user schedule runs.
+
+**Kiln release checks** runs every 15 minutes by default, up to once a day.
+The check updates the release feed and notifies administrators of a newer
+stable release. It never installs anything. Development builds without a
+release version skip the check.

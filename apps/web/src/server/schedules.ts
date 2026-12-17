@@ -1,3 +1,5 @@
+import { systemSchedule } from "@/lib/system-schedules"
+import { changeSystemTiming } from "@/server/system-schedules.server"
 import { randomUUID } from "node:crypto"
 
 import { createServerFn, createServerOnlyFn } from "@tanstack/react-start"
@@ -96,8 +98,14 @@ function tagSelection(input: ScheduleWrite, person: AuthenticatedUser) {
   return { data, schema, directKeys, tagIds }
 }
 
+const editableId = z
+  .uuid()
+  .refine(
+    (id) => !systemSchedule(id),
+    "Only timing can be changed on a system schedule."
+  )
 const scheduleUpdateSchema = scheduleWriteSchema.safeExtend({
-  id: z.uuid(),
+  id: editableId,
   revision: z.number().int().positive(),
 })
 const scheduleIdSchema = z.strictObject({ id: z.uuid() })
@@ -571,6 +579,21 @@ const saveSchedule = operation<ScheduleUpdate>()({
   audit: scheduleAudit,
 })
 
+export const updateSystemTiming = createServerFn({ method: "POST" })
+  .validator(
+    z.strictObject({
+      id: z.uuid(),
+      revision: z.number().int().positive(),
+      interval: z.number().int().positive(),
+      offset: z.number().int().nonnegative(),
+    })
+  )
+  .handler(async ({ data }) =>
+    runOperationPromise(changeSystemTiming, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
 export const updateSchedule = createServerFn({ method: "POST" })
   .validator(scheduleUpdateSchema)
   .handler(async ({ data }) =>
@@ -673,7 +696,7 @@ function markScheduleDeleted(
 }
 
 export const deleteSchedule = createServerFn({ method: "POST" })
-  .validator(scheduleIdSchema)
+  .validator(z.strictObject({ id: editableId }))
   .handler(async ({ data }) =>
     runOperationPromise(removeSchedule, data, {
       user: await requireEligibleResourceUser(),
@@ -1009,7 +1032,7 @@ const runSchedule = operation<ScheduleId>()({
 
 export const runReferencedSchedule = createServerOnlyFn(
   (caller: PersonCaller, id: string) =>
-    runOperationPromise(runSchedule, { id }, caller)
+    runOperationPromise(runSchedule, { id: editableId.parse(id) }, caller)
 )
 export const recordReferencedRun = createServerOnlyFn(
   (relayId: string, run: ScheduleRun) =>
