@@ -7,7 +7,7 @@ import {
   useQueryClient,
   queryOptions,
 } from "@tanstack/react-query"
-import { Tag } from "lucide-react"
+import { Hourglass, Power, Tag } from "lucide-react"
 import {
   Tooltip,
   TooltipContent,
@@ -30,7 +30,13 @@ import {
   DrawerPopoverTrigger,
 } from "@/components/drawer-popover"
 import { tagName, type TagChange } from "@/lib/tags"
-import { tagEffectsSummary } from "@/lib/tag-effects"
+import { BackupIcon } from "@/components/backup-icon"
+import {
+  tagEffectLines,
+  tagEffectTopics,
+  type TagEffectLine,
+  type TagEffectTopic,
+} from "@/lib/tag-effects"
 import { queryKeys } from "@/lib/query-options"
 import { useBrowserTimeZone } from "@/lib/schedule-timing"
 import { getTagEffects, getTags, updateTags } from "@/server/tags"
@@ -173,7 +179,8 @@ const newTagPrompt: TagItem = pickerCreateItem({
 export function tagPickerItem(
   { id, name }: Pick<Entry, "id" | "name">,
   meta: string,
-  checked = false
+  checked = false,
+  effects?: ReadonlyArray<TagEffectLine>
 ): TagItem {
   return {
     identity: { kind: "tag", id },
@@ -181,24 +188,97 @@ export function tagPickerItem(
     name,
     meta: "",
     card: (
-      <PickerCard
-        name={name}
-        icon={
-          <Tag
-            className={
-              checked
-                ? "size-4 text-primary-ink"
-                : "size-4 text-muted-foreground"
-            }
-          />
-        }
-        // One line, like every other row, so tags and instances share a
-        // height. The full sentence stays a hover away.
-        meta={<span title={meta.trim() || undefined}>{meta}</span>}
-        metaClassName="font-sans"
-      />
+      <span className="flex min-w-0 flex-1 items-center gap-2">
+        <PickerCard
+          name={name}
+          icon={
+            <Tag
+              className={
+                checked
+                  ? "size-4 text-primary-ink"
+                  : "size-4 text-muted-foreground"
+              }
+            />
+          }
+          meta={meta}
+          metaClassName="font-sans"
+        />
+        {effects?.length ? <TagEffectIcons lines={effects} /> : null}
+      </span>
     ),
+    ...(effects?.length
+      ? { details: <TagEffectDetails name={name} lines={effects} /> }
+      : {}),
   }
+}
+
+const topics: Record<
+  TagEffectTopic,
+  { Icon: React.ComponentType<{ className?: string }>; className: string }
+> = {
+  backup: { Icon: BackupIcon, className: "text-sky-400 light:text-sky-600" },
+  power: { Icon: Power, className: "text-amber-400 light:text-amber-600" },
+  retention: {
+    Icon: Hourglass,
+    className: "text-emerald-400 light:text-emerald-600",
+  },
+}
+// Past three kinds, two icons and a count, so a row never grows.
+const visibleTopics = 3
+
+function TagEffectIcons({ lines }: { lines: ReadonlyArray<TagEffectLine> }) {
+  const all = tagEffectTopics(lines)
+  const shown =
+    all.length > visibleTopics ? all.slice(0, visibleTopics - 1) : all
+  const more = all.length - shown.length
+  return (
+    // The details say the same in words.
+    <span className="flex shrink-0 items-center gap-1" aria-hidden="true">
+      {shown.map((topic) => {
+        const { Icon, className } = topics[topic]
+        return (
+          <span
+            key={topic}
+            className="grid size-5 place-items-center rounded-[5px] border border-border/70"
+          >
+            <Icon className={`size-3 ${className}`} />
+          </span>
+        )
+      })}
+      {more ? (
+        <span className="type-meta grid h-5 min-w-5 place-items-center rounded-[5px] border border-border/70 px-1 text-muted-foreground">
+          +{more}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
+function TagEffectDetails({
+  name,
+  lines,
+}: {
+  name: string
+  lines: ReadonlyArray<TagEffectLine>
+}) {
+  return (
+    <span className="block">
+      <span className="type-technical-label block text-muted-foreground">
+        {name}
+      </span>
+      <span className="mt-2 grid gap-1.5">
+        {lines.map((line) => {
+          const { Icon, className } = topics[line.topics[0] ?? "backup"]
+          return (
+            <span key={line.text} className="type-meta flex items-start gap-2">
+              <Icon className={`mt-0.5 size-3.5 shrink-0 ${className}`} />
+              <span className="text-foreground">{line.text}</span>
+            </span>
+          )
+        })}
+      </span>
+    </span>
+  )
 }
 
 export function useTagCreation(tags: Entry[], select?: (id: string) => void) {
@@ -251,17 +331,17 @@ export function TagChoices({
   const items: TagItem[] = tags.map((t) => {
     const state = checked?.(t)
     if (state) selected.add(t.id)
-    const effect = effects?.[t.id]
+    const lines = effects?.[t.id] ? tagEffectLines(effects[t.id], timeZone) : []
     // Every row keeps its second line, even before the effects arrive.
     const meta =
       describe?.(t) ??
-      (effect
-        ? tagEffectsSummary(effect, timeZone)
-        : effects
-          ? "No schedules follow this tag"
-          : "\u00a0")
+      (!effects
+        ? "\u00a0"
+        : lines.length
+          ? `${lines.length} ${lines.length === 1 ? "effect" : "effects"}`
+          : "Label only")
     return {
-      ...tagPickerItem(t, meta, !!state),
+      ...tagPickerItem(t, meta, !!state, describe ? undefined : lines),
       ...(state === "mixed" ? { stands: [t.id, "partial"] } : {}),
     }
   })

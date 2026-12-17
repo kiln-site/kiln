@@ -64,39 +64,34 @@ describeMysql("What tags set off", () => {
 
         const effects = yield* listTagEffects(user("alice", "admin"))
         assert.deepStrictEqual(effects, {
-          [tagId("backup:daily")]: {
-            retentionDays: null,
-            schedules: [
-              {
-                cron: "0 2 * * *",
-                enabled: true,
-                name: "Daily backups",
-                steps: ["backup"],
-              },
-            ],
-          },
-          [tagId("backup:weekly")]: {
-            retentionDays: 30,
-            schedules: [
-              {
-                cron: "0 4 * * 0",
-                enabled: true,
-                name: "Weekly backups",
-                steps: ["backup"],
-              },
-            ],
-          },
-          [tagId("restart:weekly")]: {
-            retentionDays: null,
-            schedules: [
-              {
-                cron: "0 5 * * 0",
-                enabled: false,
-                name: "Weekly restart",
-                steps: ["restart"],
-              },
-            ],
-          },
+          [tagId("backup:daily")]: [
+            {
+              kind: "schedule",
+              cron: "0 2 * * *",
+              enabled: true,
+              name: "Daily backups",
+              steps: ["backup"],
+            },
+          ],
+          [tagId("backup:weekly")]: [
+            {
+              kind: "schedule",
+              cron: "0 4 * * 0",
+              enabled: true,
+              name: "Weekly backups",
+              steps: ["backup"],
+            },
+            { kind: "retention", days: 30 },
+          ],
+          [tagId("restart:weekly")]: [
+            {
+              kind: "schedule",
+              cron: "0 5 * * 0",
+              enabled: false,
+              name: "Weekly restart",
+              steps: ["restart"],
+            },
+          ],
         })
         // Schedules are administrators' business.
         assert.deepStrictEqual(yield* listTagEffects(user("bob", "user")), {})

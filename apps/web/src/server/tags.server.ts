@@ -16,7 +16,7 @@ import {
 } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { TagChange } from "@/lib/tags"
-import type { TagEffectStep, TagEffects } from "@/lib/tag-effects"
+import type { TagEffect, TagEffectStep } from "@/lib/tag-effects"
 import { exclusive, partKey, relayKey, resourceKey } from "@/operations/lanes"
 import { PermissionDeniedError, StateConflictError } from "@/effect/errors"
 import {
@@ -140,7 +140,7 @@ export const listTags = Effect.fn("Tags.list")(function* (
 export const listTagEffects = Effect.fn("Tags.effects")(function* (
   user: AuthenticatedUser
 ) {
-  const effects: Record<string, TagEffects> = {}
+  const effects: Record<string, Array<TagEffect>> = {}
   if (!isPlatformAdmin(user)) return effects
   const db = yield* Database
   const [schedules, steps, retention] = yield* Effect.all(
@@ -198,17 +198,18 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
     list.push(kind)
     stepsBySchedule.set(step.schedule_id, list)
   }
-  const entry = (tagId: string) =>
-    (effects[tagId] ??= { schedules: [], retentionDays: null })
+  const add = (tagId: string, effect: TagEffect) =>
+    (effects[tagId] ??= []).push(effect)
   for (const schedule of schedules)
-    entry(schedule.tag_id).schedules.push({
+    add(schedule.tag_id, {
+      kind: "schedule",
       cron: schedule.cron_expression,
       enabled: Boolean(schedule.enabled),
       name: schedule.name,
       steps: stepsBySchedule.get(schedule.id) ?? [],
     })
   for (const row of retention)
-    entry(row.tag_id).retentionDays = Number(row.retention_days)
+    add(row.tag_id, { kind: "retention", days: Number(row.retention_days) })
   return effects
 })
 

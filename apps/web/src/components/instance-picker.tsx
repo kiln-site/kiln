@@ -32,6 +32,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from "@workspace/ui/components/hover-card"
 import { Input } from "@workspace/ui/components/input"
 import {
   Popover,
@@ -1068,12 +1073,14 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
   const plain = isInstanceIdentity(identity)
   const kiln = plain && isKilnIdentity(identity)
 
-  return (
+  const detailsId = item.details ? `${id}-details` : undefined
+  const row = (
     <button
       type="button"
       id={id}
       role="option"
       aria-busy={pending || undefined}
+      aria-describedby={detailsId}
       aria-selected={selected}
       tabIndex={-1}
       disabled={item.disabled || locked}
@@ -1124,7 +1131,53 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
       ) : null}
     </button>
   )
+  if (!item.details) return row
+  return (
+    <>
+      <InstancePickerRowDetails active={active} details={item.details}>
+        {row}
+      </InstancePickerRowDetails>
+      <span id={detailsId} className="sr-only">
+        {item.details}
+      </span>
+    </>
+  )
 })
+
+// A row's details, beside it while the pointer rests on it or the arrow keys
+// reach it. Only to read: it lets the pointer through, so a stray click can't
+// land outside the picker and close it.
+function InstancePickerRowDetails({
+  active,
+  children,
+  details,
+}: {
+  active: boolean
+  children: React.ReactElement
+  details: React.ReactNode
+}) {
+  const [hovered, setHovered] = React.useState(false)
+  return (
+    <HoverCard
+      open={active || hovered}
+      onOpenChange={setHovered}
+      openDelay={250}
+      closeDelay={60}
+    >
+      <HoverCardTrigger asChild>{children}</HoverCardTrigger>
+      <HoverCardContent
+        side="right"
+        align="start"
+        sideOffset={10}
+        collisionPadding={8}
+        aria-hidden="true"
+        className="pointer-events-none z-[80] w-72"
+      >
+        {details}
+      </HoverCardContent>
+    </HoverCard>
+  )
+}
 
 // A row is chosen or not; one that stands for others is as chosen as they.
 function rowChecked(

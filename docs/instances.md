@@ -182,15 +182,16 @@ confers no permissions. Relay memberships require `relay.read` to view and
 never expand into hosted members for schedules, backups or variable scopes.
 A copy has a new ID and starts untagged.
 
-The tag picker says what tagging sets off, under each tag's name: the
-schedules that follow it, with their steps and timing in the viewer's time
-zone, a paused one marked so, and the backup retention the tag guarantees,
-as in "Backs up every day at 2:00 AM · Keeps backups at least 30 days". A
-tag that sets nothing off says no schedules follow it. The line is cut to
-fit, with the full sentence on hover, so a tag's row is as tall as an
-instance's in every picker. Only administrators, who can
-see schedules, are told; the picker reads it when opened, and schedule, tag
-and retention changes refresh it.
+The tag picker says what tagging sets off. Each tag's row shows an icon for
+each kind of effect, such as backups, power and backup retention, and says
+how many effects there are, or "Label only". Hovering the row, or reaching
+it with the arrow keys, opens a card with each effect in full: the schedules
+that follow the tag, with their steps and timing in the viewer's time zone,
+a paused one marked so, and the retention the tag guarantees, as in "Backs
+up every day at 2:00 AM" and "Keeps backups at least 30 days". Rows stay two
+lines, as tall as an instance's. Only administrators, who can see schedules,
+are told; the picker reads it when opened, and schedule, tag and retention
+changes refresh it. A feature that acts on tags adds its own kind of effect.
 
 Shared variables scoped to a tag require a matching App at link and deploy
 time. Among eligible reference sources a shared tag ranks after the same
