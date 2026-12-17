@@ -1,7 +1,6 @@
 import * as React from "react"
-import { SlidersHorizontal, TriangleAlert } from "lucide-react"
+import { TriangleAlert } from "lucide-react"
 
-import { Button } from "@workspace/ui/components/button"
 import {
   Tooltip,
   TooltipContent,
@@ -14,6 +13,7 @@ import {
   type BackupConfigurationTarget,
 } from "@/components/backup-configuration-dialog"
 import { InstanceKindCounts } from "@/components/instance-kind-counts"
+import { ScheduleConfigureButton } from "@/components/schedule-configure-button"
 import {
   schedulePickerTarget,
   scheduleTargetNames,
@@ -67,6 +67,26 @@ export const ScheduleBackupStep = React.memo(function ScheduleBackupStep({
       ? action.destination.storageId
       : "local"
 
+  const { counts } = step
+  const local = destination === "local"
+  const bucket = local
+    ? null
+    : storage.find((entry) => entry.id === destination)
+  const mode =
+    action.mode === "full" ||
+    (counts.relays > 0 && counts.relays === step.chosen.length)
+      ? "Full"
+      : counts.relays
+        ? "Incremental · Full for Kiln"
+        : "Incremental"
+  const summary = [
+    local ? "Local" : (bucket?.name ?? "Unavailable storage"),
+    mode,
+    ...(counts.apps || counts.volumes
+      ? [action.consistency === "stopped" ? "Stopped" : "Live"]
+      : []),
+  ].join(" · ")
+
   const save = (configuration: BackupConfiguration) => {
     const {
       consistency: _consistency,
@@ -88,20 +108,15 @@ export const ScheduleBackupStep = React.memo(function ScheduleBackupStep({
 
   return (
     <>
-      <Button
-        aria-label="Configure Backup"
-        className="size-8 max-w-full min-w-0 shrink-0 justify-center truncate px-0 sm:w-fit sm:justify-start sm:px-2.5"
-        type="button"
-        title={action.name}
-        variant="outline"
+      <ScheduleConfigureButton
+        label="Configure Backup"
+        summary={summary}
+        warning={!local && !bucket}
         onClick={() => setConfiguring(true)}
-      >
-        <SlidersHorizontal className="size-4 shrink-0" />
-        <span className="hidden truncate sm:inline">Configure Backup</span>
-      </Button>
-      {Object.values(step.counts).some((count) => count > 0) ? (
+      />
+      {Object.values(counts).some((count) => count > 0) ? (
         <span className="type-code ml-1 hidden items-center gap-2.5 text-muted-foreground sm:flex">
-          <InstanceKindCounts counts={step.counts} />
+          <InstanceKindCounts counts={counts} hideEmpty />
         </span>
       ) : (
         <Tooltip>

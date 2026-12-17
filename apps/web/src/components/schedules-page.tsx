@@ -44,7 +44,6 @@ import {
   Power,
   RefreshCw,
   Server,
-  SlidersHorizontal,
   Timer,
   Trash2,
   TriangleAlert,
@@ -157,6 +156,7 @@ import {
   type LiveTags,
 } from "@/components/target-picker"
 import { ScheduleBackupStep } from "@/components/schedule-backup-step"
+import { ScheduleConfigureButton } from "@/components/schedule-configure-button"
 import {
   schedulePickerTarget,
   scheduleTargetNames,
@@ -1295,7 +1295,9 @@ function scheduleHistoryRuns(
       }
       runs.push({
         ...run,
-        definitionActions: schedule.actions,
+        // A step may keep its ID when its configuration changes.
+        definitionActions:
+          run.revision === schedule.revision ? schedule.actions : [],
         scheduleName: schedule.name,
       })
     }
@@ -3484,21 +3486,19 @@ const ActionEditor = React.memo(function ActionEditor({
   return (
     <div
       data-schedule-action-row
-      className={`${namedRestrictedTargets.length > 0 ? "space-y-2" : action.type === "wait" ? "h-20 sm:h-16" : "h-12 sm:h-16"} rounded-lg border bg-background/45 p-1 transition-[border-color,opacity] sm:p-2 ${dragging ? "border-primary/40 opacity-55" : ""}`}
+      className={`space-y-2 rounded-lg border bg-background/45 p-1 transition-[border-color,opacity] sm:p-2 ${dragging ? "border-primary/40 opacity-55" : ""}`}
       onDragOver={(event) => {
         event.preventDefault()
         onDragOver(action.id)
       }}
       onDrop={(event) => event.preventDefault()}
     >
-      <div
-        className={`grid items-center gap-0.5 sm:grid-cols-[2rem_12rem_minmax(0,1fr)_auto] sm:grid-rows-1 sm:gap-2 ${namedRestrictedTargets.length > 0 ? "h-10 sm:h-12" : "h-full"} ${action.type === "wait" ? "grid-cols-[1.25rem_minmax(0,1fr)_auto] grid-rows-2" : "grid-cols-[1.25rem_8rem_minmax(0,1fr)_auto]"}`}
-      >
+      <div className="grid min-h-10 grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-1 sm:min-h-11 sm:grid-cols-[2rem_12rem_minmax(0,1fr)_auto] sm:gap-2">
         <Tooltip>
           <TooltipTrigger asChild>
             <button
               aria-label={`Reorder action ${index + 1}. Use arrow keys or drag.`}
-              className={`-my-1 grid h-[calc(100%+0.5rem)] w-5 cursor-grab place-items-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 active:cursor-grabbing sm:-my-2 sm:h-[calc(100%+1rem)] sm:w-8 ${action.type === "wait" ? "row-span-2 sm:row-span-1" : ""}`}
+              className="row-span-2 -my-1 grid h-[calc(100%+0.5rem)] w-5 cursor-grab place-items-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 active:cursor-grabbing sm:row-span-1 sm:-my-2 sm:h-[calc(100%+1rem)] sm:w-8"
               draggable
               type="button"
               onDragEnd={onDragEnd}
@@ -3523,18 +3523,14 @@ const ActionEditor = React.memo(function ActionEditor({
           </TooltipTrigger>
           <TooltipContent side="left">Drag to reorder</TooltipContent>
         </Tooltip>
-        <div
-          className={`flex min-w-0 items-center ${action.type === "wait" ? "col-start-2 row-start-1 sm:col-start-auto sm:row-start-auto" : ""}`}
-        >
+        <div className="flex min-w-0 items-center">
           <ScheduleActionTypeSelect
             action={action}
             index={index}
             onChange={changeAction}
           />
         </div>
-        <div
-          className={`flex w-fit max-w-full min-w-0 items-center gap-1.5 justify-self-start ${action.type === "wait" ? "col-start-2 row-start-2 sm:col-start-auto sm:row-start-auto" : ""}`}
-        >
+        <div className="col-span-2 col-start-2 row-start-2 flex min-w-0 items-center gap-1.5 empty:hidden sm:col-auto sm:row-auto sm:empty:flex">
           {action.type === "console_command" ? (
             <CommandEditorField
               apps={commandApps}
@@ -3581,7 +3577,7 @@ const ActionEditor = React.memo(function ActionEditor({
             </span>
           ) : action.type === "check_updates" ? (
             <span className="type-support truncate text-muted-foreground">
-              Use the instance update policy or check Kiln releases
+              {updateCheckSummary(selectedActionTargets)}
             </span>
           ) : action.type === "security_scan" ? (
             <span className="type-support truncate text-muted-foreground">
@@ -3613,9 +3609,7 @@ const ActionEditor = React.memo(function ActionEditor({
             <WaitEditorFields action={action} onChange={onChange} />
           ) : null}
         </div>
-        <div
-          className={`flex shrink-0 items-center gap-0.5 ${action.type === "wait" ? "col-start-3 row-span-2 row-start-1 sm:col-start-auto sm:row-span-1 sm:row-start-auto" : ""}`}
-        >
+        <div className="flex shrink-0 items-center gap-0.5">
           {action.type !== null && action.type !== "wait" ? (
             <>
               <ActionCompatibilityWarning
@@ -4027,27 +4021,29 @@ const CommandEditorField = React.memo(function CommandEditorField({
   const shells = targetKinds.some(
     (kind) => kind === "app" || kind === "database"
   )
+  const service =
+    apps.length === 1 && apps[0]
+      ? services?.[scheduleTargetKey(apps[0])]
+      : undefined
+  const runIn = [
+    ...(consoles ? ["Console"] : []),
+    ...(shells ? ["Shell"] : []),
+    ...(service ? [service] : []),
+  ]
+  const lines = value.trim().split("\n").length
+  const summary = unchosen
+    ? "Choose App services"
+    : !value.trim()
+      ? "Enter a command"
+      : [...runIn, lines === 1 ? "1 line" : `${lines} lines`].join(" · ")
   return (
     <>
-      <Button
-        aria-label="Configure Command"
-        className="size-8 max-w-full min-w-0 justify-center truncate px-0 sm:w-fit sm:justify-start sm:px-2.5"
-        type="button"
-        title={
-          unchosen
-            ? "Choose the service each App runs the command in"
-            : value || "Configure Command"
-        }
-        variant="outline"
+      <ScheduleConfigureButton
+        label="Configure Command"
+        summary={summary}
+        warning={unchosen}
         onClick={openEditor}
-      >
-        {unchosen ? (
-          <TriangleAlert className="size-4 shrink-0 text-amber-400" />
-        ) : (
-          <SlidersHorizontal className="size-4 shrink-0" />
-        )}
-        <span className="hidden truncate sm:inline">Configure Command</span>
-      </Button>
+      />
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
@@ -4322,6 +4318,15 @@ function ActionIcon({
 
 function actionLabel(type: ScheduleAction["type"]) {
   return actionDetails[type].label
+}
+
+function updateCheckSummary(targets: ReadonlyArray<ScheduleTarget>) {
+  if (!targets.length) return "Select Kiln or instances"
+  if (!targets.some((target) => target.kind === "relay"))
+    return "Instance update policies"
+  return targets.length === 1
+    ? "Kiln releases"
+    : "Kiln releases · Instance policies"
 }
 
 function actionAuditSummary(
