@@ -75,7 +75,6 @@ const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, {
   numeric: "auto",
 })
 const activeSessionsQueryKey = ["account", "active-sessions"] as const
-const linkedCliQueryKey = ["account", "linked-clis"] as const
 // The CLI names credentials `${hostname} (${platform}/${arch})` by default.
 const defaultCliNamePattern = /^(.+) (\([^()\s]+\/[^()\s]+\))$/
 
@@ -1171,7 +1170,7 @@ function CliCredentialsPanel({ enabled }: { enabled: boolean }) {
   const queryClient = useQueryClient()
   const [pendingId, setPendingId] = React.useState<string | null>(null)
   const linked = useQuery({
-    queryKey: linkedCliQueryKey,
+    queryKey: queryKeys.linkedClis,
     enabled,
     queryFn: () => getCliCredentials(),
   })
@@ -1183,7 +1182,7 @@ function CliCredentialsPanel({ enabled }: { enabled: boolean }) {
     const result = await recoverPromise(
       async () => {
         await revokeCliCredential({ data: { credentialId } })
-        await queryClient.invalidateQueries({ queryKey: linkedCliQueryKey })
+        await queryClient.invalidateQueries({ queryKey: queryKeys.linkedClis })
         return { error: null }
       },
       (cause) => ({ error: cause })

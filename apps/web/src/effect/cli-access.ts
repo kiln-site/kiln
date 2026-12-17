@@ -419,10 +419,12 @@ export const pollCliDeviceTokenEffect = Effect.fn("cli.device.poll")(function* (
     "cli.device.poll",
     `SELECT device.client_name, device.expires_at, device.status,
               device.access_mode, device.authorized_at,
-              device.credential_expires_at, device.credential_id,
+              credential.expires_at AS credential_expires_at, device.credential_id,
               device.last_polled_at, device.token_ciphertext, device.user_id,
               account.email AS account_email, account.name AS account_name
          FROM ${databaseTable("cli_device")} device
+         LEFT JOIN ${databaseTable("cli_credential")} credential
+           ON credential.id = device.credential_id
          LEFT JOIN ${databaseTable("user")} account
            ON account.id = device.user_id
         WHERE device.device_code_hash = ?

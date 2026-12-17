@@ -115,7 +115,8 @@ export const deletionRules = Effect.fn("Policies.delete")(function* (
     })
   if (rules.finalBackup && !backup)
     return yield* new PermissionDeniedError({
-      message: "A policy requires a final backup before deletion.",
+      message:
+        "A policy requires a final backup. To delete a group, delete this instance separately first.",
     })
   if (rules.deletion === "creator") {
     if (!credentialId) return "password"
