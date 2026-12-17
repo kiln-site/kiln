@@ -45,8 +45,14 @@ describeMysql("system schedules", () => {
       () =>
         Effect.gen(function* () {
           yield* resetDatabase
-          yield* insertUser("owner", { role: "admin" })
-          yield* insertUser("viewer", { role: "user" })
+          yield* insertUser("owner", {
+            role: "admin",
+            emailVerifiedAt: new Date(1),
+          })
+          yield* insertUser("viewer", {
+            role: "user",
+            emailVerifiedAt: new Date(1),
+          })
           const user = yield* currentActingUser("owner", null)
           const viewer = yield* currentActingUser("viewer", null)
           const seed = runOperation(seedSystemSchedules, undefined, {
