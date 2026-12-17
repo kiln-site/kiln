@@ -1,4 +1,4 @@
-import { TagButton, TagManager, tagsQuery, useTags } from "@/components/tags"
+import { TagButton, TagManager, useTags } from "@/components/tags"
 import * as React from "react"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import {
@@ -118,6 +118,11 @@ import {
 import { replaceDataTableRows } from "@/lib/data-table-source"
 import { changeInstancePower } from "@/lib/instance-actions"
 import { instanceFavoriteKey } from "@/lib/instance-favorites"
+import {
+  instanceStatusFilters,
+  type InstanceFilters,
+  type InstanceStatusFilter,
+} from "@/lib/instance-filters"
 import { instanceStatePresentation } from "@/lib/instance-state-presentation"
 import {
   infraRelayOptionsQueryOptions,
@@ -132,6 +137,7 @@ import {
   accessCapabilitiesQueryOptions,
   instanceGroupsQueryOptions,
   queryKeys,
+  tagsQuery,
 } from "@/lib/query-options"
 import { removeInstanceGroupMember } from "@/server/instance-groups"
 
@@ -141,20 +147,8 @@ import { removeInstanceGroupMember } from "@/server/instance-groups"
 // what can be done to them over the table's foot. Groups have their own
 // page.
 
-export const instanceStatusFilters = ["running", "stopped", "problem"] as const
-export type InstanceStatusFilter = (typeof instanceStatusFilters)[number]
-
 /** A group's ID, or `none` for instances in no group. */
 export const NO_GROUP = "none"
-
-export interface InstanceFilters {
-  favorites?: boolean
-  tag?: string
-  group?: string
-  kind?: ResourceKind
-  relay?: string
-  status?: InstanceStatusFilter
-}
 
 /** One instance as the list shows it, with the group it's in. */
 interface InstanceEntry {

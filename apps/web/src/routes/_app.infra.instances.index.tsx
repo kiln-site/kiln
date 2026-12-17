@@ -1,12 +1,7 @@
-import { tagsQuery } from "@/components/tags"
 import { createFileRoute } from "@tanstack/react-router"
 import { z } from "zod"
 
-import {
-  InstancesPage,
-  instanceStatusFilters,
-  type InstanceFilters,
-} from "@/components/instance-groups/instances-page"
+import { InstancesPage } from "@/components/instance-groups/instances-page"
 import {
   infraAppsCollectionOptions,
   infraDatabasesCollectionOptions,
@@ -17,8 +12,12 @@ import {
   useDataTableSearchStore,
 } from "@/lib/data-table-search"
 import { infraRelayOptionsQueryOptions } from "@/lib/infra-directory"
+import {
+  instanceStatusFilters,
+  type InstanceFilters,
+} from "@/lib/instance-filters"
 import { pageTitle } from "@/lib/page-title"
-import { instanceGroupsQueryOptions } from "@/lib/query-options"
+import { instanceGroupsQueryOptions, tagsQuery } from "@/lib/query-options"
 import { requireInfrastructureDestinationAccess } from "@/lib/route-access"
 
 export const Route = createFileRoute("/_app/infra/instances/")({

@@ -1,6 +1,5 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { tagsQuery } from "@/components/tags"
 import { Link } from "@tanstack/react-router"
 import {
   Tag,
@@ -466,7 +465,7 @@ export function ChangeVariable({
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: sharedValuesKey })
       // Tags, with what each sets off: a tag's variables are one.
-      void client.invalidateQueries({ queryKey: tagsQuery.queryKey })
+      void client.invalidateQueries({ queryKey: queryKeys.instanceTags })
       if (!notesOnly && scope?.kind === "app" && scope.relayId)
         void client.invalidateQueries({
           queryKey: queryKeys.apps.config(scope.relayId, scope.id),

@@ -143,6 +143,7 @@ import {
   getInstanceGroupById,
   getInstanceGroups,
 } from "@/server/instance-groups"
+import { getTags } from "@/server/tags"
 import { getRepositoryKilnFile } from "@/server/kiln-file"
 import {
   getAppBricks,
@@ -869,6 +870,12 @@ export function iconDetailsQueryOptions(subject: IconSubject) {
     staleTime: 30_000,
   })
 }
+
+export const tagsQuery = queryOptions({
+  queryKey: queryKeys.instanceTags,
+  queryFn: ({ signal }) => getTags({ signal }),
+  staleTime: 5_000,
+})
 
 export function instanceFavoritesQueryOptions() {
   return queryOptions({
