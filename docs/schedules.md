@@ -249,6 +249,26 @@ together. A Relay still receives an ordinary projection or a removal. An
 empty selection waits in Hearth, including after the last target is deleted.
 A disconnected Relay applies its last projection until it reconnects.
 
+### Kiln's tag schedules
+
+Every installation, new or one that updates, starts with four tags, each
+with an ordinary schedule that follows it. Nothing is tagged, so each waits
+for its first match: tagging an instance is all it takes.
+
+| Tag              | Schedule       | Does              | When               |
+| ---------------- | -------------- | ----------------- | ------------------ |
+| `backup:hourly`  | Hourly backups | Live local backup | Every hour at :30  |
+| `backup:daily`   | Daily backups  | Live local backup | Daily, 02:00 UTC   |
+| `backup:weekly`  | Weekly backups | Live local backup | Sundays, 04:00 UTC |
+| `restart:weekly` | Weekly restart | Restart           | Sundays, 05:00 UTC |
+
+Migration 130 marks the installation, and the backup maintenance sweep adds
+them once there's an active administrator to own them, which a schedule
+following a tag needs. A tag whose name is already taken is left as it is,
+with no schedule added for it. The mark is then cleared, so renaming,
+changing or deleting any of them sticks. Their backups keep to each
+instance's own retention.
+
 ## Choosing an execution site
 
 Each schedule has one clock. Relay actions keep running independently while
