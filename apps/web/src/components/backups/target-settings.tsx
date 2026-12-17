@@ -172,20 +172,12 @@ export function BackupTargetSettings({
       }
     >
       <div className="grid gap-4">
-        {tagId !== undefined ? (
-          <div className="space-y-2 text-sm text-muted-foreground">
-            <p>
-              Instance settings override each tag default. The highest matching
-              default and the lowest platform ceiling apply to each limit.
-            </p>
-            {minimumDays !== null ? (
-              <p className="text-destructive">
-                This tag currently protects backups for at least {minimumDays}{" "}
-                days. Saving replaces that protection with limits and may expire
-                older backups.
-              </p>
-            ) : null}
-          </div>
+        {minimumDays !== null ? (
+          <p className="text-sm text-destructive">
+            This tag currently protects backups for at least {minimumDays} days.
+            Saving replaces that protection with limits and may expire older
+            backups.
+          </p>
         ) : inheritedText ? (
           <p className="text-sm text-muted-foreground">
             From tags · {inheritedText}. Leave a field blank to inherit its tag

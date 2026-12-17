@@ -191,7 +191,7 @@ function ServerScopePickerView<K extends ScopeKind>({
         .length
     : 0
   const selectionMetadata = tag
-    ? "Tagged game servers, databases and individual backups"
+    ? null
     : selectedServer
       ? (selectedServer.meta ?? selectedServer.id)
       : kindScope
@@ -260,9 +260,11 @@ function ServerScopePickerView<K extends ScopeKind>({
             </Badge>
           }
         >
-          <p className="type-meta mt-1 truncate font-mono text-muted-foreground">
-            {selectionMetadata}
-          </p>
+          {selectionMetadata ? (
+            <p className="type-meta mt-1 truncate font-mono text-muted-foreground">
+              {selectionMetadata}
+            </p>
+          ) : null}
         </WorkspaceSummaryCard>
         <DrawerPopoverContent
           title={ariaLabel}
