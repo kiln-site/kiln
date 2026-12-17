@@ -30,14 +30,30 @@ import {
   DrawerPopoverTrigger,
 } from "@/components/drawer-popover"
 import { tagName, type TagChange } from "@/lib/tags"
+import { tagEffectsSummary } from "@/lib/tag-effects"
 import { queryKeys } from "@/lib/query-options"
-import { getTags, updateTags } from "@/server/tags"
+import { useBrowserTimeZone } from "@/lib/schedule-timing"
+import { getTagEffects, getTags, updateTags } from "@/server/tags"
 
 export const tagsQuery = queryOptions({
   queryKey: queryKeys.instanceTags,
   queryFn: ({ signal }) => getTags({ signal }),
   staleTime: 5000,
 })
+// What each tag sets off, read only while a picker is open.
+const tagEffectsQuery = queryOptions({
+  queryKey: queryKeys.instanceTagEffects,
+  queryFn: ({ signal }) => getTagEffects({ signal }),
+  staleTime: 30_000,
+})
+// Read before a picker opens, so its rows don't grow a line once they show.
+function usePrefetchTagEffects() {
+  const client = useQueryClient()
+  return React.useCallback(
+    () => void client.prefetchQuery(tagEffectsQuery),
+    [client]
+  )
+}
 type Entry = Awaited<ReturnType<typeof getTags>>["tags"][number]
 const empty: Entry[] = []
 const tagDrawerClassName =
@@ -177,7 +193,8 @@ export function tagPickerItem(
           />
         }
         meta={meta}
-        metaClassName={undefined}
+        // Prose that may wrap, not an ID.
+        metaClassName="whitespace-normal"
       />
     ),
   }
@@ -222,14 +239,20 @@ export function TagChoices({
 }) {
   const [edit, setEdit] = React.useState<Entry>()
   const create = useTagCreation(tags, toggle)
+  const { admin } = useTags()
+  const { data: effects } = useQuery({
+    ...tagEffectsQuery,
+    enabled: admin && !describe,
+  })
+  const timeZone = useBrowserTimeZone()
   if (edit && editor) return editor(edit, () => setEdit(undefined))
   const selected = new Set<string>()
   const items: TagItem[] = tags.map((t) => {
     const state = checked?.(t)
     if (state) selected.add(t.id)
-    const count = t.members.length
+    const effect = effects?.[t.id]
     const meta =
-      describe?.(t) ?? count + (count === 1 ? " instance" : " instances")
+      describe?.(t) ?? (effect ? tagEffectsSummary(effect, timeZone) : "")
     return {
       ...tagPickerItem(t, meta, !!state),
       ...(state === "mixed" ? { stands: [t.id, "partial"] } : {}),
@@ -287,6 +310,7 @@ export function TagMenu({
 }) {
   const { admin } = useTags()
   const [open, setOpen] = React.useState(false)
+  const prefetch = usePrefetchTagEffects()
   if (!admin) return null
   return (
     <DrawerPopover open={open} onOpenChange={setOpen}>
@@ -295,6 +319,8 @@ export function TagMenu({
           <DrawerPopoverTrigger asChild>
             <Button
               type="button"
+              onFocus={prefetch}
+              onPointerEnter={prefetch}
               aria-label={label}
               variant="outline"
               className="shrink-0"
@@ -331,6 +357,8 @@ export function TagButton({
 }) {
   const { tags, admin } = useTags()
   const [open, setOpen] = React.useState(false)
+  const prefetchEffects = usePrefetchTagEffects()
+  const prefetch = admin ? prefetchEffects : undefined
   const selected = tags.filter((t) => subjects.some((s) => contains(t, s)))
   const label = selected.map((t) => t.name).join(", ")
   if (!admin && (!compact || !selected.length)) return null
@@ -341,6 +369,8 @@ export function TagButton({
           <DrawerPopoverTrigger asChild>
             <Button
               type="button"
+              onFocus={prefetch}
+              onPointerEnter={prefetch}
               variant={compact && !profile ? "ghost" : "outline"}
               size={compact ? "icon-sm" : "sm"}
               className={
@@ -473,6 +503,7 @@ export function TagField({
 }) {
   const [open, setOpen] = React.useState(false)
   const { admin, tags } = useTags()
+  const prefetch = usePrefetchTagEffects()
   if (!admin) return null
   const selected = tags.filter((t) => value.includes(t.id))
   return (
@@ -481,6 +512,8 @@ export function TagField({
         <DrawerPopoverTrigger asChild>
           <Button
             type="button"
+            onFocus={prefetch}
+            onPointerEnter={prefetch}
             variant="outline"
             size="sm"
             className="max-w-full justify-start"

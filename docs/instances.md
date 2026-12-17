@@ -182,6 +182,14 @@ confers no permissions. Relay memberships require `relay.read` to view and
 never expand into hosted members for schedules, backups or variable scopes.
 A copy has a new ID and starts untagged.
 
+The tag picker says what tagging sets off, under each tag's name: the
+schedules that follow it, with their steps and timing in the viewer's time
+zone, a paused one marked so, and the backup retention the tag guarantees,
+as in "Backs up every day at 2:00 AM · Keeps backups at least 30 days". A
+tag that sets nothing off shows only its name. Only administrators, who can
+see schedules, are told; the picker reads it when opened, and schedule, tag
+and retention changes refresh it.
+
 Shared variables scoped to a tag require a matching App at link and deploy
 time. Among eligible reference sources a shared tag ranks after the same
 group and before the same Relay. A saved reference stays pinned to its source.

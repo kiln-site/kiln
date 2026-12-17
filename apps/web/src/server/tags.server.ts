@@ -16,6 +16,7 @@ import {
 } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { TagChange } from "@/lib/tags"
+import type { TagEffectStep, TagEffects } from "@/lib/tag-effects"
 import { exclusive, partKey, relayKey, resourceKey } from "@/operations/lanes"
 import { PermissionDeniedError, StateConflictError } from "@/effect/errors"
 import {
@@ -129,6 +130,86 @@ export const listTags = Effect.fn("Tags.list")(function* (
     admin,
     tags: [...byId.values()].filter((tag) => admin || tag.members.length > 0),
   }
+})
+
+/**
+ * What tagging an instance sets off, by tag: the schedules that follow it
+ * and the backup retention it guarantees. Schedules are administrators'
+ * to see, so anyone else gets nothing.
+ */
+export const listTagEffects = Effect.fn("Tags.effects")(function* (
+  user: AuthenticatedUser
+) {
+  const effects: Record<string, TagEffects> = {}
+  if (!isPlatformAdmin(user)) return effects
+  const db = yield* Database
+  const [schedules, steps, retention] = yield* Effect.all(
+    [
+      db.queryRows<
+        RowDataPacket & {
+          tag_id: string
+          id: string
+          name: string
+          cron_expression: string
+          enabled: number
+        }
+      >(
+        "tag_schedules",
+        `SELECT st.tag_id,s.id,s.name,s.cron_expression,s.enabled
+           FROM ${t("schedule_tag")} st
+           JOIN ${t("schedule")} s ON s.id=st.schedule_id
+          WHERE s.deleted_at IS NULL
+          ORDER BY s.name,s.id`
+      ),
+      db.queryRows<
+        RowDataPacket & {
+          schedule_id: string
+          action_type: string
+          power_action: string | null
+        }
+      >(
+        "tag_schedule_steps",
+        `SELECT schedule_id,action_type,
+                JSON_UNQUOTE(JSON_EXTRACT(action_config,'$.action')) AS power_action
+           FROM ${t("schedule_action")}
+          WHERE schedule_id IN (SELECT schedule_id FROM ${t("schedule_tag")})
+          ORDER BY schedule_id,position`
+      ),
+      db.queryRows<RowDataPacket & { tag_id: string; retention_days: number }>(
+        "tag_retention",
+        `SELECT tag_id,retention_days FROM ${t("backup_tag_retention")}`
+      ),
+    ],
+    { concurrency: "unbounded" }
+  )
+  const stepsBySchedule = new Map<string, Array<TagEffectStep>>()
+  for (const step of steps) {
+    const kind =
+      step.action_type === "backup"
+        ? "backup"
+        : step.action_type === "power" &&
+            (step.power_action === "restart" ||
+              step.power_action === "start" ||
+              step.power_action === "stop")
+          ? step.power_action
+          : null
+    if (!kind) continue
+    const list = stepsBySchedule.get(step.schedule_id) ?? []
+    list.push(kind)
+    stepsBySchedule.set(step.schedule_id, list)
+  }
+  const entry = (tagId: string) =>
+    (effects[tagId] ??= { schedules: [], retentionDays: null })
+  for (const schedule of schedules)
+    entry(schedule.tag_id).schedules.push({
+      cron: schedule.cron_expression,
+      enabled: Boolean(schedule.enabled),
+      name: schedule.name,
+      steps: stepsBySchedule.get(schedule.id) ?? [],
+    })
+  for (const row of retention)
+    entry(row.tag_id).retentionDays = Number(row.retention_days)
+  return effects
 })
 
 // Only installs supply names. Manual edits still target a stable tag ID.
