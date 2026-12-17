@@ -65,10 +65,11 @@ Meanwhile Hearth checks for newer releases, asking GitHub at most every five
 minutes however many people open it, and the dialog shows "Checking for
 updates…" until that answers, or that the check failed. The check button asks
 GitHub now, then reads everything the dialog shows again. The changelog reads
-Hearth's copy too, and reloads when the check finds a newer release. Hearth
-also checks by itself every 15 minutes, so the sidebar's update button shows a
-new release without anyone opening the dialog. Hearth refuses to start an update when its latest
-release is no longer the one the person confirmed.
+Hearth's copy too, and reloads when the check finds a newer release. The
+[Kiln release checks](schedules.md#kiln-automations) automation also checks
+every 15 minutes by default, so the sidebar's update button shows a new
+release without anyone opening the dialog. Hearth refuses to start an update
+when its latest release is no longer the one the person confirmed.
 
 One-click updates are enabled only when all of these are true:
 
