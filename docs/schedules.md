@@ -283,6 +283,10 @@ and a new database triggers another match of all inventories.
 **Docker cleanup** waits for each selected Relay to apply its automatic
 cleanup policy. It keeps the grace period and cache limits, leaves manual
 destructive options off, and does not replace the Relay’s own timer.
+Choose **Configure Docker Cleanup** to limit a pass to unused managed
+images, old App deployments or build cache, and optionally require a
+minimum disk usage. Cache trimming still requires the Relay's permission
+and disk pressure. Custom passes leave stopped containers alone.
 
 **Sync** uses an existing GitHub sync and its saved destination. Select Kiln
 and choose a sync in the action row. Administrators can queue it on a timer

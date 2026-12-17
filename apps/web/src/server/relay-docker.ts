@@ -1,5 +1,6 @@
 import { createServerFn, createServerOnlyFn } from "@tanstack/react-start"
 import {
+  type DockerCleanupSelection,
   relayDockerCleanupRequestSchema,
   relayDockerCleanupResultSchema,
   type RelayDockerCleanupInput,
@@ -152,7 +153,12 @@ const cleanUpRelayDockerOperation = cleanupOperation(
 )
 
 const scheduledCleanup = cleanupOperation(
-  () => ({ mode: "scheduled" }),
+  ({
+    selection,
+  }: {
+    relayId: string
+    selection: DockerCleanupSelection | null
+  }) => ({ mode: "scheduled", selection }),
   10 * 60_000,
   (response) => {
     const { error } = relayDockerCleanupResultSchema.parse(response)
@@ -161,8 +167,12 @@ const scheduledCleanup = cleanupOperation(
 )
 
 export const runScheduledDockerCleanup = createServerOnlyFn(
-  (caller: PersonCaller, relayId: string) =>
-    runOperationPromise(scheduledCleanup, { relayId }, caller)
+  (caller: PersonCaller, relayId: string, selection?: DockerCleanupSelection) =>
+    runOperationPromise(
+      scheduledCleanup,
+      { relayId, selection: selection ?? null },
+      caller
+    )
 )
 
 export const cleanUpRelayDocker = createServerFn({ method: "POST" })
