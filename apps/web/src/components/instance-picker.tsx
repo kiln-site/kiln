@@ -1157,9 +1157,13 @@ function InstancePickerRowDetails({
   details: React.ReactNode
 }) {
   const [hovered, setHovered] = React.useState(false)
+  // Escape closes the card, then the next one the picker. A highlighted row
+  // keeps its card shut until the highlight moves on.
+  const [dismissed, setDismissed] = React.useState(false)
+  if (dismissed && !active) setDismissed(false)
   return (
     <HoverCard
-      open={active || hovered}
+      open={hovered || (active && !dismissed)}
       onOpenChange={setHovered}
       openDelay={250}
       closeDelay={60}
@@ -1171,7 +1175,9 @@ function InstancePickerRowDetails({
         sideOffset={10}
         collisionPadding={8}
         aria-hidden="true"
-        className="pointer-events-none z-[80] w-72"
+        onEscapeKeyDown={() => setDismissed(true)}
+        // Never taller than the room it has.
+        className="pointer-events-none z-[80] max-h-(--radix-hover-card-content-available-height) w-72 max-w-[calc(100vw-1rem)] overflow-hidden"
       >
         {details}
       </HoverCardContent>

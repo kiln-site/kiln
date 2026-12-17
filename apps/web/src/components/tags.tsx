@@ -7,7 +7,7 @@ import {
   useQueryClient,
   queryOptions,
 } from "@tanstack/react-query"
-import { Hourglass, Power, Tag } from "lucide-react"
+import { Hourglass, Power, Tag, Variable } from "lucide-react"
 import {
   Tooltip,
   TooltipContent,
@@ -36,6 +36,7 @@ import {
   tagEffectTopics,
   type TagEffectLine,
   type TagEffectTopic,
+  type TagSubjectKind,
 } from "@/lib/tag-effects"
 import { queryKeys } from "@/lib/query-options"
 import { useBrowserTimeZone } from "@/lib/schedule-timing"
@@ -222,6 +223,10 @@ const topics: Record<
     Icon: Hourglass,
     className: "text-emerald-400 light:text-emerald-600",
   },
+  variables: {
+    Icon: Variable,
+    className: "text-violet-400 light:text-violet-600",
+  },
 }
 // Past three kinds, two icons and a count, so a row never grows.
 const visibleTopics = 3
@@ -270,7 +275,7 @@ function TagEffectDetails({
   const more = lines.length - shown.length
   return (
     <span className="block">
-      <span className="type-technical-label block text-muted-foreground">
+      <span className="type-technical-label block wrap-anywhere text-muted-foreground">
         {name}
       </span>
       <span className="mt-2 grid gap-1.5">
@@ -280,7 +285,9 @@ function TagEffectDetails({
             // Two schedules can read the same.
             <span key={index} className="type-meta flex items-start gap-2">
               <Icon className={`mt-0.5 size-3.5 shrink-0 ${className}`} />
-              <span className="text-foreground">{line.text}</span>
+              <span className="min-w-0 wrap-anywhere text-foreground">
+                {line.text}
+              </span>
             </span>
           )
         })}
@@ -323,6 +330,7 @@ export function TagChoices({
   editor,
   describe,
   footer,
+  kinds,
 }: {
   tags: Entry[]
   checked?: (t: Entry) => boolean | "mixed"
@@ -330,6 +338,8 @@ export function TagChoices({
   editor?: (tag: Entry, back: () => void) => React.ReactNode
   describe?: (tag: Entry) => string
   footer?: React.ReactNode
+  /** What's being tagged, so only effects that reach it show. */
+  kinds?: ReadonlyArray<TagSubjectKind>
 }) {
   const [edit, setEdit] = React.useState<Entry>()
   const create = useTagCreation(tags, toggle)
@@ -339,12 +349,21 @@ export function TagChoices({
     enabled: admin && !describe,
   })
   const timeZone = useBrowserTimeZone()
+  const kindsKey = kinds?.join()
+  // Formatting parses each cron, so not again on every check.
+  const linesByTag = React.useMemo(() => {
+    const reach = kindsKey?.split(",") as Array<TagSubjectKind> | undefined
+    const lines = new Map<string, Array<TagEffectLine>>()
+    for (const [id, list] of Object.entries(effects ?? {}))
+      lines.set(id, tagEffectLines(list, timeZone, reach))
+    return lines
+  }, [effects, timeZone, kindsKey])
   if (edit && editor) return editor(edit, () => setEdit(undefined))
   const selected = new Set<string>()
   const items: TagItem[] = tags.map((t) => {
     const state = checked?.(t)
     if (state) selected.add(t.id)
-    const lines = effects?.[t.id] ? tagEffectLines(effects[t.id], timeZone) : []
+    const lines = linesByTag.get(t.id) ?? []
     // Every row keeps its second line, even before the effects arrive.
     const meta =
       describe?.(t) ??
@@ -352,7 +371,9 @@ export function TagChoices({
         ? "\u00a0"
         : lines.length
           ? `${lines.length} ${lines.length === 1 ? "effect" : "effects"}`
-          : "Label only")
+          : effects[t.id]?.length
+            ? "No effect here"
+            : "Label only")
     return {
       ...tagPickerItem(t, meta, !!state, describe ? undefined : lines),
       ...(state === "mixed" ? { stands: [t.id, "partial"] } : {}),
@@ -564,6 +585,7 @@ function TagEditor({
       tags={tags}
       checked={checked}
       toggle={toggle}
+      kinds={[...new Set(selection.map((s) => s.kind))]}
       footer={
         add.length + remove.length > 0 ? (
           <div className="grid max-h-48 shrink-0 gap-2 overflow-auto border-t p-3">
@@ -597,9 +619,12 @@ function TagEditor({
 export function TagField({
   value,
   onChange,
+  kind,
 }: {
   value: string[]
   onChange: (ids: string[]) => void
+  /** What the tags will go on. */
+  kind: TagSubjectKind
 }) {
   const [open, setOpen] = React.useState(false)
   const { admin, tags } = useTags()
@@ -634,6 +659,7 @@ export function TagField({
         >
           <TagChoices
             tags={tags}
+            kinds={[kind]}
             checked={(t) => value.includes(t.id)}
             toggle={(id) =>
               onChange(
@@ -653,10 +679,10 @@ export function showTagWarning({ tagWarning }: { tagWarning?: string }) {
   if (tagWarning) showToast({ type: "warning", message: tagWarning })
 }
 
-export function useNewInstanceTags() {
+export function useNewInstanceTags(kind: InstanceKind) {
   const [ids, setIds] = React.useState<string[]>([])
   return {
-    field: <TagField value={ids} onChange={setIds} />,
+    field: <TagField value={ids} onChange={setIds} kind={kind} />,
     ids,
   }
 }

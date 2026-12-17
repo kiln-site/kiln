@@ -55,6 +55,20 @@ describeMysql("What tags set off", () => {
           tag_id: tagId("backup:weekly"),
           retention_days: 30,
         })
+        // Only a tag's own variables, by name; never their values.
+        for (const [id, kind, scope, name] of [
+          ["v1", "tag", tagId("backup:daily"), "TOKEN"],
+          ["v2", "tag", tagId("backup:daily"), "API_URL"],
+          ["v3", "relay", "relay-1", "OTHER"],
+        ] as const)
+          yield* insertRows("shared_variable", {
+            id,
+            scope_kind: kind,
+            scope_id: scope,
+            name,
+            ciphertext: "sealed",
+            updated_at: 1,
+          })
         const sql = yield* SqlClient.SqlClient
         const schedule = sql(databaseTableName("schedule"))
         yield* sql`UPDATE ${schedule} SET enabled = FALSE
@@ -72,6 +86,7 @@ describeMysql("What tags set off", () => {
               name: "Daily backups",
               steps: ["backup"],
             },
+            { kind: "variables", names: ["API_URL", "TOKEN"] },
           ],
           [tagId("backup:weekly")]: [
             {

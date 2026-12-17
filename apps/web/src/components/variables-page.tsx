@@ -466,6 +466,10 @@ export function ChangeVariable({
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: sharedValuesKey })
       void client.invalidateQueries({ queryKey: tagsQuery.queryKey })
+      if (scope?.kind === "tag")
+        void client.invalidateQueries({
+          queryKey: queryKeys.instanceTagEffects,
+        })
       if (!notesOnly && scope?.kind === "app" && scope.relayId)
         void client.invalidateQueries({
           queryKey: queryKeys.apps.config(scope.relayId, scope.id),

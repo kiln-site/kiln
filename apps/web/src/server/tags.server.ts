@@ -143,7 +143,7 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
   const effects: Record<string, Array<TagEffect>> = {}
   if (!isPlatformAdmin(user)) return effects
   const db = yield* Database
-  const [schedules, steps, retention] = yield* Effect.all(
+  const [schedules, steps, retention, variables] = yield* Effect.all(
     [
       db.queryRows<
         RowDataPacket & {
@@ -179,6 +179,13 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
         "tag_retention",
         `SELECT tag_id,retention_days FROM ${t("backup_tag_retention")}`
       ),
+      // Names only: a value is never opened here.
+      db.queryRows<RowDataPacket & { tag_id: string; name: string }>(
+        "tag_variables",
+        `SELECT scope_id AS tag_id,name FROM ${t("shared_variable")}
+          WHERE scope_kind='tag'
+          ORDER BY name`
+      ),
     ],
     { concurrency: "unbounded" }
   )
@@ -210,6 +217,11 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
     })
   for (const row of retention)
     add(row.tag_id, { kind: "retention", days: Number(row.retention_days) })
+  const names = new Map<string, Array<string>>()
+  for (const row of variables)
+    names.set(row.tag_id, [...(names.get(row.tag_id) ?? []), row.name])
+  for (const [tagId, list] of names)
+    add(tagId, { kind: "variables", names: list })
   return effects
 })
 

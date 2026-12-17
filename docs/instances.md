@@ -183,16 +183,23 @@ never expand into hosted members for schedules, backups or variable scopes.
 A copy has a new ID and starts untagged.
 
 The tag picker says what tagging sets off. Each tag's row shows an icon for
-each kind of effect, such as backups, power and backup retention, and says
-how many effects there are, or "Label only". Hovering the row, or reaching
-it with the arrow keys, opens a card with each effect in full: the schedules
-that follow the tag, with their steps and timing in the viewer's time zone,
-a paused one marked so, and the retention the tag guarantees, as in "Backs
-up every day at 2:00 AM" and "Keeps backups at least 30 days". The card
-holds ten rows; with more effects, its last row counts the rest. Rows stay two
-lines, as tall as an instance's. Only administrators, who can see schedules,
-are told; the picker reads it when opened, and schedule, tag and retention
-changes refresh it. A feature that acts on tags adds its own kind of effect.
+each kind of effect, such as backups, power, backup retention and shared
+variables, and says how many effects there are, or "Label only". Hovering
+the row, or reaching it with the arrow keys, opens a card with each effect in
+full: the schedules that follow the tag, with their steps and timing in the
+viewer's time zone, a paused one marked so, the retention the tag guarantees
+and the variables it shares, as in "Backs up every day at 2:00 AM" and "Keeps
+backups at least 30 days, within platform limits". Escape closes the card,
+then the picker. The card holds ten rows; with more effects, its last row
+counts the rest. Rows stay two lines, as tall as an instance's.
+
+A picker that knows what it tags shows only the effects that reach it: tag
+schedules reach game servers, Apps and databases; retention reaches game
+servers, databases and backups; shared variables reach Apps. A tag whose
+effects reach none of them says "No effect here". Only administrators, who can
+see schedules, are told; the picker reads it when opened, and schedule, tag,
+retention and variable changes refresh it. A feature that acts on tags adds
+its own kind of effect.
 
 Shared variables scoped to a tag require a matching App at link and deploy
 time. Among eligible reference sources a shared tag ranks after the same
