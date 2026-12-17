@@ -184,7 +184,7 @@ describeMysql("Relay deletion", () => {
               // service.
               yield* insertRows("schedule_action", {
                 action_config: JSON.stringify({
-                  authorizedTargets: apps.length,
+                  authorizedTargets: 2,
                   command: "./migrate",
                   id: `${id.slice(0, -12)}a00000000001`,
                   services: { [keyA]: "web" },
@@ -202,6 +202,7 @@ describeMysql("Relay deletion", () => {
           const onlyA = "6d8f43a2-6a0e-4d36-9c11-3b1f4f5e2a10"
           yield* schedule(both, [appA, appB])
           yield* schedule(onlyA, [appA])
+          assert.strictEqual((yield* Effect.promise(loadSchedules)).length, 2)
 
           yield* deletePersistedRelayEffect(relayA)
 
