@@ -8,16 +8,18 @@ rules that apply to the signed-in person and the policies they came from.
 
 A migration creates two editable policies once. **Require password on delete**
 covers all instances except those tagged `Temp`. **Limit CLI write access**
-caps write links at 30 days for all accounts. Changing or deleting either
-policy persists across restarts. If the tag name is already taken, Kiln creates
+caps new write links at 30 days for all accounts. Upgrading preserves the
+expiration of every existing link. Changing or deleting either policy
+persists across restarts. If the tag name is already taken, Kiln creates
 a fresh tag such as `Temp 2` so existing instances keep their protection.
 
 Four examples start disabled. They cover agent cleanup, final backups,
-move verification and two-factor verification for access changes. Edit
+move verification and two-factor verification for access changes. The
+backup example excludes Apps, which cannot take final backups. The
+access example covers both instance and platform access changes. Edit
 the targets and exclusions before enabling an example. The table counts
 each instance once per column, even if it belongs to several excluded tags.
-Disabled policies have no effect. Enabling a CLI limit also shortens existing
-write links from their original issue time.
+Disabled policies have no effect.
 
 ## Let an agent clean up a test instance
 
@@ -69,16 +71,20 @@ that requests deletion of its source also checks the source's delete rules.
 
 **Maximum CLI write hours** applies to users. The lowest matching limit
 wins, from 1 to 8,760 hours. Approving a link can use that maximum or a
-shorter duration. Saving a limit shortens existing write links from their
-issuance time and may expire them immediately. Removing the limit never
-extends a link. Read-only access is unaffected.
+shorter duration. Creating, enabling or changing a limit applies it to
+existing write links from their original issue time and may expire them
+immediately. Changing only the scope applies the limit to newly covered
+accounts. Renaming a policy leaves existing links alone. A limit never
+extends a link or changes read-only access.
 
 ## Delegating control
 
 Grant **People and access → Adjust policies** only to trusted people.
 It lets them add, edit and remove rules targeting individual instances
-within their scope. A Relay grant covers its instances. Shared policies
-and account limits remain under platform administrator control. To disable
+within their scope, including rules an administrator created. To keep a
+rule under administrator control, target a tag instead. A Relay grant
+covers its instances. Only platform administrators can adjust shared
+policies and account limits. To disable
 or delete a policy, enter your password. If any rule in the saved policy
 uses two-factor verification, enter a two-factor code instead. Enabling a
 two-factor policy requires an enrolled account. Edits require verification

@@ -38,7 +38,7 @@ export const readPolicies = Effect.fn("Policies.read")(function* (
 
 // A user target follows the actor. Resource targets never change the
 // account's other instances or the lifetime of a link to the whole account.
-export const matchingPolicies = Effect.fn("Policies.match")(function* (
+export const policiesInScope = Effect.fn("Policies.inScope")(function* (
   userId: string,
   scopes: readonly PolicyScope[] = []
 ) {
@@ -90,13 +90,16 @@ export const matchingPolicies = Effect.fn("Policies.match")(function* (
     }
   }
   const actions = scopes.length ? scopes : [undefined]
-  return policies.filter(
-    (p) =>
-      p.enabled &&
-      actions.some(
-        (s) => matches(p, s) && !p.exclude.some((e) => matches(e, s))
-      )
+  return policies.filter((p) =>
+    actions.some((s) => matches(p, s) && !p.exclude.some((e) => matches(e, s)))
   )
+})
+
+export const matchingPolicies = Effect.fn("Policies.match")(function* (
+  userId: string,
+  scopes: readonly PolicyScope[] = []
+) {
+  return (yield* policiesInScope(userId, scopes)).filter((p) => p.enabled)
 })
 
 export const deletionRules = Effect.fn("Policies.delete")(function* (

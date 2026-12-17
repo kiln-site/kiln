@@ -30,7 +30,6 @@ import { pathsOverlap } from "@/effect/storage-paths"
 import { appDestinationConnection } from "@/effect/app-destinations"
 import { runAppEffect } from "@/effect/runtime"
 import { requireRelayPermission } from "@/lib/access-control"
-import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   exclusive,
   instanceGroupKey,
@@ -102,7 +101,7 @@ const memberName = (
 // its lanes and who may run it.
 const planGroupEffect = Effect.fn("instanceGroups.create.plan")(function* (
   input: CreateInstanceGroupInput,
-  user: AuthenticatedUser
+  { user, credentialId }: PersonCaller
 ) {
   const installed = yield* promiseEffect(() =>
     installedGroupBrick(input.brick, input.variables ?? {}, user)
@@ -111,7 +110,12 @@ const planGroupEffect = Effect.fn("instanceGroups.create.plan")(function* (
   const id = yield* reserveInstanceIdEffect("group", requestKey)
   const databases = yield* Effect.forEach(installed.databases, (database) =>
     Effect.map(
-      reserveInstanceIdEffect("database", `${requestKey}:${database.key}`),
+      reserveInstanceIdEffect(
+        "database",
+        `${requestKey}:${database.key}`,
+        null,
+        credentialId
+      ),
       (reserved) => ({
         ...database,
         id: reserved,
@@ -125,7 +129,12 @@ const planGroupEffect = Effect.fn("instanceGroups.create.plan")(function* (
   )
   const apps = yield* Effect.forEach(installed.apps, (app) =>
     Effect.map(
-      reserveInstanceIdEffect("app", `${requestKey}:${app.key}`),
+      reserveInstanceIdEffect(
+        "app",
+        `${requestKey}:${app.key}`,
+        null,
+        credentialId
+      ),
       (reserved) => {
         const name = memberName(input.name, app, installed.apps.length === 1)
         return {
@@ -476,7 +485,7 @@ export async function createInstanceGroupFor(
 ) {
   const plan = await runAppEffect(
     "instanceGroups.create.plan",
-    planGroupEffect(data, caller.user)
+    planGroupEffect(data, caller)
   )
   const created = await runOperationPromise(
     createInstanceGroup,

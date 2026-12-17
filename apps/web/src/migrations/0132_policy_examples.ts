@@ -38,11 +38,13 @@ export const policyExamples: Migration = {
         id: "4c4760e5-c94b-464e-94d3-bc0b15438d1d",
         name: "Back up before deletion",
         finalBackup: true,
+        exclude: [{ target: "kind", subject: "app" }],
       },
       {
         ...example,
         id: "dc7448f2-9db8-4a08-87f2-b49486e8d18f",
         name: "Require 2FA for access changes",
+        target: "accounts",
         access: "twoFactor",
       },
       {

@@ -1,3 +1,4 @@
+import { matchingPolicies } from "@/effect/security-policies"
 import { Database } from "@/effect/database"
 import { policyExamples } from "@/migrations/0132_policy_examples"
 import {
@@ -251,6 +252,82 @@ const cliCredential = "3f6c1b8e-2a4d-4c7f-9b1e-5d8a0c2e4f61"
 describeMysql("Deleting an instance", () => {
   layer(Lanes)((it) => {
     it.effect(
+      "preserves older links on a rename and only shortens applicable write links on a limit change",
+      () =>
+        Effect.gen(function* () {
+          yield* seed()
+          const user: AuthenticatedUser = { ...owner, role: "admin" }
+          const policy = (yield* policyDirectory(user)).policies.find(
+            (p) => p.cliHours !== null
+          )!
+          const issued = Date.UTC(2026, 0, 1)
+          const hour = 3600000
+          const long = issued + 2160 * hour
+          const short = issued + hour
+          for (const [name, expires_at] of [
+            ["agent", long],
+            ["short", short],
+            ["viewer", null],
+            ["excluded", long],
+          ] as const) {
+            yield* insertRows("cli_credential", {
+              id: randomUUID(),
+              user_id: name === "excluded" ? stranger.id : owner.id,
+              name,
+              token_hash: name,
+              access_mode: name === "viewer" ? "read_only" : "full_access",
+              created_at: issued,
+              expires_at,
+            })
+          }
+          const expirations = selectRows<{
+            name: string
+            expires_at: number | null
+          }>("cli_credential").pipe(
+            Effect.map((rows) =>
+              Object.fromEntries(
+                rows.map((r) => [
+                  r.name,
+                  r.expires_at === null ? null : Number(r.expires_at),
+                ])
+              )
+            )
+          )
+          const save = (policy: SecurityPolicy) =>
+            runOperation(
+              changePolicy,
+              {
+                policy,
+                action: "save",
+                proof: password,
+                headers: new Headers(),
+              },
+              { user }
+            )
+          const existing = { agent: long, short, viewer: null, excluded: long }
+          yield* save({ ...policy, name: "Office" })
+          assert.deepStrictEqual(yield* expirations, existing)
+          const scoped = {
+            ...policy,
+            revision: policy.revision + 1,
+            exclude: [{ target: "user" as const, subject: stranger.id }],
+          }
+          yield* save(scoped)
+          assert.deepStrictEqual(yield* expirations, existing)
+          yield* save({ ...scoped, revision: scoped.revision + 1, cliHours: 2 })
+          assert.deepStrictEqual(yield* expirations, {
+            ...existing,
+            agent: issued + 2 * hour,
+          })
+          yield* save({ ...policy, revision: scoped.revision + 2, cliHours: 2 })
+          assert.deepStrictEqual(yield* expirations, {
+            ...existing,
+            agent: issued + 2 * hour,
+            excluded: issued + 2 * hour,
+          })
+        })
+    )
+    it.effect(
       "only changes the stored policy state and verifies the original rules before weakening them",
       () =>
         Effect.gen(function* () {
@@ -322,6 +399,8 @@ describeMysql("Deleting an instance", () => {
             )
           }
           assert.strictEqual((yield* rules).access, "twoFactor")
+          const platform = yield* matchingPolicies(admin.id)
+          assert.isTrue(platform.some((p) => p.id === secondFactor.id))
         })
     )
 
@@ -355,12 +434,39 @@ describeMysql("Deleting an instance", () => {
           yield* alsoOn(serverId, "access.policies")
           yield* refusal(save(policy, "wrong"))
           yield* save(policy)
+          yield* runOperation(
+            changePolicy,
+            {
+              policy: { ...policy, revision: 1 },
+              action: "disable",
+              proof: password,
+              headers: new Headers(),
+            },
+            { user: owner }
+          )
+          const disabled = yield* instancePolicies(owner, serverId)
+          assert.isFalse(disabled.rules.preventDelete)
+          const editable = disabled.editable.find((p) => p.id === policy.id)!
+          assert.isFalse(editable.enabled)
+          yield* runOperation(
+            changePolicy,
+            {
+              policy: editable,
+              action: "enable",
+              proof: "",
+              headers: new Headers(),
+            },
+            { user: owner }
+          )
+          assert.isTrue(
+            (yield* instancePolicies(owner, serverId)).rules.preventDelete
+          )
           yield* refusal(
             save({ ...policy, preventDelete: false, deletion: "none" })
           )
-          yield* refusal(save({ ...policy, revision: 1, subject: databaseId }))
+          yield* refusal(save({ ...policy, revision: 3, subject: databaseId }))
           yield* refusal(
-            save({ ...policy, revision: 1, target: "all", subject: "" })
+            save({ ...policy, revision: 3, target: "all", subject: "" })
           )
           yield* alsoOn(databaseId, "access.policies")
           const other = { ...policy, id: randomUUID(), subject: databaseId }
@@ -371,7 +477,7 @@ describeMysql("Deleting an instance", () => {
             "DELETE s FROM kiln_access_selection s JOIN kiln_access_grant g ON s.access_id=g.id WHERE g.resource_id=? AND s.selection_key='access.policies'",
             [serverId]
           )
-          yield* refusal(save({ ...other, id: policy.id, revision: 1 }))
+          yield* refusal(save({ ...other, id: policy.id, revision: 3 }))
           assert.strictEqual(
             yield* refusal(remove("server")),
             "PermissionDeniedError"

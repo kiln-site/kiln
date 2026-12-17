@@ -228,14 +228,17 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
   return effects
 })
 
-// Only installs supply names. Manual edits still target a stable tag ID.
+// Only the creation flow can apply initial tags by name or ID. Manual
+// edits go through the public TagChange schema and require verification
+// when they weaken a policy on an existing instance.
 type Change =
   | TagChange
+  | { action: "install"; add: string[]; subjects: string[] }
   | { action: "apply"; names: string[]; subjects: string[] }
 
 const affected = Effect.fnUntraced(function* (input: Change) {
   const db = yield* Database
-  if (input.action !== "assign" && input.action !== "apply")
+  if (!("subjects" in input))
     return {
       ids: [input.action === "create" ? randomUUID() : input.id],
       targets: [],
@@ -250,7 +253,13 @@ const affected = Effect.fnUntraced(function* (input: Change) {
           `SELECT id FROM ${t("tag")} WHERE name IN (${marks(input.names)})`,
           input.names
         )).map(({ id }) => id)
-      : [...new Set([...input.add, ...input.remove])]
+      : [
+          ...new Set(
+            input.action === "install"
+              ? input.add
+              : [...input.add, ...input.remove]
+          ),
+        ]
   if (
     input.action === "assign" &&
     (!ids.length || input.remove.some((id) => input.add.includes(id)))
@@ -345,7 +354,7 @@ export const changeTags = operation<Change>()({
       exclusive(partKey(resourceKey(r.kind, r.relayId, r.id), "tags"))
     ),
     ...schedules.map((id) => exclusive(scheduleSettingsKey(id))),
-    ...(input.action === "assign"
+    ...(input.action === "assign" || input.action === "install"
       ? input.subjects
           .filter((id) => id.length === 36)
           .map((id) => exclusive(backupKey(id)))
@@ -705,7 +714,7 @@ export async function applyInstallTags(
         () =>
           runOperationPromise(
             changeTags,
-            { action: "assign", add: tagIds, remove: [], subjects: [id] },
+            { action: "install", add: tagIds, subjects: [id] },
             caller
           ),
         () => null

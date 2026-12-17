@@ -61,8 +61,5 @@ export const policyDefaults: Migration = {
         [p.id, p.target, p.subject, JSON.stringify(p)]
       )
     }
-    yield* sql.unsafe(
-      `UPDATE ${t("cli_credential")} SET expires_at=created_at+2592000000 WHERE access_mode='full_access' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>created_at+2592000000)`
-    )
   }),
 }

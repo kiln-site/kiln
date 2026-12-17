@@ -6,7 +6,7 @@ import type { z } from "zod"
 import { Database } from "@/effect/database"
 import { InvalidRequestError, StateConflictError } from "@/effect/errors"
 import { locateInstanceEffect } from "@/effect/instance-ids"
-import { matchingPolicies, readPolicies } from "@/effect/security-policies"
+import { policiesInScope, readPolicies } from "@/effect/security-policies"
 import {
   grantsAllowPermission,
   isPlatformAdmin,
@@ -67,7 +67,8 @@ export const instancePolicies = Effect.fn("Policies.instance")(function* (
       "access.policies",
       target
     )
-  const policies = yield* matchingPolicies(user.id, [scope])
+  const scoped = yield* policiesInScope(user.id, [scope])
+  const policies = scoped.filter((p) => p.enabled)
   return {
     canManage,
     rules: effectiveRules(policies),
@@ -78,7 +79,7 @@ export const instancePolicies = Effect.fn("Policies.instance")(function* (
       )
       .map((p) => ({ name: p.name, target: p.target })),
     editable: canManage
-      ? policies.filter((p) => p.target === "resource" && !p.exclude.length)
+      ? scoped.filter((p) => p.target === "resource" && !p.exclude.length)
       : [],
   }
 })
@@ -188,6 +189,19 @@ const checkTarget = Effect.fn("Policies.target")(function* (
   }
 })
 
+// CLI limits can only target accounts and exclude individual users.
+function cliAccounts(policy: SecurityPolicy) {
+  if (policy.target === "user")
+    return { where: "user_id=?", ids: [policy.subject] }
+  const ids = policy.exclude.map((e) => e.subject)
+  return {
+    where: ids.length
+      ? `user_id NOT IN (${ids.map(() => "?").join(",")})`
+      : "TRUE",
+    ids,
+  }
+}
+
 export const changePolicy = operation<
   z.infer<typeof policyMutation> & { headers: Headers }
 >()({
@@ -259,15 +273,21 @@ export const changePolicy = operation<
           )
           // Shorten existing write links from issue time. Lifting the limit never revives a link.
           if (saved.enabled && saved.cliHours !== null) {
-            const excluded = saved.exclude.map((e) => e.subject)
+            // Upgrading preserves existing expirations. With unchanged
+            // hours, only accounts newly brought into scope are affected.
+            const current = cliAccounts(saved)
+            const previousScope =
+              previous?.enabled && previous.cliHours === saved.cliHours
+                ? cliAccounts(previous)
+                : null
+            if (previousScope && !previousScope.ids.length) return
+            const limit = saved.cliHours * 3600000
             yield* transaction.execute(
-              `UPDATE ${t("cli_credential")} SET expires_at=LEAST(COALESCE(expires_at,created_at+?),created_at+?) WHERE access_mode='full_access' AND revoked_at IS NULL ${saved.target === "user" ? "AND user_id=?" : ""} ${excluded.length ? `AND user_id NOT IN (${excluded.map(() => "?").join(",")})` : ""}`,
-              [
-                saved.cliHours * 3600000,
-                saved.cliHours * 3600000,
-                ...(saved.target === "user" ? [saved.subject] : []),
-                ...excluded,
-              ]
+              `UPDATE ${t("cli_credential")} SET expires_at=created_at+?
+                WHERE access_mode='full_access' AND revoked_at IS NULL
+                  AND (expires_at IS NULL OR expires_at>created_at+?)
+                  AND ${current.where}${previousScope ? ` AND NOT (${previousScope.where})` : ""}`,
+              [limit, limit, ...current.ids, ...(previousScope?.ids ?? [])]
             )
           }
         })

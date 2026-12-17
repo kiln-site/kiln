@@ -414,16 +414,13 @@ export function EffectivePolicies({ id }: { id: string }) {
             : "No matching rules"}
         </p>
         {data.editable.map((policy) => (
-          <Button
-            key={policy.id}
-            variant="outline"
-            size="sm"
-            className="w-fit"
-            onClick={() => edit(policy)}
-          >
-            <Pencil />
-            {policy.name}
-          </Button>
+          <div key={policy.id} className="flex items-center gap-2">
+            <PolicySwitch policy={policy} />
+            <Button variant="outline" size="sm" onClick={() => edit(policy)}>
+              <Pencil />
+              {policy.name}
+            </Button>
+          </div>
         ))}
       </div>
       {draft ? <PolicyEditor initial={draft} close={() => edit(null)} /> : null}
@@ -703,8 +700,9 @@ function PolicyEditor({
                     </label>
                     {p.cliHours ? (
                       <p className="text-xs text-muted-foreground">
-                        Shortens existing write links from their issue time.
-                        Read-only links stay unchanged.
+                        Changing or enabling the limit can shorten existing
+                        write links from their issue time. Read-only links stay
+                        unchanged.
                       </p>
                     ) : null}
                   </>

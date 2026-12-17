@@ -63,7 +63,7 @@ describeMysql("database migrations", () => {
     )
 
     it.effect(
-      "keeps a pre-existing Temp tag protected and respects subsequent policy removals",
+      "preserves existing CLI expirations, Temp protection and subsequent policy removals",
       () =>
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient
@@ -72,7 +72,17 @@ describeMysql("database migrations", () => {
             migrations.filter((migration) => migration.id < 131)
           )
           yield* sql`INSERT INTO kiln_tag (id,name) VALUES ('original','Temp')`
+          const issued = Date.UTC(2026, 0, 1)
+          const expires = Date.UTC(2026, 3, 1)
+          yield* sql`INSERT INTO kiln_cli_credential
+              (id, user_id, name, token_hash, access_mode, created_at, expires_at)
+              VALUES ('old', 'admin', 'Agent', 'a', 'full_access', ${issued}, ${expires}),
+                     ('read', 'admin', 'Viewer', 'b', 'read_only', ${issued}, NULL)`
           yield* applyMigrations(migrations)
+          const links = yield* sql<{ expires_at: number | null }>`
+            SELECT expires_at FROM kiln_cli_credential ORDER BY id`
+          expect(Number(links[0]!.expires_at)).toBe(expires)
+          expect(links[1]!.expires_at).toBeNull()
           const rows = yield* sql<{ id: string }>`
             SELECT t.id FROM kiln_tag t JOIN kiln_security_policy p
               ON JSON_UNQUOTE(JSON_EXTRACT(p.definition,'$.exclude[0].subject'))=t.id

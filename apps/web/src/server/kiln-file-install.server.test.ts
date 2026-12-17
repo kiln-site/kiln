@@ -6,6 +6,7 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { afterAll, beforeAll, vi } from "vite-plus/test"
 
+import { policyDefaults } from "@/migrations/0131_policy_defaults"
 import { instanceAliases } from "@/effect/instance-aliases"
 import { changeTags, listTags } from "@/server/tags.server"
 import { runOperation } from "@/operations/operation"
@@ -544,11 +545,10 @@ databases:
             { action: "create", name: "Production" },
             { user: admin }
           )
-          const selected = yield* runOperation(
-            changeTags,
-            { action: "create", name: "Form" },
-            { user: admin }
-          )
+          yield* policyDefaults.run
+          const selected = (yield* listTags(admin)).tags.find(
+            (tag) => tag.name === "Temp"
+          )!
           const denied = yield* create()
           assert.include(denied.refused!, "administrators")
           assert.deepStrictEqual(yield* apps, [])
@@ -576,7 +576,7 @@ databases:
             tags
               .find((t) => t.name === name)
               ?.members.map((m) => m.instanceId) ?? []
-          assert.sameMembers(members("Form"), [made.id])
+          assert.sameMembers(members("Temp"), [made.id])
           assert.sameMembers(members("Production"), [made.id])
           assert.sameMembers(members("Shared"), [made.id, dbId])
           assert.sameMembers(members("Storage"), [dbId])
