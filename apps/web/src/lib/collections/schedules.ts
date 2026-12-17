@@ -35,6 +35,8 @@ export function upsertScheduleCache(
       ...(current ?? []).filter((item) => item.id !== schedule.id),
     ]
   )
+  // A tag picker says what each tag's schedules do, paused ones too.
+  void queryClient.invalidateQueries({ queryKey: queryKeys.instanceTagEffects })
 }
 
 export function removeScheduleFromCache(
@@ -45,4 +47,5 @@ export function removeScheduleFromCache(
     queryKeys.schedules.all,
     (current) => current?.filter((item) => item.id !== scheduleId) ?? []
   )
+  void queryClient.invalidateQueries({ queryKey: queryKeys.instanceTagEffects })
 }

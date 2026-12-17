@@ -337,6 +337,25 @@ function InstancePickerContentView<
   }, [includeAllGroup, includeKindGroups, items, onSelectGroup])
   const activeItemIndex =
     activeIndex >= 0 && activeIndex < visibleItems.length ? activeIndex : -1
+  // One row's details at a time: the row the pointer last rested on, else
+  // the highlighted one. Escape shuts them until the pointer or keys move.
+  const [pointerKey, setPointerKey] = React.useState<string | null>(null)
+  const [detailsShut, setDetailsShut] = React.useState(false)
+  const detailsKey = detailsShut
+    ? null
+    : (pointerKey ?? visibleItems[activeItemIndex]?.key ?? null)
+  const onDetails = React.useCallback(
+    (key: string, change: "open" | "close" | "dismiss") => {
+      if (change === "open") {
+        setDetailsShut(false)
+        setPointerKey(key)
+      } else {
+        if (change === "dismiss") setDetailsShut(true)
+        setPointerKey((current) => (current === key ? null : current))
+      }
+    },
+    []
+  )
 
   const scrollElementRef = React.useRef<HTMLDivElement>(null)
   const rowVirtualizer = useVirtualizer({
@@ -360,6 +379,8 @@ function InstancePickerContentView<
             selectableIndexes.length
       const index = selectableIndexes[next] ?? -1
       setActiveIndex(index)
+      setPointerKey(null)
+      setDetailsShut(false)
       if (index >= 0) rowVirtualizer.scrollToIndex(index)
     },
     [activeItemIndex, rowVirtualizer, selectableIndexes]
@@ -568,6 +589,8 @@ function InstancePickerContentView<
                 >
                   <InstancePickerRowButton
                     active={virtualRow.index === activeItemIndex}
+                    detailsOpen={detailsKey === item.key}
+                    onDetails={onDetails}
                     id={instancePickerOptionId(listId, item.key)}
                     item={item}
                     locked={pendingKey !== undefined}
@@ -1055,10 +1078,15 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
   pending,
   checked,
   showKind,
+  detailsOpen,
+  onDetails,
 }: {
   active: boolean
   /** Chosen, or for a row that stands for others, how many of them are. */
   checked: "all" | "none" | "some"
+  /** Whether its details show; the picker keeps one open at a time. */
+  detailsOpen: boolean
+  onDetails: (key: string, change: "open" | "close" | "dismiss") => void
   id: string
   item: AnyPickerItem
   locked: boolean
@@ -1134,7 +1162,11 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
   if (!item.details) return row
   return (
     <>
-      <InstancePickerRowDetails active={active} details={item.details}>
+      <InstancePickerRowDetails
+        open={detailsOpen}
+        onChange={(change) => onDetails(item.key, change)}
+        details={item.details}
+      >
         {row}
       </InstancePickerRowDetails>
       <span id={detailsId} className="sr-only">
@@ -1148,23 +1180,20 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
 // reach it. Only to read: it lets the pointer through, so a stray click can't
 // land outside the picker and close it.
 function InstancePickerRowDetails({
-  active,
+  open,
+  onChange,
   children,
   details,
 }: {
-  active: boolean
+  open: boolean
+  onChange: (change: "open" | "close" | "dismiss") => void
   children: React.ReactElement
   details: React.ReactNode
 }) {
-  const [hovered, setHovered] = React.useState(false)
-  // Escape closes the card, then the next one the picker. A highlighted row
-  // keeps its card shut until the highlight moves on.
-  const [dismissed, setDismissed] = React.useState(false)
-  if (dismissed && !active) setDismissed(false)
   return (
     <HoverCard
-      open={hovered || (active && !dismissed)}
-      onOpenChange={setHovered}
+      open={open}
+      onOpenChange={(next) => onChange(next ? "open" : "close")}
       openDelay={250}
       closeDelay={60}
     >
@@ -1175,9 +1204,10 @@ function InstancePickerRowDetails({
         sideOffset={10}
         collisionPadding={8}
         aria-hidden="true"
-        onEscapeKeyDown={() => setDismissed(true)}
-        // Never taller than the room it has.
-        className="pointer-events-none z-[80] max-h-(--radix-hover-card-content-available-height) w-72 max-w-[calc(100vw-1rem)] overflow-hidden"
+        // Escape closes the card, then the next one the picker.
+        onEscapeKeyDown={() => onChange("dismiss")}
+        // Never bigger than the room beside the row.
+        className="pointer-events-none z-[80] max-h-(--radix-hover-card-content-available-height) w-72 max-w-(--radix-hover-card-content-available-width) overflow-hidden"
       >
         {details}
       </HoverCardContent>
