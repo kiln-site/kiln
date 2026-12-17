@@ -1,110 +1,174 @@
 import { layer } from "@effect/vitest"
-import { nextScheduleOccurrence } from "@workspace/contracts/schedules"
 import { Effect } from "effect"
-import { afterAll, expect, it } from "vite-plus/test"
+import { afterAll, expect } from "vite-plus/test"
 
 import { promiseEffect } from "@/effect/promise"
 import { disposeAppRuntime } from "@/effect/runtime"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTableName } from "@/lib/database-config"
 import {
+  systemDeleteRefusal,
+  systemOwner,
   systemSchedules,
-  systemCron,
-  systemTiming,
 } from "@/lib/system-schedules"
 import { currentActingUser } from "@/operations/acting-user"
 import { runOperation } from "@/operations/operation"
+import { Database } from "@/effect/database"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertUser } from "@/test/seed"
+import { insertRelay, insertUser } from "@/test/seed"
 import { loadSchedules } from "./schedule-deployment.server"
-import { validateScheduleReferences } from "./schedule-references.server"
-import {
-  changeSystemTiming,
-  seedSystemSchedules,
-} from "./system-schedules.server"
+import { removeSchedule, saveSchedule } from "./schedules"
+import { ensureSystemSchedules } from "./system-schedules.server"
+
+// Kiln's own automations are ordinary schedules Kiln owns. People may change
+// when they run, within bounds, and nothing else: not what they do, what
+// they target, or whether they exist or run at all.
+
+const people = { current: null as AuthenticatedUser | null }
 
 afterAll(() => disposeAppRuntime())
 
-it("keeps the same interval across midnight at either end of each allowed time range", () => {
-  for (const job of systemSchedules) {
-    for (const interval of job.intervals) {
-      for (const offset of [0, interval - 1]) {
-        const cron = systemCron(job, interval, offset)
-        const first = nextScheduleOccurrence(cron, Date.UTC(2026, 8, 2, 23, 59))
-        const second = nextScheduleOccurrence(cron, first)
-        expect(first.getUTCHours() * 60 + first.getUTCMinutes()).toBe(offset)
-        expect(second.getTime() - first.getTime()).toBe(interval * 60000)
-        expect(systemTiming(job, cron)).toEqual({ interval, offset })
-      }
-    }
-  }
+const kilnRelayId = "k".repeat(12)
+const [releases] = systemSchedules
+const ensure = runOperation(
+  ensureSystemSchedules,
+  { kilnRelayId },
+  { user: null }
+)
+const saved = Effect.gen(function* () {
+  const schedules = yield* promiseEffect(loadSchedules)
+  return schedules.find((schedule) => schedule.id === releases!.id)!
+})
+const edit = (change: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const schedule = yield* saved
+    return yield* Effect.flip(
+      runOperation(
+        saveSchedule,
+        {
+          actions: schedule.actions,
+          continueOnFailure: schedule.continueOnFailure,
+          cron: schedule.cron,
+          enabled: schedule.enabled,
+          id: schedule.id,
+          name: schedule.name,
+          revision: schedule.revision,
+          targets: schedule.targets,
+          ...change,
+        },
+        { user: people.current }
+      )
+    )
+  })
+
+const setUp = Effect.gen(function* () {
+  yield* resetDatabase
+  yield* insertRelay(kilnRelayId)
+  yield* insertUser("admin", { role: "admin", emailVerifiedAt: new Date(1) })
+  yield* insertUser("person", { role: "user", emailVerifiedAt: new Date(1) })
+  people.current = yield* currentActingUser("admin", null)
 })
 
-describeMysql("system schedules", () => {
+describeMysql("Kiln automations", () => {
   layer(TestDatabase)((it) => {
     it.effect(
-      "seeds once, preserves approved timing across restarts and rejects unauthorized, stale and out-of-bounds edits",
+      "are created once, keep a chosen time, and get back what was changed underneath them",
       () =>
         Effect.gen(function* () {
-          yield* resetDatabase
-          yield* insertUser("owner", {
-            role: "admin",
-            emailVerifiedAt: new Date(1),
+          yield* setUp
+          yield* ensure
+          expect(yield* saved).toMatchObject({
+            actions: releases!.actions,
+            createdBy: systemOwner,
+            cron: releases!.cron,
+            enabled: true,
+            targets: [{ id: kilnRelayId, kind: "relay", relayId: kilnRelayId }],
           })
-          yield* insertUser("viewer", {
-            role: "user",
-            emailVerifiedAt: new Date(1),
+
+          const schedule = yield* saved
+          yield* runOperation(
+            saveSchedule,
+            {
+              actions: schedule.actions,
+              cron: "7 */2 * * *",
+              enabled: true,
+              id: schedule.id,
+              name: schedule.name,
+              revision: schedule.revision,
+              targets: schedule.targets,
+            },
+            { user: people.current }
+          )
+          yield* ensure
+          expect((yield* saved).cron).toBe("7 */2 * * *")
+
+          // Removing the Kiln Relay's target or the step, or turning it off,
+          // outside the editor is put back.
+          const db = yield* Database
+          for (const table of ["schedule_action", "schedule_target"])
+            yield* db.execute(
+              "test.tamper",
+              `DELETE FROM ${databaseTableName(table)} WHERE schedule_id = ?`,
+              [releases!.id]
+            )
+          yield* db.execute(
+            "test.tamper",
+            `UPDATE ${databaseTableName("schedule")} SET enabled = FALSE, deleted_at = 1 WHERE id = ?`,
+            [releases!.id]
+          )
+          yield* ensure
+          expect(yield* saved).toMatchObject({
+            actions: releases!.actions,
+            cron: "7 */2 * * *",
+            enabled: true,
+            targets: [{ id: kilnRelayId, kind: "relay" }],
           })
-          const user = yield* currentActingUser("owner", null)
-          const viewer = yield* currentActingUser("viewer", null)
-          const seed = runOperation(seedSystemSchedules, undefined, {
-            user: null,
-          })
-          yield* seed
-          const job = systemSchedules[0]
-          const input = { id: job.id, revision: 1, interval: 60, offset: 17 }
+        })
+    )
+
+    it.effect(
+      "refuse deletion, turning off, other changes, timing out of bounds and other people",
+      () =>
+        Effect.gen(function* () {
+          yield* setUp
+          yield* ensure
+          const { id } = yield* saved
           expect(
             yield* Effect.flip(
-              runOperation(changeSystemTiming, input, { user: viewer })
+              runOperation(removeSchedule, { id }, { user: people.current })
             )
-          ).toBeInstanceOf(Error)
-          for (const invalid of [
-            { interval: 1, offset: 0 },
-            { interval: 60, offset: 60 },
-            { interval: 2880, offset: 1 },
-          ]) {
-            expect(
-              yield* Effect.flip(
-                runOperation(
-                  changeSystemTiming,
-                  { ...input, ...invalid },
-                  { user }
-                )
-              )
-            ).toBeInstanceOf(Error)
-          }
-          yield* runOperation(changeSystemTiming, input, { user })
-          yield* seed
-          expect(
-            yield* Effect.flip(
-              runOperation(changeSystemTiming, input, { user })
-            )
-          ).toBeInstanceOf(Error)
-          const saved = yield* promiseEffect(loadSchedules)
-          const rows = saved.filter((s) => s.id === job.id)
-          expect(rows).toMatchObject([
-            { cron: "17 * * * *", revision: 2, enabled: true },
-          ])
-          expect(() =>
-            validateScheduleReferences(
+          ).toMatchObject({ message: systemDeleteRefusal })
+          const refusals: Array<[Record<string, unknown>, RegExp]> = [
+            [{ enabled: false }, /turned off/],
+            [{ name: "Mine now" }, /Only its timing/],
+            [
               {
-                id: "other",
-                name: "Caller",
                 actions: [
-                  { id: "step", type: "run_schedule", referenceId: job.id },
+                  ...releases!.actions,
+                  { id: crypto.randomUUID(), type: "security_scan" },
                 ],
               },
-              saved
-            )
-          ).toThrow(/system schedule/i)
+              /Only its timing/,
+            ],
+            // Every minute, and monthly.
+            [{ cron: "* * * * *" }, /Choose a time/],
+            [{ cron: "0 0 1 * *" }, /Choose a time/],
+          ]
+          for (const [change, refusal] of refusals)
+            expect(String(yield* edit(change))).toMatch(refusal)
+
+          people.current = yield* currentActingUser("person", null)
+          expect(String(yield* edit({ cron: "0 * * * *" }))).toMatch(
+            /administrator/
+          )
+
+          expect(yield* saved).toMatchObject({
+            actions: releases!.actions,
+            cron: releases!.cron,
+            enabled: true,
+            name: releases!.name,
+            revision: 1,
+          })
         })
     )
   })

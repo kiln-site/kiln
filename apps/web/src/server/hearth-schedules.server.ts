@@ -1,10 +1,3 @@
-import { systemSchedule } from "@/lib/system-schedules"
-import {
-  publishSystemSchedules,
-  runSystemJob,
-  seedSystemSchedules,
-  systemOwner,
-} from "@/server/system-schedules.server"
 import { randomBytes } from "node:crypto"
 
 import { logException } from "@workspace/telemetry"
@@ -31,6 +24,11 @@ import { developmentBypassUserId } from "@/lib/development-bypass"
 import { developmentBypassEnabled } from "@/lib/environment"
 import { scheduleSettingsKey } from "@/lib/schedule-lanes"
 import { scheduleAuthorizationFailure } from "@/lib/schedule-permissions"
+import {
+  systemHistoryLimit,
+  systemOwner,
+  systemSchedule,
+} from "@/lib/system-schedules"
 import { currentActingUser } from "@/operations/acting-user"
 import { outsideOperation } from "@/operations/current"
 import { shared } from "@/operations/lanes"
@@ -88,13 +86,28 @@ const claim = operation<Claim>()({
             [schedule.id]
           )
           if (active && due === undefined) return
-          // Coalesce overdue maintenance into one check after downtime. User
-          // schedules retain their existing missed-occurrence semantics.
+          // Kiln's own automations keep their latest runs. Make room for this
+          // one under the clock's row lock, never removing a running one.
+          const kiln = schedule.createdBy === systemOwner
+          if (kiln) {
+            const expired = yield* tx.queryRows<RowDataPacket & { id: string }>(
+              `SELECT id FROM ${t("schedule_run")}
+                WHERE schedule_id=? AND relay_id IS NULL AND status<>'running'
+                ORDER BY scheduled_at DESC, id DESC
+                LIMIT 1000 OFFSET ${systemHistoryLimit - 1}`,
+              [schedule.id]
+            )
+            if (expired.length)
+              yield* tx.execute(
+                `DELETE FROM ${t("schedule_run")}
+                  WHERE schedule_id=? AND id IN (${expired.map(() => "?").join(",")})`,
+                [schedule.id, ...expired.map(({ id }) => id)]
+              )
+          }
+          // Kiln needs its own automations to run: after downtime, the one
+          // overdue occurrence runs late rather than being missed.
           const missed =
-            active ||
-            (!systemSchedule(schedule.id) &&
-              due !== undefined &&
-              now - due >= 60_000)
+            active || (!kiln && due !== undefined && now - due >= 60_000)
           const run = scheduleRunSchema.parse({
             id: randomBytes(16).toString("hex"),
             scheduleId: schedule.id,
@@ -137,6 +150,13 @@ const authorizeStep = Effect.fn("schedules.authorizeStep")(function* (
   )
   if (!row)
     return yield* Effect.fail(new Error("The schedule changed while running"))
+  // Kiln's own automations act as Hearth. Only Kiln creates them, and
+  // nobody can change what they do or target (`saveSchedule`).
+  if (schedule.createdBy === systemOwner) {
+    if (!systemSchedule(schedule.id))
+      return yield* Effect.fail(new Error("Unknown Kiln automation"))
+    return null
+  }
   const user =
     schedule.createdBy === developmentBypassUserId && developmentBypassEnabled()
       ? yield* promiseEffect(async () =>
@@ -200,30 +220,6 @@ const execute = Effect.fn("schedules.execute")(function* (
   if (issue) {
     run.status = "failed"
     run.finishedAt = yield* Clock.currentTimeMillis
-    return yield* writeRun(run)
-  }
-  const job = systemSchedule(schedule.id)
-  if (job && schedule.createdBy === systemOwner) {
-    const item = run.targetRuns[0]!
-    const result = yield* Effect.result(runSystemJob(job))
-    const error = Result.isFailure(result)
-      ? result.failure instanceof Error
-        ? result.failure.message.slice(0, 2000)
-        : "System task failed"
-      : null
-    const skipped = Result.isSuccess(result) && !result.success
-    run.finishedAt = item.finishedAt = yield* Clock.currentTimeMillis
-    item.error = error
-    run.status = item.status = error ? "failed" : skipped ? "noop" : "succeeded"
-    item.attempts.push({
-      id: scheduleStableId(item.id, job.action.id),
-      actionId: job.action.id,
-      actionType: job.action.type,
-      startedAt: run.startedAt,
-      finishedAt: run.finishedAt,
-      status: skipped ? "skipped_policy" : error ? "failed" : "succeeded",
-      error,
-    })
     return yield* writeRun(run)
   }
   for (const action of schedule.actions) {
@@ -331,11 +327,9 @@ export async function startHearthSchedule(schedule: Definition, due?: number) {
           ),
           Effect.ensuring(
             Effect.sync(() =>
-              systemSchedule(schedule.id)
-                ? publishSystemSchedules()
-                : publishScheduleCollectionChange(
-                    schedule.targets.map((t) => t.relayId)
-                  )
+              publishScheduleCollectionChange(
+                schedule.targets.map((t) => t.relayId)
+              )
             )
           )
         )
@@ -386,15 +380,6 @@ export const interruptHearthSchedules = Effect.fn("schedules.recover")(
 )
 
 export function startHearthSchedules() {
-  forkAppWorker(
-    runOperation(seedSystemSchedules, undefined, { user: null }).pipe(
-      Effect.tapCause((cause) =>
-        logException(Cause.squash(cause), { operation: "schedules.seedSystem" })
-      ),
-      Effect.retry(Schedule.spaced("10 seconds")),
-      Effect.orDie
-    )
-  )
   forkAppWorker(
     runDueSchedules().pipe(
       Effect.catchCause((cause) =>

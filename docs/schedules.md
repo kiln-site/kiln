@@ -301,22 +301,27 @@ progress.
 If Hearth is being replaced, its new process must report the pinned version
 before the remaining Relays can update. The plan expires after 30 minutes.
 
-## System schedules
+## Kiln automations
 
-Administrators can find built-in jobs by searching for **System** in
-Automations → Schedules. Choose the name to adjust the frequency and time,
-or use **Run now** and **View history** as on a personal schedule. Use
-defaults restores the original timing when saved. Times are stored in UTC.
+Kiln runs some of its own maintenance as ordinary schedules, marked **Kiln
+automation** in Automations → Schedules. Each uses the same actions and
+targets you can choose, runs through the same clock and keeps the same
+history. Hearth creates them once the Relay on Kiln's host is connected, and
+puts back what they do and target if that changes, for example when a Relay
+is removed.
 
-Hearth keeps these schedules enabled. Their actions and installation-wide
-scope are fixed. They cannot be deleted or called from another schedule.
-Their clocks and revisions survive restarts, even if the administrator who
-edited them leaves. After downtime, one overdue check runs on the next
-tick. An interrupted occurrence is never replayed. The history list includes
-the latest 50 runs per system schedule separately from the latest 1,000
-user schedule runs.
+Administrators open one in the schedule editor like any other. Only its
+timing can change, within the bounds shown under it. It can't be turned off
+or deleted, but it can be run now, duplicated into an ordinary schedule, or
+run by another schedule's **Run schedule** step. A Kiln automation acts as
+Hearth rather than as any one administrator, so it keeps running when people
+leave. After downtime, its one overdue occurrence runs late instead of being
+missed. Hearth keeps its latest 50 runs, apart from the latest 1,000 runs of
+everyone else's schedules.
 
-**Kiln release checks** runs every 15 minutes by default, up to once a day.
-The check updates the release feed and notifies administrators of a newer
-stable release. It never installs anything. Development builds without a
-release version skip the check.
+| Automation          | Does                      | Default          | Bounds              |
+| ------------------- | ------------------------- | ---------------- | ------------------- |
+| Kiln release checks | Check for updates on Kiln | Every 15 minutes | 15 minutes to a day |
+
+**Kiln release checks** refreshes the release feed and tells
+administrators of a newer stable release. It never installs anything.

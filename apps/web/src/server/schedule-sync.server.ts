@@ -2,10 +2,10 @@ import { PermissionDeniedError } from "@/effect/errors"
 import { isPlatformAdmin } from "@/lib/access-control"
 import { runOperationPromise } from "@/operations/operation"
 import { runSync } from "./github-sync.server"
-import type { ScheduleStep } from "./schedule-actions.server"
+import type { PersonScheduleStep } from "./schedule-actions.server"
 
 export async function scheduleSync(
-  { target, caller }: ScheduleStep,
+  { target, caller }: PersonScheduleStep,
   referenceId: string
 ): Promise<void> {
   if (target.kind !== "relay" || !isPlatformAdmin(caller.user)) {

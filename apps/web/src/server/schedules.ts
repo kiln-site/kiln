@@ -1,5 +1,3 @@
-import { systemSchedule } from "@/lib/system-schedules"
-import { changeSystemTiming } from "@/server/system-schedules.server"
 import { randomUUID } from "node:crypto"
 
 import { createServerFn, createServerOnlyFn } from "@tanstack/react-start"
@@ -83,6 +81,13 @@ import {
 
 import { tagIds } from "@/lib/tags"
 import { waitingSchedule } from "@/lib/schedule-tags"
+import {
+  systemDeleteRefusal,
+  systemEditIssue,
+  systemOwner,
+  systemSchedule,
+} from "@/lib/system-schedules"
+import { PermissionDeniedError } from "@/effect/errors"
 import { tagKey } from "@/server/tag-membership.server"
 import { saveTagSelection } from "@/server/schedule-tags.server"
 const scheduleWriteSchema = scheduleInputSchema.safeExtend({
@@ -98,14 +103,8 @@ function tagSelection(input: ScheduleWrite, person: AuthenticatedUser) {
   return { data, schema, directKeys, tagIds }
 }
 
-const editableId = z
-  .uuid()
-  .refine(
-    (id) => !systemSchedule(id),
-    "Only timing can be changed on a system schedule."
-  )
 const scheduleUpdateSchema = scheduleWriteSchema.safeExtend({
-  id: editableId,
+  id: z.uuid(),
   revision: z.number().int().positive(),
 })
 const scheduleIdSchema = z.strictObject({ id: z.uuid() })
@@ -469,7 +468,7 @@ export const createSchedule = createServerFn({ method: "POST" })
     )
   )
 
-const saveSchedule = operation<ScheduleUpdate>()({
+export const saveSchedule = operation<ScheduleUpdate>()({
   name: "schedule.update",
   doing: "Saving this schedule",
   authorize: ({ input, user }) =>
@@ -511,6 +510,20 @@ const saveSchedule = operation<ScheduleUpdate>()({
             definition.targets
           )
           if (issue) throw new Error(issue)
+          // Kiln's own automations: administrators may change only when
+          // they run, within their bounds.
+          if (existing.createdBy === systemOwner) {
+            const job = systemSchedule(existing.id)
+            if (!job || !isPlatformAdmin(person))
+              throw PermissionDeniedError.make({
+                message: "Only an administrator can change Kiln’s automations",
+              })
+            const refused = systemEditIssue(job, existing, {
+              ...definition,
+              tagIds: input.tagIds,
+            })
+            if (refused) throw new Error(refused)
+          }
           requireScheduleAuthorization({
             actions: definition.actions,
             grants,
@@ -579,21 +592,6 @@ const saveSchedule = operation<ScheduleUpdate>()({
   audit: scheduleAudit,
 })
 
-export const updateSystemTiming = createServerFn({ method: "POST" })
-  .validator(
-    z.strictObject({
-      id: z.uuid(),
-      revision: z.number().int().positive(),
-      interval: z.number().int().positive(),
-      offset: z.number().int().nonnegative(),
-    })
-  )
-  .handler(async ({ data }) =>
-    runOperationPromise(changeSystemTiming, data, {
-      user: await requireEligibleResourceUser(),
-    })
-  )
-
 export const updateSchedule = createServerFn({ method: "POST" })
   .validator(scheduleUpdateSchema)
   .handler(async ({ data }) =>
@@ -602,21 +600,23 @@ export const updateSchedule = createServerFn({ method: "POST" })
     })
   )
 
-const removeSchedule = operation<ScheduleId>()({
+export const removeSchedule = operation<ScheduleId>()({
   name: "schedule.delete",
   doing: "Deleting this schedule",
   authorize: ({ input, user }) =>
     scheduleFor(user, input.id).pipe(
       Effect.tap(({ grants, person, schedule }) =>
-        Effect.sync(() =>
-          requireScheduleAuthorization({
-            actions: [],
-            grants,
-            schedulePermission: "schedule.delete",
-            targets: schedule.targets,
-            user: person,
-          })
-        )
+        schedule.createdBy === systemOwner
+          ? Effect.fail(new Error(systemDeleteRefusal))
+          : Effect.sync(() =>
+              requireScheduleAuthorization({
+                actions: [],
+                grants,
+                schedulePermission: "schedule.delete",
+                targets: schedule.targets,
+                user: person,
+              })
+            )
       )
     ),
   locks: ({ input }) => [exclusive(scheduleKey(input.id))],
@@ -696,7 +696,7 @@ function markScheduleDeleted(
 }
 
 export const deleteSchedule = createServerFn({ method: "POST" })
-  .validator(z.strictObject({ id: editableId }))
+  .validator(scheduleIdSchema)
   .handler(async ({ data }) =>
     runOperationPromise(removeSchedule, data, {
       user: await requireEligibleResourceUser(),
@@ -1032,7 +1032,7 @@ const runSchedule = operation<ScheduleId>()({
 
 export const runReferencedSchedule = createServerOnlyFn(
   (caller: PersonCaller, id: string) =>
-    runOperationPromise(runSchedule, { id: editableId.parse(id) }, caller)
+    runOperationPromise(runSchedule, { id }, caller)
 )
 export const recordReferencedRun = createServerOnlyFn(
   (relayId: string, run: ScheduleRun) =>

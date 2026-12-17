@@ -317,6 +317,35 @@ export function nextScheduleOccurrence(
     .toDate()
 }
 
+/**
+ * Whether a cron expression runs no more often than every `minGapMs` and at
+ * least every `maxGapMs`, judged over the next few weeks, which crosses
+ * every weekly and monthly pattern. A first run further off than `maxGapMs`
+ * counts as a gap, so a yearly expression can't pass as a daily one.
+ */
+export function scheduleRunsWithin(
+  expression: string,
+  after: Date | number,
+  bounds: { readonly minGapMs: number; readonly maxGapMs: number }
+): boolean {
+  if (!validateScheduleCron(expression)) return false
+  const start = new Date(after).getTime()
+  const until = start + Math.max(38 * 86_400_000, 2 * bounds.maxGapMs)
+  const occurrences = CronExpressionParser.parse(
+    normalizeScheduleCron(expression),
+    { currentDate: new Date(start), tz: "UTC" }
+  )
+  let previous = occurrences.next().getTime()
+  if (previous - start > bounds.maxGapMs) return false
+  while (previous < until) {
+    const next = occurrences.next().getTime()
+    const gap = next - previous
+    if (gap < bounds.minGapMs || gap > bounds.maxGapMs) return false
+    previous = next
+  }
+  return true
+}
+
 export const scheduleInputSchema = z.object({
   actions: z.array(scheduleActionSchema).min(1).max(32),
   // Keeps running a target's later actions after one fails. Optional here

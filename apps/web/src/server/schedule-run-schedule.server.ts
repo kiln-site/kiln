@@ -14,7 +14,7 @@ import { databaseTable } from "@/lib/database-config"
 import { relayRpc } from "@/lib/relay-connection"
 import { activeRelay } from "@/lib/relay-registry"
 import { relayIsAway } from "@/operations/relay-command"
-import type { ScheduleStep } from "./schedule-actions.server"
+import type { PersonScheduleStep } from "./schedule-actions.server"
 import {
   errorMessage,
   publishScheduleCollectionChange,
@@ -45,7 +45,7 @@ const hearthStatus = Effect.fnUntraced(function* (
 })
 
 export async function scheduleRunSchedule(
-  { scheduleId, target, caller }: ScheduleStep,
+  { scheduleId, target, caller }: PersonScheduleStep,
   referenceId: string
 ): Promise<void> {
   if (target.kind !== "relay" || !isPlatformAdmin(caller.user)) {

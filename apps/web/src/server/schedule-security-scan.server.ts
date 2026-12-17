@@ -2,13 +2,13 @@ import { PermissionDeniedError } from "@/effect/errors"
 import { isPlatformAdmin } from "@/lib/access-control"
 import { securityScopeKey } from "@/lib/security"
 import { runOperationPromise } from "@/operations/operation"
-import type { ScheduleStep } from "./schedule-actions.server"
+import type { PersonScheduleStep } from "./schedule-actions.server"
 import { scanNow } from "./security.server"
 
 export async function scheduleSecurityScan({
   target,
   caller,
-}: ScheduleStep): Promise<void> {
+}: PersonScheduleStep): Promise<void> {
   if (target.kind === "volume") {
     throw new Error("Volumes cannot be scanned")
   }
