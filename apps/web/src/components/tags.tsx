@@ -38,15 +38,10 @@ import {
   type TagEffectTopic,
   type TagSubjectKind,
 } from "@/lib/tag-effects"
-import { queryKeys } from "@/lib/query-options"
+import { queryKeys, tagsQuery } from "@/lib/query-options"
 import { useBrowserTimeZone } from "@/lib/schedule-timing"
-import { getTagEffects, getTags, updateTags } from "@/server/tags"
+import { getTagEffects, type getTags, updateTags } from "@/server/tags"
 
-export const tagsQuery = queryOptions({
-  queryKey: queryKeys.instanceTags,
-  queryFn: ({ signal }) => getTags({ signal }),
-  staleTime: 5000,
-})
 // What each tag sets off, read only while a picker is open.
 const tagEffectsQuery = queryOptions({
   queryKey: queryKeys.instanceTagEffects,

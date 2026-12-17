@@ -2,13 +2,13 @@ import { z } from "zod"
 import * as React from "react"
 import { createFileRoute } from "@tanstack/react-router"
 
-import { tagsQuery } from "@/components/tags"
 import { BackupSettingsPage } from "@/components/backups-page"
 import type { BackupFilters } from "@/components/backups/state"
 import {
   accessCapabilitiesQueryOptions,
   appDirectoryQueryOptions,
   tagRetentionQueryOptions,
+  tagsQuery,
   managedDatabaseDirectoryQueryOptions,
   relaySnapshotQueryOptions,
 } from "@/lib/query-options"

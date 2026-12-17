@@ -1,4 +1,4 @@
-import { tagsQuery, useTags } from "@/components/tags"
+import { useTags } from "@/components/tags"
 import { resourceMembers } from "@/lib/tags"
 import { supportsTagTargets } from "@/lib/schedule-tags"
 import {
@@ -920,7 +920,7 @@ const ScheduleActions = React.memo(function ScheduleActions({
         },
       }),
     onSuccess: (created) => {
-      void queryClient.invalidateQueries({ queryKey: tagsQuery.queryKey })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.instanceTags })
       upsertScheduleCache(queryClient, created)
       showToast({ message: "Schedule duplicated", type: "success" })
     },
@@ -2645,7 +2645,7 @@ function ScheduleEditorDialog({
         : createSchedule({ data })
     },
     onSuccess: (schedule) => {
-      void queryClient.invalidateQueries({ queryKey: tagsQuery.queryKey })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.instanceTags })
       upsertScheduleCache(queryClient, schedule)
       // A volume is among the schedule options only once a schedule names
       // it, and the options say what may be run or edited.
@@ -4274,7 +4274,7 @@ function DeleteScheduleDialog({
         ? deleteSchedule({ data: { id: schedule.id } })
         : Promise.resolve(null),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: tagsQuery.queryKey })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.instanceTags })
       if (schedule) removeScheduleFromCache(queryClient, schedule.id)
       showToast({ message: "Schedule deleted", type: "success" })
       onClose()
