@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Users } from "lucide-react"
+import { Tag, Users } from "lucide-react"
 
 import { cn } from "@workspace/ui/lib/utils"
 
@@ -16,10 +16,12 @@ export interface InstanceKindCountValues {
   /** Volumes aren't instances, and are counted only where something has them. */
   volumes?: number
   accounts?: number
+  tags?: number
 }
 
 // The same icons as the infrastructure map's Relay cards.
 const instanceKinds = [
+  { key: "tags", icon: Tag, one: "tag", other: "tags" },
   {
     key: "relays",
     icon: instanceKindIcons.relay,

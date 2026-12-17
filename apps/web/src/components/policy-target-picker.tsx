@@ -21,8 +21,7 @@ import {
   type InstancePickerGroup,
 } from "@/components/instance-picker"
 import { InstanceCard } from "@/components/instance-card"
-import { tagPickerItem } from "@/components/tags"
-import { targetPickerItem } from "@/components/target-picker"
+import { liveTagPickerItem, targetPickerItem } from "@/components/target-picker"
 import type { AnyPickerItem } from "@/lib/instance-picker-filters"
 import { targetLabels, type PolicyScopeRef } from "@/lib/security-policies"
 import type { getSecurityPolicies } from "@/server/security-policies"
@@ -63,6 +62,16 @@ export function policyTargetName(
   if (!name) return "Unavailable · " + ref.subject
   return ref.target === "tag" ? "Tag · " + name : name
 }
+// Tags can also hold Relays and tunnels. Only resource members match policies.
+function policyTags(options: Directory) {
+  const ids = new Set(options.resource.map((r) => r.id))
+  return options.tag.map((tag) => ({
+    ...tag,
+    kind: "tag" as const,
+    members: tag.members.filter((id) => ids.has(id)),
+  }))
+}
+
 // Index the directory once per query. An instance belonging to two
 // excluded tags contributes only once to the totals.
 export function policyTargetSummary(options: Directory, userId: string) {
@@ -90,7 +99,7 @@ export function policyTargetSummary(options: Directory, userId: string) {
   const accounts = new Map(
     options.user.map((u) => [u.id, { ...u, kind: "account" as const }])
   )
-  const tags = new Map(options.tag.map((t) => [t.id, t.members]))
+  const tags = new Map(policyTags(options).map((tag) => [tag.id, tag]))
   return (refs: PolicyScopeRef[]) => {
     const matches = new Set<ListedTarget>()
     for (const ref of refs) {
@@ -114,12 +123,16 @@ export function policyTargetSummary(options: Directory, userId: string) {
           if (item) matches.add(item)
           break
         }
-        case "tag":
-          for (const id of tags.get(ref.subject) ?? []) {
+        case "tag": {
+          const tag = tags.get(ref.subject)
+          if (!tag) break
+          matches.add(tag)
+          for (const id of tag.members) {
             const item = resources.get(id)
             if (item) matches.add(item)
           }
           break
+        }
         case "kind":
         case "all":
           for (const r of resources.values())
@@ -130,9 +143,11 @@ export function policyTargetSummary(options: Directory, userId: string) {
     }
     const targets = [...matches]
     const counts = countTargets(targets, {
-      ...(refs.some((r) =>
-        ["tag", "resource", "all", "kind"].includes(r.target)
-      ) && { apps: 0, databases: 0, instances: 0 }),
+      ...(refs.some((r) => ["resource", "all", "kind"].includes(r.target)) && {
+        apps: 0,
+        databases: 0,
+        instances: 0,
+      }),
       ...(refs.some((r) => r.target === "relays" || r.target === "relay") && {
         relays: 0,
       }),
@@ -178,17 +193,12 @@ export function PolicyTargetsCell({
               <span className="hidden min-[420px]:inline">Except</span>
             </>
           )}
-          {summary.tag && <Tag className="size-3.5 shrink-0" />}
+          {summary.tag && <Tag className="size-3.5 shrink-0 lg:hidden" />}
           <span className="truncate text-foreground">{summary.first}</span>
           {summary.names.length > 1 && (
             <span className="shrink-0">+{summary.names.length - 1}</span>
           )}
         </span>
-      }
-      header={
-        <div className="type-meta max-h-28 overflow-auto border-b px-3 py-2 wrap-anywhere text-muted-foreground">
-          {summary.label}
-        </div>
       }
     />
   )
@@ -228,8 +238,8 @@ export function PolicyTargetPicker({
       })
     }
     if (!accountsOnly) {
-      for (const tag of options.tag)
-        add(tagPickerItem(tag, "Follows tag membership"), {
+      for (const tag of policyTags(options))
+        add(liveTagPickerItem(tag, tag.members.length), {
           target: "tag",
           subject: tag.id,
         })

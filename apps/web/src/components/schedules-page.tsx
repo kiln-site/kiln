@@ -130,6 +130,7 @@ import {
   TargetCountsPopover,
   countTargets,
   type InstanceTarget,
+  type TagTarget,
 } from "@/components/target-counts-popover"
 import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item"
 import { IdentityName } from "@/components/identity-name"
@@ -536,7 +537,7 @@ interface ScheduleTableItem {
   lastRun: ScheduleRun | null
   schedule: Schedule
   targetCounts: ReturnType<typeof countTargets>
-  targets: ReadonlyArray<InstanceTarget>
+  targets: ReadonlyArray<InstanceTarget | TagTarget>
   targetsAvailable: boolean
 }
 
@@ -574,25 +575,44 @@ const ScheduleTable = React.memo(function ScheduleTable({
     [optionMap, scope]
   )
   const { tags } = useTags()
+  const tagTargets = React.useMemo(
+    () =>
+      new Map(
+        tags.map((tag) => [
+          tag.id,
+          {
+            id: tag.id,
+            name: tag.name,
+            kind: "tag" as const,
+            members: resourceMembers(tag).map((member) => member.instanceId),
+          },
+        ])
+      ),
+    [tags]
+  )
+  const taggedItems = React.useMemo(
+    () => new WeakMap<Schedule, ScheduleTableItem>(),
+    [itemCache, tagTargets]
+  )
   const scheduleSearchFields = React.useMemo(() => {
-    const names = new Map(tags.map((tag) => [tag.id, tag.name]))
     return [
       (item: ScheduleTableItem) => scheduleSearchText(item.schedule),
       (item: ScheduleTableItem) =>
-        item.schedule.tagIds.map((id) => names.get(id)).join(" "),
+        item.schedule.tagIds.map((id) => tagTargets.get(id)?.name).join(" "),
     ]
-  }, [tags])
+  }, [tagTargets])
   const source = React.useMemo((): DataTableSource<ScheduleTableItem> => {
     const rows = schedules.map((schedule) => {
-      let item = itemCache.get(schedule)
+      const cache = schedule.tagIds.length ? taggedItems : itemCache
+      let item = cache.get(schedule)
       if (!item) {
-        item = scheduleTableItem(schedule, optionMap, scope)
-        itemCache.set(schedule, item)
+        item = scheduleTableItem(schedule, optionMap, scope, tagTargets)
+        cache.set(schedule, item)
       }
       return item
     })
     return { body: { kind: "ready" }, refreshing: false, rows }
-  }, [itemCache, optionMap, schedules, scope])
+  }, [itemCache, optionMap, schedules, scope, tagTargets, taggedItems])
   // The columns read everything that changes from the row, so they're built
   // once and cells never remount, which would drop a pending action.
   const definition = React.useMemo(
@@ -761,14 +781,20 @@ const ScheduleTable = React.memo(function ScheduleTable({
 function scheduleTableItem(
   schedule: Schedule,
   optionMap: ReadonlyMap<string, ScheduleOption>,
-  scope: ScheduleScope | null
+  scope: ScheduleScope | null,
+  tags: ReadonlyMap<string, TagTarget>
 ): ScheduleTableItem {
-  const targets = schedule.targets.map((target) =>
-    scheduleHistoryTarget(
-      target,
-      optionMap.get(scheduleTargetKey(target))?.relayName
-    )
+  const targets: (InstanceTarget | TagTarget)[] = schedule.targets.map(
+    (target) =>
+      scheduleHistoryTarget(
+        target,
+        optionMap.get(scheduleTargetKey(target))?.relayName
+      )
   )
+  for (const id of schedule.tagIds) {
+    const tag = tags.get(id)
+    if (tag) targets.push(tag)
+  }
   return {
     canDelete:
       !kilnAutomation(schedule) &&

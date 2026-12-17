@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
 import { UserRound } from "lucide-react"
 
+import { scopeType } from "@workspace/contracts"
 import { cn } from "@workspace/ui/lib/utils"
 import {
   DrawerPopover,
@@ -13,9 +14,12 @@ import {
   InstanceKindCounts,
   type InstanceKindCountValues,
 } from "@/components/instance-kind-counts"
-import { InstancePickerContent } from "@/components/instance-picker"
+import {
+  InstancePickerContent,
+  InstancePickerHeaderAction,
+} from "@/components/instance-picker"
 import { PickerCard } from "@/components/instance-picker-field"
-import { targetPickerItem } from "@/components/target-picker"
+import { liveTagPickerItem, targetPickerItem } from "@/components/target-picker"
 import type {
   AnyInstancePickerItem,
   InstancePickerItem,
@@ -37,10 +41,22 @@ export interface InstanceTarget {
 }
 
 type Account = { id: string; name: string; email: string }
-export type ListedTarget = InstanceTarget | (Account & { kind: "account" })
+export type TagTarget = {
+  kind: "tag"
+  id: string
+  name: string
+  members: readonly string[]
+}
+export type ListedTarget =
+  | InstanceTarget
+  | TagTarget
+  | (Account & { kind: "account" })
 
 type AccountItem = InstancePickerItem<{ kind: "account"; id: string }>
-type TargetItem = AnyInstancePickerItem | AccountItem
+type TargetItem =
+  | AnyInstancePickerItem
+  | AccountItem
+  | ReturnType<typeof liveTagPickerItem>
 
 export function accountPickerItem(
   account: Account,
@@ -64,6 +80,7 @@ export function accountPickerItem(
 }
 
 const countField = {
+  tag: "tags",
   server: "instances",
   account: "accounts",
   app: "apps",
@@ -84,9 +101,15 @@ export function countTargets(
 ) {
   const result = { ...counts }
   for (const target of targets) {
-    if (target.kind !== "account" && target.platform) continue
+    if ("platform" in target && target.platform) continue
     const field = countField[target.kind]
     result[field] = (result[field] ?? 0) + 1
+  }
+  // Leave room for the tag counter when several kinds match.
+  if (result.tags) {
+    for (const field of Object.values(countField)) {
+      if (result[field] === 0) delete result[field]
+    }
   }
   return result
 }
@@ -96,7 +119,6 @@ export const TargetCountsPopover = React.memo(function TargetCountsPopover({
   name,
   title = "Targets",
   label,
-  header,
   compact = false,
   relayName = "",
   targets,
@@ -105,7 +127,6 @@ export const TargetCountsPopover = React.memo(function TargetCountsPopover({
   name: string
   title?: string
   label?: React.ReactNode
-  header?: React.ReactNode
   compact?: boolean
   relayName?: string
   targets: ReadonlyArray<ListedTarget>
@@ -155,9 +176,8 @@ export const TargetCountsPopover = React.memo(function TargetCountsPopover({
         sideOffset={6}
         className="w-72 max-w-[calc(100vw-1rem)] overflow-hidden p-0"
       >
-        <TargetPicker
+        <TargetList
           title={title}
-          header={header}
           relayName={relayName}
           targets={targets}
           onNavigate={close}
@@ -169,9 +189,8 @@ export const TargetCountsPopover = React.memo(function TargetCountsPopover({
 
 const noSelectedTargets: ReadonlySet<string> = new Set()
 
-const TargetPicker = React.memo(function TargetPicker({
+const TargetList = React.memo(function TargetList({
   title,
-  header,
   relayName,
   targets,
   onNavigate,
@@ -179,7 +198,6 @@ const TargetPicker = React.memo(function TargetPicker({
   relayName: string
   targets: ReadonlyArray<ListedTarget>
   title: string
-  header?: React.ReactNode
   onNavigate: () => void
 }) {
   const navigate = useNavigate()
@@ -188,13 +206,30 @@ const TargetPicker = React.memo(function TargetPicker({
     select: selectTargetServers,
     enabled: targets.some((target) => target.kind === "server"),
   })
-  const items = React.useMemo(
-    () =>
-      targets.map((target) => targetListPickerItem(target, servers, relayName)),
-    [relayName, servers, targets]
+  const [tagId, setTagId] = React.useState<string>()
+  const tag = targets.find(
+    (t): t is TagTarget => t.kind === "tag" && t.id === tagId
   )
+  const items = React.useMemo(() => {
+    const members = tag && new Set(tag.members)
+    const tags: TargetItem[] = []
+    const rows: TargetItem[] = []
+    for (const target of targets) {
+      if (target.kind === "tag") {
+        if (!members)
+          tags.push(liveTagPickerItem(target, target.members.length))
+      } else if (!members || members.has(target.id)) {
+        rows.push(targetListPickerItem(target, servers, relayName))
+      }
+    }
+    return [...tags, ...rows]
+  }, [relayName, servers, targets, tag])
   const select = React.useCallback(
     (item: TargetItem) => {
+      if (item.identity.kind === "tag") {
+        setTagId(item.identity.id)
+        return
+      }
       onNavigate()
       void navigate({ href: targetListHref(item.identity) })
     },
@@ -202,9 +237,18 @@ const TargetPicker = React.memo(function TargetPicker({
   )
   return (
     <InstancePickerContent
+      key={tag?.id ?? "all"}
       ariaLabel={title}
-      header={header}
-      emptyMessage="No targets"
+      header={
+        tag && (
+          <InstancePickerHeaderAction
+            label={`← ${tag.name}`}
+            selected={false}
+            onClick={() => setTagId(undefined)}
+          />
+        )
+      }
+      emptyMessage={tag ? "No matching instances" : "No targets"}
       favoritesFilter={false}
       includeKindGroups={false}
       items={items}
@@ -215,69 +259,44 @@ const TargetPicker = React.memo(function TargetPicker({
 })
 
 function targetListPickerItem(
-  target: ListedTarget,
+  target: Exclude<ListedTarget, TagTarget>,
   servers: ReadonlyMap<string, TargetServer> | undefined,
   runRelayName: string
 ): TargetItem {
   if (target.kind === "account") return accountPickerItem(target)
-  if (target.kind === "volume") {
-    return targetPickerItem({
-      id: target.id,
-      key: `${target.kind}:${target.relayId}:${target.id}`,
-      kind: "volume",
-      name: target.name,
-      relayId: target.relayId,
-      relayName: target.relayName ?? runRelayName,
-    })
-  }
   const server =
     target.kind === "server"
       ? servers?.get(`${target.relayId}:${target.id}`)
       : undefined
   const relayName = server?.relayName ?? target.relayName ?? runRelayName
-  const kindLabel =
-    target.kind === "server"
-      ? "Game Server"
-      : target.kind === "database"
-        ? "Database"
-        : target.kind === "app"
-          ? "App"
-          : target.platform
-            ? "Kiln"
-            : "Relay"
-  return {
-    identity:
-      target.kind === "server"
-        ? {
-            brickId: server?.brickId,
-            id: target.id,
-            implementation: server?.implementation,
-            kind: "server",
-            relayId: target.relayId,
-          }
-        : target.kind === "relay"
-          ? {
-              id: target.relayId,
-              kind: "relay",
-              platform: target.platform,
-              relayId: target.relayId,
-              source: "fleet",
-            }
-          : { id: target.id, kind: target.kind, relayId: target.relayId },
+  const row = targetPickerItem({
+    id: target.id,
     key: `${target.kind}:${target.relayId}:${target.id}`,
-    meta: target.platform
-      ? `On ${relayName}`
-      : target.kind === "relay"
-        ? "Relay"
-        : `${server?.implementation ?? kindLabel} · ${relayName}`,
+    kind: target.platform
+      ? "platform"
+      : target.kind === "volume"
+        ? "volume"
+        : scopeType(target.kind),
     name: server?.name ?? target.name,
-    searchText: `${kindLabel} ${relayName} ${target.id}`,
+    relayId: target.relayId,
+    relayName,
+    description: server ? `${server.implementation} · ${relayName}` : undefined,
+  })
+  if (server && row.identity.kind === "server") {
+    row.identity = {
+      ...row.identity,
+      brickId: server.brickId,
+      implementation: server.implementation,
+    }
   }
+  return row
 }
 
 // Each workspace route takes the instance's ID. A volume has no page of its
 // own: its Relay's Volumes lists it.
-function targetListHref(identity: TargetItem["identity"]) {
+function targetListHref(
+  identity: Exclude<TargetItem["identity"], { kind: "tag" }>
+) {
   if (identity.kind === "account")
     return `/kiln/info/users?user=${encodeURIComponent(identity.id)}`
   if (identity.kind === "volume") {
