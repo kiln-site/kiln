@@ -336,8 +336,9 @@ step. Hearth puts back what it does and targets, but leaves it off when
 someone turned it off. A Kiln automation acts as
 Hearth rather than as any one administrator, so it keeps running when people
 leave. After downtime, its one overdue occurrence runs late instead of being
-missed. Hearth keeps its latest 50 runs, apart from the latest 1,000 runs of
-everyone else's schedules.
+missed, except for Update Kiln, which waits for its next time so an update
+never lands outside the window people chose. Hearth keeps its latest 50
+runs, apart from the latest 1,000 runs of everyone else's schedules.
 
 | Automation                     | Does                                   | Default          | Bounds              |
 | ------------------------------ | -------------------------------------- | ---------------- | ------------------- |

@@ -30,6 +30,11 @@ export interface SystemSchedule {
   /** The most minutes allowed between two runs. */
   readonly maxMinutes: number
   readonly actions: ReadonlyArray<ScheduleAction>
+  /**
+   * Skip an occurrence missed while Hearth was down, rather than running it
+   * late: an update waits for the time people chose for it.
+   */
+  readonly skipsMissed?: true
   /** Kiln itself, or every game server, database and App. */
   readonly target: "kiln" | "all"
 }
@@ -59,6 +64,7 @@ export const systemSchedules: ReadonlyArray<SystemSchedule> = [
     actions: [
       { id: "179dbb4d-e8f5-4670-9327-057f1453b8b9", type: "update_kiln" },
     ],
+    skipsMissed: true,
     target: "kiln",
   },
   {

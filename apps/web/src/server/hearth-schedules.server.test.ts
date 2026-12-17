@@ -11,6 +11,7 @@ import {
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRelay, insertRows, selectRows } from "@/test/seed"
 import { jsonValue } from "@/server/schedule-deployment.server"
+import { systemOwner, systemSchedules } from "@/lib/system-schedules"
 
 afterAll(() => disposeAppRuntime())
 describeMysql("Hearth schedule recovery", () => {
@@ -66,6 +67,44 @@ describeMysql("Hearth schedule recovery", () => {
           const rows = yield* selectRows<{ status: string }>("schedule_run")
           expect(rows.map((row) => row.status)).toEqual(["missed"])
         })
+    )
+    it.effect("lets Kiln's update wait for its next time after downtime", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        const relay = "k".repeat(12)
+        yield* insertRelay(relay)
+        const job = systemSchedules.find(
+          ({ actions }) => actions[0]?.type === "update_kiln"
+        )!
+        const schedule = {
+          ...scheduleDefinitionSchema.parse({
+            id: job.id,
+            enabled: true,
+            revision: 1,
+            cron: job.cron,
+            name: job.name,
+            actions: job.actions,
+            targets: [
+              { id: relay, name: "Kiln", kind: "relay", relayId: relay },
+            ],
+          }),
+          createdBy: systemOwner,
+        }
+        yield* insertRows("schedule", {
+          cron_expression: schedule.cron,
+          created_at: 1,
+          created_by: systemOwner,
+          id: schedule.id,
+          name: schedule.name,
+          revision: 1,
+          updated_at: 1,
+          hearth_next_run_at: 1,
+        })
+        // Overdue by much more than a minute, as after Hearth was down.
+        yield* Effect.promise(() => startHearthSchedule(schedule, 1))
+        const rows = yield* selectRows<{ status: string }>("schedule_run")
+        expect(rows.map((row) => row.status)).toEqual(["missed"])
+      })
     )
     it.effect(
       "interrupts unfinished Hearth work without disturbing an offline Relay's run",
