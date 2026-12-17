@@ -12,6 +12,7 @@ import {
   PopoverTrigger,
 } from "@workspace/ui/components/popover"
 import { useIsMobile } from "@workspace/ui/hooks/use-mobile"
+import { cn } from "@workspace/ui/lib/utils"
 
 // Whether the surrounding popover opens as a phone drawer, its trigger, and a
 // callback for when its surface has finished closing; set by DrawerPopover,
@@ -109,6 +110,8 @@ export function DrawerPopoverTrigger({
  */
 export function DrawerPopoverContent({
   children,
+  className,
+  collisionPadding = 8,
   drawerClassName,
   onCloseAutoFocus,
   title,
@@ -129,7 +132,17 @@ export function DrawerPopoverContent({
   )
   if (!drawer) {
     return (
-      <PopoverContent onCloseAutoFocus={handleCloseAutoFocus} {...props}>
+      <PopoverContent
+        onCloseAutoFocus={handleCloseAutoFocus}
+        collisionPadding={collisionPadding}
+        // Never taller than the room beside its trigger. A column, so a
+        // picker's list gives up height while its search stays.
+        className={cn(
+          "flex max-h-(--radix-popover-content-available-height) flex-col",
+          className
+        )}
+        {...props}
+      >
         {children}
       </PopoverContent>
     )
