@@ -25,6 +25,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronDown,
   CirclePause,
   CirclePlay,
   CircleCheck,
@@ -150,6 +151,7 @@ import {
   DrawerPopoverTrigger,
 } from "@/components/drawer-popover"
 import { InstancePickerContent } from "@/components/instance-picker"
+import { PickerPlaceholder } from "@/components/instance-picker-field"
 import {
   TargetPicker,
   targetPickerItem,
@@ -3943,52 +3945,56 @@ const ScheduleActionTypeSelect = React.memo(function ScheduleActionTypeSelect({
     ...accessCapabilitiesQueryOptions(),
     select: selectIsPlatformAdmin,
   })
+  const [open, setOpen] = React.useState(false)
+  const label =
+    action.type === null ? "Select Action" : actionLabel(action.type)
   return (
-    <Select
-      value={action.type ?? ""}
-      onValueChange={(value) =>
-        onChange(
-          createScheduleAction(value as ScheduleAction["type"], action.id)
-        )
-      }
-    >
-      <SelectTrigger
-        aria-label={`Action ${index + 1} type`}
-        className="h-8 min-w-0 flex-1 justify-start text-sm font-medium [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:flex-1 [&_[data-slot=select-value]]:truncate [&_[data-slot=select-value]]:text-left"
-      >
-        {action.type === null ? (
-          <SelectValue placeholder="Select Action" />
-        ) : (
-          <>
+    <DrawerPopover open={open} onOpenChange={setOpen}>
+      <DrawerPopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          aria-label={`Action ${index + 1} type, ${label}`}
+          className="min-w-0 flex-1 justify-start gap-2 text-sm font-medium"
+        >
+          {action.type !== null && (
             <ActionIcon
               type={action.type}
-              className="size-4 shrink-0 text-primary-ink"
+              className="size-4 text-primary-ink"
             />
-            <SelectValue>{actionLabel(action.type)}</SelectValue>
-          </>
-        )}
-      </SelectTrigger>
-      <SelectContent>
-        {scheduleActionTypeSchema.options
-          .filter((type) => admin || !scheduleRequiresAdmin(type))
-          .map((type) => (
-            <ScheduleActionTypeOption key={type} type={type} />
-          ))}
-      </SelectContent>
-    </Select>
+          )}
+          <span
+            className={cn(
+              "flex-1 truncate text-left",
+              action.type === null && "text-muted-foreground"
+            )}
+          >
+            {label}
+          </span>
+          <ChevronDown className="size-4 text-muted-foreground" />
+        </Button>
+      </DrawerPopoverTrigger>
+      <DrawerPopoverContent
+        title="Choose an action"
+        align="start"
+        className="z-[70] flex h-84 max-h-(--radix-popover-content-available-height) w-[min(22rem,calc(100vw-2rem))] flex-col overflow-hidden p-0"
+      >
+        <InstancePickerContent
+          ariaLabel="Actions"
+          filterBar={false}
+          filters="none"
+          items={admin ? scheduleActionItems : standardScheduleActionItems}
+          selectedKeys={new Set(action.type === null ? [] : [action.type])}
+          onSelect={({ key }) => {
+            if (key !== action.type)
+              onChange(createScheduleAction(key, action.id))
+            setOpen(false)
+          }}
+        />
+      </DrawerPopoverContent>
+    </DrawerPopover>
   )
 })
-
-function ScheduleActionTypeOption({ type }: { type: ScheduleAction["type"] }) {
-  return (
-    <SelectItem value={type}>
-      <span className="flex items-center gap-2">
-        <ActionIcon type={type} className="size-4 text-muted-foreground" />
-        {actionLabel(type)}
-      </span>
-    </SelectItem>
-  )
-}
 
 const CommandEditorField = React.memo(function CommandEditorField({
   apps,
@@ -4293,18 +4299,83 @@ function TargetIcon({
 }
 
 const actionDetails = {
-  console_command: { label: "Command", icon: Code2 },
-  backup: { label: "Backup", icon: BackupIcon },
-  power: { label: "Power", icon: Power },
-  wait: { label: "Wait", icon: Timer },
-  deploy: { label: "Deploy", icon: Rocket },
-  check_updates: { label: "Check for updates", icon: RefreshCw },
-  security_scan: { label: "Security scan", icon: ShieldCheck },
-  docker_cleanup: { label: "Docker cleanup", icon: BrushCleaning },
-  sync: { label: "Sync", icon: FolderSync },
-  run_schedule: { label: "Run schedule", icon: ListTodo },
-  update_kiln: { label: "Update Kiln", icon: Download },
+  console_command: {
+    label: "Command",
+    icon: Code2,
+    description: "Run a console or shell command",
+  },
+  backup: {
+    label: "Backup",
+    icon: BackupIcon,
+    description: "Save a local or S3 backup",
+  },
+  power: {
+    label: "Power",
+    icon: Power,
+    description: "Start, stop, or restart instances",
+  },
+  wait: {
+    label: "Wait",
+    icon: Timer,
+    description: "Pause before the next action",
+  },
+  deploy: {
+    label: "Deploy",
+    icon: Rocket,
+    description: "Deploy using saved settings",
+  },
+  check_updates: {
+    label: "Check for updates",
+    icon: RefreshCw,
+    description: "Check Kiln or instance versions",
+  },
+  security_scan: {
+    label: "Security scan",
+    icon: ShieldCheck,
+    description: "Scan for known vulnerabilities",
+  },
+  docker_cleanup: {
+    label: "Docker cleanup",
+    icon: BrushCleaning,
+    description: "Remove unused images and build cache",
+  },
+  sync: {
+    label: "Sync",
+    icon: FolderSync,
+    description: "Sync files from GitHub",
+  },
+  run_schedule: {
+    label: "Run schedule",
+    icon: ListTodo,
+    description: "Run another schedule and wait",
+  },
+  update_kiln: {
+    label: "Update Kiln",
+    icon: Download,
+    description: "Update Hearth and all Relays",
+  },
 }
+
+const scheduleActionItems = scheduleActionTypeSchema.options.map((type) => {
+  const { label, description } = actionDetails[type]
+  return {
+    key: type,
+    identity: { kind: "action" as const, id: type },
+    name: label,
+    meta: description,
+    card: (
+      <PickerPlaceholder
+        icon={<ActionIcon type={type} className="size-4" />}
+        name={label}
+        meta={description}
+      />
+    ),
+  }
+})
+const standardScheduleActionItems = scheduleActionItems.filter(
+  ({ key }) => !scheduleRequiresAdmin(key)
+)
+
 function ActionIcon({
   type,
   className,

@@ -33,8 +33,20 @@ export type InstancePickerIdentity =
 export type PickerIdentity =
   | InstancePickerIdentity
   | EndpointPickerIdentity
+  | { kind: "action"; id: string }
   | { kind: "variable"; id: string }
   | { kind: "tag"; id: string }
+
+export function isInstanceIdentity(identity: PickerIdentity) {
+  return (
+    identity.kind !== "volume" &&
+    identity.kind !== "group" &&
+    identity.kind !== "tag" &&
+    identity.kind !== "action" &&
+    identity.kind !== "variable" &&
+    identity.kind !== "endpoint"
+  )
+}
 
 export interface InstancePickerItem<
   Identity extends PickerIdentity = InstanceNameInstance,
