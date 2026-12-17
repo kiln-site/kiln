@@ -274,7 +274,11 @@ apply.
 **Security scan** requests a scan using the existing security scanner. Select
 an instance, a Relay and its images, or Kiln to scan everything. The scanner
 respects its pause setting. Schedule history records the request, with
-findings in Security. A Relay is distinct from the Kiln installation.
+findings in Security. Choose **Configure Security Scan** to refresh a Relay's
+host software inventory, refresh inventories across Kiln, or check for
+a new vulnerability database. Only administrators can target Kiln or
+refresh its vulnerability database. New inventories are matched as usual,
+and a new database triggers another match of all inventories.
 
 **Docker cleanup** waits for each selected Relay to apply its automatic
 cleanup policy. It keeps the grace period and cache limits, leaves manual

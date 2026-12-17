@@ -23,9 +23,11 @@ import {
 import { forkAppWorker } from "@/effect/runtime"
 import {
   dueInventoriesEffect,
+  finishDatabaseRefreshEffect,
   hasInventoriesEffect,
   HOST_INVENTORY_MAX_AGE_MS,
   loadInventoryDocumentEffect,
+  pendingDatabaseRefreshEffect,
   pendingMatchesEffect,
   recordFindingsEffect,
   recordInventoryEffect,
@@ -117,6 +119,10 @@ function inventories(relay: PersistedRelay): boolean {
 /** Has the worker look at this Relay at once, as after Scan now. */
 export function scanRelaySoon(relayId: string): void {
   synced.delete(relayId)
+  wakeSecurityScanner()
+}
+
+export function wakeSecurityScanner(): void {
   Queue.offerUnsafe(wake, undefined)
 }
 
@@ -316,7 +322,9 @@ function readInventory(gzipped: Buffer) {
 
 // Brings Grype's database up to date when it's due, downloading it the first
 // time an inventory needs it. Answers when it was built.
-const currentDatabaseEffect = Effect.fnUntraced(function* () {
+const currentDatabaseEffect = Effect.fnUntraced(function* (
+  requestedAt: number | null
+) {
   const grype = yield* Grype
   const now = yield* Clock.currentTimeMillis
   const state = (globalThis.kilnSecurityDatabase ??= {
@@ -327,6 +335,7 @@ const currentDatabaseEffect = Effect.fnUntraced(function* () {
   if (state.builtAt === null) state.builtAt = yield* grype.databaseBuiltAt()
   if (
     state.builtAt === null ||
+    requestedAt !== null ||
     now - state.checkedAt >= databaseCheckIntervalMs
   ) {
     state.checkedAt = now
@@ -342,6 +351,7 @@ const currentDatabaseEffect = Effect.fnUntraced(function* () {
       state.failure = null
     }
     state.builtAt = yield* grype.databaseBuiltAt()
+    if (requestedAt !== null) yield* finishDatabaseRefreshEffect(requestedAt)
   }
   return state.builtAt
 })
@@ -349,8 +359,10 @@ const currentDatabaseEffect = Effect.fnUntraced(function* () {
 // Checks every inventory not yet checked against the current database, and
 // tells people what's new. Answers the Relays whose findings changed.
 const matchPendingEffect = Effect.fnUntraced(function* () {
-  if (!(yield* hasInventoriesEffect())) return new Set<string>()
-  const builtAt = yield* currentDatabaseEffect()
+  const requestedAt = yield* pendingDatabaseRefreshEffect()
+  if (requestedAt === null && !(yield* hasInventoriesEffect()))
+    return new Set<string>()
+  const builtAt = yield* currentDatabaseEffect(requestedAt)
   const touched = new Set<string>()
   if (builtAt === null) return touched
   const grype = yield* Grype

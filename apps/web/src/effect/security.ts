@@ -177,9 +177,8 @@ export const syncSecurityTargetsEffect = Effect.fn("security.syncTargets")(
 )
 
 /**
- * Has the host inventoried again after its packages changed, unless that's
- * already been done. Asked each sync, so someone who closed Kiln during the
- * update still sees what it fixed.
+ * Asks for inventory newer than a package change or scheduled request.
+ * An offline Relay still gets its request the next time it connects.
  */
 export const requestHostInventoryEffect = Effect.fn(
   "security.requestHostInventory"
@@ -190,7 +189,7 @@ export const requestHostInventoryEffect = Effect.fn(
     `UPDATE ${databaseTable("security_sbom")}
         SET requested_at = ?
       WHERE relay_id = ? AND sbom_key = ?
-        AND collected_at < ?
+        AND (collected_at IS NULL OR collected_at < ?)
         AND (requested_at IS NULL OR requested_at < ?)`,
     [updatedAt, relayId, HOST_SBOM, updatedAt, updatedAt]
   )
@@ -373,6 +372,53 @@ export const saveSecurityScansPausedEffect = Effect.fn(
      ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value),
                              updated_at = VALUES(updated_at)`,
     [scansSettingId, scansSettingKey, JSON.stringify({ paused }), now, now]
+  )
+})
+
+// Coalesce requests across pauses and restarts. Finishing a download must
+// leave a request received while it was running for the next sweep.
+const refreshId = "d60f25f4-639e-49bc-b4e2-862cf5137766"
+const refreshKey = "security.databaseRefresh"
+
+export const requestSecurityDatabaseRefreshEffect = Effect.fn(
+  "security.requestDatabaseRefresh"
+)(function* () {
+  const db = yield* Database
+  const now = yield* Clock.currentTimeMillis
+  yield* db.execute(
+    "security.requestDatabaseRefresh",
+    `INSERT INTO ${databaseTable("setting")}
+       (id, user_id, setting_key, setting_value, created_at, updated_at)
+     VALUES (?, NULL, ?, '{}', ?, ?)
+     ON DUPLICATE KEY UPDATE updated_at = VALUES(updated_at)`,
+    [refreshId, refreshKey, now, now]
+  )
+})
+
+export const pendingDatabaseRefreshEffect = Effect.fn(
+  "security.pendingDatabaseRefresh"
+)(function* () {
+  const db = yield* Database
+  const [row] = yield* db.queryRows<
+    RowDataPacket & { updated_at: number | string }
+  >(
+    "security.pendingDatabaseRefresh",
+    `SELECT updated_at FROM ${databaseTable("setting")}
+      WHERE id = ? AND user_id IS NULL AND setting_key = ?`,
+    [refreshId, refreshKey]
+  )
+  return row ? Number(row.updated_at) : null
+})
+
+export const finishDatabaseRefreshEffect = Effect.fn(
+  "security.finishDatabaseRefresh"
+)(function* (requestedAt: number) {
+  const db = yield* Database
+  yield* db.execute(
+    "security.finishDatabaseRefresh",
+    `DELETE FROM ${databaseTable("setting")}
+      WHERE id = ? AND user_id IS NULL AND setting_key = ? AND updated_at = ?`,
+    [refreshId, refreshKey, requestedAt]
   )
 })
 

@@ -160,6 +160,10 @@ import {
 import { ScheduleBackupStep } from "@/components/schedule-backup-step"
 import { ScheduleConfigureButton } from "@/components/schedule-configure-button"
 import {
+  ScheduleSecurityStep,
+  securityScanSummary,
+} from "@/components/schedule-security-step"
+import {
   schedulePickerTarget,
   scheduleTargetNames,
   withVolumeOptions,
@@ -3582,9 +3586,11 @@ const ActionEditor = React.memo(function ActionEditor({
               {updateCheckSummary(selectedActionTargets)}
             </span>
           ) : action.type === "security_scan" ? (
-            <span className="type-support truncate text-muted-foreground">
-              Check for vulnerabilities
-            </span>
+            <ScheduleSecurityStep
+              action={action}
+              targets={selectedOptions}
+              onChange={changeAction}
+            />
           ) : action.type === "docker_cleanup" ? (
             <span className="type-support truncate text-muted-foreground">
               Use Relay cleanup settings
@@ -4408,6 +4414,7 @@ function actionAuditSummary(
   if (action.type === "console_command") return action.command
   if (action.type === "backup") return action.name
   if (action.type === "wait") return waitDurationLabel(action)
+  if (action.type === "security_scan") return securityScanSummary(action)
   return action.type === "power" ? action.action : actionLabel(action.type)
 }
 

@@ -1,4 +1,5 @@
 import { instanceKind, type AccessPermission } from "@workspace/contracts"
+import { Clock, Effect } from "effect"
 
 import { loadInstanceUpdatesEffect } from "@/effect/instance-updates"
 import { loadAppGitHubSourceEffect } from "@/effect/app-deployments"
@@ -9,6 +10,9 @@ import {
   loadSecurityFindingsEffect,
   loadSecuritySummaryEffect,
   loadSecurityTargetsEffect,
+  hasInventoriesEffect,
+  requestHostInventoryEffect,
+  requestSecurityDatabaseRefreshEffect,
   requestSecurityScanEffect,
   securityResourceNamesEffect,
   securityScansPausedEffect,
@@ -24,6 +28,7 @@ import {
 import { effectiveScopePermissions } from "@/lib/resource-permissions"
 import {
   scanRelaySoon,
+  wakeSecurityScanner,
   setSecurityScansPausedEffect,
 } from "@/lib/security-scans.server"
 import {
@@ -468,6 +473,67 @@ export async function scanSecurityNowHandler(input: { scope: string | null }) {
     user: await requireEligibleResourceUser(),
   })
 }
+
+type Refresh =
+  | { mode: "inventory"; relayId: string | null }
+  | { mode: "database" }
+
+// Like Scan now, only queues work. The scanner serializes collection,
+// database updates and matching, including while a pause interrupts a sweep.
+export const refreshSecurity = operation<Refresh>()({
+  name: "security.refresh",
+  doing: "Requesting a security refresh",
+  authorize: ({ input, user }) =>
+    Effect.gen(function* () {
+      if (!user || isPlatformAdmin(user)) return
+      if (input.mode === "inventory" && input.relayId !== null) {
+        const access = yield* promiseEffect(() => securityAccess(user))
+        if (
+          access.canScan({
+            resourceType: "relay",
+            relayId: input.relayId,
+            resourceId: input.relayId,
+          })
+        )
+          return
+      }
+      return yield* Effect.fail(
+        new Error("You do not have permission to request this security refresh")
+      )
+    }),
+  locks: () => [],
+  run: ({ input, user }) =>
+    Effect.gen(function* () {
+      if (yield* securityScansPausedEffect()) {
+        if (!user) return false
+        return yield* Effect.fail(new Error("Scans are paused"))
+      }
+      if (input.mode === "database") {
+        if (!user && !(yield* hasInventoriesEffect())) return false
+        yield* requestSecurityDatabaseRefreshEffect()
+        wakeSecurityScanner()
+        return true
+      }
+      const relays = (yield* listPersistedRelaysEffect()).filter(
+        (relay) =>
+          relay.enabled &&
+          (input.relayId === null || input.relayId === relay.id)
+      )
+      if (!relays.length && input.relayId !== null)
+        return yield* Effect.fail(new Error("This Relay is no longer enabled"))
+      const now = yield* Clock.currentTimeMillis
+      for (const relay of relays) {
+        yield* requestHostInventoryEffect(relay.id, now)
+        scanRelaySoon(relay.id)
+      }
+      return relays.length > 0
+    }),
+  changed: (requested) => requested,
+  audit: ({ input }) =>
+    input.mode === "inventory" && input.relayId
+      ? { kind: "relay", id: input.relayId, relayId: input.relayId }
+      : { kind: "security", id: input.mode },
+})
 
 async function scanSecurityNowFor(
   user: AuthenticatedUser,
