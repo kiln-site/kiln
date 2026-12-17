@@ -93,6 +93,7 @@ export async function getBrickCatalogDetailsHandler(data: {
     const catalog = await loadDefaultCatalog()
     return {
       ...defaultSummary(catalog, null),
+      unavailable: catalog.unavailable,
       bricks: (
         await hydrateBrickCatalogIcons(catalog.snapshot, {
           allowFile: catalog.snapshot.bricks.some((brick) =>
@@ -109,6 +110,7 @@ export async function getBrickCatalogDetailsHandler(data: {
   requireCatalogView(user, catalog)
   return {
     ...catalogSummary(catalog, isPlatformAdmin(user)),
+    unavailable: [],
     bricks: catalog.snapshot
       ? (await hydrateBrickCatalogIcons(catalog.snapshot)).bricks
       : [],

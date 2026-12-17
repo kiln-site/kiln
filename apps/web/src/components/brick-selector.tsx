@@ -1011,7 +1011,7 @@ const BrickCatalogManager = React.memo(function BrickCatalogManager({
             <p className="type-support mt-2 text-muted-foreground">
               Example catalog can be found{" "}
               <a
-                href="https://github.com/kiln-site/kiln/blob/main/apps/bricks/current.yml"
+                href="https://github.com/kiln-site/kiln/blob/main/apps/bricks/index.yml"
                 target="_blank"
                 rel="noreferrer"
                 aria-label="View the example catalog on GitHub"
@@ -1193,8 +1193,21 @@ const BrickCatalogManager = React.memo(function BrickCatalogManager({
                     ? detailsQuery.error.message
                     : "Could not load this catalog snapshot."}
                 </p>
-              ) : detailsQuery.data?.bricks.length ? (
+              ) : detailsQuery.data &&
+                (detailsQuery.data.bricks.length ||
+                  detailsQuery.data.unavailable.length) ? (
                 <ul className="space-y-1">
+                  {detailsQuery.data.unavailable.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 px-2.5 py-2 text-xs"
+                    >
+                      <span className="font-medium">{item.name}</span>
+                      <span className="text-muted-foreground">
+                        Requires Kiln {item.minKilnVersion} or newer
+                      </span>
+                    </li>
+                  ))}
                   {detailsQuery.data.bricks.map((brick) => (
                     <li
                       key={brick.source}

@@ -18,6 +18,7 @@ import {
   backupLocalSourceSchema,
   backupRemoteSourceSchema,
 } from "./backups.js"
+import { brickCatalogMetadataShape } from "./brick-catalog.js"
 import { readBrick } from "./brick-conversion.js"
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "./git-repository.js"
 import {
@@ -82,6 +83,7 @@ export * from "./relay-join.js"
 export * from "./release-version.js"
 export * from "./minecraft-java.js"
 export * from "./brick-recipe.js"
+export * from "./brick-catalog.js"
 export * from "./brick-v1.js"
 export * from "./brick-conversion.js"
 export * from "./cli.js"
@@ -3655,21 +3657,6 @@ export const relayErrorSchema = z.object({
   code: z.string(),
 })
 
-const brickCatalogMetadataShape = {
-  name: z.string().trim().min(1).max(80).optional(),
-  author: z.string().trim().min(1).max(80).optional(),
-  docs: z
-    .url()
-    .max(2_048)
-    .regex(/^https?:\/\//iu, "Catalog docs must use HTTP or HTTPS")
-    .optional(),
-  support: z
-    .url()
-    .max(2_048)
-    .regex(/^https?:\/\//iu, "Catalog support must use HTTP or HTTPS")
-    .optional(),
-}
-
 export const relayCatalogSchema = z.object({
   format: z.literal("kiln.catalog/v1"),
   ...brickCatalogMetadataShape,
@@ -3698,14 +3685,6 @@ export function readRelayCatalog(document: unknown) {
     }),
   })
 }
-
-export const brickCatalogDocumentSchema = z
-  .object({
-    format: z.literal("kiln.catalog/v1"),
-    ...brickCatalogMetadataShape,
-    recipes: z.array(z.string().min(1).max(2_048)).min(1).max(256),
-  })
-  .strict()
 
 export type RelayDesiredState = z.infer<typeof relayDesiredStateSchema>
 export type DatabaseEngine = z.infer<typeof databaseEngineSchema>
@@ -3818,7 +3797,6 @@ export type RelayInstanceImageCheckResult = z.infer<
 export type RelayDeleteApp = z.infer<typeof relayDeleteAppSchema>
 export type BrickId = z.infer<typeof brickIdSchema>
 export type BrickVariableValue = z.infer<typeof brickVariableValueSchema>
-export type BrickCatalogDocument = z.infer<typeof brickCatalogDocumentSchema>
 export type RelayCatalog = z.infer<typeof relayCatalogSchema>
 export type RelayCreateInstance = z.infer<typeof relayCreateInstanceSchema>
 export type RelayPrepareInstance = z.infer<typeof relayPrepareInstanceSchema>

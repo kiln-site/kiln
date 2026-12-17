@@ -25,6 +25,7 @@ const validateCatalog = ajv.compile(
 // Schema can't say: templates, and which sections a kind and type have.
 const validateBrick = ajv.compile(await loadJson("schema/brick-v2.schema.json"))
 
+const index = await loadYaml("index.yml")
 const input = (brick, key) => brick.inputs?.find((item) => item.key === key)
 
 test("the official catalog lists every v2 Brick, and each fits the format", async () => {
@@ -43,16 +44,19 @@ test("the official catalog lists every v2 Brick, and each fits the format", asyn
     files
   )
 
-  const ids = new Set()
-  for (const path of catalog.recipes) {
+  assert.deepEqual(
+    index.recipes
+      .filter((entry) => entry.minKilnVersion === undefined)
+      .map((entry) => entry.recipe),
+    catalog.recipes
+  )
+  for (const { recipe: path } of index.recipes) {
     const brick = await loadYaml(path)
     assert.equal(
       validateBrick(brick),
       true,
       `${path}: ${ajv.errorsText(validateBrick.errors)}`
     )
-    assert.equal(ids.has(brick.metadata.id), false, `${path}: duplicate ID`)
-    ids.add(brick.metadata.id)
     const marker = brick.deploy?.env?.KILN_INSTALLATION_MARKER
     if (marker) assert.match(marker, /^\.kiln-[a-zA-Z0-9._-]{1,58}$/u)
   }
@@ -61,8 +65,7 @@ test("the official catalog lists every v2 Brick, and each fits the format", asyn
 // The Java Ember sizes the heap from the container's limit and builds the
 // start command itself, so a Brick must not let an answer override either.
 test("Java Bricks keep heap sizing and the start command to the Ember", async () => {
-  const catalog = await loadYaml("current.yml")
-  for (const path of catalog.recipes) {
+  for (const { recipe: path } of index.recipes) {
     const brick = await loadYaml(path)
     if (!brick.deploy?.image?.includes("bricks-java:")) continue
     const jar = input(brick, "server_jar_file")

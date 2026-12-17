@@ -7,8 +7,27 @@
    newer version is a new `revision`, which installs are then offered.
 4. Expose every per-deployment customization through `inputs`; never bake
    credentials or server-specific values into a Brick.
-5. Add its path to `current.yml` and run
+5. Run `pnpm --filter @kiln-site/bricks catalog` and
    `pnpm --filter @kiln-site/bricks test` from the monorepo root.
+   Commit the generated indexes with the recipe. CI checks both.
+
+## Choosing a minimum version
+
+For a Brick using existing features, put `<id>.yml` in `current/` and
+omit `metadata.minKilnVersion`. Both catalogs will include it. Keep these
+recipes readable by older Kilns, which reject unknown fields.
+
+For a new feature, ship Kiln support first. Set `metadata.minKilnVersion`
+to the first build that supports it, for example
+`"0.1.0-nightly.20261216.034036"`. Use the complete UTC timestamp, including
+leading zeroes. Stable promotion reuses the nightly images, so the first
+supporting nightly is also the right minimum for those images.
+
+Put the recipe in `versions/<revision>/<id>.yml`, with its carried files
+beside it and icons under `../../icons/`. Raise `metadata.revision` when
+publishing a replacement. Keep previously published files in place so an
+older installation can still use its newest compatible revision. Give a
+group at least the minimum needed by the members it references.
 
 Optional Brick icons belong in `icons/` and are linked from the Brick through
 `metadata.icon`; do not paste SVG markup into YAML. See

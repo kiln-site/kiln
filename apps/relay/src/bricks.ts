@@ -10,6 +10,9 @@ import {
   brickAnswers,
   brickAnswersProblem,
   brickCatalogDocumentSchema,
+  matchesBrickEntry,
+  selectBrickRecipes,
+  unsupportedBrickRequirement,
   brickGame,
   brickInputs,
   brickRecipeSchema,
@@ -27,6 +30,7 @@ import {
   tunnelBrickProblem,
 } from "@workspace/contracts"
 
+import { relayBuildVersion } from "./build-info.js"
 import { BrickRecipeError } from "./effect/errors.js"
 import { writeFileAtomic } from "./effect/atomic-file.js"
 import { promiseEffect, recoverPromise } from "./effect/promise.js"
@@ -128,25 +132,34 @@ export class BrickCatalog {
     const document = parseCatalog(
       await readDocument(this.#catalogUrl, this.#catalogUrl)
     )
+    const { selected } = selectBrickRecipes(document, relayBuildVersion)
     const listed = await Promise.all(
-      document.recipes.map(async (reference): Promise<Brick | null> => {
-        const source = parseUrl(reference, this.#catalogUrl)
-        // A kind this Relay can't run yet is left out, not an error that
-        // hides the rest of the catalog.
-        const recipe = await recoverPromise(
-          () => this.#loadRecipe(source, true),
-          (cause) => {
-            if (
-              cause instanceof BrickRecipeError &&
-              cause.code === "unsupported_brick"
-            ) {
-              return null
+      selected.map(
+        async ({ recipe: reference, entry }): Promise<Brick | null> => {
+          const source = parseUrl(reference, this.#catalogUrl)
+          // A kind this Relay can't run yet is left out, not an error that
+          // hides the rest of the catalog.
+          const recipe = await recoverPromise(
+            () => this.#loadRecipe(source, true),
+            (cause) => {
+              if (
+                cause instanceof BrickRecipeError &&
+                cause.code === "unsupported_brick"
+              ) {
+                return null
+              }
+              throw cause
             }
-            throw cause
-          }
-        )
-        return recipe && { ...recipe, source: source.href }
-      })
+          )
+          if (recipe && entry && !matchesBrickEntry(recipe, entry))
+            throw recipeFailure(
+              "invalid_recipe",
+              source.href,
+              "Brick does not match its catalog entry"
+            )
+          return recipe && { ...recipe, source: source.href }
+        }
+      )
     )
     const bricks = listed.filter((brick) => brick !== null)
     const ids = new Set<string>()
@@ -202,9 +215,12 @@ export class BrickCatalog {
         "Custom Brick recipes must use HTTPS"
       )
     }
-    const parsed = readBrickRecipe(
-      readYaml(await readDocument(source, this.#catalogUrl), source)
+    const document = readYaml(
+      await readDocument(source, this.#catalogUrl),
+      source
     )
+    requireSupportedVersion(document, source.href)
+    const parsed = readBrickRecipe(document)
     if (!parsed.success) {
       throw recipeFailure(
         "invalid_recipe",
@@ -349,6 +365,7 @@ export function gameServerBrick(
   recipe: BrickRecipe,
   source = recipe.metadata.id
 ): GameServerBrick {
+  requireSupportedVersion(recipe, source)
   const unsupported = (reason: string) =>
     recipeRefusal("unsupported_brick", source, reason, recipe.metadata.id)
   if (recipe.kind !== "game-server") {
@@ -473,6 +490,7 @@ export function tunnelBrick(
   recipe: BrickRecipe,
   source: string
 ): TunnelBrickRecord {
+  requireSupportedVersion(recipe, source)
   const problem = tunnelBrickProblem(recipe)
   if (problem) {
     throw recipeRefusal(
@@ -511,6 +529,7 @@ export function databaseBrick(
   recipe: BrickRecipe,
   source = recipe.metadata.id
 ): DatabaseBrick {
+  requireSupportedVersion(recipe, source)
   const unsupported = (reason: string) =>
     recipeRefusal("unsupported_brick", source, reason, recipe.metadata.id)
   // What its type needs of it, which Hearth checks before offering it.
@@ -728,6 +747,19 @@ export function resolveBrick(
     server,
     values,
   }
+}
+
+function requireSupportedVersion(document: unknown, source: string): void {
+  const minimum = unsupportedBrickRequirement(
+    document,
+    relayBuildVersion
+  )?.minKilnVersion
+  if (minimum)
+    throw recipeRefusal(
+      "unsupported_brick",
+      source,
+      `Requires Kiln ${minimum} or newer`
+    )
 }
 
 function parseCatalog(text: string): BrickCatalogDocument {

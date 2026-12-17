@@ -387,3 +387,63 @@ describe("a Brick read from a link of its own on GitHub", () => {
     }
   })
 })
+
+describe("Brick version requirements", () => {
+  const root = "https://bricks.test/versions/"
+  const url = root + "index.yml"
+  const future = "999.0.0-nightly.20261216.034036"
+  const current = `format: kiln.brick/v2
+kind: app
+metadata: { id: example, name: Example, summary: Example., author: Kiln }
+deploy: { type: image, image: acme/example:1 }
+`
+  it("loads the previous revision without needing newer recipes to be readable", async () => {
+    remote.answers.set(
+      url,
+      `format: kiln.catalog/v2
+recipes:
+  - { id: example, name: Example, revision: 1, recipe: current.yml }
+  - { id: example, name: Example, revision: 2, recipe: missing.yml, minKilnVersion: ${future} }
+  - { id: new, name: New, revision: 1, recipe: new.yml, minKilnVersion: ${future} }
+`
+    )
+    remote.answers.set(root + "current.yml", current)
+    const { snapshot, unavailable } = await loadBrickCatalogSource(url)
+    expect(snapshot.bricks.map((brick) => brick.metadata.id)).toEqual([
+      "example",
+    ])
+    expect(unavailable.map((item) => item.id)).toEqual(["new"])
+  })
+
+  it("checks the recipe itself for direct links and legacy catalogs before decoding future fields", async () => {
+    remote.answers.set(
+      url,
+      "format: kiln.catalog/v1\nrecipes: [current.yml, future.yml]\n"
+    )
+    remote.answers.set(root + "current.yml", current)
+    remote.answers.set(
+      root + "future.yml",
+      `format: kiln.brick/v3
+metadata: { id: new, minKilnVersion: ${future} }
+unrecognized: true
+`
+    )
+    const { snapshot } = await loadBrickCatalogSource(url)
+    expect(snapshot.bricks.map((brick) => brick.metadata.id)).toEqual([
+      "example",
+    ])
+    await expect(loadBrickSource(root + "future.yml")).rejects.toThrow(future)
+  })
+
+  it("rejects a recipe whose indexed revision is wrong", async () => {
+    remote.answers.set(
+      url,
+      `format: kiln.catalog/v2
+recipes:
+  - { id: example, name: Example, revision: 2, recipe: current.yml }
+`
+    )
+    remote.answers.set(root + "current.yml", current)
+    await expect(loadBrickCatalogSource(url)).rejects.toThrow("catalog entry")
+  })
+})

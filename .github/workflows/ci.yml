@@ -144,6 +144,17 @@ jobs:
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      # Compare the prospective merge to its first parent (the PR base).
+      - name: Preserve published Brick revisions
+        if: matrix.stage == 'tests' && github.event_name == 'pull_request'
+        run: |
+          if ! git diff --quiet --no-renames --diff-filter=MDT HEAD^1 HEAD -- apps/bricks/versions/; then
+            echo "::error::Published Brick revisions are immutable. Add a new revision instead."
+            exit 1
+          fi
 
       # The installed packages and the Node.js that runs them, kept whole.
       # Restoring them takes about a third as long as setting up Vite+ and

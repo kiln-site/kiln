@@ -14,8 +14,7 @@ things:
 The format is defined once, in
 [`packages/contracts/src/brick-recipe.ts`](../../../packages/contracts/src/brick-recipe.ts).
 [`schema/brick-v2.schema.json`](../schema/brick-v2.schema.json) is generated
-from it for editors. The official Bricks are in [`current/`](../current), listed
-by [`current.yml`](../current.yml).
+from it for editors. The [official index](../index.yml) lists the available revisions.
 
 ## What Kiln runs today
 
@@ -725,7 +724,37 @@ not a Brick.
 
 ## Catalogs
 
-A catalog lists Bricks at a URL:
+A catalog lists Bricks at a URL. In `kiln.catalog/v2` each entry describes
+one recipe revision. Kiln chooses the highest compatible revision per ID
+before fetching the recipe. A new ID with no compatible revision stays
+out of the install picker. An installation keeps the snapshot it already
+has until an update is applied.
+
+```yaml
+format: kiln.catalog/v2
+name: Kiln
+recipes:
+  - id: paper
+    name: Paper
+    revision: 2
+    recipe: current/paper.yml
+  - id: paper
+    name: Paper
+    revision: 3
+    recipe: versions/3/paper.yml
+    minKilnVersion: "0.1.0-nightly.20261216.034036"
+```
+
+The ID, revision (default 1) and optional `metadata.minKilnVersion` in
+each recipe must match the index. Omit the minimum to allow any build
+that understands the recipe. A minimum is inclusive and uses Kiln release
+ordering. Timestamped nightlies sort by UTC date and time, then the stable
+version follows all nightlies on its line. Use the first compatible build's
+full version, without a leading `v`. See [publishing](../CONTRIBUTING.md)
+for how to keep the older readers working.
+
+Kiln also accepts the original path list. It has no version information
+until Kiln reads each file, and supports one recipe per ID.
 
 ```yaml
 format: kiln.catalog/v1

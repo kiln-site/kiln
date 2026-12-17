@@ -1,9 +1,17 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
 import { describe, expect, it } from "vite-plus/test"
-import { brickRecipeSchema } from "@workspace/contracts"
+import { Result } from "effect"
+import {
+  brickRecipeSchema,
+  brickCatalogDocumentSchema,
+  matchesBrickEntry,
+  parseYaml,
+  selectBrickRecipes,
+} from "@workspace/contracts"
 
 import {
   BrickCatalog,
@@ -13,6 +21,7 @@ import {
 } from "./bricks.js"
 import type { BrickRecipe } from "@workspace/contracts"
 
+import { relayBuildVersion } from "./build-info.js"
 import { provisioningErrorMessage } from "./provisioning-errors.js"
 
 const recipe: BrickRecipe = brickRecipeSchema.parse({
@@ -76,6 +85,44 @@ const catalogAt = (file: string) =>
   )
 
 describe("Brick recipes", () => {
+  it("keeps older revisions runnable and refuses direct access to a newer recipe", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "kiln-versions-"))
+    const url = (file: string) => pathToFileURL(join(directory, file)).href
+    const minimum = "999.0.0-nightly.20261216.034036"
+    try {
+      await writeFile(
+        join(directory, "index.yml"),
+        `format: kiln.catalog/v2
+recipes:
+  - { id: example, name: Example, revision: 2, recipe: future.yml, minKilnVersion: ${minimum} }
+  - { id: example, name: Example, revision: 1, recipe: example.yml }
+`
+      )
+      await writeFile(join(directory, "example.yml"), JSON.stringify(recipe))
+      await writeFile(
+        join(directory, "future.yml"),
+        `format: kiln.brick/v3
+metadata: { id: example, minKilnVersion: ${minimum} }
+`
+      )
+      const reader = new BrickCatalog(url("index.yml"), directory)
+      expect(
+        (await reader.catalog()).bricks.map((item) => item.source)
+      ).toEqual([url("example.yml")])
+      await expect(reader.recipe(url("future.yml"))).rejects.toMatchObject({
+        code: "unsupported_brick",
+      })
+      await expect(
+        reader.saveSnapshot({
+          ...recipe,
+          metadata: { ...recipe.metadata, minKilnVersion: minimum },
+        })
+      ).rejects.toMatchObject({ code: "unsupported_brick" })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it("refuses an answer its input doesn't allow, or names no input", () => {
     expect(() => resolveBrick(recipe, { version: "1; rm -rf /" })).toThrow(
       expect.objectContaining({ code: "invalid_variable" })
@@ -140,36 +187,30 @@ describe("the official Bricks", () => {
   })
 
   it("load and resolve with only required answers", async () => {
-    const { bricks } = await catalogAt("current.yml").catalog()
-    const ids = (kind: string) =>
-      bricks
-        .filter((brick) => brick.kind === kind)
-        .map((brick) => brick.metadata.id)
-        .sort()
-    expect(ids("game-server")).toEqual([
-      "ark",
-      "core-keeper",
-      "fabric",
-      "factorio",
-      "folia",
-      "forge",
-      "hytale",
-      "palworld",
-      "paper",
-      "rust",
-      "satisfactory",
-      "terraria",
-      "valheim",
-      "velocity",
-    ])
-    expect(ids("database")).toEqual([
-      "mariadb",
-      "mysql",
-      "postgres",
-      "redis",
-      "valkey",
-    ])
-    expect(ids("tunnel")).toEqual(["tailscale"])
+    const { bricks } = await catalogAt("index.yml").catalog()
+    // A refused recipe is normally omitted by the Relay. Check that every
+    // compatible recipe of a kind it runs survived, including new additions.
+    const read = async (file: string) =>
+      Result.getOrThrow(
+        parseYaml(await readFile(join(bricksDirectory, file), "utf8"))
+      )
+    const catalog = brickCatalogDocumentSchema.parse(await read("index.yml"))
+    if (catalog.format !== "kiln.catalog/v2")
+      throw new Error("Expected a versioned catalog")
+    const { selected } = selectBrickRecipes(catalog, relayBuildVersion)
+    const chosen = new Set(selected.map((item) => item.recipe))
+    const expected = []
+    for (const item of catalog.recipes) {
+      // Check even the revisions that this build skips.
+      const definition = brickRecipeSchema.parse(await read(item.recipe))
+      expect(matchesBrickEntry(definition, item), item.recipe).toBe(true)
+      if (!chosen.has(item.recipe)) continue
+      if (definition.kind !== "app" && definition.kind !== "group")
+        expected.push(definition.metadata.id)
+    }
+    expect(bricks.map((brick) => brick.metadata.id).sort()).toEqual(
+      expected.sort()
+    )
     for (const brick of bricks) {
       const { source, ...definition } = brick
       if (definition.kind === "database") {
@@ -191,7 +232,7 @@ describe("the official Bricks", () => {
   // image's tools, on the port they reach, so a Brick from any catalog
   // can't run something else under that type.
   it("refuse a database that doesn't run as its type does", async () => {
-    const { bricks } = await catalogAt("current.yml").catalog()
+    const { bricks } = await catalogAt("index.yml").catalog()
     const { source: _source, ...postgres } = bricks.find(
       (brick) => brick.metadata.id === "postgres"
     )!

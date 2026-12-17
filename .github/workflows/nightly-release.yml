@@ -20,8 +20,39 @@ jobs:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/ci.yml
 
-  config:
+  # Always run code checks. Catalog data is already published by this push.
+  # Compare the entire push so a mixed change still ships a Kiln release.
+  changes:
     if: github.ref == 'refs/heads/main' && vars.PUBLISH_IMAGES == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - id: check
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          release=true
+          if [[ -n "$BEFORE" && "$BEFORE" != 0000000000000000000000000000000000000000 ]]; then
+            git cat-file -e "$BEFORE^{commit}" || git fetch --depth=1 origin "$BEFORE"
+            if git diff --quiet "$BEFORE" HEAD -- . \
+              ':!apps/bricks/current.yml' ':!apps/bricks/index.yml' \
+              ':!apps/bricks/current/**' ':!apps/bricks/versions/**' \
+              ':!apps/bricks/icons/**' ':!apps/bricks/docs/**' ':!apps/bricks/*.md' \
+              ':!apps/bricks/tests/**' ':!apps/relay/src/bricks.test.ts' ':!apps/web/src/lib/*-catalog.test.ts'; then
+              release=false
+            fi
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  config:
+    needs: changes
+    if: needs.changes.outputs.release == 'true'
     uses: ./.github/workflows/release-config.yml
     with:
       resolve_release_line: true
