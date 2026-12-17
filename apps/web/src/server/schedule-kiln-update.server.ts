@@ -187,6 +187,19 @@ export async function scheduleKilnUpdate({
     kilnReleaseManifestEffect(latest.tag)
   )
   validateUpdateManifest(manifest, latest.version, "relay")
+  // Hearth may run this build already, by the nightly version it was
+  // promoted from, before it has learned the release's aliases. Then only
+  // its Relays are behind, the one beside it included.
+  const plan =
+    previousVersion === manifest.imageVersion
+      ? batches.flatMap((batch) => {
+          const targets = batch.targets.filter(
+            (target) => target.component !== "hearth"
+          )
+          return targets.length ? [{ ...batch, targets }] : []
+        })
+      : batches
+  if (plan.length === 0) return
   await runAppEffect(
     "Schedules.updateKiln",
     Effect.gen(function* () {
@@ -195,7 +208,7 @@ export async function scheduleKilnUpdate({
         {
           actorId: user?.id ?? null,
           aliases: latest.aliases,
-          batches,
+          batches: plan,
           expiresAt: (yield* Clock.currentTimeMillis) + 30 * 60_000,
           manifest,
           previousVersion,
