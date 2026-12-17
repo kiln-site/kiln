@@ -1,7 +1,3 @@
-import { updateTagRetention } from "@/server/backup-tag-retention"
-import type { TagPolicy } from "@/lib/backup-limits"
-import { refreshHearthRealtimeTopics } from "@/lib/hearth-realtime"
-import { tagRetentionText } from "@/lib/tag-effects"
 import * as React from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { FolderX, History, LoaderCircle, ShieldCheck } from "lucide-react"
@@ -17,6 +13,10 @@ import { showToast } from "@workspace/ui/components/sonner"
 import { Switch } from "@workspace/ui/components/switch"
 import { Textarea } from "@workspace/ui/components/textarea"
 
+import { updateTagRetention } from "@/server/backup-tag-retention"
+import type { TagPolicy } from "@/lib/backup-limits"
+import { refreshHearthRealtimeTopics } from "@/lib/hearth-realtime"
+import { tagRetentionText } from "@/lib/tag-effects"
 import { SettingsPanel, SettingsRow } from "@/components/settings-panel"
 import { queryKeys } from "@/lib/query-options"
 import {

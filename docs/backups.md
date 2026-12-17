@@ -1274,14 +1274,17 @@ A game server or database inherits the largest specified tag default in each
 blank field. An explicit target value overrides that default. All platform
 ceilings apply, so the smallest specified ceiling in each field wins. Manual
 and scheduled backup admission use the same limits as cleanup. Count and size
-are per target, newest first. The newest backup and final-deletion backups
+are per target, newest first. Each incremental snapshot counts at its full
+logical size. The size limit also caps a single new backup. Existing backups
+do not reduce the allowance for a new one. The newest backup and final-deletion backups
 still survive cleanup. A tag on an individual backup affects only that backup
 at cleanup, ranked among its target’s backups. App volumes can be shared, so
 configure each volume or tag individual backups.
 
 Migration 131 seeds count 30, 100 GiB and age 30 days on existing starter
 backup tags without a policy, identified by the schedule IDs recorded during
-setup. These limits may expire existing backups. Untouched starter schedules
-waiting for their first target switch to incremental local backups. Existing
+setup. These limits may expire existing manual and scheduled backups.
+Kiln switches untouched starter schedules that are still waiting for their
+first target to incremental local backups. Existing
 minimum-age protections remain in force until an administrator explicitly
 replaces or removes them. Platform ceilings still apply to those protections.

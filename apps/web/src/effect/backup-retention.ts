@@ -75,9 +75,7 @@ export const expiredBackupsEffect = Effect.fn("backups.expired")(function* (
     createdAt: number
   }> = []
   for (const target of targets) {
-    const rows = yield* db.transaction("backup_retention_backups", (tx) =>
-      expiredForTarget(tx, target, now, false)
-    )
+    const rows = yield* expiredForTarget(target, now)
     for (const row of rows)
       expired.push({
         backupId: row.id,
@@ -95,26 +93,31 @@ export const stillExpired = Effect.fnUntraced(function* (
   backup: Target & { id: string },
   now: number
 ) {
-  const expired = yield* expiredForTarget(tx, backup, now, true)
+  const expired = yield* expiredForTarget(backup, now, tx)
   return expired.some((row) => row.id === backup.id)
 })
 
 const expiredForTarget = Effect.fnUntraced(function* (
-  tx: DatabaseTransaction,
   target: Target,
   now: number,
-  lock: boolean
+  tx?: DatabaseTransaction
 ) {
+  // Only a deletion needs a consistent, locked view. The initial sweep
+  // discovers candidates and never acts on those reads alone.
+  const db = yield* Database
+  const queryRows: DatabaseTransaction["queryRows"] =
+    tx?.queryRows ??
+    ((sql, values) => db.queryRows("backup_retention_backups", sql, values))
   const key = [target.relay_id, target.target_kind, target.target_id]
-  const suffix = lock ? " LOCK IN SHARE MODE" : ""
-  const [policy] = yield* tx.queryRows<LimitRow>(
+  const suffix = tx ? " LOCK IN SHARE MODE" : ""
+  const [policy] = yield* queryRows<LimitRow>(
     `SELECT * FROM ${databaseTable("backup_policy")}
      WHERE relay_id=? AND target_kind=? AND target_id=?` + suffix,
     key
   )
   const base = limits(policy)
   const tags = yield* targetTagLimits(target.target_kind, target.target_id, tx)
-  const rows = yield* tx.queryRows<KeptBackupRow & TagLimitRow>(
+  const rows = yield* queryRows<KeptBackupRow & TagLimitRow>(
     `SELECT b.id,b.bytes,b.created_at,r.* FROM ${databaseTable("backup")} b
      LEFT JOIN ${databaseTable("tag_member")} m ON m.subject_id=b.id
      LEFT JOIN ${databaseTable("backup_tag_retention")} r ON r.tag_id=m.tag_id

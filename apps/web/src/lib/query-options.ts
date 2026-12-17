@@ -24,7 +24,7 @@ import {
   getBackupUsage,
   getUnfinishedRestores,
 } from "@/server/backups"
-import {getTagRetention} from "@/server/backup-tag-retention"
+import { getTagRetention } from "@/server/backup-tag-retention"
 import { getBackupStorage } from "@/server/backup-storage"
 import { getKilnInstallationId } from "@/server/kiln-settings"
 import { getKilnPlatform } from "@/server/platform"

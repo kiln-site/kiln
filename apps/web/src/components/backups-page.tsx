@@ -1,7 +1,3 @@
-import { resourceMembers } from "@/lib/tags"
-import { emptyLimits } from "@/lib/backup-limits"
-import { tagRetentionText } from "@/lib/tag-effects"
-import { useTags, tagPickerItem } from "@/components/tags"
 import * as React from "react"
 import {
   useInfiniteQuery,
@@ -51,6 +47,10 @@ import {
 import { showToast } from "@workspace/ui/components/sonner"
 import { Switch } from "@workspace/ui/components/switch"
 import type { BackupTarget } from "@workspace/contracts"
+import { resourceMembers } from "@/lib/tags"
+import { emptyLimits } from "@/lib/backup-limits"
+import { tagRetentionText } from "@/lib/tag-effects"
+import { useTags, tagPickerItem } from "@/components/tags"
 import { KilnRestoreDialog } from "@/components/backups/kiln-restore-dialog"
 import { ResourceRestoreDialog } from "@/components/backups/resource-backup-dialogs"
 import {
@@ -1888,6 +1888,21 @@ export const BackupSettingsPage = React.memo(function BackupSettingsPage({
       }),
     [tags, policies.data]
   )
+  const tagScope = React.useMemo(() => {
+    if (!admin) return undefined
+    return {
+      items: tagItems,
+      selected: tag,
+      onSelect: (id: string) =>
+        onFiltersChange({
+          tag: id,
+          kind: undefined,
+          relay: undefined,
+          server: undefined,
+          volume: undefined,
+        }),
+    }
+  }, [admin, onFiltersChange, tag, tagItems])
   const selectedTarget = React.useMemo(
     () =>
       configurableOptions.find(
@@ -1914,22 +1929,7 @@ export const BackupSettingsPage = React.memo(function BackupSettingsPage({
   return (
     <div className="mx-auto w-full max-w-[90rem] px-3 pb-10 sm:px-5">
       <ServerScopePicker<BackupScopeKind>
-        tags={
-          admin
-            ? {
-                items: tagItems,
-                selected: tag,
-                onSelect: (tag) =>
-                  onFiltersChange({
-                    tag,
-                    kind: undefined,
-                    relay: undefined,
-                    server: undefined,
-                    volume: undefined,
-                  }),
-              }
-            : undefined
-        }
+        tags={tagScope}
         allLabel={admin ? "No scope selected" : "No instance selected"}
         allowAll={false}
         ariaLabel="Configurable backup targets"

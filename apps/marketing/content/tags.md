@@ -39,7 +39,11 @@ In **Backups → Settings**, choose an instance or tag. Set the number of newest
 
 Each blank instance field uses the highest matching tag value. For example, if two tags specify 7 and 30 days, the instance inherits 30 days. Enter 14 days on the instance to override that default. The lowest platform ceiling always applies. Reducing limits can expire older backups at the next cleanup.
 
-The starter backup tags use incremental backups stored locally on the Relay. Each defaults to 30 backups, 100 GiB and 30 days per target. The first limit reached wins. Rules apply to tagged game servers, databases and individual backups. For shared App volumes, tag the backup itself or configure the volume directly.
+The starter backup tags use local incremental backups on the Relay. Each defaults to 30 backups, 100 GiB and 30 days per target. The first limit reached wins. On upgrade, starter tags without a retention rule receive these limits. Cleanup can expire older backups, including manual ones.
+
+**Total space** counts the full size of each incremental snapshot, even when only a few files changed. At 20 GiB per snapshot, 100 GiB holds five backups. An individual backup larger than the size limit fails. You can raise the limit on the instance or tag, subject to platform ceilings.
+
+Tag a game server or database to apply a rule to all its backups. Tagging one backup affects only that backup. A longer age on its tag still leaves count and size limits in force, and explicit instance values still win. For shared App volumes, tag the backup itself or configure the volume directly.
 
 ## Share a value with tagged Apps
 

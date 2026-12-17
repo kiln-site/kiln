@@ -4655,13 +4655,13 @@ export const getBackupPolicyEffect = Effect.fn("backups.getPolicy")(function* (
       LIMIT 1`,
     [relayId, targetKind, targetId]
   )
-  const policy = rows[0]
+  const policy = limits(rows[0])
   const inherited = yield* targetTagLimits(targetKind, targetId)
   return {
-    ...limits(policy),
-    exclude: parseExcludes(policy?.exclude_patterns ?? []),
+    ...policy,
+    exclude: parseExcludes(rows[0]?.exclude_patterns ?? []),
     inherited,
-    effective: resolveLimits(limits(policy),inherited),
+    effective: resolveLimits(policy, inherited),
   }
 })
 
