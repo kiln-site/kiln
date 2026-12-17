@@ -29,7 +29,16 @@ import {
   resticS3RegionSchema,
 } from "@workspace/contracts"
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
-import { protectedByTag } from "@/effect/backup-retention"
+import {
+  admissionLimits,
+  nullableDatabaseNumber,
+  safeDatabaseNumber,
+  limits,
+  resolveLimits,
+  targetTagLimits,
+  type LimitRow,
+} from "@/effect/backup-limits"
+import { stillExpired } from "@/effect/backup-retention"
 import { Database } from "@/effect/database"
 import { isDeadlock } from "@/effect/database-deadlocks"
 import type { DatabaseTransaction } from "@/effect/database"
@@ -59,14 +68,8 @@ const BACKUP_COPY_STALE_MS = 15 * 60 * 1000
 // The backups that count against a target's quantity limit.
 const COUNTED_BACKUP_STATUSES = "('queued', 'running', 'available', 'deleting')"
 
-interface BackupPolicyRow extends RowDataPacket {
-  admin_quantity_limit: number | null
-  admin_retention_days: number | null
-  admin_size_limit_bytes: number | string | null
+interface BackupPolicyRow extends LimitRow {
   exclude_patterns: unknown
-  quantity_limit: number | null
-  retention_days: number | null
-  size_limit_bytes: number | string | null
 }
 
 interface BackupStorageKeyRow extends RowDataPacket {
@@ -383,22 +386,6 @@ export interface BackupDispatchArtifact {
   storageId: string | null
 }
 
-/**
- * What a target keeps: its newest backups, up to a number of them, the
- * space they take together, and an age. Each has a platform administrator's
- * ceiling; the lower applies, and `null` keeps without that limit. Older
- * backups are deleted (see `expiredBackupsEffect`).
- */
-export interface BackupPolicy {
-  adminQuantityLimit: number | null
-  adminRetentionDays: number | null
-  adminSizeLimitBytes: number | null
-  exclude: Array<string>
-  quantityLimit: number | null
-  retentionDays: number | null
-  sizeLimitBytes: number | null
-}
-
 export interface BackupCreateDispatch extends Omit<
   BackupCreateTaskInput,
   "destination" | "replicas"
@@ -701,18 +688,14 @@ const reserveBackupCreateIn = Effect.fnUntraced(function* (
   // kept, so a new backup is refused only where backups are turned off
   // (a ceiling of none), and can't outgrow all the space kept.
   // Final-deletion backups pass the owner's own limits.
-  const quantityLimit = effectiveBackupLimit(
-    input.reason === "final_delete" ? null : policy.quantity_limit,
-    policy.admin_quantity_limit
+  const tags = yield* targetTagLimits(
+    input.targetKind,
+    input.targetId,
+    transaction
   )
-  const sizeLimit = effectiveBackupLimit(
+  const { quantityLimit, sizeLimit } = admissionLimits(
+    resolveLimits(limits(policy), tags),
     input.reason === "final_delete"
-      ? null
-      : nullableDatabaseNumber(policy.size_limit_bytes, "backup size limit"),
-    nullableDatabaseNumber(
-      policy.admin_size_limit_bytes,
-      "admin backup size limit"
-    )
   )
   const reservation = yield* Effect.try({
     try: () =>
@@ -958,19 +941,13 @@ export const scheduledBackupAdmissionEffect = Effect.fn(
             WHERE relay_id = ? AND target_kind = ? AND target_id = ?`,
           [input.relayId, input.targetKind, input.targetId]
         )
-        const quantityLimit = effectiveBackupLimit(
-          policy?.quantity_limit ?? null,
-          policy?.admin_quantity_limit ?? null
+        const tags = yield* targetTagLimits(
+          input.targetKind,
+          input.targetId,
+          transaction
         )
-        const sizeLimit = effectiveBackupLimit(
-          nullableDatabaseNumber(
-            policy?.size_limit_bytes ?? null,
-            "backup size limit"
-          ),
-          nullableDatabaseNumber(
-            policy?.admin_size_limit_bytes ?? null,
-            "admin backup size limit"
-          )
+        const { quantityLimit, sizeLimit } = admissionLimits(
+          resolveLimits(limits(policy), tags)
         )
         if (quantityLimit === 0 || sizeLimit === 0) {
           return refused("backups are turned off for it")
@@ -3098,13 +3075,14 @@ interface BackupTaskStateRow extends RowDataPacket {
  *   anyone, so only its record goes.
  *
  * Refuse while the backup is restored or copied from, or its resource is
- * being deleted. Retention checks tag protection again after waiting.
+ * being deleted. Retention checks the policy again after waiting.
  */
 export const reserveBackupDeleteEffect = Effect.fn("backups.reserveDelete")(
   function* (input: {
     backupId: string
     taskId: string
-  } & ({ requestedBy: string } | { requestedBy: null; adminLimit: boolean })) {
+    requestedBy: string | null
+  }) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
     return yield* database.transaction("backup_reserve_delete", (transaction) =>
@@ -3171,13 +3149,12 @@ export const reserveBackupDeleteEffect = Effect.fn("backups.reserveDelete")(
         }
         if (
           input.requestedBy === null &&
-          !input.adminLimit &&
-          (yield* protectedByTag(transaction, backup, now))
+          !(yield* stillExpired(transaction, backup, now))
         ) {
           return yield* BackupStorageError.make({
             code: "backup_unavailable",
             operation: "backup.delete",
-            reason: "A tag now protects this backup",
+            reason: "Retention now keeps this backup",
           })
         }
         const tasks = yield* transaction.queryRows<BackupTaskStateRow>(
@@ -4678,22 +4655,14 @@ export const getBackupPolicyEffect = Effect.fn("backups.getPolicy")(function* (
       LIMIT 1`,
     [relayId, targetKind, targetId]
   )
-  const policy = rows[0]
+  const policy = limits(rows[0])
+  const inherited = yield* targetTagLimits(targetKind, targetId)
   return {
-    adminQuantityLimit: policy?.admin_quantity_limit ?? null,
-    adminRetentionDays: policy?.admin_retention_days ?? null,
-    adminSizeLimitBytes: nullableDatabaseNumber(
-      policy?.admin_size_limit_bytes ?? null,
-      "admin backup size limit"
-    ),
-    exclude: parseExcludes(policy?.exclude_patterns ?? []),
-    quantityLimit: policy?.quantity_limit ?? null,
-    retentionDays: policy?.retention_days ?? null,
-    sizeLimitBytes: nullableDatabaseNumber(
-      policy?.size_limit_bytes ?? null,
-      "backup size limit"
-    ),
-  } satisfies BackupPolicy
+    ...policy,
+    exclude: parseExcludes(rows[0]?.exclude_patterns ?? []),
+    inherited,
+    effective: resolveLimits(policy, inherited),
+  }
 })
 
 // How many backups a target keeps against its quantity limit, counted and
@@ -4704,7 +4673,7 @@ export const getBackupUsageEffect = Effect.fn("backups.getUsage")(function* (
   targetId: string
 ) {
   const database = yield* Database
-  const [usageRows, policyRows] = yield* Effect.all([
+  const [usageRows, policyRows, tags] = yield* Effect.all([
     database.queryRows<BackupUsageRow>(
       "backup_usage_get",
       `SELECT COUNT(*) AS quantity_used,
@@ -4726,6 +4695,7 @@ export const getBackupUsageEffect = Effect.fn("backups.getUsage")(function* (
         LIMIT 1`,
       [relayId, targetKind, targetId]
     ),
+    targetTagLimits(targetKind, targetId),
   ])
   const policy = policyRows[0]
   return {
@@ -4734,10 +4704,8 @@ export const getBackupUsageEffect = Effect.fn("backups.getUsage")(function* (
       usageRows[0]?.quantity_available ?? 0,
       "available backup quantity"
     ),
-    quantityLimit: effectiveBackupLimit(
-      policy?.quantity_limit ?? null,
-      policy?.admin_quantity_limit ?? null
-    ),
+    quantityLimit: admissionLimits(resolveLimits(limits(policy), tags))
+      .quantityLimit,
     quantityUsed: safeDatabaseNumber(
       usageRows[0]?.quantity_used ?? 0,
       "backup quantity"
@@ -4796,15 +4764,6 @@ export function canReuseBackupExport(input: {
     input.remainingMs >=
     Math.min(input.requestedTtlMs, BACKUP_EXPORT_TTL_MIN_MS)
   )
-}
-
-export function effectiveBackupLimit(
-  userLimit: number | null,
-  adminLimit: number | null
-): number | null {
-  if (userLimit === null) return adminLimit
-  if (adminLimit === null) return userLimit
-  return Math.min(userLimit, adminLimit)
 }
 
 export function backupReservation(input: {
@@ -4908,21 +4867,6 @@ function parseJsonArray(value: unknown): Array<unknown> {
   if (typeof value !== "string") return []
   const parsed = JSON.parse(value) as unknown
   return Array.isArray(parsed) ? parsed : []
-}
-
-function nullableDatabaseNumber(
-  value: number | string | null,
-  label: string
-): number | null {
-  return value === null ? null : safeDatabaseNumber(value, label)
-}
-
-function safeDatabaseNumber(value: number | string, label: string): number {
-  const parsed = Number(value)
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
-    throw new Error(`${label} is outside the supported integer range`)
-  }
-  return parsed
 }
 
 function timestampIso(

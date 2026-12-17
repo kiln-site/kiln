@@ -105,7 +105,6 @@ const applyRetention = Effect.fn("backupMaintenance.applyRetention")(
           const reservation = yield* reserveBackupDeleteEffect({
             backupId: backup.backupId,
             requestedBy: null,
-            adminLimit: backup.adminLimit,
             taskId: randomUUID(),
           })
           started += 1

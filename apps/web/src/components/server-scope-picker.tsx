@@ -1,6 +1,6 @@
 import type { InstanceKind } from "@workspace/contracts"
 import * as React from "react"
-import { ArrowLeftRight, Layers } from "lucide-react"
+import { ArrowLeftRight, Layers, Tag } from "lucide-react"
 
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
@@ -81,7 +81,16 @@ const scopeKindPresentation: Record<
   },
 }
 
+type ScopeItem =
+  | InstancePickerItem
+  | InstancePickerItem<{ kind: "tag"; id: string }>
+
 interface ServerScopePickerProps<K extends ScopeKind> {
+  tags?: {
+    items: ReadonlyArray<InstancePickerItem<{ kind: "tag"; id: string }>>
+    selected?: { id: string; name: string }
+    onSelect: (id: string) => void
+  }
   allLabel?: string
   /** Offers "All instances", which selects `null`. */
   allowAll?: boolean
@@ -121,6 +130,7 @@ function ServerScopePickerView<K extends ScopeKind>({
   selectedRelayName,
   selectedServer,
   servers,
+  tags,
 }: ServerScopePickerProps<K>) {
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const optionsByKey = React.useMemo(
@@ -128,14 +138,21 @@ function ServerScopePickerView<K extends ScopeKind>({
       new Map(servers.map((server) => [serverPickerOptionKey(server), server])),
     [servers]
   )
-  const items = React.useMemo(
-    () => servers.map(serverScopePickerItem),
-    [servers]
+  const tag = tags?.selected
+  const items = React.useMemo<ScopeItem[]>(
+    () => [...(tags?.items ?? []), ...servers.map(serverScopePickerItem)],
+    [servers, tags?.items]
   )
   const selectedKeys = React.useMemo(
     () =>
-      new Set(selectedServer ? [serverPickerOptionKey(selectedServer)] : []),
-    [selectedServer]
+      new Set(
+        tag
+          ? [tag.id]
+          : selectedServer
+            ? [serverPickerOptionKey(selectedServer)]
+            : []
+      ),
+    [selectedServer, tag]
   )
   const selectedGroups = React.useMemo(
     (): ReadonlySet<InstancePickerGroup> =>
@@ -143,13 +160,18 @@ function ServerScopePickerView<K extends ScopeKind>({
     [selectedKind, selectedServer]
   )
   const selectServer = React.useCallback(
-    (item: InstancePickerItem) => {
+    (item: ScopeItem) => {
+      if (item.identity.kind === "tag") {
+        tags?.onSelect(item.identity.id)
+        setPickerOpen(false)
+        return
+      }
       const server = optionsByKey.get(item.key)
       if (!server) return
       onSelect(server)
       setPickerOpen(false)
     },
-    [onSelect, optionsByKey]
+    [onSelect, optionsByKey, tags]
   )
   const selectGroup = React.useCallback(
     (group: InstancePickerGroup) => {
@@ -168,11 +190,15 @@ function ServerScopePickerView<K extends ScopeKind>({
     ? servers.filter((server) => (server.kind ?? "server") === selectedKind)
         .length
     : 0
-  const selectionMetadata = selectedServer
-    ? (selectedServer.meta ?? selectedServer.id)
-    : kindScope
-      ? `${kindCount} accessible ${kindCount === 1 ? kindScope.one : kindScope.other}, including new ones`
-      : `${servers.length} accessible ${servers.length === 1 ? "instance" : "instances"}`
+  const selectionMetadata = tag
+    ? null
+    : selectedServer
+      ? (selectedServer.meta ?? selectedServer.id)
+      : kindScope
+        ? `${kindCount} accessible ${kindCount === 1 ? kindScope.one : kindScope.other}, including new ones`
+        : tags
+          ? `${servers.length} ${servers.length === 1 ? "instance" : "instances"} · ${tags.items.length} ${tags.items.length === 1 ? "tag" : "tags"}`
+          : `${servers.length} accessible ${servers.length === 1 ? "instance" : "instances"}`
   const scopeKind = selectedServer?.kind ?? selectedKind
   const ScopeIcon = scopeKind ? scopeKindPresentation[scopeKind].Icon : Layers
   const kilnSelected = selectedServer?.platform === true
@@ -201,41 +227,53 @@ function ServerScopePickerView<K extends ScopeKind>({
                   className="shrink-0"
                 >
                   <ArrowLeftRight />
-                  {selectedServer || kindScope ? changeLabel : chooseLabel}
+                  {selectedServer || kindScope || tag
+                    ? changeLabel
+                    : chooseLabel}
                 </Button>
               </DrawerPopoverTrigger>
             </div>
           }
           icon={
-            kilnSelected ? (
+            tag ? (
+              <Tag className="size-5" />
+            ) : kilnSelected ? (
               <HearthMark className="size-5" />
             ) : (
               <ScopeIcon className="size-5" />
             )
           }
-          title={selectedServer?.name ?? kindScope?.label ?? allLabel}
+          title={
+            tag?.name ?? selectedServer?.name ?? kindScope?.label ?? allLabel
+          }
           titleAccessory={
             <Badge variant="outline" className="type-meta font-mono">
-              {kilnSelected
-                ? `On ${selectedServer?.relayName ?? ""}`
-                : selectedServer?.kind === "relay"
-                  ? "Relay"
-                  : (selectedServer?.relayName ??
-                    selectedRelayName ??
-                    "All Relays")}
+              {tag
+                ? "Tag"
+                : kilnSelected
+                  ? `On ${selectedServer?.relayName ?? ""}`
+                  : selectedServer?.kind === "relay"
+                    ? "Relay"
+                    : (selectedServer?.relayName ??
+                      selectedRelayName ??
+                      "All Relays")}
             </Badge>
           }
         >
-          <p className="type-meta mt-1 truncate font-mono text-muted-foreground">
-            {selectionMetadata}
-          </p>
+          {selectionMetadata ? (
+            <p className="type-meta mt-1 truncate font-mono text-muted-foreground">
+              {selectionMetadata}
+            </p>
+          ) : null}
         </WorkspaceSummaryCard>
         <DrawerPopoverContent
           title={ariaLabel}
           align="end"
           className="w-[min(32rem,calc(100vw-2rem))] overflow-hidden p-0"
         >
-          <InstancePickerContent
+          <InstancePickerContent<ScopeItem>
+            filters={tags ? "local" : "shared"}
+            searchPlaceholder={tags ? "Find an instance or tag" : undefined}
             ariaLabel={ariaLabel}
             emptyMessage={emptyMessage}
             includeAllGroup={allowAll}

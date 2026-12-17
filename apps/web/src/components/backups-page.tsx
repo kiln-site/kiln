@@ -1,5 +1,3 @@
-import { resourceMembers } from "@/lib/tags"
-import { useTags } from "@/components/tags"
 import * as React from "react"
 import {
   useInfiniteQuery,
@@ -49,6 +47,10 @@ import {
 import { showToast } from "@workspace/ui/components/sonner"
 import { Switch } from "@workspace/ui/components/switch"
 import type { BackupTarget } from "@workspace/contracts"
+import { resourceMembers } from "@/lib/tags"
+import { emptyLimits } from "@/lib/backup-limits"
+import { tagRetentionText } from "@/lib/tag-effects"
+import { useTags, tagPickerItem } from "@/components/tags"
 import { KilnRestoreDialog } from "@/components/backups/kiln-restore-dialog"
 import { ResourceRestoreDialog } from "@/components/backups/resource-backup-dialogs"
 import {
@@ -115,6 +117,7 @@ import {
   backupStorageQueryOptions,
   selectBackupRelays,
   backupPolicyQueryOptions,
+  tagRetentionQueryOptions,
   managedDatabaseDirectoryQueryOptions,
   relaySnapshotQueryOptions,
   relayVolumesQueryOptions,
@@ -1867,6 +1870,39 @@ export const BackupSettingsPage = React.memo(function BackupSettingsPage({
       ),
     ]
   }, [apps, backupScope.servers, capabilities, databases, kiln, relays])
+  const { tags } = useTags()
+  const admin = capabilities.isPlatformAdmin
+  const policies = useQuery({
+    ...tagRetentionQueryOptions(),
+    enabled: admin,
+  })
+  const tag = admin ? tags.find((t) => t.id === filters.tag) : undefined
+  const tagItems = React.useMemo(
+    () =>
+      tags.map((t) => {
+        const policy = policies.data?.[t.id]
+        return tagPickerItem(
+          t,
+          policy ? tagRetentionText(policy) : "No retention rule"
+        )
+      }),
+    [tags, policies.data]
+  )
+  const tagScope = React.useMemo(() => {
+    if (!admin) return undefined
+    return {
+      items: tagItems,
+      selected: tag,
+      onSelect: (id: string) =>
+        onFiltersChange({
+          tag: id,
+          kind: undefined,
+          relay: undefined,
+          server: undefined,
+          volume: undefined,
+        }),
+    }
+  }, [admin, onFiltersChange, tag, tagItems])
   const selectedTarget = React.useMemo(
     () =>
       configurableOptions.find(
@@ -1881,6 +1917,7 @@ export const BackupSettingsPage = React.memo(function BackupSettingsPage({
     (target: BackupScopeOption | null) => {
       onFiltersChange({
         volume: undefined,
+        tag: undefined,
         kind: target?.kind,
         relay: target?.relayId,
         server: target?.id,
@@ -1892,17 +1929,34 @@ export const BackupSettingsPage = React.memo(function BackupSettingsPage({
   return (
     <div className="mx-auto w-full max-w-[90rem] px-3 pb-10 sm:px-5">
       <ServerScopePicker<BackupScopeKind>
-        allLabel="No instance selected"
+        tags={tagScope}
+        allLabel={admin ? "No scope selected" : "No instance selected"}
         allowAll={false}
         ariaLabel="Configurable backup targets"
-        changeLabel="Change instance"
-        chooseLabel="Choose instance"
+        changeLabel={admin ? "Change scope" : "Change instance"}
+        chooseLabel={admin ? "Choose instance or tag" : "Choose instance"}
         emptyMessage="No configurable backup targets found."
-        selectedServer={selectedTarget}
+        selectedServer={tag ? null : selectedTarget}
         servers={configurableOptions}
         onSelect={selectTarget}
       />
-      {selectedTarget ? (
+      {tag ? (
+        policies.data ? (
+          <BackupTargetSettings
+            key={tag.id}
+            name={tag.name}
+            tagId={tag.id}
+            isPlatformAdmin
+            policy={
+              policies.data[tag.id] ?? { ...emptyLimits, minimumDays: null }
+            }
+          />
+        ) : (
+          <p className="p-5 text-sm">
+            {policies.error?.message ?? "Loading retention…"}
+          </p>
+        )
+      ) : selectedTarget ? (
         <BackupSettingsSurface
           isPlatformAdmin={capabilities.isPlatformAdmin}
           target={selectedTarget}
@@ -1913,7 +1967,9 @@ export const BackupSettingsPage = React.memo(function BackupSettingsPage({
             <SlidersHorizontal className="size-4" />
           </span>
           <h2 className="mt-4 font-heading text-base font-semibold">
-            Choose an instance to configure
+            {admin
+              ? "Choose an instance or tag to configure"
+              : "Choose an instance to configure"}
           </h2>
         </section>
       )}

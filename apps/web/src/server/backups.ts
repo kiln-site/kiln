@@ -11,6 +11,7 @@ import {
   instanceIdSchema,
 } from "@workspace/contracts"
 
+import { backupLimitFields } from "@/lib/backup-limits"
 import {
   backupRunsQuerySchema,
   type BackupRun,
@@ -135,16 +136,9 @@ const backupRestoreInputSchema = z.strictObject({
 // off for the target.
 const backupLimitsInputSchema = z
   .strictObject({
-    quantityLimit: z.number().int().nonnegative().max(1_000_000).nullable(),
+    ...backupLimitFields,
     relayId: relayIdSchema,
-    retentionDays: z.number().int().positive().max(36_500).nullable(),
     scope: z.enum(["platform", "user"]),
-    sizeLimitBytes: z
-      .number()
-      .int()
-      .positive()
-      .max(Number.MAX_SAFE_INTEGER)
-      .nullable(),
     target: backupTargetSchema,
   })
   .refine((input) => input.scope === "platform" || input.quantityLimit !== 0, {

@@ -51,10 +51,18 @@ describeMysql("What tags set off", () => {
         const tags = yield* selectRows<{ id: string; name: string }>("tag")
         const tagId = (name: string) =>
           tags.find((tag) => tag.name === name)!.id
-        yield* insertRows("backup_tag_retention", {
-          tag_id: tagId("backup:weekly"),
-          retention_days: 30,
-        })
+        const retention = {
+          kind: "retention" as const,
+          policy: {
+            quantityLimit: 30,
+            sizeLimitBytes: 100 * 1024 ** 3,
+            retentionDays: 30,
+            adminQuantityLimit: null,
+            adminSizeLimitBytes: null,
+            adminRetentionDays: null,
+            minimumDays: null,
+          },
+        }
         // Only a tag's own variables, by name; never their values.
         for (const [id, kind, scope, name] of [
           ["v1", "tag", tagId("backup:daily"), "TOKEN"],
@@ -78,6 +86,7 @@ describeMysql("What tags set off", () => {
 
         const effects = yield* listTagEffects(user("alice", "admin"))
         assert.deepStrictEqual(effects, {
+          [tagId("backup:hourly")]: [retention],
           [tagId("backup:daily")]: [
             {
               kind: "schedule",
@@ -86,6 +95,7 @@ describeMysql("What tags set off", () => {
               name: "Daily backups",
               steps: ["backup"],
             },
+            retention,
             { kind: "variables", names: ["API_URL", "TOKEN"] },
           ],
           [tagId("backup:weekly")]: [
@@ -96,7 +106,7 @@ describeMysql("What tags set off", () => {
               name: "Weekly backups",
               steps: ["backup"],
             },
-            { kind: "retention", days: 30 },
+            retention,
           ],
           [tagId("restart:weekly")]: [
             {

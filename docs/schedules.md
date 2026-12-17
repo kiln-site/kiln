@@ -266,8 +266,9 @@ Migration 130 marks the installation, and the backup maintenance sweep adds
 them once there's an active administrator to own them, which a schedule
 following a tag needs. A tag whose name is already taken is left as it is,
 with no schedule added for it. The mark is then cleared, so renaming,
-changing or deleting any of them sticks. Their backups keep to each
-instance's own retention.
+changing or deleting any of them sticks. The three backup schedules start with incremental local backups.
+Their tags supply [retention defaults](backups.md#tag-retention) of 30 backups,
+100 GiB and 30 days. The restart tag has no backup policy.
 
 ## Choosing an execution site
 

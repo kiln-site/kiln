@@ -6,73 +6,28 @@ import type { BackupTargetKind } from "@workspace/contracts"
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { databaseTable } from "@/lib/database-config"
 
-// A target's backup policy is its retention: it keeps its newest backups,
-// up to a number of them, the space they take together, and an age, each
-// the lower of the owner's limit and a platform administrator's ceiling.
-// Hearth deletes the rest, oldest first. The newest backup is always kept,
-// so retention never leaves a target without one, and final-deletion
-// backups, the last of a deleted server or database, are never deleted.
+import {
+  limits,
+  mergeTags,
+  resolveLimits,
+  targetTagLimits,
+  type LimitRow,
+  type TagLimitRow,
+} from "@/effect/backup-limits"
+import type { BackupLimits } from "@/lib/backup-limits"
 
 const DAY_MS = 24 * 60 * 60_000
 
-interface RetentionPolicyRow extends RowDataPacket {
-  admin_quantity_limit: number | null
-  admin_retention_days: number | null
-  admin_size_limit_bytes: number | string | null
-  quantity_limit: number | null
+interface Target {
   relay_id: string
-  retention_days: number | null
-  size_limit_bytes: number | string | null
   target_id: string
   target_kind: BackupTargetKind
 }
 
 interface KeptBackupRow extends RowDataPacket {
-  protected_days: number | null
   bytes: number | string | null
   created_at: number | string
   id: string
-}
-
-interface Retention {
-  bytes: number | null
-  days: number | null
-  quantity: number | null
-}
-
-// The sweep may wait for a restore or tag edit. Read the latest protection
-// while reserving deletion, holding membership and rules until commit.
-export const protectedByTag = Effect.fnUntraced(function* (
-  tx: DatabaseTransaction,
-  backup: {
-    id: string
-    target_kind: BackupTargetKind
-    target_id: string
-    created_at_ms: number
-  },
-  now: number
-) {
-  const target =
-    backup.target_kind === "instance" || backup.target_kind === "database"
-  const rows = yield* tx.queryRows<
-    RowDataPacket & { retention_days: number | null }
-  >(
-    `SELECT r.retention_days FROM ${databaseTable("tag_member")} m
-       LEFT JOIN ${databaseTable("backup_tag_retention")} r ON r.tag_id=m.tag_id
-      WHERE m.subject_id IN (${target ? "?,?" : "?"}) LOCK IN SHARE MODE`,
-    target ? [backup.id, backup.target_id] : [backup.id]
-  )
-  return rows.some(
-    ({ retention_days }) =>
-      retention_days !== null &&
-      Number(backup.created_at_ms) >= now - retention_days * DAY_MS
-  )
-})
-
-export interface ExpiredBackup {
-  adminLimit: boolean
-  backupId: string
-  relayId: string
 }
 
 /** Relays that some schedule backs something up on. */
@@ -92,105 +47,146 @@ export const scheduledBackupRelayIdsEffect = Effect.fn(
   return rows.map((row) => row.relay_id)
 })
 
-/** Backups past their target's retention, oldest first. */
+// A scheduled backup can arrive without a policy row. Include targets with
+// a rule on the resource or on an individual backup, even in that case.
 export const expiredBackupsEffect = Effect.fn("backups.expired")(function* (
   now: number
 ) {
-  const database = yield* Database
-  const policies = yield* database.queryRows<RetentionPolicyRow>(
-    "backup_retention_policies",
-    `SELECT relay_id, target_kind, target_id, quantity_limit,
-            size_limit_bytes, retention_days, admin_quantity_limit,
-            admin_size_limit_bytes, admin_retention_days
-       FROM ${databaseTable("backup_policy")}
-      WHERE COALESCE(quantity_limit, size_limit_bytes, retention_days,
-                     admin_quantity_limit, admin_size_limit_bytes,
-                     admin_retention_days) IS NOT NULL`
+  const db = yield* Database
+  const targets = yield* db.queryRows<RowDataPacket & Target>(
+    "backup_retention_targets",
+    `SELECT relay_id,target_kind,target_id FROM ${databaseTable("backup_policy")}
+      WHERE COALESCE(quantity_limit,size_limit_bytes,retention_days,
+        admin_quantity_limit,admin_size_limit_bytes,admin_retention_days) IS NOT NULL
+      UNION
+      SELECT b.relay_id,b.target_kind,b.target_id FROM ${databaseTable("backup")} b
+      JOIN ${databaseTable("tag_member")} m ON m.subject_id=b.target_id
+      JOIN ${databaseTable("backup_tag_retention")} r ON r.tag_id=m.tag_id
+      WHERE b.target_kind IN ('instance','database') AND b.status='available'
+      UNION
+      SELECT b.relay_id,b.target_kind,b.target_id FROM ${databaseTable("backup")} b
+      JOIN ${databaseTable("tag_member")} m ON m.subject_id=b.id
+      JOIN ${databaseTable("backup_tag_retention")} r ON r.tag_id=m.tag_id
+      WHERE b.status='available'`
   )
-  const expired: Array<ExpiredBackup & { createdAt: number }> = []
-  for (const policy of policies) {
-    const retention: Retention = {
-      bytes: lower(
-        nullableNumber(policy.size_limit_bytes),
-        nullableNumber(policy.admin_size_limit_bytes)
-      ),
-      days: lower(policy.retention_days, policy.admin_retention_days),
-      quantity: lower(policy.quantity_limit, policy.admin_quantity_limit),
-    }
-    const backups = yield* database.queryRows<KeptBackupRow>(
-      "backup_retention_backups",
-      `SELECT id, created_at, bytes,
-              (SELECT MAX(t.retention_days)
-                 FROM ${databaseTable("tag_member")} m JOIN ${databaseTable("backup_tag_retention")} t ON t.tag_id=m.tag_id
-                WHERE m.subject_id=b.id OR (b.target_kind IN ('instance','database') AND m.subject_id=b.target_id)) protected_days
-         FROM ${databaseTable("backup")} b
-        WHERE relay_id = ? AND target_kind = ? AND target_id = ?
-          AND status = 'available' AND reason <> 'final_delete'
-        ORDER BY created_at DESC, id DESC`,
-      [policy.relay_id, policy.target_kind, policy.target_id]
-    )
-    // A tag can extend the owner's policy, never an administrator's ceiling.
-    const forced = new Set(
-      expiredBackups(
-        backups,
-        {
-          bytes: nullableNumber(policy.admin_size_limit_bytes),
-          days: policy.admin_retention_days,
-          quantity: policy.admin_quantity_limit,
-        },
-        now
-      )
-    )
-    for (const backup of expiredBackups(backups, retention, now)) {
-      if (
-        backup.protected_days !== null &&
-        Number(backup.created_at) >= now - backup.protected_days * DAY_MS &&
-        !forced.has(backup)
-      )
-        continue
+  const expired: Array<{
+    backupId: string
+    relayId: string
+    createdAt: number
+  }> = []
+  for (const target of targets) {
+    const rows = yield* expiredForTarget(target, now)
+    for (const row of rows)
       expired.push({
-        adminLimit: forced.has(backup),
-        backupId: backup.id,
-        createdAt: Number(backup.created_at),
-        relayId: policy.relay_id,
+        backupId: row.id,
+        relayId: target.relay_id,
+        createdAt: Number(row.created_at),
       })
-    }
   }
-  return expired
-    .sort((left, right) => left.createdAt - right.createdAt)
-    .map((backup): ExpiredBackup => ({
-      adminLimit: backup.adminLimit,
-      backupId: backup.backupId,
-      relayId: backup.relayId,
-    }))
+  return expired.sort((a, b) => a.createdAt - b.createdAt)
 })
 
-// Newest first: the newest stays, then each is kept while it's within the
-// number, young enough, and fits in what's left of the space.
-function expiredBackups(
-  backups: ReadonlyArray<KeptBackupRow>,
-  retention: Retention,
+// A sweep can wait behind a restore or tag edit. Recompute age, rank and
+// cumulative size against the latest rules before reserving a deletion.
+export const stillExpired = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  backup: Target & { id: string },
   now: number
-): Array<KeptBackupRow> {
-  const oldest = retention.days === null ? null : now - retention.days * DAY_MS
+) {
+  const expired = yield* expiredForTarget(backup, now, tx)
+  return expired.some((row) => row.id === backup.id)
+})
+
+const expiredForTarget = Effect.fnUntraced(function* (
+  target: Target,
+  now: number,
+  tx?: DatabaseTransaction
+) {
+  // Only a deletion needs a consistent, locked view. The initial sweep
+  // discovers candidates and never acts on those reads alone.
+  const db = yield* Database
+  const queryRows: DatabaseTransaction["queryRows"] =
+    tx?.queryRows ??
+    ((sql, values) => db.queryRows("backup_retention_backups", sql, values))
+  const key = [target.relay_id, target.target_kind, target.target_id]
+  const suffix = tx ? " LOCK IN SHARE MODE" : ""
+  const [policy] = yield* queryRows<LimitRow>(
+    `SELECT * FROM ${databaseTable("backup_policy")}
+     WHERE relay_id=? AND target_kind=? AND target_id=?` + suffix,
+    key
+  )
+  const base = limits(policy)
+  const tags = yield* targetTagLimits(target.target_kind, target.target_id, tx)
+  const rows = yield* queryRows<KeptBackupRow & TagLimitRow>(
+    `SELECT b.id,b.bytes,b.created_at,r.* FROM ${databaseTable("backup")} b
+     LEFT JOIN ${databaseTable("tag_member")} m ON m.subject_id=b.id
+     LEFT JOIN ${databaseTable("backup_tag_retention")} r ON r.tag_id=m.tag_id
+     WHERE b.relay_id=? AND b.target_kind=? AND b.target_id=?
+       AND b.status='available' AND b.reason <> 'final_delete'
+     ORDER BY b.created_at DESC,b.id DESC` + suffix,
+    key
+  )
+
+  // Every backup counts exactly once, however many tags match. A direct tag
+  // changes that backup's limits only. Always keep the newest on each target.
+  const expired: KeptBackupRow[] = []
   let total = 0
-  return backups.filter((backup, index) => {
+  let count = 0
+  for (let i = 0; i < rows.length;) {
+    const backup = rows[i]!
+    let matching = tags
+    do {
+      const row = rows[i++]!
+      if (row.tag_id) matching = mergeTags(matching, row)
+    } while (rows[i]?.id === backup.id)
     total += Number(backup.bytes ?? 0)
-    if (index === 0) return false
-    return (
-      (retention.quantity !== null && index >= retention.quantity) ||
-      (oldest !== null && Number(backup.created_at) < oldest) ||
-      (retention.bytes !== null && total > retention.bytes)
+    if (++count === 1) continue
+    const age = (now - Number(backup.created_at)) / DAY_MS
+    const resolved = resolveLimits(base, matching)
+    if (
+      pastCeiling(resolved, count, total, age) ||
+      ((matching.minimumDays === null || age > matching.minimumDays) &&
+        exceeds(
+          count,
+          total,
+          age,
+          resolved.quantityLimit,
+          resolved.sizeLimitBytes,
+          resolved.retentionDays
+        ))
     )
-  })
+      expired.push(backup)
+  }
+  return expired
+})
+
+function pastCeiling(
+  policy: BackupLimits,
+  count: number,
+  total: number,
+  age: number
+) {
+  return exceeds(
+    count,
+    total,
+    age,
+    policy.adminQuantityLimit,
+    policy.adminSizeLimitBytes,
+    policy.adminRetentionDays
+  )
 }
 
-function lower(left: number | null, right: number | null): number | null {
-  if (left === null) return right
-  if (right === null) return left
-  return Math.min(left, right)
-}
-
-function nullableNumber(value: number | string | null): number | null {
-  return value === null ? null : Number(value)
+function exceeds(
+  count: number,
+  total: number,
+  age: number,
+  quantity: number | null,
+  bytes: number | null,
+  days: number | null
+) {
+  return (
+    (quantity !== null && count > quantity) ||
+    (bytes !== null && total > bytes) ||
+    (days !== null && age > days)
+  )
 }

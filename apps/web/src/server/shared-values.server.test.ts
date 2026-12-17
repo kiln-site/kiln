@@ -1,3 +1,4 @@
+import { emptyLimits } from "@/lib/backup-limits"
 import {
   listTagRetention,
   setTagRetention,
@@ -141,7 +142,7 @@ describeMysql("Shared values", () => {
         })
     )
     it.effect(
-      "keeps backup protection across tag renames and refuses deletion until cleared",
+      "keeps backup retention across tag renames and refuses deletion until cleared",
       () =>
         Effect.gen(function* () {
           yield* seed
@@ -152,7 +153,7 @@ describeMysql("Shared values", () => {
           )
           yield* runOperation(
             setTagRetention,
-            { id, days: 14 },
+            { id, policy: { ...emptyLimits, retentionDays: 14 } },
             { user: alice }
           )
           yield* runOperation(
@@ -167,11 +168,11 @@ describeMysql("Shared values", () => {
           )
           assert.isTrue(yield* Effect.isFailure(remove))
           const [tag] = (yield* listTags(alice)).tags
-          assert.equal((yield* listTagRetention())[id], 14)
+          assert.equal((yield* listTagRetention())[id]?.retentionDays, 14)
           assert.equal(tag?.name, "Protected")
           yield* runOperation(
             setTagRetention,
-            { id, days: null },
+            { id, policy: emptyLimits },
             { user: alice }
           )
           yield* remove

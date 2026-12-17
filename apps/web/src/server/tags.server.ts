@@ -1,3 +1,5 @@
+import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
+import { listTagRetention } from "./backup-tag-retention.server"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { recoverPromise } from "@/effect/promise"
 import { randomUUID } from "node:crypto"
@@ -134,7 +136,7 @@ export const listTags = Effect.fn("Tags.list")(function* (
 
 /**
  * What tagging an instance sets off, by tag: the schedules that follow it
- * and the backup retention it guarantees. Schedules are administrators'
+ * and the backup policy it applies. Schedules are administrators'
  * to see, so anyone else gets nothing.
  */
 export const listTagEffects = Effect.fn("Tags.effects")(function* (
@@ -175,10 +177,7 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
           WHERE schedule_id IN (SELECT schedule_id FROM ${t("schedule_tag")})
           ORDER BY schedule_id,position`
       ),
-      db.queryRows<RowDataPacket & { tag_id: string; retention_days: number }>(
-        "tag_retention",
-        `SELECT tag_id,retention_days FROM ${t("backup_tag_retention")}`
-      ),
+      listTagRetention(),
       // Names only: a value is never opened here.
       db.queryRows<RowDataPacket & { tag_id: string; name: string }>(
         "tag_variables",
@@ -215,8 +214,8 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
       name: schedule.name,
       steps: stepsBySchedule.get(schedule.id) ?? [],
     })
-  for (const row of retention)
-    add(row.tag_id, { kind: "retention", days: Number(row.retention_days) })
+  for (const [id, policy] of Object.entries(retention))
+    add(id, { kind: "retention", policy })
   const names = new Map<string, Array<string>>()
   for (const row of variables)
     names.set(row.tag_id, [...(names.get(row.tag_id) ?? []), row.name])
@@ -432,6 +431,17 @@ export const changeTags = operation<Change>()({
               `INSERT INTO ${t("tag_member")} (tag_id,subject_id) VALUES ${input.subjects.map(() => "(?,?)").join(",")} ON DUPLICATE KEY UPDATE tag_id=VALUES(tag_id)`,
               input.subjects.flatMap((s) => [tag, s])
             )
+          if (
+            targets.length &&
+            (yield* tx.queryRows(
+              `SELECT 1 FROM ${t("backup_tag_retention")} WHERE tag_id IN (${marks(locked)}) LIMIT 1`,
+              locked
+            )).length
+          ) {
+            yield* invalidateScheduleDeploymentsEffect(tx, {
+              subjectIds: targets.map((target) => target.id),
+            })
+          }
           return targets.length
             ? yield* syncTaggedSchedules(tx, schedules, targets)
             : []
@@ -460,8 +470,8 @@ const publishTagChanges = (relays: string[]) =>
   Effect.try(() => {
     if (relays.length) {
       publishScheduleCollectionChange(relays)
-      deliverPendingSchedules()
     }
+    deliverPendingSchedules()
     publishRealtimeChange({
       audience: { kind: "authenticated" },
       topics: ["instance-tags"],
@@ -573,6 +583,9 @@ const transferTags = Effect.fnUntraced(function* (
     `UPDATE ${t("tag_member")} SET subject_id=? WHERE subject_id=?`,
     [destination, source]
   )
+  yield* invalidateScheduleDeploymentsEffect(tx, {
+    subjectIds: [source, destination],
+  })
   if (!schedules.length) return []
   const targets = yield* tx.queryRows<TagTarget>(
     `SELECT * FROM (${resourceDirectorySql()}) r WHERE r.id IN (?,?)`,

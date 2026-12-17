@@ -1,3 +1,5 @@
+import type { TagPolicy } from "@/lib/backup-limits"
+import { formatBytes } from "@/lib/format-bytes"
 import type { InstanceKind } from "@workspace/contracts"
 import {
   schedulePresetFromCron,
@@ -19,14 +21,14 @@ export type TagEffect =
       name: string
       steps: Array<TagEffectStep>
     }
-  | { kind: "retention"; days: number }
+  | { kind: "retention"; policy: TagPolicy }
   | { kind: "variables"; names: Array<string> }
 
 /** What can be tagged: an instance, or one backup. */
 export type TagSubjectKind = InstanceKind | "backup"
 
 // What each effect reaches. A tag schedule runs on game servers, Apps and
-// databases, never a Relay's hosted instances or a tunnel. Retention guards a
+// databases, never a Relay's hosted instances or a tunnel. Retention applies to a
 // backup tagged itself, or through its game server or database; App volumes
 // can be shared. Tag-scoped variables are for Apps.
 const reaches: Record<TagEffect["kind"], ReadonlyArray<TagSubjectKind>> = {
@@ -69,9 +71,7 @@ export function tagEffectLines(
       return [
         {
           topics: ["retention"],
-          text: `Keeps backups at least ${effect.days} ${
-            effect.days === 1 ? "day" : "days"
-          }, within platform limits`,
+          text: tagRetentionText(effect.policy),
         },
       ]
     if (effect.kind === "variables")
@@ -123,4 +123,42 @@ function upperFirst(value: string) {
 
 function lowerFirst(value: string) {
   return value.charAt(0).toLowerCase() + value.slice(1)
+}
+
+export function tagRetentionText(policy: TagPolicy) {
+  const protection =
+    policy.minimumDays === null
+      ? ""
+      : `Keeps backups at least ${policy.minimumDays} ${policy.minimumDays === 1 ? "day" : "days"}, within platform limits`
+  if (policy.adminQuantityLimit === 0)
+    return "Backups disabled by platform ceiling"
+  const describe = (
+    n: number | null,
+    size: number | null,
+    days: number | null
+  ) =>
+    [
+      n === null ? null : `${n} ${n === 1 ? "backup" : "backups"}`,
+      size === null ? null : formatBytes(size),
+      days === null ? null : `${days} ${days === 1 ? "day" : "days"}`,
+    ]
+      .filter(Boolean)
+      .join(" · ")
+  const defaults = describe(
+    policy.quantityLimit,
+    policy.sizeLimitBytes,
+    policy.retentionDays
+  )
+  const ceiling = describe(
+    policy.adminQuantityLimit,
+    policy.adminSizeLimitBytes,
+    policy.adminRetentionDays
+  )
+  return [
+    protection,
+    defaults && `Retention defaults · ${defaults}`,
+    ceiling && `Platform ceiling · ${ceiling}`,
+  ]
+    .filter(Boolean)
+    .join(" / ")
 }

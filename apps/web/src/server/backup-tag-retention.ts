@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start"
 import { z } from "zod"
 import { Effect } from "effect"
+import { tagPolicySchema } from "@/lib/backup-limits"
 import { runAppEffect } from "@/effect/runtime"
 import {
   platformAdministrator,
@@ -25,7 +26,7 @@ export const updateTagRetention = createServerFn({ method: "POST" })
   .validator(
     z.strictObject({
       id: z.uuid(),
-      days: z.number().int().min(1).max(36500).nullable(),
+      policy: tagPolicySchema,
     })
   )
   .handler(async ({ data }) =>
