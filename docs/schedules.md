@@ -306,9 +306,14 @@ before the remaining Relays can update. The plan expires after 30 minutes.
 Kiln runs some of its own maintenance as ordinary schedules, marked **Kiln
 automation** in Automations → Schedules. Each uses the same actions and
 targets you can choose, runs through the same clock and keeps the same
-history. Hearth creates them once the Relay on Kiln's host is connected, and
-puts back what they do and target if that changes, for example when a Relay
-is removed.
+history. Hearth creates them once the Relay on Kiln's host is connected, or
+when Hearth runs apart from every Relay, on the first enabled Relay. It puts
+back what they do and target if that changes, for example when their Relay
+is deleted.
+
+Deleting a Relay deletes the schedules that target only its instances and
+no tag. A schedule that keeps other targets stops naming the deleted ones in
+its steps.
 
 Administrators open one in the schedule editor like any other. Only its
 timing can change, within the bounds shown under it. It can't be turned off

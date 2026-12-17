@@ -15,6 +15,7 @@ import { promiseEffect } from "@/effect/promise"
 import { forkAppWorker } from "@/effect/runtime"
 import { databaseTable as t } from "@/lib/database-config"
 import { isPlatformAdmin } from "@/lib/access-control"
+import { listPersistedRelaysEffect } from "@/lib/relay-registry"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { scheduleSettingsKey } from "@/lib/schedule-lanes"
 import {
@@ -246,8 +247,12 @@ const ensureKilnAutomations = Effect.fn("schedules.ensureSystem")(function* () {
     { user: null }
   )
   if (!needsHost) return
-  // Asking which Relay is Kiln's host costs a request to each.
-  const hostRelayId = yield* promiseEffect(kilnHostRelayId)
+  // Asking which Relay is Kiln's host costs a request to each. A Hearth
+  // apart from every Relay has none, and its automations, which Hearth
+  // runs, go on the first Relay it has.
+  const hostRelayId =
+    (yield* promiseEffect(kilnHostRelayId)) ??
+    (yield* listPersistedRelaysEffect()).find((relay) => relay.enabled)?.id
   if (hostRelayId)
     yield* runOperation(ensureSystemSchedules, { hostRelayId }, { user: null })
 })
