@@ -20,34 +20,56 @@ export const keepAllInstancesOn = Effect.fnUntraced(function* (
   // Only those kept on this Relay, as when it's deleted.
   from?: string
 ) {
-  const moving = yield* transaction.queryRows<
-    RowDataPacket & { relay_id: string; schedule_id: string }
+  // Found without locking, then each schedule locked in the order saving
+  // one takes its rows, schedule, steps, then targets, and checked again.
+  const candidates = yield* transaction.queryRows<
+    RowDataPacket & { schedule_id: string }
   >(
-    `SELECT schedule_id, relay_id FROM ${databaseTable("schedule_target")}
+    `SELECT DISTINCT schedule_id FROM ${databaseTable("schedule_target")}
       WHERE target_kind = 'all' AND relay_id <> ?
         ${from === undefined ? "" : "AND relay_id = ?"}
-      ORDER BY schedule_id
-      FOR UPDATE`,
+      ORDER BY schedule_id`,
     from === undefined ? [relayId] : [relayId, from]
   )
   const to = `${relayId}:all:${relayId}`
-  for (const target of moving) {
-    const moved = `${target.relay_id}:all:${target.relay_id}`
+  const moved: Array<string> = []
+  for (const { schedule_id: scheduleId } of candidates) {
+    const [schedule] = yield* transaction.queryRows<RowDataPacket>(
+      `SELECT id FROM ${databaseTable("schedule")}
+        WHERE id = ? AND deleted_at IS NULL
+        FOR UPDATE`,
+      [scheduleId]
+    )
+    if (!schedule) continue
     const actions = yield* transaction.queryRows<
       RowDataPacket & { action_config: unknown; id: string }
     >(
       `SELECT id, action_config FROM ${databaseTable("schedule_action")}
         WHERE schedule_id = ? FOR UPDATE`,
-      [target.schedule_id]
+      [scheduleId]
     )
+    const [target] = yield* transaction.queryRows<
+      RowDataPacket & { relay_id: string }
+    >(
+      `SELECT relay_id FROM ${databaseTable("schedule_target")}
+        WHERE schedule_id = ? AND target_kind = 'all'
+        FOR UPDATE`,
+      [scheduleId]
+    )
+    if (
+      !target ||
+      target.relay_id === relayId ||
+      (from !== undefined && target.relay_id !== from)
+    )
+      continue
+    const was = `${target.relay_id}:all:${target.relay_id}`
     for (const row of actions) {
       const action = scheduleActionSchema.parse(
         typeof row.action_config === "string"
           ? JSON.parse(row.action_config)
           : row.action_config
       )
-      if (action.type === "wait" || !action.targetKeys?.includes(moved))
-        continue
+      if (action.type === "wait" || !action.targetKeys?.includes(was)) continue
       yield* transaction.execute(
         `UPDATE ${databaseTable("schedule_action")}
             SET action_config = ? WHERE id = ?`,
@@ -55,7 +77,7 @@ export const keepAllInstancesOn = Effect.fnUntraced(function* (
           JSON.stringify({
             ...action,
             targetKeys: action.targetKeys.map((key) =>
-              key === moved ? to : key
+              key === was ? to : key
             ),
           }),
           row.id,
@@ -66,14 +88,15 @@ export const keepAllInstancesOn = Effect.fnUntraced(function* (
       `UPDATE ${databaseTable("schedule_target")}
           SET relay_id = ?, target_id = ?
         WHERE schedule_id = ? AND target_kind = 'all'`,
-      [relayId, relayId, target.schedule_id]
+      [relayId, relayId, scheduleId]
     )
     yield* transaction.execute(
       `UPDATE ${databaseTable("schedule")}
           SET revision = revision + 1, updated_at = ?
         WHERE id = ?`,
-      [now, target.schedule_id]
+      [now, scheduleId]
     )
+    moved.push(scheduleId)
   }
-  return moving.map((target) => target.schedule_id)
+  return moved
 })
