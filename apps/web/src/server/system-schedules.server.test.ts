@@ -6,6 +6,7 @@ import { promiseEffect } from "@/effect/promise"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTableName } from "@/lib/database-config"
+import { deletePersistedRelayEffect } from "@/lib/relay-registry"
 import {
   systemDeleteRefusal,
   systemOwner,
@@ -178,6 +179,22 @@ describeMysql("Kiln automations", () => {
             changed: true,
           })
           expect(yield* relaysOf).toEqual([otherRelayId])
+
+          // Their Relay deleted, schedules still load, and they come back
+          // on the next host.
+          yield* deletePersistedRelayEffect(otherRelayId)
+          expect(yield* automations).toEqual([])
+          yield* db.execute(
+            "test.enableRelay",
+            `UPDATE ${databaseTableName("relay")} SET enabled = TRUE WHERE id = ?`,
+            [kilnRelayId]
+          )
+          expect(yield* ensureOn(null)).toMatchObject({ needsHost: true })
+          yield* ensure
+          expect((yield* automations).map(({ id }) => id).sort()).toEqual(
+            systemSchedules.map(({ id }) => id).sort()
+          )
+          expect(yield* relaysOf).toEqual([kilnRelayId])
         })
     )
 
@@ -203,6 +220,10 @@ describeMysql("Kiln automations", () => {
             // Every minute, and monthly.
             [{ cron: "* * * * *" }, /Choose a time/],
             [{ cron: "0 0 1 * *" }, /Choose a time/],
+            // Daily but for a month, which fits until that month comes, and
+            // a time picked anew whenever it's read.
+            [{ cron: "0 4 * 1-11 *" }, /Choose a time/],
+            [{ cron: "H/15 * * * *" }, /Choose a time/],
           ]
           for (const [change, refused] of refusals)
             expect(yield* refusal(change)).toMatch(refused)

@@ -1273,6 +1273,32 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
           `DELETE FROM ${databaseTable("tunnel_gateway")} WHERE relay_id = ?`,
           [id]
         )
+        // Its schedule targets go with it. A schedule that targets only
+        // this Relay and no tag is left with nothing to run, so it's
+        // deleted, as when its last target is. One of Kiln's own comes back
+        // on the next Relay Kiln runs on.
+        yield* transaction.execute(
+          `UPDATE ${databaseTable("schedule")} schedule
+              SET schedule.enabled = FALSE, schedule.deleted_at = ?,
+                  schedule.revision = schedule.revision + 1,
+                  schedule.updated_at = ?
+            WHERE schedule.deleted_at IS NULL
+              AND EXISTS (
+                SELECT 1 FROM ${databaseTable("schedule_target")} target
+                 WHERE target.schedule_id = schedule.id
+                   AND target.relay_id = ?
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ${databaseTable("schedule_target")} target
+                 WHERE target.schedule_id = schedule.id
+                   AND target.relay_id <> ?
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ${databaseTable("schedule_tag")} tag
+                 WHERE tag.schedule_id = schedule.id
+              )`,
+          [now, now, id, id]
+        )
         // Its instances leave their groups with it.
         yield* removeRelayFromInstanceGroups(transaction, id)
         yield* transaction.execute(

@@ -317,11 +317,19 @@ export function nextScheduleOccurrence(
     .toDate()
 }
 
+// One minute, hour or weekday field of numbers or day names, as values,
+// ranges, steps and lists. Not `H`, which picks a different time each time
+// the expression is read.
+const weeklyCronField =
+  /^(?:\*|\d+|[a-z]{3})(?:-(?:\d+|[a-z]{3}))?(?:\/\d+)?(?:,(?:\*|\d+|[a-z]{3})(?:-(?:\d+|[a-z]{3}))?(?:\/\d+)?)*$/iu
+
 /**
  * Whether a cron expression runs no more often than every `minGapMs` and at
- * least every `maxGapMs`, judged over the next few weeks, which crosses
- * every weekly and monthly pattern. A first run further off than `maxGapMs`
- * counts as a gap, so a yearly expression can't pass as a daily one.
+ * least every `maxGapMs`, judged over the next few weeks. Only expressions
+ * that repeat every week qualify, with any day of the month in any month, so
+ * those weeks show every gap there will ever be. A first run further off
+ * than `maxGapMs` counts as a gap, so a yearly expression can't pass as a
+ * daily one.
  */
 export function scheduleRunsWithin(
   expression: string,
@@ -329,6 +337,14 @@ export function scheduleRunsWithin(
   bounds: { readonly minGapMs: number; readonly maxGapMs: number }
 ): boolean {
   if (!validateScheduleCron(expression)) return false
+  const [minute, hour, day, month, weekday] =
+    normalizeScheduleCron(expression).split(/\s+/u)
+  if (
+    day !== "*" ||
+    month !== "*" ||
+    ![minute, hour, weekday].every((field) => weeklyCronField.test(field!))
+  )
+    return false
   const start = new Date(after).getTime()
   const until = start + Math.max(38 * 86_400_000, 2 * bounds.maxGapMs)
   const occurrences = CronExpressionParser.parse(
