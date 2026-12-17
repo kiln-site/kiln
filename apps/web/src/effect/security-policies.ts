@@ -90,8 +90,12 @@ export const matchingPolicies = Effect.fn("Policies.match")(function* (
     }
   }
   const actions = scopes.length ? scopes : [undefined]
-  return policies.filter((p) =>
-    actions.some((s) => matches(p, s) && !p.exclude.some((e) => matches(e, s)))
+  return policies.filter(
+    (p) =>
+      p.enabled &&
+      actions.some(
+        (s) => matches(p, s) && !p.exclude.some((e) => matches(e, s))
+      )
   )
 })
 

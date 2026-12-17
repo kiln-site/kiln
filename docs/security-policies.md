@@ -12,6 +12,13 @@ caps write links at 30 days for all accounts. Changing or deleting either
 policy persists across restarts. If the tag name is already taken, Kiln creates
 a fresh tag such as `Temp 2` so existing instances keep their protection.
 
+Four examples start disabled. They cover agent cleanup, final backups,
+move verification and two-factor verification for access changes. Edit
+the targets and exclusions before enabling an example. The table counts
+each instance once per column, even if it belongs to several excluded tags.
+Disabled policies have no effect. Enabling a CLI limit also shortens existing
+write links from their original issue time.
+
 ## Let an agent clean up a test instance
 
 1. Create a disposable instance with the agent’s write link. A platform
@@ -26,7 +33,7 @@ a fresh tag such as `Temp 2` so existing instances keep their protection.
 
 The default exclusion skips the password for **anyone with delete permission**
 on a tagged instance. It never schedules a deletion. To restrict this to the
-creating link, add **New policy → Agent cleanup** targeting that same tag.
+creating link, enable **Agent cleanup** on that same tag.
 A second link for the same user, a replacement link, Hearth and instances
 without a recorded creator then require the password. If a final backup is
 required, provide a destination such as `--storage local` instead of
@@ -71,6 +78,9 @@ extends a link. Read-only access is unaffected.
 Grant **People and access → Adjust policies** only to trusted people.
 It lets them add, edit and remove rules targeting individual instances
 within their scope. A Relay grant covers its instances. Shared policies
-and account limits remain under platform administrator control. Saving
-or removing a policy requires the editor's two-factor code when enrolled
-and their password otherwise. The development login has no password.
+and account limits remain under platform administrator control. To disable
+or delete a policy, enter your password. If any rule in the saved policy
+uses two-factor verification, enter a two-factor code instead. Enabling a
+two-factor policy requires an enrolled account. Edits require verification
+and cannot remove a two-factor requirement with just a password.
+The development login has no password.

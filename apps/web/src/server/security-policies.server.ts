@@ -21,6 +21,7 @@ import { databaseTable as t } from "@/lib/database-config"
 import { resourceDirectorySql } from "@/lib/instance-directory"
 import {
   effectiveRules,
+  requiresTwoFactor,
   type policyMutation,
   type SecurityPolicy,
 } from "@/lib/security-policies"
@@ -99,6 +100,18 @@ export const policyDirectory = Effect.fn("Policies.directory")(function* (
     "policies.instances",
     `SELECT * FROM (${resourceDirectorySql()}) r ORDER BY name`
   )
+  const memberships = yield* db.queryRows<
+    RowDataPacket & { tag_id: string; subject_id: string }
+  >(
+    "policies.tagMembers",
+    `SELECT tag_id,subject_id FROM ${t("tag_member")} WHERE CHAR_LENGTH(subject_id)=12`
+  )
+  const tags = new Map<string, string[]>()
+  for (const { tag_id, subject_id } of memberships) {
+    const members = tags.get(tag_id) ?? []
+    members.push(subject_id)
+    tags.set(tag_id, members)
+  }
   const options = (table: string) =>
     db
       .queryRows<RowDataPacket & { id: string; name: string }>(
@@ -116,7 +129,10 @@ export const policyDirectory = Effect.fn("Policies.directory")(function* (
         relayId,
       })),
       relay: yield* options("relay"),
-      tag: yield* options("tag"),
+      tag: (yield* options("tag")).map((tag) => ({
+        ...tag,
+        members: tags.get(tag.id) ?? [],
+      })),
       user: (yield* db.queryRows<
         RowDataPacket & { id: string; name: string; email: string }
       >(
@@ -180,11 +196,11 @@ export const changePolicy = operation<
   authorize: ({ user, input }) =>
     Effect.gen(function* () {
       const person = yield* signedIn(user)
-      yield* checkTarget(person, input.policy, input.remove)
+      yield* checkTarget(person, input.policy, input.action !== "save")
       return person
     }),
   locks: () => [exclusive("security-policies")],
-  run: ({ context: user, input: { policy, remove, proof, headers } }) =>
+  run: ({ context: user, input: { policy, action, proof, headers } }) =>
     Effect.gen(function* () {
       const db = yield* Database
       const [previous] = yield* readPolicies("id=?", [policy.id])
@@ -193,15 +209,34 @@ export const changePolicy = operation<
       if (previous) yield* checkTarget(user, previous, true)
       if (
         (previous?.revision ?? 0) !== policy.revision ||
-        (!previous && remove)
+        (!previous && action !== "save")
       )
         return yield* new StateConflictError({
           message: "The policy changed. Refresh and try again.",
         })
-      if (user.twoFactorEnabled)
+      // Switches only change enabled. Never take rules or the required
+      // verification from the submitted copy of a stored policy.
+      const saved = {
+        ...(action === "save" ? policy : previous!),
+        revision: policy.revision + 1,
+        enabled:
+          action === "save" ? (previous?.enabled ?? true) : action === "enable",
+      }
+      if (action === "enable") {
+        if (requiresTwoFactor(saved) && !user.twoFactorEnabled)
+          return yield* new InvalidRequestError({
+            message:
+              "Turn on two-factor authentication in your account settings first.",
+          })
+        yield* checkTarget(user, saved, false)
+      } else if (
+        (previous && requiresTwoFactor(previous)) ||
+        (action === "save" &&
+          (user.twoFactorEnabled || requiresTwoFactor(saved)))
+      ) {
         yield* requireTwoFactorCodeEffect(user, proof, headers)
-      else yield* requireAccountPasswordEffect(user, proof)
-      if (remove) {
+      } else yield* requireAccountPasswordEffect(user, proof)
+      if (action === "remove") {
         yield* db.execute(
           "policies.remove",
           `DELETE FROM ${t("security_policy")} WHERE id=?`,
@@ -209,7 +244,6 @@ export const changePolicy = operation<
         )
         return
       }
-      const saved = { ...policy, revision: policy.revision + 1 }
       yield* db.transaction("policies.save", (transaction) =>
         Effect.gen(function* () {
           yield* transaction.execute(
@@ -224,7 +258,7 @@ export const changePolicy = operation<
             ]
           )
           // Shorten existing write links from issue time. Lifting the limit never revives a link.
-          if (saved.cliHours !== null) {
+          if (saved.enabled && saved.cliHours !== null) {
             const excluded = saved.exclude.map((e) => e.subject)
             yield* transaction.execute(
               `UPDATE ${t("cli_credential")} SET expires_at=LEAST(COALESCE(expires_at,created_at+?),created_at+?) WHERE access_mode='full_access' AND revoked_at IS NULL ${saved.target === "user" ? "AND user_id=?" : ""} ${excluded.length ? `AND user_id NOT IN (${excluded.map(() => "?").join(",")})` : ""}`,

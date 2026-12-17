@@ -131,6 +131,7 @@ import { tagBackupPolicies } from "./0131_tag_backup_policies"
 import { securityPolicies } from "./0129_security_policies"
 import { cliCreators } from "./0130_cli_creators"
 import { policyDefaults } from "./0131_policy_defaults"
+import { policyExamples } from "./0132_policy_examples"
 import { tunnelHttps } from "@/migrations/0125_tunnel_https"
 import { tagTargets } from "./0124_tag_targets"
 
@@ -268,4 +269,5 @@ export const migrations: ReadonlyArray<Migration> = [
   securityPolicies,
   cliCreators,
   policyDefaults,
+  policyExamples,
 ]

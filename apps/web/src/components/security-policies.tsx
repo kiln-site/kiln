@@ -17,6 +17,9 @@ import {
 } from "@/lib/data-table"
 import {
   PolicyTargetPicker,
+  policyTargetSummary,
+  PolicyTargetsCell,
+  type TargetSummary,
   policyTargetName,
   type Directory,
 } from "./policy-target-picker"
@@ -47,6 +50,7 @@ import { InfoSection } from "@/components/info-page"
 import { AccountUsernameField } from "@/components/account-username-field"
 import {
   policySchema,
+  requiresTwoFactor,
   targetLabels,
   verificationLabels,
   type SecurityPolicy,
@@ -68,6 +72,7 @@ function newPolicy(id?: string): SecurityPolicy {
     id: crypto.randomUUID(),
     name: "",
     revision: 0,
+    enabled: true,
     exclude: [],
     target: id ? "resource" : "all",
     subject: id ?? "",
@@ -96,7 +101,11 @@ function describe(
       const value = p[action]
       return value === null || (action === "deletion" && p.preventDelete)
         ? []
-        : [actions[action] + " · " + verificationLabels[value]]
+        : [
+            actions[action] +
+              " · " +
+              (value === "twoFactor" ? "2FA" : verificationLabels[value]),
+          ]
     }),
     ...(p.preventDelete ? ["Deletion blocked"] : []),
     ...(p.finalBackup ? ["Final backup required"] : []),
@@ -116,10 +125,41 @@ function describe(
 
 type PolicyRow = {
   policy: SecurityPolicy
-  target: string
-  excluded: string
+  target: TargetSummary
+  excluded: TargetSummary
   rules: string
 }
+function PolicySwitch({ policy }: { policy: SecurityPolicy }) {
+  const [confirm, setConfirm] = React.useState(false)
+  const client = useQueryClient()
+  const enable = useMutation({
+    mutationFn: () =>
+      updateSecurityPolicy({ data: { policy, action: "enable", proof: "" } }),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: policyKey })
+      showToast({ type: "success", message: "Policy enabled" })
+    },
+    onError: (error) => showToast({ type: "error", message: error.message }),
+  })
+  return (
+    <>
+      <Switch
+        aria-label={policy.name}
+        checked={policy.enabled}
+        disabled={enable.isPending}
+        onCheckedChange={(on) => (on ? enable.mutate() : setConfirm(true))}
+      />
+      {confirm ? (
+        <PolicyEditor
+          disable
+          initial={policy}
+          close={() => setConfirm(false)}
+        />
+      ) : null}
+    </>
+  )
+}
+
 const helper = createDataTableColumnHelper<PolicyRow>()
 export function SecurityPoliciesPage() {
   const userId = useRouteContext({
@@ -131,18 +171,16 @@ export function SecurityPoliciesPage() {
   const { data, isPending, error, refetch, isRefetching } = useQuery(
     policyDirectoryOptions()
   )
-  const rows = React.useMemo(
-    () =>
-      data?.policies.map((policy) => ({
-        policy,
-        target: policyTargetName(policy, data.options, userId),
-        excluded: policy.exclude
-          .map((r) => policyTargetName(r, data.options, userId))
-          .join(", "),
-        rules: describe(policy),
-      })),
-    [data, userId]
-  )
+  const rows = React.useMemo(() => {
+    if (!data) return undefined
+    const summarize = policyTargetSummary(data.options, userId)
+    return data.policies.map((policy) => ({
+      policy,
+      target: summarize([policy]),
+      excluded: summarize(policy.exclude),
+      rules: describe(policy),
+    }))
+  }, [data, userId])
   const source = useLiveDataTableSource({
     data: rows,
     error,
@@ -173,29 +211,32 @@ export function SecurityPoliciesPage() {
                 <DataTableTextCell
                   className="text-muted-foreground md:hidden"
                   value={
-                    r.target + (r.excluded ? " · Except " + r.excluded : "")
+                    r.target.label +
+                    (r.excluded.label ? " · Except " + r.excluded.label : "")
                   }
                 />
               </button>
             ),
             meta: dataTableColumnMeta({ width: "minmax(0,1.25fr)" }),
           }),
-          helper.accessor("target", {
+          helper.accessor((r) => r.target.label, {
+            id: "target",
             header: "Target",
             sortFn: "text",
             cell: ({ row }) => (
-              <DataTableTextCell value={row.original.target} />
+              <PolicyTargetsCell summary={row.original.target} />
             ),
             meta: dataTableColumnMeta({
               hideBelow: "md",
               width: "minmax(0,1fr)",
             }),
           }),
-          helper.accessor("excluded", {
-            header: "Excluded targets",
+          helper.accessor((r) => r.excluded.label, {
+            id: "excluded",
+            header: "Excluded",
             sortFn: "text",
             cell: ({ row }) => (
-              <DataTableTextCell value={row.original.excluded || "—"} />
+              <PolicyTargetsCell summary={row.original.excluded} />
             ),
             meta: dataTableColumnMeta({
               hideBelow: "md",
@@ -206,7 +247,19 @@ export function SecurityPoliciesPage() {
             header: "Rules",
             sortFn: "text",
             cell: ({ row }) => <DataTableTextCell value={row.original.rules} />,
-            meta: dataTableColumnMeta({ width: "minmax(0,1fr)" }),
+            meta: dataTableColumnMeta({
+              hideBelow: "md",
+              width: "minmax(0,1.15fr)",
+            }),
+          }),
+          helper.accessor((r) => r.policy.enabled, {
+            id: "enabled",
+            header: "Enabled",
+            cell: ({ row }) => <PolicySwitch policy={row.original.policy} />,
+            meta: dataTableColumnMeta(
+              { width: "7.25rem" },
+              { cellClassName: "relative z-10 px-4" }
+            ),
           }),
           helper.display({
             id: "actions",
@@ -232,12 +285,16 @@ export function SecurityPoliciesPage() {
         ]),
         getRowId: (r) => r.policy.id,
         getRowClassName: () => "relative cursor-pointer",
-        model: { initialState: { sorting: [{ id: "policy", desc: false }] } },
+        model: {
+          initialState: {
+            sorting: [{ id: "policy", desc: false }],
+          },
+        },
         search: {
           fields: [
             (r: PolicyRow) => r.policy.name,
-            (r: PolicyRow) => r.target,
-            (r: PolicyRow) => r.excluded,
+            (r: PolicyRow) => r.target.label,
+            (r: PolicyRow) => r.excluded.label,
             (r: PolicyRow) => r.rules,
           ],
         },
@@ -367,7 +424,7 @@ function Choice({
   return (
     <Select value={value} onValueChange={onChange}>
       <SelectTrigger
-        className="w-full min-w-0 bg-background"
+        className="w-full min-w-0 text-left whitespace-nowrap"
         aria-label={label}
       >
         <SelectValue
@@ -386,10 +443,12 @@ function Choice({
 }
 function PolicyEditor({
   initial,
+  disable = false,
   options,
   close,
 }: {
   initial: SecurityPolicy
+  disable?: boolean
   options?: Directory
   close: () => void
 }) {
@@ -399,14 +458,29 @@ function PolicyEditor({
   const [remove, setRemove] = React.useState(false)
   const [proof, setProof] = React.useState("")
   const checked = policySchema.safeParse(p)
+  const confirming = remove || disable
+  const twoFactor =
+    requiresTwoFactor(initial) ||
+    (!confirming && (user.twoFactorEnabled || requiresTwoFactor(p)))
+  const needsEnrollment = twoFactor && !user.twoFactorEnabled
   const change = useMutation({
     mutationFn: () =>
-      updateSecurityPolicy({ data: { policy: p, proof, remove } }),
+      updateSecurityPolicy({
+        data: {
+          policy: p,
+          proof,
+          action: remove ? "remove" : disable ? "disable" : "save",
+        },
+      }),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: policyKey })
       showToast({
         type: "success",
-        message: remove ? "Policy removed" : "Policy saved",
+        message: remove
+          ? "Policy removed"
+          : disable
+            ? "Policy disabled"
+            : "Policy saved",
       })
       close()
     },
@@ -425,15 +499,19 @@ function PolicyEditor({
       <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>
-            {remove
-              ? "Remove " + p.name + "?"
+            {confirming
+              ? (disable ? "Disable " : "Remove ") + p.name + "?"
               : p.revision
                 ? "Edit policy"
                 : "New policy"}
           </DialogTitle>
           <DialogDescription>
-            {remove
-              ? "Remaining rules apply immediately. Without a matching deletion rule, only the exact name is required."
+            {confirming
+              ? p.deletion
+                ? "Without another matching deletion rule, only the exact name will be required."
+                : p.cliHours
+                  ? "Existing CLI links keep their expiration dates."
+                  : "Other matching policies will still apply."
               : "Only the rules you set change. Stronger matching rules still apply."}
           </DialogDescription>
         </DialogHeader>
@@ -441,54 +519,12 @@ function PolicyEditor({
           className="grid min-w-0 gap-4 text-sm"
           onSubmit={(event) => {
             event.preventDefault()
-            if (!change.isPending && checked.success) change.mutate()
+            if (!change.isPending && !needsEnrollment && checked.success)
+              change.mutate()
           }}
         >
-          {remove ? null : (
+          {confirming ? null : (
             <>
-              {!initial.revision ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs text-muted-foreground">
-                    Start with
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      set({
-                        ...initial,
-                        target:
-                          options && p.target === "all" ? "tag" : p.target,
-                        subject: p.subject,
-                        name: "Agent cleanup",
-                        deletion: "creator",
-                      })
-                    }
-                  >
-                    Agent cleanup
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      set({
-                        ...initial,
-                        target: p.target,
-                        subject: p.subject,
-                        name: "Protected",
-                        deletion: "twoFactor",
-                        access: "twoFactor",
-                        move: "twoFactor",
-                        finalBackup: true,
-                      })
-                    }
-                  >
-                    Protected
-                  </Button>
-                </div>
-              ) : null}
               <label className="grid gap-1.5">
                 Policy name
                 <Input
@@ -563,7 +599,7 @@ function PolicyEditor({
                 {keys(actions).map((action) => (
                   <div
                     key={action}
-                    className="grid grid-cols-[minmax(0,1fr)_10rem] items-center gap-2"
+                    className="grid items-center gap-1.5 min-[370px]:grid-cols-[minmax(0,1fr)_12rem] sm:grid-cols-[minmax(0,1fr)_13rem]"
                   >
                     <span>{actions[action]}</span>
                     <Choice
@@ -669,16 +705,18 @@ function PolicyEditor({
               </div>
             </>
           )}
-          {!user.isDevelopmentBypass ? (
+          {needsEnrollment ? (
+            <p role="alert" className="text-sm text-muted-foreground">
+              Turn on two-factor authentication in your account settings first.
+            </p>
+          ) : !user.isDevelopmentBypass ? (
             <label className="grid gap-1.5">
-              {user.twoFactorEnabled ? "Two-factor code" : "Account password"}
+              {twoFactor ? "Two-factor code" : "Account password"}
               <AccountUsernameField email={user.email} />
               <Input
                 required
-                type={user.twoFactorEnabled ? "text" : "password"}
-                autoComplete={
-                  user.twoFactorEnabled ? "one-time-code" : "current-password"
-                }
+                type={twoFactor ? "text" : "password"}
+                autoComplete={twoFactor ? "one-time-code" : "current-password"}
                 value={proof}
                 onChange={(e) => setProof(e.target.value)}
               />
@@ -695,7 +733,7 @@ function PolicyEditor({
             </p>
           ) : null}
           <DialogFooter>
-            {initial.revision && !remove ? (
+            {initial.revision && !confirming ? (
               <Button
                 disabled={change.isPending}
                 type="button"
@@ -720,11 +758,15 @@ function PolicyEditor({
               Cancel
             </Button>
             <Button
-              disabled={change.isPending || !checked.success}
-              variant={remove ? "destructive" : "default"}
+              disabled={change.isPending || needsEnrollment || !checked.success}
+              variant={confirming ? "destructive" : "default"}
               type="submit"
             >
-              {remove ? "Remove policy" : "Save policy"}
+              {remove
+                ? "Remove policy"
+                : disable
+                  ? "Disable policy"
+                  : "Save policy"}
             </Button>
           </DialogFooter>
         </form>

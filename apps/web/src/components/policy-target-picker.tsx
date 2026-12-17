@@ -1,5 +1,10 @@
+import {
+  InstanceKindCounts,
+  type InstanceKindCountValues,
+} from "@/components/instance-kind-counts"
+import { DataTableTextCell } from "@/components/data-table"
 import * as React from "react"
-import { Layers, ListFilter, UserRound } from "lucide-react"
+import { Tag, Layers, ListFilter, UserRound } from "lucide-react"
 import { useRouteContext } from "@tanstack/react-router"
 import { scopeType, resourceKinds } from "@workspace/contracts"
 import {
@@ -54,6 +59,81 @@ export function policyTargetName(
   const name = options[ref.target].find((item) => item.id === ref.subject)?.name
   if (!name) return "Unavailable · " + ref.subject
   return ref.target === "tag" ? "Tag · " + name : name
+}
+// Index the directory once per query. An instance belonging to two
+// excluded tags contributes only once to the totals.
+export function policyTargetSummary(options: Directory, userId: string) {
+  const kinds = new Map(options.resource.map((r) => [r.id, r.kind]))
+  const tags = new Map(options.tag.map((t) => [t.id, t.members]))
+  return (refs: PolicyScopeRef[]) => {
+    const ids = new Set<string>()
+    const users = new Set<string>()
+    const counts: Partial<InstanceKindCountValues> = {}
+    for (const ref of refs) {
+      switch (ref.target) {
+        case "user":
+          users.add(ref.subject)
+          break
+        case "accounts":
+          counts.accounts = options.user.length
+          break
+        case "relays":
+          counts.relays = options.relay.length
+          break
+        case "relay":
+          if (options.relay.some((r) => r.id === ref.subject))
+            ids.add(ref.subject)
+          break
+        case "resource":
+          if (kinds.has(ref.subject)) ids.add(ref.subject)
+          break
+        case "tag":
+          for (const id of tags.get(ref.subject) ?? [])
+            if (kinds.has(id)) ids.add(id)
+          break
+        case "kind":
+        case "all":
+          for (const r of options.resource)
+            if (ref.target === "all" || r.kind === ref.subject) ids.add(r.id)
+          break
+      }
+    }
+    if (users.size) counts.accounts = users.size
+    if (refs.some((r) => ["tag", "resource", "all", "kind"].includes(r.target)))
+      Object.assign(counts, { apps: 0, databases: 0, instances: 0 })
+    for (const id of ids) {
+      const kind = kinds.get(id)
+      const field = kind ? (`${kind}s` as const) : "relays"
+      counts[field] = (counts[field] ?? 0) + 1
+    }
+    const tag = refs.some((r) => r.target === "tag")
+    const label = refs
+      .map((r) => policyTargetName(r, options, userId))
+      .join(", ")
+    return { counts, tag, label }
+  }
+}
+
+export type TargetSummary = ReturnType<ReturnType<typeof policyTargetSummary>>
+export function PolicyTargetsCell({ summary }: { summary: TargetSummary }) {
+  if (!summary.label)
+    return <DataTableTextCell value="—" className="text-muted-foreground" />
+  return (
+    <div className="grid min-w-0 gap-0.5">
+      <div className="flex min-w-0 items-center gap-1.5">
+        {summary.tag ? (
+          <Tag className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : null}
+        <DataTableTextCell
+          value={summary.label.replace(/^Tag · /, "")}
+          title={summary.label}
+        />
+      </div>
+      <span className="type-meta flex items-center gap-2 text-muted-foreground">
+        <InstanceKindCounts counts={summary.counts} />
+      </span>
+    </div>
+  )
 }
 type Item = AnyPickerItem & { scope: PolicyScopeRef }
 

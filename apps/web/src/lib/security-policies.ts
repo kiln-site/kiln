@@ -39,6 +39,7 @@ export type PolicyScopeRef = z.infer<typeof targetSchema>
 export const policySchema = targetSchema
   .safeExtend({
     id: z.uuid(),
+    enabled: z.boolean().default(true),
     revision: z.int().nonnegative(),
     name: z.string().trim().min(1).max(80),
     exclude: z.array(targetSchema).max(64).default([]),
@@ -116,8 +117,12 @@ export function effectiveRules(policies: SecurityPolicy[]) {
 }
 export const proofHeader = "x-kiln-policy-proof"
 export const challengeHeader = "x-kiln-policy-challenge"
+export function requiresTwoFactor(policy: SecurityPolicy) {
+  return [policy.deletion, policy.move, policy.access].includes("twoFactor")
+}
+
 export const policyMutation = z.strictObject({
   policy: policySchema,
-  remove: z.boolean(),
+  action: z.enum(["save", "enable", "disable", "remove"]),
   proof: z.string().max(128),
 })

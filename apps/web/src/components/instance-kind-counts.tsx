@@ -1,4 +1,5 @@
 import * as React from "react"
+import { Users } from "lucide-react"
 
 import { cn } from "@workspace/ui/lib/utils"
 
@@ -14,6 +15,7 @@ export interface InstanceKindCountValues {
   relays: number
   /** Volumes aren't instances, and are counted only where something has them. */
   volumes?: number
+  accounts?: number
 }
 
 // The same icons as the infrastructure map's Relay cards.
@@ -48,6 +50,7 @@ const instanceKinds = [
     one: "volume",
     other: "volumes",
   },
+  { key: "accounts", icon: Users, one: "account", other: "accounts" },
 ] as const
 
 /**
@@ -58,14 +61,14 @@ export const InstanceKindCounts = React.memo(function InstanceKindCounts({
   counts,
   hideEmpty = false,
 }: {
-  counts: InstanceKindCountValues
+  counts: Partial<InstanceKindCountValues>
   hideEmpty?: boolean
 }) {
   return instanceKinds.map(({ key, icon: Icon, one, other }) => {
     const count = counts[key]
     // Shown only where there are some, so a list without any keeps its
     // four kinds.
-    if ((hideEmpty || key === "volumes") && !count) return null
+    if (count === undefined || ((hideEmpty || key === "volumes") && !count)) return null
     return (
       <span
         key={key}

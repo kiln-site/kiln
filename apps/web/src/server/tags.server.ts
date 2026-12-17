@@ -366,15 +366,17 @@ export const changeTags = operation<Change>()({
           "target='tag' OR JSON_LENGTH(definition,'$.exclude')>0",
           []
         )
-        const weakened = policies.filter(
-          (p) =>
-            (p.target === "tag" &&
-              (input.remove.includes(p.subject) ||
-                (input.add.includes(p.subject) && p.deletion === "none"))) ||
-            p.exclude.some(
-              (e) => e.target === "tag" && input.add.includes(e.subject)
-            )
-        )
+        const weakened = policies
+          .filter((p) => p.enabled)
+          .filter(
+            (p) =>
+              (p.target === "tag" &&
+                (input.remove.includes(p.subject) ||
+                  (input.add.includes(p.subject) && p.deletion === "none"))) ||
+              p.exclude.some(
+                (e) => e.target === "tag" && input.add.includes(e.subject)
+              )
+          )
         // A creating CLI can mark its own disposable instances. Never
         // extend that exception to other links, tag removals or stronger rules.
         const own =

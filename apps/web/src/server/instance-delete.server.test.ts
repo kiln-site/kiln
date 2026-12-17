@@ -1,5 +1,10 @@
 import { Database } from "@/effect/database"
-import { changePolicy } from "./security-policies.server"
+import { policyExamples } from "@/migrations/0132_policy_examples"
+import {
+  changePolicy,
+  policyDirectory,
+  instancePolicies,
+} from "./security-policies.server"
 import type { SecurityPolicy } from "@/lib/security-policies"
 import { randomUUID } from "node:crypto"
 
@@ -246,11 +251,87 @@ const cliCredential = "3f6c1b8e-2a4d-4c7f-9b1e-5d8a0c2e4f61"
 describeMysql("Deleting an instance", () => {
   layer(Lanes)((it) => {
     it.effect(
+      "only changes the stored policy state and verifies the original rules before weakening them",
+      () =>
+        Effect.gen(function* () {
+          yield* seed()
+          yield* policyExamples.run
+          const admin: AuthenticatedUser = { ...owner, role: "admin" }
+          const change = (
+            policy: SecurityPolicy,
+            action: "enable" | "disable" | "remove" | "save",
+            proof = "",
+            user = admin
+          ) =>
+            runOperation(
+              changePolicy,
+              { policy, action, proof, headers: new Headers() },
+              { user }
+            )
+          const directory = yield* policyDirectory(admin)
+          const backup = directory.policies.find((p) => p.finalBackup)!
+          const secondFactor = directory.policies.find(
+            (p) => p.access === "twoFactor"
+          )!
+          const rules = instancePolicies(admin, serverId).pipe(
+            Effect.map((p) => p.rules)
+          )
+          assert.isFalse((yield* rules).finalBackup)
+          yield* refusal(change(backup, "enable", "", owner))
+          yield* change(
+            { ...backup, finalBackup: false, preventDelete: true },
+            "enable"
+          )
+          assert.isTrue((yield* rules).finalBackup)
+          assert.isFalse((yield* rules).preventDelete)
+          const active = {
+            ...backup,
+            enabled: true,
+            revision: backup.revision + 1,
+          }
+          yield* refusal(change(active, "disable", "wrong"))
+          yield* refusal(change(active, "remove"))
+          assert.isTrue((yield* rules).finalBackup)
+          yield* change(active, "disable", password)
+          assert.isFalse((yield* rules).finalBackup)
+          yield* refusal(change(active, "enable"))
+          yield* change(
+            { ...backup, revision: active.revision + 1 },
+            "remove",
+            password
+          )
+          assert.isFalse(
+            (yield* policyDirectory(admin)).policies.some(
+              (p) => p.id === backup.id
+            )
+          )
+          yield* change(secondFactor, "enable", "", {
+            ...admin,
+            twoFactorEnabled: true,
+          })
+          const altered = {
+            ...secondFactor,
+            enabled: true,
+            revision: secondFactor.revision + 1,
+            access: "password" as const,
+          }
+          for (const action of ["disable", "remove", "save"] as const) {
+            assert.strictEqual(
+              yield* refusal(change(altered, action, password)),
+              "TwoFactorRequiredError"
+            )
+          }
+          assert.strictEqual((yield* rules).access, "twoFactor")
+        })
+    )
+
+    it.effect(
       "keeps Adjust policies scoped and checks the previous target on edits",
       () =>
         Effect.gen(function* () {
           yield* seed()
           const policy: SecurityPolicy = {
+            enabled: true,
             exclude: [],
             id: randomUUID(),
             revision: 0,
@@ -267,7 +348,7 @@ describeMysql("Deleting an instance", () => {
           const save = (p: SecurityPolicy, proof = password) =>
             runOperation(
               changePolicy,
-              { policy: p, remove: false, proof, headers: new Headers() },
+              { policy: p, action: "save", proof, headers: new Headers() },
               { user: owner }
             )
           yield* refusal(save(policy))

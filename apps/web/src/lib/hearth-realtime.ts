@@ -44,6 +44,7 @@ const groupQueries = [
 
 const hearthRealtimeQueryScopes = {
   access: [
+    exact(["security-policies", "directory"]),
     ...groupQueries,
     exact(queryKeys.relay.reachability),
     exact(queryKeys.servers.directory),
@@ -158,6 +159,7 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.schedules.volumeOptions),
   ],
   relays: [
+    exact(["security-policies", "directory"]),
     // Removing a Relay takes its instances out of their groups.
     ...groupQueries,
     prefix(["infra-directory"]),
