@@ -457,7 +457,8 @@ function NewGroupForm({ onDone }: { onDone: () => void }) {
   const ready = name.trim().length > 0 && chosen.size > 0
   return (
     <form
-      className="flex flex-col"
+      // Shrinks with a short popover, so the list scrolls and Make stays.
+      className="flex min-h-0 flex-col"
       onSubmit={(event) => {
         event.preventDefault()
         if (ready && !create.isPending) create.mutate()

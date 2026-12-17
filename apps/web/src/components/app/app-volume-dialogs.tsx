@@ -260,7 +260,11 @@ export function AppVolumeAddPanel({
             if (specs.length > 0) add(specs.map(mounts.fromSpec))
           }}
         />
-        <VolumeSpecProblems className="border-t p-2.5" results={skipped} />
+        {/* A long paste scrolls, so the picker keeps its room. */}
+        <VolumeSpecProblems
+          className="max-h-32 shrink-0 overflow-y-auto border-t p-2.5"
+          results={skipped}
+        />
       </>
     )
   }
