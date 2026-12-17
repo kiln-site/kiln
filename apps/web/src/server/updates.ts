@@ -658,7 +658,19 @@ export const inspectKilnForUpdate = createServerOnlyFn(
           targetContainer: inspection.container,
         })
       }
-      if (targets.length > 0) batches.push({ relayId: relay.id, targets })
+      if (targets.length === 0) continue
+      // Inspecting needs only reading. Check updating is allowed before
+      // anything is replaced, or Hearth could update and a Relay refuse.
+      if (
+        relay.role !== "full_access" &&
+        !relay.actions.includes("relay.update")
+      ) {
+        refused.push(
+          `${relay.name}: Hearth isn't allowed to update it. Give Hearth's pairing the relay.update action`
+        )
+        continue
+      }
+      batches.push({ relayId: relay.id, targets })
     }
     if (refused.length > 0) throw new Error(refused.join("; "))
     return { batches, releases }
