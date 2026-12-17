@@ -3,12 +3,15 @@ import { isPlatformAdmin } from "@/lib/access-control"
 import { securityScopeKey } from "@/lib/security"
 import { runOperationPromise } from "@/operations/operation"
 import type { PersonScheduleStep } from "./schedule-actions.server"
-import { scanNow } from "./security.server"
+import { refreshSecurity, scanNow } from "./security.server"
 
 export async function scheduleSecurityScan({
+  action,
   target,
   caller,
 }: PersonScheduleStep): Promise<void> {
+  if (action.type !== "security_scan")
+    throw new Error("Expected a security scan")
   if (target.kind === "volume") {
     throw new Error("Volumes cannot be scanned")
   }
@@ -18,6 +21,25 @@ export async function scheduleSecurityScan({
     throw PermissionDeniedError.make({
       message: "Only an administrator can schedule a scan of all of Kiln",
     })
+  }
+  if (action.mode === "database") {
+    if (target.kind !== "relay")
+      throw new Error("Select Kiln to refresh the vulnerability database")
+    await runOperationPromise(refreshSecurity, { mode: "database" }, caller)
+    return
+  }
+  if (action.mode === "inventory") {
+    if (target.kind !== "relay" && target.kind !== "node")
+      throw new Error("Select Kiln or a Relay to refresh software inventory")
+    await runOperationPromise(
+      refreshSecurity,
+      {
+        mode: "inventory",
+        relayId: target.kind === "node" ? target.relayId : null,
+      },
+      caller
+    )
+    return
   }
   const scope =
     target.kind === "relay"

@@ -84,6 +84,10 @@ export function scheduleExecutionIssue(
     const selected = targets.filter((t) =>
       scheduleActionAppliesToTarget(action, t)
     )
+    if (!selected.length && action.mode === "database")
+      return "Select Kiln to refresh the vulnerability database."
+    if (!selected.length && action.mode === "inventory")
+      return "Select Kiln or a Relay to refresh software inventory."
     if (selected.length > 1 && selected.some((t) => t.kind === "relay"))
       return "Kiln scans every Relay and instance. Select it on its own."
     const nodes = new Set(
@@ -231,6 +235,8 @@ export const scheduleActionSchema = z.discriminatedUnion("type", [
   z.strictObject({
     id: scheduleActionIdSchema,
     type: z.literal("security_scan"),
+    // Existing steps request a scan against the current vulnerability data.
+    mode: z.enum(["scan", "inventory", "database"]).optional(),
     targetKeys: scheduleActionTargetKeysSchema,
   }),
   z.strictObject({
@@ -851,6 +857,7 @@ export function resolveScheduleBackupName(
 export function scheduleActionSupportsTarget(
   action: {
     action?: "kill" | "restart" | "start" | "stop"
+    mode?: string
     type: ScheduleActionType
   },
   target: Pick<ScheduleTarget, "kind">
@@ -861,7 +868,12 @@ export function scheduleActionSupportsTarget(
       target.kind === "app" ||
       target.kind === "database"
     )
-  if (action.type === "security_scan") return target.kind !== "volume"
+  if (action.type === "security_scan") {
+    if (action.mode === "database") return target.kind === "relay"
+    if (action.mode === "inventory")
+      return target.kind === "relay" || target.kind === "node"
+    return target.kind !== "volume"
+  }
   if (target.kind === "node") return action.type === "docker_cleanup"
   if (action.type === "docker_cleanup") return false
   if (action.type === "check_updates") return target.kind !== "volume"
@@ -935,6 +947,7 @@ export function scheduleActionNeedsNamedTarget(
 export function scheduleActionAppliesToTarget(
   action: {
     authorizedTargets?: 2
+    mode?: string
     targetKeys?: ReadonlyArray<string>
     action?: "kill" | "restart" | "start" | "stop"
     type: ScheduleActionType
