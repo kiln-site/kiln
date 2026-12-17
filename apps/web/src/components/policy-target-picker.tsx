@@ -7,7 +7,7 @@ import {
 import { useIsMobile } from "@workspace/ui/hooks/use-mobile"
 import { DataTableTextCell } from "@/components/data-table"
 import * as React from "react"
-import { Tag, Layers, ListFilter } from "lucide-react"
+import { Tag, Layers, ListFilter, ListX } from "lucide-react"
 import { useRouteContext } from "@tanstack/react-router"
 import { instanceKind, scopeType, resourceKinds } from "@workspace/contracts"
 import {
@@ -17,6 +17,7 @@ import {
 } from "@/components/instance-picker-field"
 import {
   InstancePickerContent,
+  InstancePickerFooterAction,
   instancePickerGroups,
   type InstancePickerGroup,
 } from "@/components/instance-picker"
@@ -42,7 +43,7 @@ function groupScope(group: InstancePickerGroup): PolicyScopeRef {
   if (group === "relay") return { target: "relays", subject: "" }
   return { target: "kind", subject: scopeType(group) }
 }
-export function policyTargetName(
+function policyTargetName(
   ref: PolicyScopeRef,
   options: Directory,
   userId: string
@@ -321,6 +322,15 @@ export function PolicyTargetPicker({
             filters="local"
             items={items}
             multiple={!!excludeFrom}
+            footer={
+              excludeFrom && selected.length > 0 ? (
+                <InstancePickerFooterAction
+                  icon={ListX}
+                  label="Clear exclusions"
+                  onClick={() => onChange([])}
+                />
+              ) : null
+            }
             selectedKeys={chosen}
             scopeGroups={choices}
             selectedGroups={

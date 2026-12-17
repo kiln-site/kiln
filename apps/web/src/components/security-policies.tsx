@@ -20,13 +20,12 @@ import {
   policyTargetSummary,
   PolicyTargetsCell,
   type TargetSummary,
-  policyTargetName,
   type Directory,
 } from "./policy-target-picker"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRouteContext } from "@tanstack/react-router"
-import { X, Pencil, Plus, ShieldCheck, ShieldOff, Trash2 } from "lucide-react"
+import { Pencil, Plus, ShieldCheck, ShieldOff, Trash2 } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { Switch } from "@workspace/ui/components/switch"
@@ -46,7 +45,7 @@ import {
   SelectValue,
 } from "@workspace/ui/components/select"
 import { showToast } from "@workspace/ui/components/sonner"
-import { InfoSection } from "@/components/info-page"
+import { InfoHint, InfoSection } from "@/components/info-page"
 import { AccountUsernameField } from "@/components/account-username-field"
 import {
   policySchema,
@@ -593,28 +592,6 @@ function PolicyEditor({
                     accountsOnly={p.cliHours !== null}
                     onChange={(exclude) => patch({ exclude })}
                   />
-                  {p.exclude.length ? (
-                    <div className="flex flex-wrap gap-1">
-                      {p.exclude.map((ref) => (
-                        <Button
-                          type="button"
-                          key={ref.target + ref.subject}
-                          variant="secondary"
-                          size="sm"
-                          onClick={() =>
-                            patch({
-                              exclude: p.exclude.filter(
-                                (other) => ref !== other
-                              ),
-                            })
-                          }
-                        >
-                          {policyTargetName(ref, options, user.id)}
-                          <X />
-                        </Button>
-                      ))}
-                    </div>
-                  ) : null}
                 </>
               ) : null}
               <div className="grid gap-2 border-y py-3">
@@ -623,7 +600,21 @@ function PolicyEditor({
                     key={action}
                     className="grid items-center gap-1.5 min-[370px]:grid-cols-[minmax(0,1fr)_12rem] sm:grid-cols-[minmax(0,1fr)_13rem]"
                   >
-                    <span>{actions[action]}</span>
+                    <span className="flex items-center gap-1">
+                      {actions[action]}
+                      {action === "deletion" &&
+                      p.deletion === "password" &&
+                      p.exclude.length > 0 ? (
+                        <InfoHint
+                          label="About delete exclusions"
+                          title="Delete exclusions"
+                        >
+                          Anyone with delete permission on an excluded target
+                          can skip the password unless another rule requires
+                          verification.
+                        </InfoHint>
+                      ) : null}
+                    </span>
                     <Choice
                       label={actions[action]}
                       value={p[action] ?? "inherit"}
@@ -674,12 +665,6 @@ function PolicyEditor({
                   <p className="text-xs text-muted-foreground">
                     People without two-factor authentication must enable it
                     first. Actions requiring a code must be completed in Hearth.
-                  </p>
-                ) : null}
-                {p.exclude.length && p.deletion === "password" ? (
-                  <p className="text-xs text-muted-foreground">
-                    Anyone with delete permission on an excluded target can skip
-                    the password unless another rule requires verification.
                   </p>
                 ) : null}
                 {p.deletion === "creator" ? (
