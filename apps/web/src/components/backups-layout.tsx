@@ -1,14 +1,8 @@
 import * as React from "react"
 import { Link, Outlet } from "@tanstack/react-router"
-import { CloudCog, History, SlidersHorizontal } from "lucide-react"
+import { backupDestinations } from "@/lib/navigation-destinations"
 
 import { SectionNavigation } from "@/components/section-navigation"
-
-const backupDestinations = [
-  { icon: History, label: "Runs", to: "/backups/runs" },
-  { icon: CloudCog, label: "Destinations", to: "/backups/destinations" },
-  { icon: SlidersHorizontal, label: "Settings", to: "/backups/settings" },
-] as const
 
 export const BackupsShell = React.memo(function BackupsShell({
   children,

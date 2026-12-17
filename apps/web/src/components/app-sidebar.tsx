@@ -1955,6 +1955,12 @@ function AccountNavigation({
   user: AuthenticatedUser
 }) {
   const { isMobile, state } = useSidebar()
+  const activeSection = useRouterState({
+    select: (state) => {
+      const section = globalSectionFromRouteId(state.matches.at(-1)?.routeId)
+      return section === "automations" || section === "backups" ? section : null
+    },
+  })
   const showAutomations = canAccessAutomations(capabilities)
   const showBackups = canAccessBackups(capabilities)
   const showActivity = canAccessActivity(capabilities)
@@ -1976,11 +1982,14 @@ function AccountNavigation({
               <SidebarMenu>
                 {showAutomations ? (
                   <SidebarMenuItem>
-                    <SidebarMenuButton asChild tooltip="Automations">
+                    <SidebarMenuButton
+                      asChild
+                      tooltip="Automations"
+                      isActive={activeSection === "automations"}
+                    >
                       <Link
                         to="/automations/schedules"
                         activeOptions={{ includeSearch: false }}
-                        activeProps={{ "data-active": true }}
                         preload="intent"
                       >
                         <CalendarClock />
@@ -1991,11 +2000,14 @@ function AccountNavigation({
                 ) : null}
                 {showBackups ? (
                   <SidebarMenuItem>
-                    <SidebarMenuButton asChild tooltip="Backups">
+                    <SidebarMenuButton
+                      asChild
+                      tooltip="Backups"
+                      isActive={activeSection === "backups"}
+                    >
                       <Link
                         to="/backups/runs"
                         activeOptions={{ includeSearch: false }}
-                        activeProps={{ "data-active": true }}
                         preload="intent"
                       >
                         <BackupIcon />
@@ -2135,13 +2147,18 @@ function ExpandedAccountRow({
 }
 
 function SettingsIconButton({ tooltipHidden }: { tooltipHidden: boolean }) {
+  const active = useRouterState({
+    select: (state) =>
+      globalSectionFromRouteId(state.matches.at(-1)?.routeId) === "settings",
+  })
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Link
           to="/settings/account"
           preload="intent"
-          className="grid size-7 shrink-0 place-items-center text-sidebar-foreground/55 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/45 focus-visible:outline-none light:text-sidebar-foreground/78"
+          data-active={active}
+          className="grid size-7 shrink-0 place-items-center text-sidebar-foreground/55 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/45 focus-visible:outline-none data-[active=true]:text-primary-ink light:text-sidebar-foreground/78 light:data-[active=true]:text-primary-ink"
           aria-label="Settings"
         >
           <Settings className="size-4" />

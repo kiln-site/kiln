@@ -4,6 +4,7 @@ import {
   BellRing,
   CalendarDays,
   CircleUserRound,
+  CloudCog,
   CreditCard,
   Folder,
   FolderDown,
@@ -224,6 +225,12 @@ export const automationDestinations = [
 ] as const satisfies ReadonlyArray<
   NavigationDestination & { group: "automations" | "calendar" | "history" }
 >
+
+export const backupDestinations = [
+  { icon: History, label: "Runs", to: "/backups/runs" },
+  { icon: CloudCog, label: "Destinations", to: "/backups/destinations" },
+  { icon: SlidersHorizontal, label: "Settings", to: "/backups/settings" },
+] as const
 
 export const settingsDestinations = [
   {
@@ -1029,15 +1036,15 @@ export function serverDestinationHref(
 }
 
 export function sectionDestinationLabel(
-  section: "automations" | "infra" | "settings",
+  section: "automations" | "backups" | "infra" | "settings",
   pathname: string
 ): string | null {
-  const destinations =
-    section === "infra"
-      ? infrastructureDestinations
-      : section === "settings"
-        ? settingsDestinations
-        : automationDestinations
+  const destinations = {
+    automations: automationDestinations,
+    backups: backupDestinations,
+    infra: infrastructureDestinations,
+    settings: settingsDestinations,
+  }[section]
   return (
     destinations.find((destination) => pathname.startsWith(destination.to))
       ?.label ?? null
