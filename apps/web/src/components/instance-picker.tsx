@@ -9,6 +9,7 @@ import { useVirtualizer } from "@tanstack/react-virtual"
 import { Link } from "@tanstack/react-router"
 import {
   ArrowRight,
+  Bolt,
   Check,
   Cloud,
   Layers,
@@ -59,6 +60,7 @@ import {
   defaultInstancePickerFilterIdsSnapshot,
   favoriteInstancePickerFilter,
   filterInstancePickerItems,
+  isInstanceIdentity,
   instancePickerFilterIdsFromSnapshot,
   instancePickerFilterIdsSnapshot,
   subscribeInstancePickerFilterIds,
@@ -67,7 +69,6 @@ import {
   type InstancePickerFilter,
   type InstancePickerItem,
   type InstancePickerKind,
-  type PickerIdentity,
 } from "@/lib/instance-picker-filters"
 import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
 
@@ -153,6 +154,7 @@ const kindPresentation: Record<
   },
   tunnel: { Icon: TunnelKindIcon, label: "Tunnel", plural: "tunnels" },
   group: { Icon: GroupKindIcon, label: "Group", plural: "groups" },
+  action: { Icon: Bolt, label: "Action", plural: "actions" },
   endpoint: { Icon: Cloud, label: "Endpoint", plural: "endpoints" },
   tag: { Icon: Tag, label: "Tag", plural: "tags" },
   variable: { Icon: Variable, label: "Variable", plural: "variables" },
@@ -635,19 +637,9 @@ function useInstancePickerFilterIds() {
 
 const kilnFavoriteKey = instanceFavoriteKey(kilnFavorite)
 
-function isInstance(identity: PickerIdentity) {
-  return (
-    identity.kind !== "volume" &&
-    identity.kind !== "group" &&
-    identity.kind !== "tag" &&
-    identity.kind !== "variable" &&
-    identity.kind !== "endpoint"
-  )
-}
-
 function instancePickerFavoriteKey(item: AnyPickerItem): string {
   const { identity } = item
-  if (!isInstance(identity)) return ""
+  if (!isInstanceIdentity(identity)) return ""
   return isKilnIdentity(identity)
     ? kilnFavoriteKey
     : instanceFavoriteKey(identity)
@@ -657,7 +649,7 @@ function instancePickerFavoriteKey(item: AnyPickerItem): string {
 function listableKind({
   identity,
 }: AnyPickerItem): ReadonlyArray<InstancePickerKind> {
-  return !isInstance(identity) || isKilnIdentity(identity)
+  return !isInstanceIdentity(identity) || isKilnIdentity(identity)
     ? []
     : [identity.kind]
 }
@@ -1073,7 +1065,7 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
   const { identity } = item
   const kind = kindPresentation[identity.kind]
   const selected = checked === "all"
-  const plain = isInstance(identity)
+  const plain = isInstanceIdentity(identity)
   const kiln = plain && isKilnIdentity(identity)
 
   return (

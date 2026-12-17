@@ -15,9 +15,10 @@ import { GroupPickerCard } from "@/components/group-picker-card"
 import { InstanceCard } from "@/components/instance-card"
 import { InstancePickerContent } from "@/components/instance-picker"
 import { VolumePickerCard } from "@/components/volumes/volume-field"
-import type {
-  AnyInstancePickerItem,
-  AnyPickerItem,
+import {
+  isInstanceIdentity,
+  type AnyInstancePickerItem,
+  type AnyPickerItem,
 } from "@/lib/instance-picker-filters"
 
 // The one picker of what a backup or a schedule runs on. New Backup and the
@@ -186,10 +187,7 @@ export const TargetPicker = React.memo(function TargetPicker({
               meta={onlyItem.meta}
               name={onlyItem.name}
             />
-          ) : onlyItem &&
-            onlyItem.identity.kind !== "group" &&
-            onlyItem.identity.kind !== "endpoint" &&
-            onlyItem.identity.kind !== "variable" ? (
+          ) : onlyItem && isInstanceIdentity(onlyItem.identity) ? (
             <InstanceCard
               className="min-w-0 flex-1 gap-2 text-left"
               iconClassName="size-7 border-0 bg-muted/55"
