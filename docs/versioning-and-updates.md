@@ -72,8 +72,11 @@ release without anyone opening the dialog. Hearth refuses to start an update
 when its latest release is no longer the one the person confirmed.
 
 The [Update Kiln](schedules.md#kiln-automations) automation installs a new
-stable release by itself, daily at 00:30 UTC by default: Hearth first, then
-every Relay behind it, under the rules below for one-click updates. It does
+release by itself, daily at 00:30 UTC by default: Hearth first, then every
+Relay behind it, under the rules below for one-click updates. It stays on
+Hearth's channel: a stable release installs only stable releases, and a
+nightly the newest release of either kind. An administrator's scheduled
+Update Kiln action does the same. It does
 nothing when Kiln is current, or on a development build. When a target can't
 be updated, the run fails with the reason and nothing is installed.
 

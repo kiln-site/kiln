@@ -130,6 +130,22 @@ export function newerStableRelease<
     : null
 }
 
+/**
+ * The releases a scheduled update may install on `currentVersion`: any
+ * release on a nightly, and on a stable release only stable ones, so an
+ * update nobody watches never moves a stable installation onto a nightly.
+ */
+export function sameChannelReleases<
+  TRelease extends { channel: "nightly" | "stable" },
+>(
+  currentVersion: string | null,
+  releases: ReadonlyArray<TRelease>
+): Array<TRelease> {
+  return currentVersion && isKilnNightlyVersion(currentVersion)
+    ? [...releases]
+    : releases.filter((release) => release.channel === "stable")
+}
+
 export function findKilnRelease<TRelease extends ReleaseVersionMetadata>(
   releases: ReadonlyArray<TRelease>,
   version: string | null

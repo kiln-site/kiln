@@ -57,7 +57,7 @@ export const systemSchedules: ReadonlyArray<SystemSchedule> = [
     id: "fe5edab9-b96a-4371-8a3b-19bdca18c4a7",
     name: "Update Kiln",
     description:
-      "Installs a new stable Kiln release on Hearth and every Relay behind it. When Kiln is current, it does nothing.",
+      "Installs a new Kiln release on Hearth and every Relay behind it: a stable release, or on a nightly build the newest nightly. When Kiln is current, it does nothing.",
     cron: "30 0 * * *",
     minMinutes: 24 * 60,
     maxMinutes: 7 * 24 * 60,
