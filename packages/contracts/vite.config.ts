@@ -9,7 +9,12 @@ export default defineConfig({
       resolveDepSubpath: true,
     },
     dts: true,
-    entry: ["src/index.ts", "src/schedules.ts", "src/settings.ts"],
+    entry: [
+      "src/index.ts",
+      "src/schedule-cron.ts",
+      "src/schedules.ts",
+      "src/settings.ts",
+    ],
     format: "esm",
     outDir: "dist",
     platform: "neutral",

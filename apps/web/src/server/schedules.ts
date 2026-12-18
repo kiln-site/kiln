@@ -15,7 +15,6 @@ import {
   relayScheduleOverviewSchema,
   scheduleDefinitionSchema,
   scheduleActionsForSave,
-  scheduleInputSchema,
   scheduleRunSchema,
   scheduleTargetSchema,
   type ScheduleAction,
@@ -80,17 +79,20 @@ import {
   type ScheduleTargetRow,
 } from "@/server/schedule-deployment.server"
 
-import { tagIds } from "@/lib/tags"
 import { waitingSchedule } from "@/lib/schedule-tags"
 import { allInstancesName, systemOwner } from "@/lib/system-schedules"
 import { refuseKilnAutomationChange } from "@/server/system-schedules.server"
 import { tagKey } from "@/server/tag-membership.server"
 import { saveTagSelection } from "@/server/schedule-tags.server"
-const scheduleWriteSchema = scheduleInputSchema.safeExtend({
-  tagIds: tagIds.optional(),
-  directKeys: z.array(z.string().max(512)).max(2000).optional(),
-  targets: z.array(scheduleTargetSchema).max(2000),
-})
+import {
+  scheduleIdSchema,
+  scheduleUpdateSchema,
+  scheduleWriteSchema,
+  type ScheduleId,
+  type ScheduleUpdate,
+  type ScheduleWrite,
+} from "@/server/schedule-inputs.server"
+
 function tagSelection(input: ScheduleWrite, person: AuthenticatedUser) {
   const { tagIds = [], directKeys = [], ...data } = input
   if (tagIds.length && !isPlatformAdmin(person))
@@ -99,11 +101,6 @@ function tagSelection(input: ScheduleWrite, person: AuthenticatedUser) {
   return { data, schema, directKeys, tagIds }
 }
 
-const scheduleUpdateSchema = scheduleWriteSchema.safeExtend({
-  id: z.uuid(),
-  revision: z.number().int().positive(),
-})
-const scheduleIdSchema = z.strictObject({ id: z.uuid() })
 const scheduleReconciliationIntervalMs = 60_000
 let scheduleReconciliationActive = false
 let nextScheduleReconciliationAt = 0
@@ -339,10 +336,6 @@ export const getSchedules = createServerFn({ method: "GET" }).handler(
     return visible
   }
 )
-
-type ScheduleWrite = z.infer<typeof scheduleWriteSchema>
-type ScheduleUpdate = z.infer<typeof scheduleUpdateSchema>
-type ScheduleId = z.infer<typeof scheduleIdSchema>
 
 const scheduleAudit = ({ input }: { input: { id: string } }) => ({
   id: input.id,

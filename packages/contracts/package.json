@@ -23,6 +23,11 @@
       "development": "./src/index.ts",
       "default": "./dist/index.js"
     },
+    "./schedule-cron": {
+      "types": "./dist/schedule-cron.d.ts",
+      "development": "./src/schedule-cron.ts",
+      "default": "./dist/schedule-cron.js"
+    },
     "./schedules": {
       "types": "./dist/schedules.d.ts",
       "development": "./src/schedules.ts",

@@ -139,6 +139,28 @@ const config = defineConfig(({ command, mode }) => {
       tsconfigPaths: true,
     },
     environments: {
+      client: {
+        build: {
+          rolldownOptions: {
+            output: {
+              // Every page needs the modules the client entry imports, which
+              // Rolldown otherwise spreads over a few hundred small files.
+              // Grouped into a few dozen, they compress about a tenth smaller
+              // and preload in far fewer requests. Route chunks stay apart,
+              // so hovering a link still preloads just that page.
+              codeSplitting: {
+                groups: [
+                  { name: "startup", tags: ["$initial"], maxSize: 800_000 },
+                ],
+              },
+              // Grouping moves modules out of the chunks that import them.
+              // Without this, some would run before what they depend on, and
+              // a page would render but never become interactive.
+              strictExecutionOrder: true,
+            },
+          },
+        },
+      },
       ssr: {
         build: {
           rolldownOptions: {

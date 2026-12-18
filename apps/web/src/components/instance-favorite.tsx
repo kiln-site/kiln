@@ -13,7 +13,7 @@ import {
 } from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 
-import { DataTableEmptyState } from "@/components/data-table"
+import { DataTableEmptyState } from "@/components/data-table-empty-state"
 import {
   instanceFavoriteKey,
   type InstanceFavorite,

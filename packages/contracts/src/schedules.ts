@@ -3,6 +3,11 @@ import { Result } from "effect"
 import { z } from "zod"
 
 import { appServiceNameSchema } from "./app-keys.js"
+import {
+  normalizeScheduleCron,
+  scheduleCronAliases,
+  type ScheduleCronAlias,
+} from "./schedule-cron.js"
 import { dockerCleanupSelectionSchema } from "./docker-cleanup.js"
 import { instanceIdSchema } from "./instance-id.js"
 import {
@@ -287,19 +292,7 @@ export const scheduleTargetSchema = z
 
 export type ScheduleTarget = z.infer<typeof scheduleTargetSchema>
 
-export const scheduleCronAliases = {
-  daily: "0 0 * * *",
-  hourly: "0 * * * *",
-  monthly: "0 0 1 * *",
-  weekly: "0 0 * * 0",
-} as const
-
-export type ScheduleCronAlias = keyof typeof scheduleCronAliases
-
-export function normalizeScheduleCron(value: string): string {
-  const normalized = value.trim().toLowerCase()
-  return scheduleCronAliases[normalized as ScheduleCronAlias] ?? value.trim()
-}
+export { normalizeScheduleCron, scheduleCronAliases, type ScheduleCronAlias }
 
 // Schedules are stored and run in UTC, whatever the Relay's own time zone.
 // Hearth shows their times in each viewer's browser time zone.
