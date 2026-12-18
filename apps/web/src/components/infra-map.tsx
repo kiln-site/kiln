@@ -4,7 +4,7 @@ import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import { useIsMobile } from "@workspace/ui/hooks/use-mobile"
 
 import { engineLabel } from "@/components/database/database-presentation"
-import { DataTableEmptyState } from "@/components/data-table"
+import { DataTableEmptyState } from "@/components/data-table-empty-state"
 import {
   MapViewport,
   type MapViewportHandle,

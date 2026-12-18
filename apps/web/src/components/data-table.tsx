@@ -32,6 +32,9 @@ import {
   shouldRenderDataTableLoadMore,
 } from "@/lib/data-table-source"
 import { forkPromise } from "@/effect/promise"
+import { DataTableEmptyState } from "@/components/data-table-empty-state"
+
+export { DataTableEmptyState }
 
 export function DataTableLoadMoreTrigger({
   loadMoreSource,
@@ -652,29 +655,6 @@ export function useRowMenuDialogs() {
     open?.()
   }, [])
   return { onCloseAutoFocus, openAfterClose }
-}
-
-export function DataTableEmptyState({
-  action,
-  description,
-  icon,
-  title,
-}: {
-  action?: React.ReactNode
-  description: React.ReactNode
-  icon?: React.ReactNode
-  title: React.ReactNode
-}) {
-  return (
-    <div className="px-6 py-12 text-center">
-      {icon ? <div className="flex justify-center">{icon}</div> : null}
-      <p className="mt-3 text-sm font-semibold">{title}</p>
-      <div className="type-support mt-1 text-muted-foreground">
-        {description}
-      </div>
-      {action ? <div className="mt-4 flex justify-center">{action}</div> : null}
-    </div>
-  )
 }
 
 export function DataTableErrorState({ onRetry }: { onRetry?: () => void }) {

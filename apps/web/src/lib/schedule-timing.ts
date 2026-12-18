@@ -1,9 +1,6 @@
 import * as React from "react"
 
-import {
-  normalizeScheduleCron,
-  validateScheduleCron,
-} from "@workspace/contracts/schedules"
+import { normalizeScheduleCron } from "@workspace/contracts/schedule-cron"
 
 // Schedules are saved and run in UTC. The editor's presets take a time in the
 // viewer's browser time zone and save the UTC cron it matches today, so a
@@ -102,15 +99,18 @@ export function schedulePresetFromCron(
   timeZone: string,
   at: number
 ): SchedulePreset | null {
-  if (!validateScheduleCron(cron)) return null
+  // Only the plain numbers presets save are read, each checked against its
+  // field's range, so this needs no cron parser: every page's tag chips call
+  // it, and the parser would bring Luxon to every page.
   const fields = normalizeScheduleCron(cron).split(/\s+/u)
+  if (fields.length !== 5) return null
   const [minute = "", hour = "", day = "", month = "", weekday = ""] = fields
-  if (!integer.test(minute) || month !== "*") return null
+  if (!integer.test(minute) || Number(minute) > 59 || month !== "*") return null
   const offset = timeZoneOffsetMinutes(timeZone, at)
   if (hour === "*" && day === "*" && weekday === "*") {
     return { kind: "hourly", minute: mod(Number(minute) + offset, 60) }
   }
-  if (!integer.test(hour)) return null
+  if (!integer.test(hour) || Number(hour) > 23) return null
   const local = Number(hour) * 60 + Number(minute) + offset
   const dayShift = Math.floor(local / minutesPerDay)
   const minutes = mod(local, minutesPerDay)
@@ -126,7 +126,7 @@ export function schedulePresetFromCron(
     // Both days must be ones the preset offers, or saving it again would
     // change the cron or be refused.
     const localDay = Number(day) + dayShift
-    if (Number(day) > scheduleMonthDays) return null
+    if (Number(day) < 1 || Number(day) > scheduleMonthDays) return null
     if (localDay < 1 || localDay > scheduleMonthDays) return null
     return { kind: "monthly", day: localDay, minutes }
   }
