@@ -40,7 +40,12 @@ import {
 } from "@/lib/tag-effects"
 import { queryKeys, tagsQuery } from "@/lib/query-options"
 import { useBrowserTimeZone } from "@/lib/schedule-timing"
-import { getTagEffects, type getTags, updateTags } from "@/server/tags"
+import {
+  getCreationTags,
+  getTagEffects,
+  type getTags,
+  updateTags,
+} from "@/server/tags"
 
 // What each tag sets off, read only while a picker is open.
 const tagEffectsQuery = queryOptions({
@@ -615,16 +620,19 @@ export function TagField({
   value,
   onChange,
   kind,
+  given = noCreationTags,
 }: {
   value: string[]
   onChange: (ids: string[]) => void
   /** What the tags will go on. */
-  kind: TagSubjectKind
+  kind: TagSubjectKind | ReadonlyArray<TagSubjectKind>
+  /** Tags policies give it. */
+  given?: ReadonlyArray<CreationTag>
 }) {
   const [open, setOpen] = React.useState(false)
   const { admin, tags } = useTags()
   const prefetch = usePrefetchTagEffects()
-  if (!admin) return null
+  if (!admin) return <GivenTags given={given} />
   const selected = tags.filter((t) => value.includes(t.id))
   return (
     <div className="grid min-w-0 gap-1">
@@ -654,7 +662,7 @@ export function TagField({
         >
           <TagChoices
             tags={tags}
-            kinds={[kind]}
+            kinds={typeof kind === "string" ? [kind] : kind}
             checked={(t) => value.includes(t.id)}
             toggle={(id) =>
               onChange(
@@ -666,7 +674,63 @@ export function TagField({
           />
         </DrawerPopoverContent>
       </DrawerPopover>
+      <GivenTags given={given.filter((t) => value.includes(t.id))} />
     </div>
+  )
+}
+
+type CreationTag = { id: string; name: string }
+const noCreationTags: ReadonlyArray<CreationTag> = []
+
+// Says which tags come from policies.
+function GivenTags({ given }: { given: ReadonlyArray<CreationTag> }) {
+  if (!given.length) return null
+  return (
+    <p className="type-meta flex min-w-0 items-center gap-1 text-muted-foreground">
+      <span className="truncate">
+        From policies: {given.map((t) => t.name).join(", ")}
+      </span>
+    </p>
+  )
+}
+
+const creationTagsQuery = (kind: InstanceKind, relayId: string | undefined) =>
+  queryOptions({
+    queryKey: [
+      ...queryKeys.securityPolicies.all,
+      "creation-tags",
+      kind,
+      relayId ?? "",
+    ],
+    queryFn: () =>
+      (kind === "server" || kind === "app" || kind === "database") && relayId
+        ? getCreationTags({ data: { kind, relayId } })
+        : noCreationTags,
+    staleTime: 30_000,
+  })
+
+function NewInstanceTagField({
+  kind,
+  relayId,
+  ids,
+  onChange,
+}: {
+  kind: InstanceKind
+  relayId: string | undefined
+  ids: (given: ReadonlyArray<CreationTag>) => string[]
+  onChange: (before: string[], after: string[]) => void
+}) {
+  const { data: given = noCreationTags } = useQuery(
+    creationTagsQuery(kind, relayId)
+  )
+  const value = ids(given)
+  return (
+    <TagField
+      value={value}
+      given={given}
+      kind={kind}
+      onChange={(next) => onChange(value, next)}
+    />
   )
 }
 
@@ -674,10 +738,67 @@ export function showTagWarning({ tagWarning }: { tagWarning?: string }) {
   if (tagWarning) showToast({ type: "warning", message: tagWarning })
 }
 
+/**
+ * The tags a new instance starts with: those policies give it there, until
+ * an administrator changes them. What they add or remove holds when another
+ * Relay is chosen. Unchanged, none are sent, and Hearth gives it every one.
+ */
 export function useNewInstanceTags(kind: InstanceKind) {
-  const [ids, setIds] = React.useState<string[]>([])
-  return {
-    field: <TagField value={ids} onChange={setIds} kind={kind} />,
-    ids,
-  }
+  const client = useQueryClient()
+  const [changes, setChanges] = React.useState<{
+    add: ReadonlyArray<string>
+    remove: ReadonlyArray<string>
+  } | null>(null)
+  const chosen = React.useCallback(
+    (given: ReadonlyArray<CreationTag>) => {
+      const add = changes?.add ?? noIds
+      const remove = changes?.remove ?? noIds
+      const defaults = given.map((t) => t.id)
+      return [
+        ...given.filter((t) => !remove.includes(t.id)).map((t) => t.id),
+        ...add.filter((id) => !defaults.includes(id)),
+      ]
+    },
+    [changes]
+  )
+  const onChange = React.useCallback((before: string[], after: string[]) => {
+    setChanges((previous) => {
+      const add = new Set(previous?.add)
+      const remove = new Set(previous?.remove)
+      for (const id of after)
+        if (!before.includes(id)) {
+          add.add(id)
+          remove.delete(id)
+        }
+      for (const id of before)
+        if (!after.includes(id)) {
+          remove.add(id)
+          add.delete(id)
+        }
+      return { add: [...add], remove: [...remove] }
+    })
+  }, [])
+  const field = React.useCallback(
+    (relayId?: string) => (
+      <NewInstanceTagField
+        kind={kind}
+        relayId={relayId}
+        ids={chosen}
+        onChange={onChange}
+      />
+    ),
+    [kind, chosen, onChange]
+  )
+  const ids = React.useCallback(
+    (relayId?: string) =>
+      changes
+        ? chosen(
+            client.getQueryData(creationTagsQuery(kind, relayId).queryKey) ??
+              noCreationTags
+          )
+        : undefined,
+    [changes, chosen, client, kind]
+  )
+  return { field, ids }
 }
+const noIds: ReadonlyArray<string> = []

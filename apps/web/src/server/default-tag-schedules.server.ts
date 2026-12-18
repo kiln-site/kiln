@@ -13,7 +13,9 @@ import { isEligibleAccount, type AccountPolicy } from "@/lib/account-policy"
 import { databaseTable as t } from "@/lib/database-config"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { waitingSchedule } from "@/lib/schedule-tags"
+import { publishPolicyChange } from "@/effect/security-policies"
 import { defaultTagSchedulesSettingId } from "@/migrations/0130_default_tag_schedules"
+import { dailyBackupPolicy } from "@/migrations/0136_policy_daily_backups"
 import { exclusive, settingsKey } from "@/operations/lanes"
 import { operation, runOperation } from "@/operations/operation"
 import { insertSchedule, jsonValue } from "@/server/schedule-deployment.server"
@@ -80,13 +82,18 @@ const isPending = (value: unknown) => {
 /**
  * Adds Kiln's tags and their schedules, once, owned by the first active
  * administrator, whom a schedule following a tag needs. A tag whose name is
- * already taken is left as it is, with no schedule added for it. Answers
+ * already taken is left as it is, with no schedule added for it. With
+ * backup:daily comes a policy, off, that gives it to new instances. Answers
  * the schedules added, or null while there's no administrator yet.
  */
 export const addDefaultTagSchedules = operation<void>()({
   name: "schedule.addDefaultTags",
   doing: "Adding Kiln's tag schedules",
-  locks: () => [exclusive("tag-names"), exclusive(settingsKey)],
+  locks: () => [
+    exclusive("tag-names"),
+    exclusive(settingsKey),
+    exclusive("security-policies"),
+  ],
   run: () =>
     Effect.gen(function* () {
       const db = yield* Database
@@ -136,6 +143,15 @@ export const addDefaultTagSchedules = operation<void>()({
               revision: 1,
               targets: [],
             })
+            if (preset.tag === "backup:daily") {
+              const { id, revision, target, subject, ...rules } =
+                dailyBackupPolicy(tagId)
+              yield* tx.execute(
+                `INSERT INTO ${t("security_policy")} (id,revision,target,subject,definition)
+                  VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id`,
+                [id, revision, target, subject, JSON.stringify(rules)]
+              )
+            }
             yield* insertSchedule(tx, schedule, owner.id, now)
             yield* saveTagSelection(tx, schedule, [tagId], [], owner.id)
             added.push(schedule.id)
@@ -166,6 +182,7 @@ export const addDefaultTagSchedules = operation<void>()({
       topics: ["schedules", "backup-settings"],
       type: "hearth.invalidate",
     })
+    publishPolicyChange()
   },
 })
 

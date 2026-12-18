@@ -110,7 +110,7 @@ function NewTunnelForm({
   const [reuse, setReuse] = React.useState("")
   const source = sources.find((t) => t.id === reuse)
   const tags = useNewInstanceTags("tunnel")
-  const add = useAddTunnel({ onClose, onPendingChange, tagIds: tags.ids })
+  const add = useAddTunnel({ onClose, onPendingChange, tagIds: tags.ids() })
   const ready =
     brick !== null &&
     name.trim().length > 0 &&
@@ -148,7 +148,7 @@ function NewTunnelForm({
           A tunnel puts what you connect to it on your Tailscale tailnet, by
           name. Kiln adds a gateway on each Relay something connected runs on.
         </p>
-        {tags.field}
+        {tags.field()}
         <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
           <span>Name</span>
           <Input
@@ -244,7 +244,7 @@ function useAddTunnel({
   onClose,
   onPendingChange,
 }: {
-  tagIds: string[]
+  tagIds: string[] | undefined
   onClose: () => void
   onPendingChange: (pending: boolean) => void
 }) {

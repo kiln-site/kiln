@@ -2,9 +2,12 @@ import * as React from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useRouteContext } from "@tanstack/react-router"
 import { ShieldOff, Trash2 } from "lucide-react"
+import { resourceKinds, scopeType } from "@workspace/contracts"
+import { TagField } from "@/components/tags"
 import { PolicyTargetPicker, type Directory } from "./policy-target-picker"
 import { policyKey } from "@/lib/security-policy-queries"
 import {
+  defaultTagTargets,
   policySchema,
   policyProof,
   requiresTwoFactor,
@@ -65,6 +68,21 @@ function Choice({
         ))}
       </SelectContent>
     </Select>
+  )
+}
+// One kind of rule, under its own heading.
+function Section({
+  title,
+  children,
+}: {
+  title: string
+  children: React.ReactNode
+}) {
+  return (
+    <section className="grid gap-2 border-t pt-3">
+      <h3 className="type-meta font-medium text-muted-foreground">{title}</h3>
+      {children}
+    </section>
   )
 }
 export default function PolicyEditor({
@@ -137,7 +155,9 @@ export default function PolicyEditor({
                 ? "Without another matching deletion rule, only the exact name will be required."
                 : p.cliHours
                   ? "Existing CLI links keep their expiration dates."
-                  : "Other matching policies will still apply."
+                  : p.defaultTags.length
+                    ? "New instances stop getting its tags. Instances keep the tags they have, and can drop them."
+                    : "Other matching policies will still apply."
               : "Only the rules you set change. Stronger matching rules still apply."}
           </DialogDescription>
         </DialogHeader>
@@ -187,6 +207,9 @@ export default function PolicyEditor({
                             ref.target === "user" || ref.target === "accounts"
                               ? p.cliHours
                               : null,
+                          ...(defaultTagTargets.includes(ref.target)
+                            ? {}
+                            : { defaultTags: [] }),
                         })
                     }}
                   />
@@ -195,11 +218,12 @@ export default function PolicyEditor({
                     excludeFrom={p}
                     selected={p.exclude}
                     accountsOnly={p.cliHours !== null}
+                    creationOnly={p.defaultTags.length > 0}
                     onChange={(exclude) => patch({ exclude })}
                   />
                 </>
               ) : null}
-              <div className="grid gap-2 border-y py-3">
+              <Section title="Verification">
                 {policyKeys(policyActions).map((action) => (
                   <div
                     key={action}
@@ -244,6 +268,28 @@ export default function PolicyEditor({
                     />
                   </div>
                 ))}
+                {requiresTwoFactor(p) ? (
+                  <p className="text-xs text-muted-foreground">
+                    People without two-factor authentication must enable it
+                    first. Actions requiring a code must be completed in Hearth.
+                  </p>
+                ) : null}
+                {p.deletion === "creator" ? (
+                  <p className="text-xs text-muted-foreground">
+                    Only the CLI link that created the instance can skip the
+                    password. Other links and the browser still require it.
+                    Exclude this target from any broader password rule first.
+                  </p>
+                ) : null}
+                {p.deletion === "none" ? (
+                  <p className="flex gap-2 text-xs text-amber-600 dark:text-amber-400">
+                    <ShieldOff className="size-4 shrink-0" />
+                    Anyone in scope with delete permission can skip
+                    verification. The exact name is still required.
+                  </p>
+                ) : null}
+              </Section>
+              <Section title="Deletion">
                 <label className="flex items-center justify-between gap-2 py-1">
                   Prevent deletion
                   <Switch
@@ -266,56 +312,65 @@ export default function PolicyEditor({
                     Apps.
                   </p>
                 ) : null}
-                {requiresTwoFactor(p) ? (
-                  <p className="text-xs text-muted-foreground">
-                    People without two-factor authentication must enable it
-                    first. Actions requiring a code must be completed in Hearth.
-                  </p>
-                ) : null}
-                {p.deletion === "creator" ? (
-                  <p className="text-xs text-muted-foreground">
-                    Only the CLI link that created the instance can skip the
-                    password. Other links and the browser still require it.
-                    Exclude this target from any broader password rule first.
-                  </p>
-                ) : null}
-                {p.deletion === "none" ? (
-                  <p className="flex gap-2 text-xs text-amber-600 dark:text-amber-400">
-                    <ShieldOff className="size-4 shrink-0" />
-                    Anyone in scope with delete permission can skip
-                    verification. The exact name is still required.
-                  </p>
-                ) : null}
-                {account ? (
+              </Section>
+              <Section title="Tags on creation">
+                {defaultTagTargets.includes(p.target) ? (
                   <>
-                    <label className="flex items-center justify-between gap-2">
-                      Maximum CLI write hours
-                      <Input
-                        type="number"
-                        className="w-28"
-                        min={1}
-                        max={8760}
-                        placeholder="Inherit"
-                        value={p.cliHours ?? ""}
-                        onChange={(e) =>
-                          patch({
-                            cliHours: e.target.value
-                              ? Number(e.target.value)
-                              : null,
-                          })
-                        }
-                      />
-                    </label>
-                    {p.cliHours ? (
-                      <p className="text-xs text-muted-foreground">
-                        Changing or enabling the limit can shorten existing
-                        write links from their issue time. Read-only links stay
-                        unchanged.
-                      </p>
-                    ) : null}
+                    <TagField
+                      value={p.defaultTags}
+                      kind={
+                        p.target === "kind"
+                          ? resourceKinds.filter(
+                              (kind) => scopeType(kind) === p.subject
+                            )
+                          : resourceKinds
+                      }
+                      onChange={(defaultTags) => patch({ defaultTags })}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      {account
+                        ? "Game servers, Apps and databases these accounts create start with these tags."
+                        : "New game servers, Apps and databases here start with these tags."}{" "}
+                      Administrators can leave them out when creating, or remove
+                      them later.
+                    </p>
                   </>
-                ) : null}
-              </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    Target instances, a Relay or accounts to tag what's created
+                    there.
+                  </p>
+                )}
+              </Section>
+              {account ? (
+                <Section title="CLI links">
+                  <label className="flex items-center justify-between gap-2">
+                    Maximum CLI write hours
+                    <Input
+                      type="number"
+                      className="w-28"
+                      min={1}
+                      max={8760}
+                      placeholder="Inherit"
+                      value={p.cliHours ?? ""}
+                      onChange={(e) =>
+                        patch({
+                          cliHours: e.target.value
+                            ? Number(e.target.value)
+                            : null,
+                        })
+                      }
+                    />
+                  </label>
+                  {p.cliHours ? (
+                    <p className="text-xs text-muted-foreground">
+                      Changing or enabling the limit can shorten existing write
+                      links from their issue time. Read-only links stay
+                      unchanged.
+                    </p>
+                  ) : null}
+                </Section>
+              ) : null}
             </>
           )}
           {needsEnrollment ? (
@@ -340,7 +395,9 @@ export default function PolicyEditor({
               {change.error.message}
             </p>
           ) : null}
-          {!checked.success && p.name && p.exclude.length > 0 ? (
+          {!checked.success &&
+          p.name &&
+          (p.exclude.length > 0 || p.defaultTags.length > 0) ? (
             <p role="alert" className="text-sm text-destructive">
               {checked.error.issues[0]?.message}
             </p>

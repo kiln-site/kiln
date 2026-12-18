@@ -30,6 +30,15 @@ export const targetLabels = {
   accounts: "All accounts",
   relays: "All Relays",
 }
+// Where a new instance can be: no tag or single instance names one yet.
+export const defaultTagTargets: ReadonlyArray<keyof typeof targetLabels> = [
+  "all",
+  "kind",
+  "relay",
+  "relays",
+  "user",
+  "accounts",
+]
 const targetSchema = z
   .strictObject({
     target: z.enum(
@@ -60,6 +69,8 @@ export const policySchema = targetSchema
     finalBackup: z.boolean(),
     preventDelete: z.boolean(),
     cliHours: z.int().min(1).max(8760).nullable(),
+    // Tags a new instance in scope starts with.
+    defaultTags: z.array(z.uuid()).max(32).default([]),
   })
   .refine(
     (p) =>
@@ -79,13 +90,28 @@ export const policySchema = targetSchema
     "CLI limits apply to users."
   )
   .refine(
+    (p) => !p.defaultTags.length || defaultTagTargets.includes(p.target),
+    "Tags on creation apply to instances, Relays or accounts."
+  )
+  .refine(
+    (p) =>
+      !p.defaultTags.length ||
+      p.exclude.every((e) => e.target !== "tag" && e.target !== "resource"),
+    "Tags on creation can only exclude accounts, Relays or instance types."
+  )
+  .refine(
+    (p) => new Set(p.defaultTags).size === p.defaultTags.length,
+    "Choose each tag once."
+  )
+  .refine(
     (p) =>
       p.deletion ||
       p.move ||
       p.access ||
       p.finalBackup ||
       p.preventDelete ||
-      p.cliHours,
+      p.cliHours ||
+      p.defaultTags.length,
     "Choose at least one rule."
   )
 export type SecurityPolicy = z.infer<typeof policySchema>

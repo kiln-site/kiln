@@ -425,6 +425,7 @@ describeMysql("Deleting an instance", () => {
             preventDelete: true,
             finalBackup: false,
             cliHours: null,
+            defaultTags: [],
           }
           const save = (p: SecurityPolicy, proof = password) =>
             runOperation(

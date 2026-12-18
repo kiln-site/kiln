@@ -204,12 +204,15 @@ export function PolicyTargetPicker({
   onChange,
   excludeFrom,
   accountsOnly = false,
+  creationOnly = false,
 }: {
   options: Directory
   selected: PolicyScopeRef[]
   onChange: (refs: PolicyScopeRef[]) => void
   excludeFrom?: PolicyScopeRef
   accountsOnly?: boolean
+  // Only what a new instance already has: no tags or instances.
+  creationOnly?: boolean
 }) {
   const user = useRouteContext({ from: "/_app", select: ({ user }) => user })
   const label = excludeFrom ? "Exclude targets" : "Target"
@@ -231,11 +234,12 @@ export function PolicyTargetPicker({
       })
     }
     if (!accountsOnly) {
-      for (const tag of options.tag)
-        add(liveTagPickerItem(tag, tag.members.length), {
-          target: "tag",
-          subject: tag.id,
-        })
+      if (!creationOnly)
+        for (const tag of options.tag)
+          add(liveTagPickerItem(tag, tag.members.length), {
+            target: "tag",
+            subject: tag.id,
+          })
       const names = new Map(options.relay.map((r) => [r.id, r.name]))
       for (const relay of options.relay)
         add(
@@ -248,18 +252,19 @@ export function PolicyTargetPicker({
           }),
           { target: "relay", subject: relay.id }
         )
-      for (const r of options.resource)
-        add(
-          targetPickerItem({
-            ...r,
-            key: r.id,
-            relayName: names.get(r.relayId) ?? r.relayId,
-          }),
-          { target: "resource", subject: r.id }
-        )
+      if (!creationOnly)
+        for (const r of options.resource)
+          add(
+            targetPickerItem({
+              ...r,
+              key: r.id,
+              relayName: names.get(r.relayId) ?? r.relayId,
+            }),
+            { target: "resource", subject: r.id }
+          )
     }
     return rows
-  }, [user, options, accountsOnly, excludedKey])
+  }, [user, options, accountsOnly, creationOnly, excludedKey])
   // An excluded account or Relay may have disappeared since the last edit.
   // Keep its selected row available for removal without clearing other choices.
   const shown = React.useMemo(() => {
@@ -363,7 +368,9 @@ export function PolicyTargetPicker({
             searchPlaceholder={
               accountsOnly
                 ? "Search accounts"
-                : "Search instances, tags or accounts"
+                : creationOnly
+                  ? "Search Relays or accounts"
+                  : "Search instances, tags or accounts"
             }
           />
         )
