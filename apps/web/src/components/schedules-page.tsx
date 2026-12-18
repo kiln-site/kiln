@@ -1502,6 +1502,7 @@ function scheduleHistoryTarget(
   target: ScheduleTarget,
   relayName?: string
 ): InstanceTarget {
+  if (target.kind === "all") return { ...target, kind: "all", relayName }
   return {
     id: target.kind === "relay" ? target.relayId : target.id,
     kind:

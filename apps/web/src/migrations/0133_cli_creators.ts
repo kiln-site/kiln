@@ -6,7 +6,7 @@ import { databaseTable as t, databaseTableName } from "@/lib/database-config"
 // Only the original reservation can name a creator. Never infer one from
 // ownership or later requests, even if they carry the same idempotency key.
 export const cliCreators: Migration = {
-  id: 130,
+  id: 133,
   name: "cli_creators",
   run: Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient

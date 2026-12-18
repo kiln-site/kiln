@@ -44,6 +44,7 @@ export function isInstanceIdentity(identity: PickerIdentity) {
     identity.kind !== "group" &&
     identity.kind !== "tag" &&
     identity.kind !== "action" &&
+    identity.kind !== "account" &&
     identity.kind !== "variable" &&
     identity.kind !== "endpoint"
   )

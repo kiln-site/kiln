@@ -3,7 +3,7 @@ import { SqlClient } from "effect/sql"
 import type { Migration } from "@/effect/migrations"
 import { databaseTable as t } from "@/lib/database-config"
 
-// Only the tag created by migration 131 is disposable, even if it was renamed.
+// Only the tag created by migration 134 is disposable, even if it was renamed.
 const tempTag = "9698700d-957e-4dcd-a1c4-fee60f8b742e"
 const example = {
   revision: 1,
@@ -20,7 +20,7 @@ const example = {
 }
 
 export const policyExamples: Migration = {
-  id: 132,
+  id: 135,
   name: "policy_examples",
   run: Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient

@@ -31,7 +31,7 @@ import type { getRelaySnapshot } from "@/server/relay"
 type RelaySnapshot = Awaited<ReturnType<typeof getRelaySnapshot>>
 export interface InstanceTarget {
   id: string
-  kind: Exclude<InstancePickerKind, "tunnel"> | "volume"
+  kind: Exclude<InstancePickerKind, "tunnel"> | "volume" | "all"
   name: string
   /** Kiln itself, distinct from a Relay on which it runs. */
   platform?: boolean
@@ -101,7 +101,8 @@ export function countTargets(
 ) {
   const result = { ...counts }
   for (const target of targets) {
-    if ("platform" in target && target.platform) continue
+    if (target.kind === "all" || ("platform" in target && target.platform))
+      continue
     const field = countField[target.kind]
     result[field] = (result[field] ?? 0) + 1
   }
@@ -133,6 +134,13 @@ export const TargetCountsPopover = React.memo(function TargetCountsPopover({
 }) {
   const [open, setOpen] = React.useState(false)
   const close = React.useCallback(() => setOpen(false), [])
+  const scope = targets.some(
+    (target) => "platform" in target && target.platform
+  )
+    ? "Kiln"
+    : targets.some((target) => target.kind === "all")
+      ? "All instances"
+      : null
   return (
     <DrawerPopover open={open} onOpenChange={setOpen}>
       <DrawerPopoverTrigger asChild>
@@ -151,11 +159,10 @@ export const TargetCountsPopover = React.memo(function TargetCountsPopover({
         >
           {label}
           {!compact &&
-            (targets.some(
-              (target) => "platform" in target && target.platform
-            ) ? (
+            (scope ? (
               <span className="text-foreground">
-                Kiln{targets.length > 1 ? ` + ${targets.length - 1}` : ""}
+                {scope}
+                {targets.length > 1 ? ` + ${targets.length - 1}` : ""}
               </span>
             ) : (
               <span
@@ -274,8 +281,8 @@ function targetListPickerItem(
     key: `${target.kind}:${target.relayId}:${target.id}`,
     kind: target.platform
       ? "platform"
-      : target.kind === "volume"
-        ? "volume"
+      : target.kind === "volume" || target.kind === "all"
+        ? target.kind
         : scopeType(target.kind),
     name: server?.name ?? target.name,
     relayId: target.relayId,

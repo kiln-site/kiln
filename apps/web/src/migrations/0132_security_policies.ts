@@ -4,7 +4,7 @@ import type { Migration } from "@/effect/migrations"
 import { databaseTable as t } from "@/lib/database-config"
 
 export const securityPolicies: Migration = {
-  id: 129,
+  id: 132,
   name: "security_policies",
   run: Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient

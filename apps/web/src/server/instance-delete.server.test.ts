@@ -1,6 +1,6 @@
 import { matchingPolicies } from "@/effect/security-policies"
 import { Database } from "@/effect/database"
-import { policyExamples } from "@/migrations/0132_policy_examples"
+import { policyExamples } from "@/migrations/0135_policy_examples"
 import {
   changePolicy,
   policyDirectory,

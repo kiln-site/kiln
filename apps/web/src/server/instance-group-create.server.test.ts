@@ -192,7 +192,7 @@ vi.mock("@/server/web-hostname-access.server", () => ({
   generateAppHostnameBestEffort: () => Promise.resolve(),
 }))
 
-import { policyDefaults } from "@/migrations/0131_policy_defaults"
+import { policyDefaults } from "@/migrations/0134_policy_defaults"
 import { changeTags, listTags } from "./tags.server"
 import { runOperation } from "@/operations/operation"
 import { createInstanceGroupFor } from "./instance-group-create.server"

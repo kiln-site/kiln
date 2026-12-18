@@ -70,7 +70,8 @@ export const InstanceKindCounts = React.memo(function InstanceKindCounts({
     const count = counts[key]
     // Shown only where there are some, so a list without any keeps its
     // four kinds.
-    if (count === undefined || ((hideEmpty || key === "volumes") && !count)) return null
+    if (count === undefined || ((hideEmpty || key === "volumes") && !count))
+      return null
     return (
       <span
         key={key}

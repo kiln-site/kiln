@@ -6,7 +6,7 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { afterAll, beforeAll, vi } from "vite-plus/test"
 
-import { policyDefaults } from "@/migrations/0131_policy_defaults"
+import { policyDefaults } from "@/migrations/0134_policy_defaults"
 import { instanceAliases } from "@/effect/instance-aliases"
 import { changeTags, listTags } from "@/server/tags.server"
 import { runOperation } from "@/operations/operation"

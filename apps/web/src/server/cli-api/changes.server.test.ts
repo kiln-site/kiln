@@ -40,7 +40,7 @@ import type { AccessPermission } from "@/lib/permissions"
 import { activeOperations } from "@/operations/records"
 import { testBrick, testBrickSource } from "@/test/bricks"
 import { askCliApi, insertCliCredential } from "@/test/cli-api"
-import { policyDefaults } from "@/migrations/0131_policy_defaults"
+import { policyDefaults } from "@/migrations/0134_policy_defaults"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertBackup,

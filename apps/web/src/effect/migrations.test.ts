@@ -69,7 +69,7 @@ describeMysql("database migrations", () => {
           const sql = yield* SqlClient.SqlClient
           yield* dropAllTables
           yield* applyMigrations(
-            migrations.filter((migration) => migration.id < 131)
+            migrations.filter((migration) => migration.id < 134)
           )
           yield* sql`INSERT INTO kiln_tag (id,name) VALUES ('original','Temp')`
           const issued = Date.UTC(2026, 0, 1)
