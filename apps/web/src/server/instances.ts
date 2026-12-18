@@ -1,3 +1,4 @@
+import { getRequest } from "@tanstack/react-start/server"
 import { createServerFn } from "@tanstack/react-start"
 import {
   appServiceLimitsSchema,
@@ -148,7 +149,10 @@ export const deleteInstance = createServerFn({ method: "POST" })
     })
   )
   .handler(async ({ data }) =>
-    deleteInstanceFor({ user: await requireEligibleResourceUser() }, data)
+    deleteInstanceFor(
+      { user: await requireEligibleResourceUser() },
+      { ...data, headers: getRequest().headers }
+    )
   )
 
 /**

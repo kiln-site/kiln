@@ -73,6 +73,13 @@ export interface PickerGroup {
 
 const noGroups: ReadonlyArray<PickerGroup> = []
 
+export function liveTagPickerItem(
+  tag: { id: string; name: string },
+  matches: number
+) {
+  return tagPickerItem(tag, `${matches} matching · Follows tag`)
+}
+
 export interface LiveTags {
   ids: string[]
   onChange: (ids: string[]) => void
@@ -106,12 +113,7 @@ export const TargetPicker = React.memo(function TargetPicker({
   const tagRows = React.useMemo(
     () =>
       live
-        ? tags.map((t) =>
-            tagPickerItem(
-              t,
-              `${resourceMembers(t).length} matching · Follows tag`
-            )
-          )
+        ? tags.map((t) => liveTagPickerItem(t, resourceMembers(t).length))
         : [],
     [tags, !!live]
   )

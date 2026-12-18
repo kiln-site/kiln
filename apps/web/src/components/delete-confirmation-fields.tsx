@@ -1,3 +1,5 @@
+import { useQuery } from "@tanstack/react-query"
+import { instancePolicyOptions } from "@/lib/security-policy-queries"
 import * as React from "react"
 import { useRouteContext } from "@tanstack/react-router"
 import { Check, Copy } from "lucide-react"
@@ -24,6 +26,9 @@ export interface DeleteConfirmationState {
   readonly matches: boolean
   readonly name: string
   readonly passwordRequired: boolean
+  readonly twoFactor: boolean
+  readonly blocked: string | null
+  readonly backupRequired: boolean
   /** Whether everything asked for is filled in. */
   readonly ready: boolean
   readonly setConfirmation: (value: string) => void
@@ -35,20 +40,54 @@ export interface DeleteConfirmationState {
  * typed, and the account password, which the development sign-in has none
  * of. The server checks both again.
  */
-export function useDeleteConfirmation(name: string): DeleteConfirmationState {
-  const passwordRequired = useRouteContext({
+export function useDeleteConfirmation(
+  name: string,
+  instanceId?: string,
+  backupAvailable = true
+): DeleteConfirmationState {
+  const query = useQuery({
+    ...instancePolicyOptions(instanceId ?? ""),
+    enabled: !!instanceId,
+  })
+  const rules = instanceId ? query.data?.rules : undefined
+  const twoFactor = rules?.deletion === "twoFactor"
+  const backupRequired = rules?.finalBackup ?? false
+  const enrolled = useRouteContext({
+    from: "/_app",
+    select: ({ user }) => user.twoFactorEnabled,
+  })
+  const blocked =
+    instanceId && query.error
+      ? "Could not verify deletion policies."
+      : rules?.preventDelete
+        ? "A policy prevents deletion."
+        : backupRequired && !backupAvailable
+          ? "A policy requires a backup, but this instance cannot take one."
+          : twoFactor && !enrolled
+            ? "Enable two-factor authentication in your account settings before deleting this instance."
+            : null
+  const hasPassword = useRouteContext({
     from: "/_app",
     select: ({ user }) => !isDevelopmentBypassIdentity(user),
   })
+  const passwordRequired =
+    twoFactor || (hasPassword && rules?.deletion !== "none")
   const [confirmation, setConfirmation] = React.useState("")
   const [password, setPassword] = React.useState("")
   const matches = confirmationMatches(confirmation, name)
   return {
-    input: { confirmation, password },
+    twoFactor,
+    blocked,
+    backupRequired,
+    input: { confirmation, password: passwordRequired ? password : "" },
     matches,
     name,
     passwordRequired,
-    ready: matches && (!passwordRequired || password.length > 0),
+    ready:
+      (!instanceId || !!rules) &&
+      !blocked &&
+      matches &&
+      (!passwordRequired || password.length > 0),
     setConfirmation,
     setPassword,
   }
@@ -67,6 +106,12 @@ export function DeleteConfirmationFields({
     from: "/_app",
     select: ({ user }) => user.email,
   })
+  if (confirmation.blocked)
+    return (
+      <p role="alert" className="text-sm text-destructive">
+        {confirmation.blocked}
+      </p>
+    )
   const typed = confirmation.input.confirmation
   return (
     <div className="grid gap-4">
@@ -102,13 +147,19 @@ export function DeleteConfirmationFields({
             htmlFor={`${id}-password`}
             className="type-technical-label pb-1 text-sm text-muted-foreground"
           >
-            Account password
+            {confirmation.twoFactor ? "Two-factor code" : "Account password"}
           </label>
           <Input
             id={`${id}-password`}
-            type="password"
-            autoComplete="current-password"
-            placeholder="Enter your account password"
+            type={confirmation.twoFactor ? "text" : "password"}
+            autoComplete={
+              confirmation.twoFactor ? "one-time-code" : "current-password"
+            }
+            placeholder={
+              confirmation.twoFactor
+                ? "Authenticator or backup code"
+                : "Enter your account password"
+            }
             value={confirmation.input.password}
             onChange={(event) =>
               confirmation.setPassword(event.currentTarget.value)

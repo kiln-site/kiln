@@ -41,9 +41,15 @@ export const ServerDeleteDialog = React.memo(function ServerDeleteDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const queryClient = useQueryClient()
-  const confirmation = useDeleteConfirmation(target.name)
+  const confirmation = useDeleteConfirmation(
+    target.name,
+    open ? target.id : undefined,
+    target.backupAvailable
+  )
   const [error, setError] = React.useState<string | null>(null)
-  const [createBackup, setCreateBackup] = React.useState(target.backupAvailable)
+  const [backupChosen, setCreateBackup] = React.useState(target.backupAvailable)
+  const createBackup =
+    backupChosen || (confirmation.backupRequired && target.backupAvailable)
   const [backupDestination, setBackupDestination] = React.useState("local")
   const deletion = useMutation({
     mutationFn: (input: { createBackup: boolean; storageId: string | null }) =>
@@ -140,6 +146,7 @@ export const ServerDeleteDialog = React.memo(function ServerDeleteDialog({
           onSubmit={(event) => void removeServer(event)}
         >
           <FinalBackupFields
+            required={confirmation.backupRequired}
             available={target.backupAvailable}
             createBackup={createBackup}
             destination={backupDestination}

@@ -8,10 +8,11 @@ import { runAppEffect } from "@/effect/runtime"
 export function reserveInstanceId(
   kind: DirectoryKind,
   requestKey: string | null = null,
-  relayId: string | null = null
+  relayId: string | null = null,
+  creatorCredentialId: string | null = null
 ): Promise<string> {
   return runAppEffect(
     "instanceIds.reserve",
-    reserveInstanceIdEffect(kind, requestKey, relayId)
+    reserveInstanceIdEffect(kind, requestKey, relayId, creatorCredentialId)
   )
 }

@@ -1,3 +1,12 @@
+import { matchingPolicies } from "@/effect/security-policies"
+import { Database } from "@/effect/database"
+import { policyExamples } from "@/migrations/0135_policy_examples"
+import {
+  changePolicy,
+  policyDirectory,
+  instancePolicies,
+} from "./security-policies.server"
+import type { SecurityPolicy } from "@/lib/security-policies"
 import { randomUUID } from "node:crypto"
 
 import { assert, layer } from "@effect/vitest"
@@ -86,6 +95,8 @@ const password = "correct horse battery"
 // Who may delete what: the owner the game server (test/resource-deletion.ts)
 // and, once `seed` adds them, the App through its Relay and the database;
 // the stranger nothing. Each has a password.
+// seedDeletion waits for earlier operations to settle. These integration tests
+// use the live clock so that wait can expire after an interrupted run.
 const seed = (engine: "postgres" | "redis" = "postgres") =>
   Effect.gen(function* () {
     yield* seedDeletion
@@ -242,6 +253,297 @@ const cliCredential = "3f6c1b8e-2a4d-4c7f-9b1e-5d8a0c2e4f61"
 
 describeMysql("Deleting an instance", () => {
   layer(Lanes)((it) => {
+    it.effect(
+      "preserves older links on a rename and only shortens applicable write links on a limit change",
+      () =>
+        Effect.gen(function* () {
+          yield* seed()
+          const user: AuthenticatedUser = { ...owner, role: "admin" }
+          const policy = (yield* policyDirectory(user)).policies.find(
+            (p) => p.cliHours !== null
+          )!
+          const issued = Date.UTC(2026, 0, 1)
+          const hour = 3600000
+          const long = issued + 2160 * hour
+          const short = issued + hour
+          for (const [name, expires_at] of [
+            ["agent", long],
+            ["short", short],
+            ["viewer", null],
+            ["excluded", long],
+          ] as const) {
+            yield* insertRows("cli_credential", {
+              id: randomUUID(),
+              user_id: name === "excluded" ? stranger.id : owner.id,
+              name,
+              token_hash: name,
+              access_mode: name === "viewer" ? "read_only" : "full_access",
+              created_at: issued,
+              expires_at,
+            })
+          }
+          const expirations = selectRows<{
+            name: string
+            expires_at: number | null
+          }>("cli_credential").pipe(
+            Effect.map((rows) =>
+              Object.fromEntries(
+                rows.map((r) => [
+                  r.name,
+                  r.expires_at === null ? null : Number(r.expires_at),
+                ])
+              )
+            )
+          )
+          const save = (policy: SecurityPolicy) =>
+            runOperation(
+              changePolicy,
+              {
+                policy,
+                action: "save",
+                proof: password,
+                headers: new Headers(),
+              },
+              { user }
+            )
+          const existing = { agent: long, short, viewer: null, excluded: long }
+          yield* save({ ...policy, name: "Office" })
+          assert.deepStrictEqual(yield* expirations, existing)
+          const scoped = {
+            ...policy,
+            revision: policy.revision + 1,
+            exclude: [{ target: "user" as const, subject: stranger.id }],
+          }
+          yield* save(scoped)
+          assert.deepStrictEqual(yield* expirations, existing)
+          yield* save({ ...scoped, revision: scoped.revision + 1, cliHours: 2 })
+          assert.deepStrictEqual(yield* expirations, {
+            ...existing,
+            agent: issued + 2 * hour,
+          })
+          yield* save({ ...policy, revision: scoped.revision + 2, cliHours: 2 })
+          assert.deepStrictEqual(yield* expirations, {
+            ...existing,
+            agent: issued + 2 * hour,
+            excluded: issued + 2 * hour,
+          })
+        }).pipe(TestClock.withLive)
+    )
+    it.effect(
+      "only changes the stored policy state and verifies the original rules before weakening them",
+      () =>
+        Effect.gen(function* () {
+          yield* seed()
+          yield* policyExamples.run
+          const admin: AuthenticatedUser = { ...owner, role: "admin" }
+          const change = (
+            policy: SecurityPolicy,
+            action: "enable" | "disable" | "remove" | "save",
+            proof = "",
+            user = admin
+          ) =>
+            runOperation(
+              changePolicy,
+              { policy, action, proof, headers: new Headers() },
+              { user }
+            )
+          const directory = yield* policyDirectory(admin)
+          const backup = directory.policies.find((p) => p.finalBackup)!
+          const secondFactor = directory.policies.find(
+            (p) => p.access === "twoFactor"
+          )!
+          const rules = instancePolicies(admin, serverId).pipe(
+            Effect.map((p) => p.rules)
+          )
+          assert.isFalse((yield* rules).finalBackup)
+          yield* refusal(change(backup, "enable", "", owner))
+          yield* change(
+            { ...backup, finalBackup: false, preventDelete: true },
+            "enable"
+          )
+          assert.isTrue((yield* rules).finalBackup)
+          assert.isFalse((yield* rules).preventDelete)
+          const active = {
+            ...backup,
+            enabled: true,
+            revision: backup.revision + 1,
+          }
+          yield* refusal(change(active, "disable", "wrong"))
+          yield* refusal(change(active, "remove"))
+          assert.isTrue((yield* rules).finalBackup)
+          yield* change(active, "disable", password)
+          assert.isFalse((yield* rules).finalBackup)
+          yield* refusal(change(active, "enable"))
+          yield* change(
+            { ...backup, revision: active.revision + 1 },
+            "remove",
+            password
+          )
+          assert.isFalse(
+            (yield* policyDirectory(admin)).policies.some(
+              (p) => p.id === backup.id
+            )
+          )
+          yield* change(secondFactor, "enable", "", {
+            ...admin,
+            twoFactorEnabled: true,
+          })
+          const altered = {
+            ...secondFactor,
+            enabled: true,
+            revision: secondFactor.revision + 1,
+            access: "password" as const,
+          }
+          for (const action of ["disable", "remove", "save"] as const) {
+            assert.strictEqual(
+              yield* refusal(change(altered, action, password)),
+              "TwoFactorRequiredError"
+            )
+          }
+          assert.strictEqual((yield* rules).access, "twoFactor")
+          const platform = yield* matchingPolicies(admin.id)
+          assert.isTrue(platform.some((p) => p.id === secondFactor.id))
+        }).pipe(TestClock.withLive)
+    )
+
+    it.effect(
+      "keeps Adjust policies scoped and checks the previous target on edits",
+      () =>
+        Effect.gen(function* () {
+          yield* seed()
+          const policy: SecurityPolicy = {
+            enabled: true,
+            exclude: [],
+            id: randomUUID(),
+            revision: 0,
+            target: "resource",
+            subject: serverId,
+            name: "Guard",
+            deletion: null,
+            move: null,
+            access: null,
+            preventDelete: true,
+            finalBackup: false,
+            cliHours: null,
+          }
+          const save = (p: SecurityPolicy, proof = password) =>
+            runOperation(
+              changePolicy,
+              { policy: p, action: "save", proof, headers: new Headers() },
+              { user: owner }
+            )
+          yield* refusal(save(policy))
+          yield* alsoOn(serverId, "access.policies")
+          yield* refusal(save(policy, "wrong"))
+          yield* save(policy)
+          yield* runOperation(
+            changePolicy,
+            {
+              policy: { ...policy, revision: 1 },
+              action: "disable",
+              proof: password,
+              headers: new Headers(),
+            },
+            { user: owner }
+          )
+          const disabled = yield* instancePolicies(owner, serverId)
+          assert.isFalse(disabled.rules.preventDelete)
+          const editable = disabled.editable.find((p) => p.id === policy.id)!
+          assert.isFalse(editable.enabled)
+          yield* runOperation(
+            changePolicy,
+            {
+              policy: editable,
+              action: "enable",
+              proof: "",
+              headers: new Headers(),
+            },
+            { user: owner }
+          )
+          assert.isTrue(
+            (yield* instancePolicies(owner, serverId)).rules.preventDelete
+          )
+          yield* refusal(
+            save({ ...policy, preventDelete: false, deletion: "none" })
+          )
+          yield* refusal(save({ ...policy, revision: 3, subject: databaseId }))
+          yield* refusal(
+            save({ ...policy, revision: 3, target: "all", subject: "" })
+          )
+          yield* alsoOn(databaseId, "access.policies")
+          const other = { ...policy, id: randomUUID(), subject: databaseId }
+          yield* save(other)
+          const db = yield* Database
+          yield* db.execute(
+            "test.revokePolicy",
+            "DELETE s FROM kiln_access_selection s JOIN kiln_access_grant g ON s.access_id=g.id WHERE g.resource_id=? AND s.selection_key='access.policies'",
+            [serverId]
+          )
+          yield* refusal(save({ ...other, id: policy.id, revision: 3 }))
+          assert.strictEqual(
+            yield* refusal(remove("server")),
+            "PermissionDeniedError"
+          )
+          assert.strictEqual(
+            yield* refusal(remove("database")),
+            "PermissionDeniedError"
+          )
+        }).pipe(TestClock.withLive),
+      60_000
+    )
+
+    it.effect(
+      "removes deleted instance policies and only their own exclusions",
+      () =>
+        Effect.gen(function* () {
+          yield* seed()
+          const user: AuthenticatedUser = { ...owner, role: "admin" }
+          const base = (yield* policyDirectory(user)).policies.find(
+            (p) => p.target === "all"
+          )!
+          const save = (policy: SecurityPolicy) =>
+            runOperation(
+              changePolicy,
+              {
+                policy,
+                action: "save",
+                proof: password,
+                headers: new Headers(),
+              },
+              { user }
+            )
+          const local = {
+            ...base,
+            id: randomUUID(),
+            revision: 0,
+            target: "resource" as const,
+            subject: serverId,
+            exclude: [],
+          }
+          yield* save(local)
+          const scoped = {
+            ...base,
+            exclude: [
+              ...base.exclude,
+              { target: "resource" as const, subject: serverId },
+            ],
+          }
+          yield* save(scoped)
+          yield* remove("server")
+          assert.strictEqual(
+            (yield* until(serverId, ["completed", "failed"]))?.status,
+            "completed"
+          )
+          const { policies } = yield* policyDirectory(user)
+          assert.isFalse(policies.some((p) => p.id === local.id))
+          const kept = policies.find((p) => p.id === base.id)!
+          assert.deepStrictEqual(kept.exclude, base.exclude)
+          assert.isAbove(kept.revision, base.revision + 1)
+          yield* save({ ...kept, name: "After cleanup" })
+        }).pipe(TestClock.withLive),
+      90_000
+    )
+
     it.effect(
       "deletes a game server, an App and a database, each as its own permission says",
       () =>

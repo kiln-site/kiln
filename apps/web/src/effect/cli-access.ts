@@ -1,3 +1,5 @@
+import { matchingPolicies } from "./security-policies"
+import { effectiveRules } from "@/lib/security-policies"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 
 import {
@@ -220,7 +222,7 @@ export const inspectCliAuthorizationEffect = Effect.fn("cli.device.inspect")(
 
 export const approveCliAuthorizationEffect = Effect.fn("cli.device.approve")(
   function* (input: {
-    duration: CliAccessDuration
+    duration: CliAccessDuration | number
     mode: CliAccessMode
     user: AuthenticatedUser
     userCode: string
@@ -255,7 +257,28 @@ export const approveCliAuthorizationEffect = Effect.fn("cli.device.approve")(
     const credentialId = randomUUID()
     const accessToken = `${cliAccessTokenPrefix}${randomBytes(32).toString("base64url")}`
     const now = yield* Clock.currentTimeMillis
-    const credentialExpiresAt = expirationForDuration(input.duration, now)
+    const limit =
+      input.mode === "full_access"
+        ? effectiveRules(yield* matchingPolicies(input.user.id)).cliHours
+        : null
+    // A custom maximum shown at approval can change before submission.
+    // Never let a stale selection extend the duration allowed for this account.
+    if (
+      typeof input.duration === "number" &&
+      (!limit || input.duration !== limit)
+    ) {
+      return yield* invalidGrant(
+        "The CLI write limit changed. Refresh before approving."
+      )
+    }
+    const requestedExpiry =
+      typeof input.duration === "number"
+        ? now + input.duration * 3600000
+        : expirationForDuration(input.duration, now)
+    const credentialExpiresAt =
+      limit && requestedExpiry
+        ? Math.min(requestedExpiry, now + limit * 3600000)
+        : requestedExpiry
     yield* database.transaction("cli.device.approve", (transaction) =>
       Effect.gen(function* () {
         const rows = yield* transaction.queryRows<CliDeviceRow>(
@@ -396,10 +419,12 @@ export const pollCliDeviceTokenEffect = Effect.fn("cli.device.poll")(function* (
     "cli.device.poll",
     `SELECT device.client_name, device.expires_at, device.status,
               device.access_mode, device.authorized_at,
-              device.credential_expires_at, device.credential_id,
+              credential.expires_at AS credential_expires_at, device.credential_id,
               device.last_polled_at, device.token_ciphertext, device.user_id,
               account.email AS account_email, account.name AS account_name
          FROM ${databaseTable("cli_device")} device
+         LEFT JOIN ${databaseTable("cli_credential")} credential
+           ON credential.id = device.credential_id
          LEFT JOIN ${databaseTable("user")} account
            ON account.id = device.user_id
         WHERE device.device_code_hash = ?

@@ -82,12 +82,12 @@ const cliAnswerAudit = ({
 }) => (context.requestId ? { id: context.requestId, kind: "cli-device" } : null)
 
 export const approveCliAuthorizationOperation = operation<
-  CliAnswer & { duration: CliAccessDuration; mode: CliAccessMode }
+  CliAnswer & { duration: CliAccessDuration | number; mode: CliAccessMode }
 >()({
   name: "cli.device.approve",
   doing: "Answering this CLI sign-in",
   authorize: authorizeCliAnswer,
-  locks: cliAnswerLocks,
+  locks: (args) => [...cliAnswerLocks(args), shared("security-policies")],
   // Read the account again now its lane is held: one disabled since the
   // request began mustn't link a CLI.
   run: ({ context, input }) =>

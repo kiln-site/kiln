@@ -695,7 +695,7 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
   const requestKey = `app.kilnFile.create:${user.id}:${data.idempotencyKey}`
   const id = await runAppEffect(
     "apps.create.reserveId",
-    reserveInstanceIdEffect("app", requestKey)
+    reserveInstanceIdEffect("app", requestKey, null, caller.credentialId)
   )
   // Its databases, each one already on its Relay or one reserved for it,
   // so a retry makes the same.
@@ -723,7 +723,12 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
         existing ??
         (await runAppEffect(
           "apps.create.reserveId",
-          reserveInstanceIdEffect("database", `${requestKey}:database:${key}`)
+          reserveInstanceIdEffect(
+            "database",
+            `${requestKey}:database:${key}`,
+            null,
+            caller.credentialId
+          )
         )),
       key,
     })

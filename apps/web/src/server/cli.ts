@@ -1,3 +1,5 @@
+import { matchingPolicies } from "@/effect/security-policies"
+import { effectiveRules } from "@/lib/security-policies"
 import { createServerFn } from "@tanstack/react-start"
 import { getRequestHeaders } from "@tanstack/react-start/server"
 import {
@@ -53,10 +55,22 @@ export const getCliAuthorizationRequest = createServerFn({ method: "GET" })
     }
   })
 
+export const getCliWriteLimit = createServerFn({ method: "GET" })
+  .validator(z.object({ sessionId: z.string().min(1).max(128).optional() }))
+  .handler(async ({ data }) => {
+    const active = await requireAuthenticatedUser()
+    const user = data.sessionId
+      ? await findBrowserAccountUser(getRequestHeaders(), data.sessionId)
+      : active
+    return effectiveRules(
+      await runAppEffect("cli.writeLimit", matchingPolicies(user.id))
+    ).cliHours
+  })
+
 export const approveCliAuthorization = createServerFn({ method: "POST" })
   .validator(
     userCodeInputSchema.extend({
-      duration: cliAccessDurationSchema,
+      duration: cliAccessDurationSchema.or(z.int().min(1).max(8760)),
       mode: cliAccessModeSchema,
       // Another account signed in on this browser to link the CLI as,
       // without making it the account every tab uses.

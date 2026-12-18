@@ -1,3 +1,4 @@
+import { EffectivePolicies } from "@/components/effective-policies"
 import {
   InfoDangerAction,
   InfoDangerZone,
@@ -107,6 +108,7 @@ export function ServerInfoPage({
           }}
         />
       ) : null}
+      <EffectivePolicies id={instance.id} />
       {permissions.deleteServer ? (
         <ServerDangerZone
           instance={instance}

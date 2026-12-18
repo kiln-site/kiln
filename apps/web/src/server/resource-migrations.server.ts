@@ -1,3 +1,8 @@
+import { getRequest } from "@tanstack/react-start/server"
+import { instanceKind } from "@workspace/contracts"
+import { matchingPolicies } from "@/effect/security-policies"
+import { effectiveRules, strongest } from "@/lib/security-policies"
+import { verifyAction } from "@/server/policy-verification.server"
 // The migration server functions in ./resource-migrations authenticate the
 // caller and hand the signed-in user to these handlers.
 import { nounLabel, type ResourceLimits } from "@workspace/contracts"
@@ -332,6 +337,24 @@ export async function startResourceMigrationHandler(
     options,
     source: { id: data.id, relayId: relay.id },
   })
+  if (kind.kind !== "volume" && (moved || options.copyAccess)) {
+    const rules = effectiveRules(
+      await runAppEffect(
+        "policy.migration",
+        matchingPolicies(user.id, [
+          { resourceType: kind.kind, resourceId: data.id, relayId: relay.id },
+        ])
+      )
+    )
+    await verifyAction(
+      user,
+      strongest([
+        moved ? rules.move : null,
+        options.copyAccess ? rules.access : null,
+      ]),
+      !!credentialId
+    )
+  }
   // Read now, before anything is made or stopped: a move that couldn't hand
   // them over would stop the old one first and fail at its end.
   if (options.moveWebRoutes) {
@@ -359,6 +382,17 @@ export async function startResourceMigrationHandler(
   // Deleting the old one backs it up first, to a destination they may use.
   if (options.deleteSource) {
     await requireDeleteConfirmation({
+      ...(kind.kind === "volume"
+        ? {}
+        : {
+            instance: {
+              kind: instanceKind(kind.kind),
+              id: data.id,
+              relayId: relay.id,
+            },
+            finalBackup: kind.kind !== "app" && kind.finalBackup !== false,
+            ...(credentialId ? {} : { headers: getRequest().headers }),
+          }),
       confirmation: data.confirmation?.confirmation ?? "",
       name: description.name,
       password: data.confirmation?.password ?? "",

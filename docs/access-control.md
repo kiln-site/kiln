@@ -8,6 +8,9 @@ implications between permissions live in
 [`packages/contracts/src/access-permissions.ts`](../packages/contracts/src/access-permissions.ts);
 Hearth, the CLI, and Relays all read that one list.
 
+[Security policies](security-policies.md) can require additional verification for
+moves, deletions and access changes. They can also limit CLI write access.
+
 ## Accounts
 
 Addresses are trimmed and lowercased, and each belongs to one account.

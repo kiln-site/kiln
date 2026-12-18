@@ -361,6 +361,7 @@ export const deletionRequest = Effect.fn("cli.delete.request")(function* <E, R>(
     readonly storage: Option.Option<string | null>
     readonly noBackup: boolean
     readonly passwordStdin: boolean
+    readonly noPassword?: boolean
   },
   check: Effect.Effect<void, E, R>
 ) {
@@ -383,13 +384,17 @@ export const deletionRequest = Effect.fn("cli.delete.request")(function* <E, R>(
   }
   // With --json, stderr holds at most one JSON document, which a prompt
   // would break.
-  if ((yield* Json) && !input.passwordStdin) {
+  if (input.noPassword && input.passwordStdin)
+    return yield* usageError("Choose --no-password or --password-stdin.")
+  if ((yield* Json) && !input.passwordStdin && !input.noPassword) {
     return yield* usageError(
       "With --json, pipe your account password with --password-stdin."
     )
   }
   yield* check
-  const password = yield* accountPassword(input.passwordStdin)
+  const password = input.noPassword
+    ? ""
+    : yield* accountPassword(input.passwordStdin)
   return Option.match(input.storage, {
     onNone: () => ({
       confirmation,
@@ -412,7 +417,17 @@ export const deletionRequest = Effect.fn("cli.delete.request")(function* <E, R>(
 export const remove = (kind?: InstanceKind) =>
   Command.make(
     "delete",
-    { id: instanceId, ...deletionFlags("kiln info") },
+    {
+      id: instanceId,
+      ...deletionFlags("kiln info"),
+      noPassword: Flag.Boolean("no-password").pipe(
+        Flag.withoutNegation,
+        Flag.withDefault(false),
+        Flag.withDescription(
+          "Skip the password prompt only where a policy allows it"
+        )
+      ),
+    },
     asking((input) =>
       Effect.gen(function* () {
         const payload = yield* deletionRequest(
@@ -435,6 +450,7 @@ export const remove = (kind?: InstanceKind) =>
   ).pipe(
     described(
       kind,
-      (instance) => `Permanently delete ${instance}; asks for your password`
+      (instance) =>
+        `Permanently delete ${instance} (password required by default)`
     )
   )

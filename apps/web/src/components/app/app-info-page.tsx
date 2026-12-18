@@ -1,3 +1,4 @@
+import { EffectivePolicies } from "@/components/effective-policies"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -87,6 +88,7 @@ function AppInfoContent({ app }: { app: App }) {
             }}
           />
         ) : null}
+        <EffectivePolicies id={app.id} />
         {app.permissions.includes("app.delete") ? (
           <AppDangerZone app={app} />
         ) : null}

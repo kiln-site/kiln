@@ -714,8 +714,9 @@ takes both:
 - Saving a file creates it when nothing is at its path yet, and the
   folders above it that aren't there (`files.save`, as the editor saves).
 - Deleting a backup takes its ID typed again; deleting an instance takes its
-  name and the account password, and a final backup only when asked, with
-  where it goes. A final backup that can't be taken (an App's, a database
+  exact name and the account password by default. An empty password
+  works only when [policies](security-policies.md) exempt this link.
+  A required final backup must include its destination. A final backup that can't be taken (an App's, a database
   whose engine has no dumps, that isn't running or that its Relay has
   nothing of) is refused, by the rule the page's dialog follows too,
   saying so, before anything is frozen; it is never skipped. One that
@@ -871,4 +872,4 @@ anything changes. An instance's `info` names the group it is in.
    operation. An exception goes in `readOnlyCliEndpoints` or
    `cliEndpointsNotOperations` with its reason. An endpoint that deletes
    an instance goes in `confirmedCliDeletions`, and must reach the same
-   name-and-password check the pages' deletions do.
+   name and deletion policy checks the pages' deletions do.

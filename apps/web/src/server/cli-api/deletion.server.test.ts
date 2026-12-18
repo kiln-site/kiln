@@ -1,5 +1,8 @@
+import { seedPolicy } from "@/migrations/0132_security_policies"
+import { randomUUID } from "node:crypto"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
+import { TestClock } from "effect/testing"
 import { afterAll, vi } from "vite-plus/test"
 
 import { Database } from "@/effect/database"
@@ -79,6 +82,109 @@ const deletions = selectRows<{ backup_id: string | null; status: string }>(
 
 describeMysql("deleting an instance from the CLI", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "requires the exact name even for an excluded instance",
+      () =>
+        Effect.gen(function* () {
+          const token = yield* seed
+          const tag = (yield* selectRows<{ id: string }>("tag"))[0]!.id
+          yield* insertRows("tag_member", { tag_id: tag, subject_id: serverId })
+          const request = { finalBackup: false, password: "" }
+          assert.strictEqual(
+            (yield* remove(token, { ...request, confirmation: "Wrong" }))
+              .status,
+            403
+          )
+          const deleted = yield* remove(token, {
+            ...request,
+            confirmation: "Survival",
+          })
+          assert.strictEqual(deleted.status, 200, deleted.text)
+          yield* operationsEnded
+        }).pipe(TestClock.withLive),
+      120_000
+    )
+    it.effect(
+      "only exempts the creating credential while tagged and still enforces stronger rules",
+      () =>
+        Effect.gen(function* () {
+          const other = yield* seed
+          const creator = yield* insertCliCredential(owner.id)
+          const db = yield* Database
+          yield* db.execute(
+            "test.creator",
+            "UPDATE kiln_instance_id SET creator_credential_id=? WHERE id=?",
+            [creator.id, serverId]
+          )
+          const tag = (yield* selectRows<{ id: string }>("tag"))[0]!.id
+          const addPolicy = (rules: Record<string, unknown>) => {
+            const definition = {
+              id: randomUUID(),
+              revision: 1,
+              name: "Cleanup",
+              target: "tag",
+              subject: tag,
+              deletion: "creator",
+              move: null,
+              access: null,
+              preventDelete: false,
+              finalBackup: false,
+              cliHours: null,
+              ...rules,
+            }
+            return seedPolicy({ ...definition, exclude: [] })
+          }
+          yield* addPolicy({})
+          const request = {
+            confirmation: "Survival",
+            finalBackup: false,
+            password: "",
+          }
+          assert.strictEqual(
+            (yield* remove(creator.token, request)).status,
+            403
+          )
+          yield* insertRows("tag_member", { tag_id: tag, subject_id: serverId })
+          assert.strictEqual((yield* remove(other, request)).status, 403)
+          assert.strictEqual(
+            (yield* remove(creator.token, {
+              ...request,
+              confirmation: "Other",
+            })).status,
+            403
+          )
+          for (const rules of [
+            { preventDelete: true },
+            { finalBackup: true },
+            { deletion: "password" },
+            { deletion: "twoFactor" },
+          ]) {
+            yield* addPolicy({
+              target: "all",
+              subject: "",
+              deletion: null,
+              ...rules,
+            })
+            const result = yield* remove(creator.token, request)
+            assert.strictEqual(result.status, 403, result.text)
+            yield* db.execute(
+              "test.clearRule",
+              "DELETE FROM kiln_security_policy WHERE target='all' AND JSON_UNQUOTE(JSON_EXTRACT(definition,'$.name'))='Cleanup'",
+              []
+            )
+          }
+          assert.lengthOf(yield* deletions, 0)
+          const deleted = yield* remove(creator.token, request)
+          assert.strictEqual(deleted.status, 200, deleted.text)
+          assert.strictEqual(
+            (yield* deletionUntil(serverId, ["completed"]))?.status,
+            "completed"
+          )
+          yield* operationsEnded
+        }).pipe(TestClock.withLive),
+      120_000
+    )
+
     it.effect(
       "refuses without the server's name and the account password, starting nothing",
       () =>

@@ -476,10 +476,11 @@ An App's change takes effect when it next deploys (`deployRequired`), which
 the command says with what to run. An update that leaves the port as it is
 saves nothing.
 
-Deleting asks for the instance's exact name with `--confirm` and your account
-password, prompted for in a terminal or piped with `--password-stdin` (which
-`--json` requires), and
-either `--storage` for where its final backup goes or `--no-backup` to
+Deleting asks for the instance's exact name with `--confirm` and, by default,
+your account password. Use the terminal prompt or `--password-stdin`.
+Where a [policy](../../docs/security-policies.md) exempts your CLI link,
+pass `--no-password` instead. JSON mode requires one of these two flags.
+Choose `--storage` for where its final backup goes or `--no-backup` to
 delete it without one. A final backup Hearth can't take, such as an App's,
 is refused rather than skipped. A deletion that outlasts Hearth's wait goes
 on in the background; the CLI says so and succeeds.

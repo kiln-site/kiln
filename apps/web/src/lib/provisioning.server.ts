@@ -42,8 +42,16 @@ export function abandonPreparedProvisioning(
  * Reserves the instance ID a new game server gets. A retried request with
  * the same key gets the same ID, so it provisions the same server again.
  */
-export function reserveServerInstanceIdEffect(requestKey: string) {
-  return reserveInstanceIdEffect("server", `server.create:${requestKey}`)
+export function reserveServerInstanceIdEffect(
+  requestKey: string,
+  credentialId?: string | null
+) {
+  return reserveInstanceIdEffect(
+    "server",
+    `server.create:${requestKey}`,
+    null,
+    credentialId
+  )
 }
 
 /**

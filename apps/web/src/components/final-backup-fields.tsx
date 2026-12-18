@@ -18,6 +18,7 @@ import { backupStorageQueryOptions } from "@/lib/query-options"
  * "local" or a destination's ID.
  */
 export const FinalBackupFields = React.memo(function FinalBackupFields({
+  required = false,
   available = true,
   createBackup,
   destination,
@@ -29,6 +30,7 @@ export const FinalBackupFields = React.memo(function FinalBackupFields({
   onCreateBackupChange,
   onDestinationChange,
 }: {
+  required?: boolean
   available?: boolean
   createBackup: boolean
   destination: string
@@ -65,7 +67,7 @@ export const FinalBackupFields = React.memo(function FinalBackupFields({
           aria-label={label}
           checked={createBackup}
           className="mt-0.5 size-4 rounded-[3px] border-input accent-primary"
-          disabled={!available || pending}
+          disabled={required || !available || pending}
           type="checkbox"
           onChange={(event) =>
             onCreateBackupChange(event.currentTarget.checked)
@@ -75,6 +77,7 @@ export const FinalBackupFields = React.memo(function FinalBackupFields({
           <span className="flex items-center gap-2 text-sm font-medium">
             <Archive className="size-4 text-muted-foreground" />
             {label}
+            {required ? " · Required by policy" : ""}
           </span>
           {available ? (
             hint ? (

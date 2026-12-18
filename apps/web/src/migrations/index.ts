@@ -128,6 +128,10 @@ import { scheduleNodes } from "./0128_schedule_nodes"
 import { scheduleAllInstances } from "./0129_schedule_all_instances"
 import { defaultTagSchedules } from "./0130_default_tag_schedules"
 import { tagBackupPolicies } from "./0131_tag_backup_policies"
+import { securityPolicies } from "./0132_security_policies"
+import { cliCreators } from "./0133_cli_creators"
+import { policyDefaults } from "./0134_policy_defaults"
+import { policyExamples } from "./0135_policy_examples"
 import { tunnelHttps } from "@/migrations/0125_tunnel_https"
 import { tagTargets } from "./0124_tag_targets"
 
@@ -262,4 +266,8 @@ export const migrations: ReadonlyArray<Migration> = [
   scheduleAllInstances,
   defaultTagSchedules,
   tagBackupPolicies,
+  securityPolicies,
+  cliCreators,
+  policyDefaults,
+  policyExamples,
 ]

@@ -1,7 +1,9 @@
 import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
 import { listTagRetention } from "./backup-tag-retention.server"
+import { readPolicies } from "@/effect/security-policies"
+import { verifyAction } from "./policy-verification.server"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
-import { recoverPromise } from "@/effect/promise"
+import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
@@ -19,7 +21,13 @@ import {
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { TagChange } from "@/lib/tags"
 import type { TagEffect, TagEffectStep } from "@/lib/tag-effects"
-import { exclusive, partKey, relayKey, resourceKey } from "@/operations/lanes"
+import {
+  shared,
+  exclusive,
+  partKey,
+  relayKey,
+  resourceKey,
+} from "@/operations/lanes"
 import { PermissionDeniedError, StateConflictError } from "@/effect/errors"
 import {
   operation,
@@ -134,18 +142,19 @@ export const listTags = Effect.fn("Tags.list")(function* (
   }
 })
 
-/**
- * What tagging an instance sets off, by tag: the schedules that follow it
- * and the backup policy it applies. Schedules are administrators'
- * to see, so anyone else gets nothing.
- */
+// Tag effects expose administrator-only schedule and policy names.
+const tagPolicies = readPolicies("tag").pipe(
+  Effect.map((policies) => policies.filter((p) => p.enabled))
+)
+
+/** What tagging an instance sets off, by tag. */
 export const listTagEffects = Effect.fn("Tags.effects")(function* (
   user: AuthenticatedUser
 ) {
   const effects: Record<string, Array<TagEffect>> = {}
   if (!isPlatformAdmin(user)) return effects
   const db = yield* Database
-  const [schedules, steps, retention, variables] = yield* Effect.all(
+  const [schedules, steps, retention, variables, policies] = yield* Effect.all(
     [
       db.queryRows<
         RowDataPacket & {
@@ -185,6 +194,7 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
           WHERE scope_kind='tag'
           ORDER BY name`
       ),
+      tagPolicies,
     ],
     { concurrency: "unbounded" }
   )
@@ -206,6 +216,17 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
   }
   const add = (tagId: string, effect: TagEffect) =>
     (effects[tagId] ??= []).push(effect)
+  for (const policy of policies) {
+    if (policy.target === "tag")
+      add(policy.subject, {
+        kind: "policy",
+        name: policy.name,
+        excluded: false,
+      })
+    for (const ref of policy.exclude)
+      if (ref.target === "tag")
+        add(ref.subject, { kind: "policy", name: policy.name, excluded: true })
+  }
   for (const schedule of schedules)
     add(schedule.tag_id, {
       kind: "schedule",
@@ -224,14 +245,17 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
   return effects
 })
 
-// Only installs supply names. Manual edits still target a stable tag ID.
+// Only the creation flow can apply initial tags by name or ID. Manual
+// edits go through the public TagChange schema and require verification
+// when they weaken a policy on an existing instance.
 type Change =
   | TagChange
+  | { action: "install"; add: string[]; subjects: string[] }
   | { action: "apply"; names: string[]; subjects: string[] }
 
 const affected = Effect.fnUntraced(function* (input: Change) {
   const db = yield* Database
-  if (input.action !== "assign" && input.action !== "apply")
+  if (!("subjects" in input))
     return {
       ids: [input.action === "create" ? randomUUID() : input.id],
       targets: [],
@@ -246,7 +270,13 @@ const affected = Effect.fnUntraced(function* (input: Change) {
           `SELECT id FROM ${t("tag")} WHERE name IN (${marks(input.names)})`,
           input.names
         )).map(({ id }) => id)
-      : [...new Set([...input.add, ...input.remove])]
+      : [
+          ...new Set(
+            input.action === "install"
+              ? input.add
+              : [...input.add, ...input.remove]
+          ),
+        ]
   if (
     input.action === "assign" &&
     (!ids.length || input.remove.some((id) => input.add.includes(id)))
@@ -331,6 +361,7 @@ export const changeTags = operation<Change>()({
     context: { ids, targets, relayIds, tunnelIds, schedules },
     input,
   }) => [
+    shared("security-policies"),
     ...(input.action === "create"
       ? []
       : ids.map((id) => exclusive(tagKey(id)))),
@@ -340,15 +371,63 @@ export const changeTags = operation<Change>()({
       exclusive(partKey(resourceKey(r.kind, r.relayId, r.id), "tags"))
     ),
     ...schedules.map((id) => exclusive(scheduleSettingsKey(id))),
-    ...(input.action === "assign"
+    ...(input.action === "assign" || input.action === "install"
       ? input.subjects
           .filter((id) => id.length === 36)
           .map((id) => exclusive(backupKey(id)))
       : [exclusive("tag-names")]),
   ],
-  run: ({ input, context: { ids, targets, relayIds, tunnelIds, schedules } }) =>
+  run: ({
+    user,
+    actor,
+    input,
+    context: { ids, targets, relayIds, tunnelIds, schedules },
+  }) =>
     Effect.gen(function* () {
       const db = yield* Database
+      // A write link must not silently lower protection by retagging
+      // an existing instance. A creator exemption still verifies provenance.
+      if (input.action === "assign" && targets.length) {
+        const weakened = (yield* tagPolicies).filter(
+          (p) =>
+            (p.target === "tag" &&
+              (input.remove.includes(p.subject) ||
+                (input.add.includes(p.subject) && p.deletion === "none"))) ||
+            p.exclude.some(
+              (e) => e.target === "tag" && input.add.includes(e.subject)
+            )
+        )
+        // A creating CLI can mark its own disposable instances. Never
+        // extend that exception to other links, tag removals or stronger rules.
+        const own =
+          actor.credentialId &&
+          !input.remove.length &&
+          weakened.length &&
+          weakened.every(
+            (p) =>
+              p.deletion === "password" &&
+              !p.finalBackup &&
+              !p.preventDelete &&
+              !p.move &&
+              !p.access
+          )
+            ? yield* db.queryRows(
+                "policies.tagCreator",
+                `SELECT id FROM ${t("instance_id")} WHERE creator_credential_id=? AND id IN (${marks(targets)})`,
+                [actor.credentialId, ...targets.map((t) => t.id)]
+              )
+            : []
+        if (weakened.length && own.length !== targets.length) {
+          const admin = yield* platformAdministrator(user)
+          yield* promiseEffect(() =>
+            verifyAction(
+              admin,
+              admin.twoFactorEnabled ? "twoFactor" : "password",
+              !!actor.credentialId
+            )
+          )
+        }
+      }
       let id = ids[0]!
       const change = db.transaction("tags.change", (tx) =>
         Effect.gen(function* () {
@@ -377,17 +456,25 @@ export const changeTags = operation<Change>()({
             return []
           }
           if (input.action === "delete") {
+            const [excluded] = yield* tx.queryRows(
+              `SELECT 1 FROM ${t("security_policy_exclusion")} WHERE target='tag' AND subject=? LIMIT 1`,
+              [id]
+            )
+            if (excluded)
+              return yield* invalidTag(
+                "Remove this tag from policy exclusions first."
+              )
             yield* tx.execute(
               `DELETE st FROM ${t("schedule_tag")} st JOIN ${t("schedule")} s ON s.id=st.schedule_id WHERE st.tag_id=? AND s.deleted_at IS NOT NULL`,
               [id]
             )
             const refs = yield* tx.queryRows(
-              `SELECT 1 FROM ${t("schedule_tag")} WHERE tag_id=? UNION ALL SELECT 1 FROM ${t("shared_variable")} WHERE scope_kind='tag' AND scope_id=? UNION ALL SELECT 1 FROM ${t("backup_tag_retention")} WHERE tag_id=? LIMIT 1`,
-              [id, id, id]
+              `SELECT 1 FROM ${t("schedule_tag")} WHERE tag_id=? UNION ALL SELECT 1 FROM ${t("shared_variable")} WHERE scope_kind='tag' AND scope_id=? UNION ALL SELECT 1 FROM ${t("backup_tag_retention")} WHERE tag_id=? UNION ALL SELECT 1 FROM ${t("security_policy")} WHERE target='tag' AND subject=? LIMIT 1`,
+              [id, id, id, id]
             )
             if (refs.length)
               return yield* invalidTag(
-                "This tag is still a target. Remove it from schedules, variables or backup retention first."
+                "This tag is still a target. Remove it from policies, schedules, variables or backup retention first."
               )
             yield* tx.execute(`DELETE FROM ${t("tag")} WHERE id=?`, [id])
             return []
@@ -638,7 +725,7 @@ export async function applyInstallTags(
         () =>
           runOperationPromise(
             changeTags,
-            { action: "assign", add: tagIds, remove: [], subjects: [id] },
+            { action: "install", add: tagIds, subjects: [id] },
             caller
           ),
         () => null

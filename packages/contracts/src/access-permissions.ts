@@ -75,6 +75,7 @@ export const legacyAccessPermissions = [
 ] as const
 
 export const accessPermissions = [
+  "access.policies",
   ...legacyAccessPermissions,
   "access.read",
   "preset.read",
@@ -225,6 +226,7 @@ const permissionPlacement: Record<
   "relay.files.mount": ["relay.files", "relay"],
   "instance.create": ["resource.creation", "relay"],
   "database.create": ["resource.creation", "relay"],
+  "access.policies": ["access", "shared"],
   "access.read": ["access", "shared"],
   "access.invite": ["access", "shared"],
   "access.manage": ["access", "shared"],
@@ -401,6 +403,11 @@ const permissionCopy: Record<
   "relay.delete": {
     label: "Remove Relay",
     description: "Remove the Relay from Hearth.",
+  },
+  "access.policies": {
+    label: "Adjust policies",
+    description:
+      "Set security rules on individual instances. Shared rules still apply.",
   },
   "access.read": {
     label: "View users",

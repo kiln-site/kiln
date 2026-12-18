@@ -114,6 +114,7 @@ import { Route as AppInfraUpdatesIndexRouteImport } from './routes/_app.infra.up
 import { Route as AppInfraUpdatesChangelogRouteImport } from './routes/_app.infra.updates.changelog'
 import { Route as AppKilnInfoIndexRouteImport } from './routes/_app/kiln.info.index'
 import { Route as AppKilnInfoAlertsRouteImport } from './routes/_app/kiln.info.alerts'
+import { Route as AppKilnInfoPoliciesRouteImport } from './routes/_app/kiln.info.policies'
 import { Route as AppKilnInfoSecurityRouteImport } from './routes/_app/kiln.info.security'
 import { Route as AppKilnInfoSettingsRouteImport } from './routes/_app/kiln.info.settings'
 import { Route as AppKilnInfoUsersRouteImport } from './routes/_app/kiln.info.users'
@@ -682,6 +683,11 @@ const AppKilnInfoAlertsRoute = AppKilnInfoAlertsRouteImport.update({
   path: '/alerts',
   getParentRoute: () => AppKilnInfoRoute,
 } as any)
+const AppKilnInfoPoliciesRoute = AppKilnInfoPoliciesRouteImport.update({
+  id: '/policies',
+  path: '/policies',
+  getParentRoute: () => AppKilnInfoRoute,
+} as any)
 const AppKilnInfoSecurityRoute = AppKilnInfoSecurityRouteImport.update({
   id: '/security',
   path: '/security',
@@ -994,6 +1000,7 @@ export interface FileRoutesByFullPath {
   '/infra/groups/$groupId': typeof AppInfraGroupsGroupIdRoute
   '/infra/updates/changelog': typeof AppInfraUpdatesChangelogRoute
   '/kiln/info/alerts': typeof AppKilnInfoAlertsRoute
+  '/kiln/info/policies': typeof AppKilnInfoPoliciesRoute
   '/kiln/info/security': typeof AppKilnInfoSecurityRoute
   '/kiln/info/settings': typeof AppKilnInfoSettingsRoute
   '/kiln/info/users': typeof AppKilnInfoUsersRoute
@@ -1129,6 +1136,7 @@ export interface FileRoutesByTo {
   '/infra/groups/$groupId': typeof AppInfraGroupsGroupIdRoute
   '/infra/updates/changelog': typeof AppInfraUpdatesChangelogRoute
   '/kiln/info/alerts': typeof AppKilnInfoAlertsRoute
+  '/kiln/info/policies': typeof AppKilnInfoPoliciesRoute
   '/kiln/info/security': typeof AppKilnInfoSecurityRoute
   '/kiln/info/settings': typeof AppKilnInfoSettingsRoute
   '/kiln/info/users': typeof AppKilnInfoUsersRoute
@@ -1277,6 +1285,7 @@ export interface FileRoutesById {
   '/_app/infra/groups/$groupId': typeof AppInfraGroupsGroupIdRoute
   '/_app/infra/updates/changelog': typeof AppInfraUpdatesChangelogRoute
   '/_app/kiln/info/alerts': typeof AppKilnInfoAlertsRoute
+  '/_app/kiln/info/policies': typeof AppKilnInfoPoliciesRoute
   '/_app/kiln/info/security': typeof AppKilnInfoSecurityRoute
   '/_app/kiln/info/settings': typeof AppKilnInfoSettingsRoute
   '/_app/kiln/info/users': typeof AppKilnInfoUsersRoute
@@ -1425,6 +1434,7 @@ export interface FileRouteTypes {
     | '/infra/groups/$groupId'
     | '/infra/updates/changelog'
     | '/kiln/info/alerts'
+    | '/kiln/info/policies'
     | '/kiln/info/security'
     | '/kiln/info/settings'
     | '/kiln/info/users'
@@ -1560,6 +1570,7 @@ export interface FileRouteTypes {
     | '/infra/groups/$groupId'
     | '/infra/updates/changelog'
     | '/kiln/info/alerts'
+    | '/kiln/info/policies'
     | '/kiln/info/security'
     | '/kiln/info/settings'
     | '/kiln/info/users'
@@ -1707,6 +1718,7 @@ export interface FileRouteTypes {
     | '/_app/infra/groups/$groupId'
     | '/_app/infra/updates/changelog'
     | '/_app/kiln/info/alerts'
+    | '/_app/kiln/info/policies'
     | '/_app/kiln/info/security'
     | '/_app/kiln/info/settings'
     | '/_app/kiln/info/users'
@@ -2535,6 +2547,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppKilnInfoAlertsRouteImport
       parentRoute: typeof AppKilnInfoRoute
     }
+    '/_app/kiln/info/policies': {
+      id: '/_app/kiln/info/policies'
+      path: '/policies'
+      fullPath: '/kiln/info/policies'
+      preLoaderRoute: typeof AppKilnInfoPoliciesRouteImport
+      parentRoute: typeof AppKilnInfoRoute
+    }
     '/_app/kiln/info/security': {
       id: '/_app/kiln/info/security'
       path: '/security'
@@ -2910,6 +2929,7 @@ const AppInfraRouteWithChildren = AppInfraRoute._addFileChildren(
 
 interface AppKilnInfoRouteChildren {
   AppKilnInfoAlertsRoute: typeof AppKilnInfoAlertsRoute
+  AppKilnInfoPoliciesRoute: typeof AppKilnInfoPoliciesRoute
   AppKilnInfoSecurityRoute: typeof AppKilnInfoSecurityRoute
   AppKilnInfoSettingsRoute: typeof AppKilnInfoSettingsRoute
   AppKilnInfoUsersRoute: typeof AppKilnInfoUsersRoute
@@ -2919,6 +2939,7 @@ interface AppKilnInfoRouteChildren {
 
 const AppKilnInfoRouteChildren: AppKilnInfoRouteChildren = {
   AppKilnInfoAlertsRoute: AppKilnInfoAlertsRoute,
+  AppKilnInfoPoliciesRoute: AppKilnInfoPoliciesRoute,
   AppKilnInfoSecurityRoute: AppKilnInfoSecurityRoute,
   AppKilnInfoSettingsRoute: AppKilnInfoSettingsRoute,
   AppKilnInfoUsersRoute: AppKilnInfoUsersRoute,

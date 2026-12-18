@@ -37,7 +37,11 @@ export function DeleteAppDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const queryClient = useQueryClient()
-  const confirmation = useDeleteConfirmation(app.name)
+  const confirmation = useDeleteConfirmation(
+    app.name,
+    open ? app.id : undefined,
+    false
+  )
   // What an App keeps is on its volumes, which stay unless whoever may
   // delete volumes on its Relay asks for those only it uses to go with it.
   const canDeleteVolumes = useRelayPermission(app.relayId, "relay.configure")
@@ -102,8 +106,8 @@ export function DeleteAppDialog({
             <DialogDescription>
               Its containers, networks and built images will be permanently
               removed. The volumes it uses stay, with their data: delete the
-              ones you no longer want from Volumes. Schedules left with
-              nothing else to run on are deleted too.
+              ones you no longer want from Volumes. Schedules left with nothing
+              else to run on are deleted too.
             </DialogDescription>
           </DialogHeader>
           <div className="flex items-start gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs light:bg-destructive/10">

@@ -35,6 +35,7 @@ export type PickerIdentity =
   | EndpointPickerIdentity
   | { kind: "action"; id: string }
   | { kind: "variable"; id: string }
+  | { kind: "account"; id: string }
   | { kind: "tag"; id: string }
 
 export function isInstanceIdentity(identity: PickerIdentity) {
@@ -43,6 +44,7 @@ export function isInstanceIdentity(identity: PickerIdentity) {
     identity.kind !== "group" &&
     identity.kind !== "tag" &&
     identity.kind !== "action" &&
+    identity.kind !== "account" &&
     identity.kind !== "variable" &&
     identity.kind !== "endpoint"
   )
@@ -148,6 +150,12 @@ export const instancePickerFilters: ReadonlyArray<InstancePickerFilter> = [
     id: "variable",
     label: "Variables",
     matches: (item) => item.identity.kind === "variable",
+  },
+  {
+    group: "type",
+    id: "account",
+    label: "Accounts",
+    matches: (item) => item.identity.kind === "account",
   },
   {
     group: "type",

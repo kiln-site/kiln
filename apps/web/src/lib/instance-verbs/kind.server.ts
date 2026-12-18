@@ -84,6 +84,8 @@ export interface RenameInput {
  * kind may take with it.
  */
 export interface DeleteInput extends DeleteConfirmation {
+  readonly headers?: Headers
+  readonly credentialId?: string | null
   /** A final backup first, where its kind takes one. */
   readonly createBackup: boolean
   /** Where that backup goes: a destination, or null for its Relay's disk. */

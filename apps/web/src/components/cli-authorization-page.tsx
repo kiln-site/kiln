@@ -1,3 +1,7 @@
+import { useQuery } from "@tanstack/react-query"
+import { formatCliHours } from "@/lib/security-policies"
+import { queryKeys } from "@/lib/query-options"
+import { getCliWriteLimit } from "@/server/cli"
 import * as React from "react"
 import type { CliAccessDuration, CliAccessMode } from "@workspace/contracts"
 import { cliAccessDurationSchema } from "@workspace/contracts"
@@ -131,7 +135,32 @@ export function CliAuthorizationPage({
     })
   }, [canAdd, missingHint, returnTo])
   const [mode, setMode] = React.useState<CliAccessMode>("full_access")
-  const [duration, setDuration] = React.useState<CliAccessDuration>("30d")
+  const { data: limit } = useQuery({
+    queryKey: [...queryKeys.securityPolicies.writeLimit, selected?.userId],
+    enabled: !!request && mode === "full_access",
+    queryFn: () =>
+      getCliWriteLimit({
+        data: selected?.sessionId ? { sessionId: selected.sessionId } : {},
+      }),
+  })
+  const maximum = mode === "full_access" ? limit : null
+  const [duration, setDuration] = React.useState<CliAccessDuration | "maximum">(
+    "30d"
+  )
+  const choiceHours = {
+    "1h": 1,
+    "1d": 24,
+    "1w": 168,
+    "30d": defaultAccessDays * 24,
+  }
+  const effectiveDuration =
+    maximum &&
+    (duration === "maximum" ||
+      (duration !== "indefinite" && choiceHours[duration] >= maximum))
+      ? maximum
+      : duration === "maximum"
+        ? "30d"
+        : duration
   const [pending, setPending] = React.useState<"approve" | "deny" | null>(null)
   const [result, setResult] = React.useState<AuthorizationResult>(null)
 
@@ -146,7 +175,7 @@ export function CliAuthorizationPage({
       async () => {
         await approveCliAuthorization({
           data: {
-            duration,
+            duration: effectiveDuration,
             mode,
             userCode: request.userCode,
             // Named even for the active account: another tab may have
@@ -275,8 +304,13 @@ export function CliAuthorizationPage({
         <div className="grid gap-2 text-xs font-medium">
           <span id="cli-access-duration-label">Access duration</span>
           <Select
-            value={duration}
+            value={
+              typeof effectiveDuration === "number"
+                ? "maximum"
+                : effectiveDuration
+            }
             onValueChange={(value) => {
+              if (value === "maximum") return setDuration(value)
               const parsed = cliAccessDurationSchema.safeParse(value)
               if (parsed.success) setDuration(parsed.data)
             }}
@@ -289,17 +323,36 @@ export function CliAuthorizationPage({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="1h">1 hour</SelectItem>
-              <SelectItem value="1d">1 day</SelectItem>
-              <SelectItem value="1w">1 week</SelectItem>
-              <SelectItem value="30d">
-                {defaultAccessDays} days (default)
-              </SelectItem>
+              {(!maximum || choiceHours["1h"] < maximum) && (
+                <SelectItem value="1h">1 hour</SelectItem>
+              )}
+              {(!maximum || choiceHours["1d"] < maximum) && (
+                <SelectItem value="1d">1 day</SelectItem>
+              )}
+              {(!maximum || choiceHours["1w"] < maximum) && (
+                <SelectItem value="1w">1 week</SelectItem>
+              )}
+              {(!maximum || choiceHours["30d"] < maximum) && (
+                <SelectItem value="30d">
+                  {defaultAccessDays} days (default)
+                </SelectItem>
+              )}
+              {maximum ? (
+                <SelectItem value="maximum">
+                  {formatCliHours(maximum)} (policy limit)
+                </SelectItem>
+              ) : null}
               <SelectItem value="indefinite" disabled={mode !== "read_only"}>
                 Indefinite — read-only only
               </SelectItem>
             </SelectContent>
           </Select>
+          {maximum ? (
+            <span className="text-muted-foreground">
+              Write access is limited to {formatCliHours(maximum)} for this
+              account.
+            </span>
+          ) : null}
         </div>
       </div>
 

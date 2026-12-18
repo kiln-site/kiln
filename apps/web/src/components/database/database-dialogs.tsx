@@ -555,7 +555,7 @@ export function DeleteDatabaseDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const queryClient = useQueryClient()
-  const confirmation = useDeleteConfirmation(database.name)
+
   // A final backup is offered only when a live dump can be taken, by the
   // rule Hearth refuses one asked of anything else.
   const backupProblem = databaseFinalBackupProblem(
@@ -570,7 +570,14 @@ export function DeleteDatabaseDialog({
   )
   const backupUnavailable = backupProblem && `${backupProblem}.`
   const supportsBackup = backupUnavailable === null
-  const [createBackup, setCreateBackup] = React.useState(supportsBackup)
+  const confirmation = useDeleteConfirmation(
+    database.name,
+    open ? database.id : undefined,
+    supportsBackup
+  )
+  const [backupChosen, setCreateBackup] = React.useState(supportsBackup)
+  const createBackup =
+    backupChosen || (confirmation.backupRequired && supportsBackup)
   const [backupDestination, setBackupDestination] = React.useState("local")
   const remove = useMutation({
     mutationFn: () =>
@@ -623,6 +630,7 @@ export function DeleteDatabaseDialog({
             This action cannot be undone.
           </div>
           <FinalBackupFields
+            required={confirmation.backupRequired}
             available={supportsBackup}
             createBackup={createBackup}
             destination={backupDestination}

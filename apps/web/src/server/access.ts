@@ -1,3 +1,4 @@
+import { accessActor } from "@/server/policy-verification.server"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 
 import { createServerFn } from "@tanstack/react-start"
@@ -295,7 +296,7 @@ export const grantOrInviteAccess = createServerFn({ method: "POST" })
   .validator(accessAssignmentSchema)
   .handler(async ({ data }) =>
     runOperationPromise(grantPlatformAccess, data, {
-      user: await requireEligibleResourceUser(),
+      user: await accessActor(),
     })
   )
 
@@ -609,7 +610,7 @@ export const removePlatformAccess = createServerFn({ method: "POST" })
   .validator(removePlatformAccessSchema)
   .handler(async ({ data }) =>
     runOperationPromise(removeUserAccess, data, {
-      user: await requireEligibleResourceUser(),
+      user: await accessActor(),
     })
   )
 
@@ -677,7 +678,7 @@ export const transferResourceOwnership = createServerFn({ method: "POST" })
   .validator(transferResourceOwnershipSchema)
   .handler(async ({ data }) =>
     runOperationPromise(transferOwnership, data, {
-      user: await requireEligibleResourceUser(),
+      user: await accessActor([data]),
     })
   )
 
@@ -729,7 +730,9 @@ export const transferAppOwnership = createServerFn({ method: "POST" })
   .validator(transferAppOwnershipSchema)
   .handler(async ({ data }) =>
     runOperationPromise(transferApp, data, {
-      user: await requireEligibleResourceUser(),
+      user: await accessActor([
+        { resourceId: data.appId, relayId: data.relayId, resourceType: "app" },
+      ]),
     })
   )
 
@@ -761,7 +764,7 @@ export const revokeAccessInvitation = createServerFn({ method: "POST" })
   .validator(revokeInvitationSchema)
   .handler(async ({ data }) =>
     runOperationPromise(revokePlatformInvitation, data, {
-      user: await requireEligibleResourceUser(),
+      user: await accessActor(),
     })
   )
 

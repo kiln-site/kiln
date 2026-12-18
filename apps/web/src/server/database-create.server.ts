@@ -118,7 +118,9 @@ export async function createDatabaseFor(
 ) {
   const id = await reserveInstanceId(
     "database",
-    `database.create:${caller.user.id}:${idempotencyKey}`
+    `database.create:${caller.user.id}:${idempotencyKey}`,
+    null,
+    caller.credentialId
   )
   const { tags, ...created } = await runOperationPromise(
     createDatabase,

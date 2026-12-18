@@ -192,7 +192,9 @@ vi.mock("@/server/web-hostname-access.server", () => ({
   generateAppHostnameBestEffort: () => Promise.resolve(),
 }))
 
-import { listTags } from "./tags.server"
+import { policyDefaults } from "@/migrations/0134_policy_defaults"
+import { changeTags, listTags } from "./tags.server"
+import { runOperation } from "@/operations/operation"
 import { createInstanceGroupFor } from "./instance-group-create.server"
 
 const relayId = "1".repeat(12)
@@ -245,7 +247,7 @@ const install = (name = "Stats") =>
       { user: person("alice") },
       {
         brick: "https://bricks.test/analytics.yml",
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey: randomUUID(),
         name,
         relayId,
       }
@@ -267,12 +269,13 @@ describeMysql("Installing a group Brick", () => {
         Effect.gen(function* () {
           yield* seed(["app.create", "database.create"])
           const user: AuthenticatedUser = { ...person("alice"), role: "admin" }
+          const credentialId = randomUUID()
           const group = yield* Effect.promise(() =>
             createInstanceGroupFor(
-              { user },
+              { user, credentialId },
               {
                 brick: "https://bricks.test/tagged.yml",
-                idempotencyKey: crypto.randomUUID(),
+                idempotencyKey: randomUUID(),
                 name: "Stats",
                 relayId,
               }
@@ -295,6 +298,30 @@ describeMysql("Installing a group Brick", () => {
               .find((t) => t.name === "nightly")!
               .members.map((m) => m.instanceId),
             [dbId]
+          )
+          yield* policyDefaults.run
+          const temp = (yield* listTags(user)).tags.find(
+            (tag) => tag.name === "temp:instance"
+          )!
+          const subjects = [group.apps[0]!.id, dbId]
+          const assign = (credentialId: string) =>
+            runOperation(
+              changeTags,
+              {
+                action: "assign",
+                add: [temp.id],
+                remove: [],
+                subjects,
+              },
+              { user, credentialId }
+            )
+          assert.isTrue(yield* Effect.isFailure(assign(randomUUID())))
+          yield* assign(credentialId)
+          assert.sameMembers(
+            (yield* listTags(user)).tags
+              .find((tag) => tag.id === temp.id)!
+              .members.map((m) => m.instanceId),
+            subjects
           )
         })
     )
@@ -502,7 +529,7 @@ describeMysql("Installing a group Brick", () => {
               { user: person("alice") },
               {
                 brick: billys,
-                idempotencyKey: crypto.randomUUID(),
+                idempotencyKey: randomUUID(),
                 name: "Wiki",
                 relayId,
               }

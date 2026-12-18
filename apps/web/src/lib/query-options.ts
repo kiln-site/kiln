@@ -170,6 +170,13 @@ const disconnectedRelayPollDelayMs = 15_000
 const relayPollHeaders = { "x-kiln-request-purpose": "relay-poll" }
 
 export const queryKeys = {
+  securityPolicies: {
+    all: ["security-policies"] as const,
+    directory: ["security-policies", "directory"] as const,
+    instances: ["security-policies", "instance"] as const,
+    writeLimit: ["cli-write-limit"] as const,
+  },
+  linkedClis: ["account", "linked-clis"] as const,
   auth: {
     state: ["auth", "state"] as const,
   },

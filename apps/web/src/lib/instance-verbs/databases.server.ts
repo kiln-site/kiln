@@ -225,6 +225,10 @@ export const databases = {
       }
     }
     yield* requireDeleteConfirmationEffect({
+      instance: target,
+      credentialId: input.credentialId,
+      finalBackup: input.createBackup,
+      headers: input.headers,
       confirmation: input.confirmation,
       name: database.name,
       password: input.password,

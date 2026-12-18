@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { Link } from "@tanstack/react-router"
 import {
+  UserRound,
   ArrowRight,
   Bolt,
   Check,
@@ -83,7 +84,7 @@ export type {
 } from "@/lib/instance-picker-filters"
 
 /** A whole type of instance, including ones added later. */
-export type InstancePickerGroup = "all" | InstancePickerKind
+export type InstancePickerGroup = "all" | "accounts" | InstancePickerKind
 
 interface InstancePickerContentProps<Item extends AnyPickerItem> {
   ariaLabel?: string
@@ -123,6 +124,8 @@ interface InstancePickerContentProps<Item extends AnyPickerItem> {
   includeAllGroup?: boolean
   /** Adds "All game servers", "All databases", and "All Relays" segments. */
   includeKindGroups?: boolean
+  /** Fixed scopes also cover instances created later, even on an empty installation. */
+  scopeGroups?: readonly InstancePickerGroup[]
   /** Row being saved; shows a spinner and locks every row until it settles. */
   pendingKey?: string
   /**
@@ -161,6 +164,7 @@ const kindPresentation: Record<
   group: { Icon: GroupKindIcon, label: "Group", plural: "groups" },
   action: { Icon: Bolt, label: "Action", plural: "actions" },
   endpoint: { Icon: Cloud, label: "Endpoint", plural: "endpoints" },
+  account: { Icon: UserRound, label: "Account", plural: "accounts" },
   tag: { Icon: Tag, label: "Tag", plural: "tags" },
   variable: { Icon: Variable, label: "Variable", plural: "variables" },
   volume: { Icon: VolumeKindIcon, label: "Volume", plural: "volumes" },
@@ -190,6 +194,7 @@ function InstancePickerContentView<
   header,
   includeAllGroup = false,
   includeKindGroups = true,
+  scopeGroups,
   items: sourceItems,
   multiple = false,
   onNavigate,
@@ -328,13 +333,14 @@ function InstancePickerContentView<
   )
   const groups = React.useMemo(() => {
     if (!onSelectGroup) return emptyGroupList
+    if (scopeGroups) return scopeGroups
     const kinds = includeKindGroups
       ? kindOrder.filter((kind) =>
           items.some((item) => item.identity.kind === kind)
         )
       : []
     return includeAllGroup ? (["all", ...kinds] as const) : kinds
-  }, [includeAllGroup, includeKindGroups, items, onSelectGroup])
+  }, [includeAllGroup, includeKindGroups, items, onSelectGroup, scopeGroups])
   const activeItemIndex =
     activeIndex >= 0 && activeIndex < visibleItems.length ? activeIndex : -1
   // One row's details at a time: the row the pointer last rested on, else
@@ -442,6 +448,7 @@ function InstancePickerContentView<
   // Volumes are a type to filter by, with no list of their own to view.
   const filteredKind =
     onlyTypeId === undefined ||
+    onlyTypeId === "account" ||
     onlyTypeId === "tag" ||
     onlyTypeId === "volume" ||
     onlyTypeId === "variable" ||
@@ -1256,10 +1263,11 @@ function InstancePickerCheckbox({ state }: { state: "all" | "none" | "some" }) {
   )
 }
 
-const groupPresentation: Record<
+export const instancePickerGroups: Record<
   InstancePickerGroup,
   { Icon: React.ComponentType<LucideProps>; label: string }
 > = {
+  accounts: { Icon: UserRound, label: "All accounts" },
   all: { Icon: Layers, label: "All instances" },
   app: { Icon: AppKindIcon, label: "All Apps" },
   database: { Icon: DatabaseKindIcon, label: "All databases" },
@@ -1281,19 +1289,28 @@ const InstancePickerGroupRow = React.memo(function InstancePickerGroupRow({
     <div className="border-b border-border/70 p-1.5">
       <div
         role="group"
-        aria-label="Whole instance types"
-        className="flex divide-x divide-border/70 overflow-hidden rounded-md border border-border/70 bg-muted/25"
+        aria-label={
+          groups.includes("accounts") ? "Target scopes" : "Whole instance types"
+        }
+        className={cn(
+          "overflow-hidden rounded-md border border-border/70 bg-muted/25",
+          groups.length > 4
+            ? "grid grid-cols-2 gap-px"
+            : "flex divide-x divide-border/70"
+        )}
       >
         {groups.map((group) => {
-          const { Icon, label } = groupPresentation[group]
+          const { Icon, label } = instancePickerGroups[group]
           const selected = selectedGroups.has(group)
           return (
             <button
               key={group}
               type="button"
               aria-pressed={selected}
+              title={label}
               className={cn(
                 "type-control-sm flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 px-2 text-muted-foreground transition-colors duration-100 outline-none hover:bg-popover-accent hover:text-popover-accent-foreground focus-visible:bg-popover-accent focus-visible:text-popover-accent-foreground",
+                groups.length === 3 && "flex-auto px-1",
                 selected &&
                   "bg-primary/8 text-foreground shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--primary)_35%,transparent)]"
               )}

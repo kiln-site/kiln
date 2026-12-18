@@ -21,6 +21,7 @@ export type TagEffect =
       name: string
       steps: Array<TagEffectStep>
     }
+  | { kind: "policy"; name: string; excluded: boolean }
   | { kind: "retention"; policy: TagPolicy }
   | { kind: "variables"; names: Array<string> }
 
@@ -32,13 +33,19 @@ export type TagSubjectKind = InstanceKind | "backup"
 // backup tagged itself, or through its game server or database; App volumes
 // can be shared. Tag-scoped variables are for Apps.
 const reaches: Record<TagEffect["kind"], ReadonlyArray<TagSubjectKind>> = {
+  policy: ["server", "app", "database"],
   schedule: ["server", "app", "database"],
   retention: ["server", "database", "backup"],
   variables: ["app"],
 }
 
 /** What an effect is about, which picks its icon. */
-export type TagEffectTopic = "backup" | "power" | "retention" | "variables"
+export type TagEffectTopic =
+  | "policy"
+  | "backup"
+  | "power"
+  | "retention"
+  | "variables"
 
 export type TagEffectLine = {
   /** What it's about, the first one first: a backup, then a restart. */
@@ -67,6 +74,15 @@ export function tagEffectLines(
   return effects.flatMap((effect): Array<TagEffectLine> => {
     if (kinds && !reaches[effect.kind].some((kind) => kinds.includes(kind)))
       return []
+    if (effect.kind === "policy")
+      return [
+        {
+          topics: ["policy"],
+          text: effect.excluded
+            ? `Excluded from “${effect.name}”`
+            : `Targeted by “${effect.name}”`,
+        },
+      ]
     if (effect.kind === "retention")
       return [
         {

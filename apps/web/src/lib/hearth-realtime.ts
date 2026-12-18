@@ -44,6 +44,7 @@ const groupQueries = [
 
 const hearthRealtimeQueryScopes = {
   access: [
+    exact(queryKeys.securityPolicies.directory),
     ...groupQueries,
     exact(queryKeys.relay.reachability),
     exact(queryKeys.servers.directory),
@@ -66,6 +67,7 @@ const hearthRealtimeQueryScopes = {
   activity: [prefix(["activity"])],
   "app-deployments": [prefix(["app-deployments"])],
   "app-directory": [
+    exact(queryKeys.securityPolicies.directory),
     exact(queryKeys.apps.directory),
     exact(queryKeys.icons.index),
     // A deleted App leaves its group.
@@ -93,6 +95,7 @@ const hearthRealtimeQueryScopes = {
   ],
   "database-credentials": [prefix(["databases"])],
   "database-directory": [
+    exact(queryKeys.securityPolicies.directory),
     exact(queryKeys.databases.directory),
     exact(queryKeys.schedules.options),
     exact(queryKeys.icons.index),
@@ -112,6 +115,7 @@ const hearthRealtimeQueryScopes = {
   "file-activity": [prefix(["file-activity"])],
   "github-sync": [prefix(["github-sync"])],
   "instance-directory": [
+    exact(queryKeys.securityPolicies.directory),
     exact(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
     exact(queryKeys.schedules.options),
@@ -122,11 +126,18 @@ const hearthRealtimeQueryScopes = {
   ],
   // Which group an instance is in, on the pages of its members.
   "instance-groups": groupQueries,
-  // What a tag sets off follows schedules, retention and variables, never
+  "security-policies": [
+    prefix(queryKeys.securityPolicies.all),
+    prefix(queryKeys.securityPolicies.writeLimit),
+    exact(queryKeys.linkedClis),
+    exact(queryKeys.instanceTagEffects),
+  ],
+  // What a tag sets off follows schedules, policies, retention and variables, never
   // membership, so tag edits leave it be.
   "instance-tags": [
     prefix(["backups", "policy"]),
     prefix(["backups", "usage"]),
+    prefix(queryKeys.securityPolicies.instances),
     exact(queryKeys.instanceTags),
     prefix(["shared-values"]),
     prefix(["backups", "runs"]),
@@ -150,6 +161,7 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.schedules.volumeOptions),
   ],
   relays: [
+    exact(queryKeys.securityPolicies.directory),
     // Removing a Relay takes its instances out of their groups.
     ...groupQueries,
     prefix(["infra-directory"]),
