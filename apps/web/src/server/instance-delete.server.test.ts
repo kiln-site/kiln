@@ -95,6 +95,8 @@ const password = "correct horse battery"
 // Who may delete what: the owner the game server (test/resource-deletion.ts)
 // and, once `seed` adds them, the App through its Relay and the database;
 // the stranger nothing. Each has a password.
+// seedDeletion waits for earlier operations to settle. These integration tests
+// use the live clock so that wait can expire after an interrupted run.
 const seed = (engine: "postgres" | "redis" = "postgres") =>
   Effect.gen(function* () {
     yield* seedDeletion

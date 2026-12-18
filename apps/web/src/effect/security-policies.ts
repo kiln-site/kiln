@@ -12,7 +12,8 @@ import {
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { requireAccountPasswordEffect } from "@/lib/auth-password"
 import { requireTwoFactorCodeEffect } from "@/lib/auth-two-factor"
-import { Database } from "./database"
+import { Database, type DatabaseTransaction } from "./database"
+import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import {
   AuthenticationError,
   InvalidRequestError,
@@ -92,29 +93,35 @@ export const readPolicies = Effect.fn("Policies.read")(function* (
   })
 })
 
-export const removeDeletedResourcePolicies = Effect.fn(
-  "Policies.removeResource"
-)(function* (id: string) {
-  const db = yield* Database
-  const policy = t("security_policy")
-  const exclusions = t("security_policy_exclusion")
-  yield* db.transaction("policies.removeResource", (tx) =>
-    Effect.gen(function* () {
-      yield* tx.execute(
-        `DELETE FROM ${policy} WHERE target='resource' AND subject=?`,
-        [id]
-      )
-      yield* tx.execute(
-        `UPDATE ${policy} p JOIN ${exclusions} e ON p.id=e.policy_id SET p.revision=p.revision+1 WHERE e.target='resource' AND e.subject=?`,
-        [id]
-      )
-      yield* tx.execute(
-        `DELETE FROM ${exclusions} WHERE target='resource' AND subject=?`,
-        [id]
-      )
-    })
-  )
-})
+// Relays and their resources share the instance ID namespace. Remove
+// references before the directory rows disappear, in the caller's transaction.
+export const removePolicyReferences = Effect.fn("Policies.removeReferences")(
+  function* (tx: DatabaseTransaction, ids: [string, ...string[]]) {
+    const policy = t("security_policy")
+    const exclusions = t("security_policy_exclusion")
+    const placeholders = ids.map(() => "?").join(",")
+    const gone = `target IN ('resource','relay') AND subject IN (${placeholders})`
+    const removed = yield* tx.execute(
+      `DELETE FROM ${policy} WHERE ${gone}`,
+      ids
+    )
+    const updated = yield* tx.execute(
+      `UPDATE ${policy} SET revision=revision+1 WHERE id IN (SELECT policy_id FROM ${exclusions} WHERE ${gone})`,
+      ids
+    )
+    if (updated.affectedRows)
+      yield* tx.execute(`DELETE FROM ${exclusions} WHERE ${gone}`, ids)
+    return !!(removed.affectedRows || updated.affectedRows)
+  }
+)
+
+export function publishPolicyChange() {
+  publishRealtimeChange({
+    type: "hearth.invalidate",
+    audience: { kind: "authenticated" },
+    topics: ["security-policies"],
+  })
+}
 
 // A user target follows the actor. Resource targets never change the
 // account's other instances or the lifetime of a link to the whole account.

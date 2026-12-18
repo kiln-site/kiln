@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto"
+import { readPolicies } from "@/effect/security-policies"
+import { seedPolicy } from "@/migrations/0132_security_policies"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import * as TestClock from "effect/testing/TestClock"
@@ -50,6 +53,49 @@ const deployment = (networkId: string, relayId: string) => ({
 
 describeMysql("Relay deletion", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "removes policies and exclusions for the Relay and its instances together",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          const relay = "a".repeat(12),
+            instance = "b".repeat(12),
+            kept = "c".repeat(12)
+          yield* insertRelay(relay)
+          yield* insertRelay(kept)
+          yield* insertInstance(relay, instance)
+          const base = {
+            id: randomUUID(),
+            name: "Protected",
+            revision: 1,
+            target: "all",
+            subject: "",
+            deletion: "password",
+            move: null,
+            access: null,
+            cliHours: null,
+            finalBackup: false,
+            preventDelete: false,
+            exclude: [],
+          }
+          const removed = [
+            { target: "relay", subject: relay },
+            { target: "resource", subject: instance },
+          ]
+          for (const ref of removed)
+            yield* seedPolicy({ ...base, ...ref, id: randomUUID() })
+          const remaining = { target: "relay", subject: kept }
+          yield* seedPolicy({ ...base, exclude: [...removed, remaining] })
+          yield* deletePersistedRelayEffect(relay)
+          const policies = yield* readPolicies()
+          assert.deepEqual(
+            policies.map((p) => p.id),
+            [base.id]
+          )
+          assert.deepEqual(policies[0]!.exclude, [remaining])
+          assert.isAbove(policies[0]!.revision, base.revision)
+        })
+    )
     it.effect(
       "revokes pending access, releases network cleanup, and removes only that Relay",
       () =>

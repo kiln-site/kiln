@@ -37,6 +37,11 @@ import {
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { loadedKilnInstallationId } from "@/effect/installation"
 import { requireEmptyVariableScope } from "@/effect/value-links"
+import { resourceDirectorySql } from "@/lib/instance-directory"
+import {
+  removePolicyReferences,
+  publishPolicyChange,
+} from "@/effect/security-policies"
 import { removeRelayFromInstanceGroups } from "@/effect/instance-groups"
 import {
   mapPairingHttpResponse,
@@ -1218,9 +1223,9 @@ export const setPersistedRelayEnabledEffect = Effect.fn("relays.setEnabled")(
 
 export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
   function* (id: string) {
-    const database = yield* Database
+    const db = yield* Database
     const now = yield* Clock.currentTimeMillis
-    yield* database.transaction("relay.deletePersisted", (transaction) =>
+    const remove = db.transaction("relay.deletePersisted", (transaction) =>
       Effect.gen(function* () {
         yield* transaction.execute(
           `UPDATE ${databaseTable("invitation")}
@@ -1352,6 +1357,13 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
               [JSON.stringify(scoped), row.id]
             )
         }
+        const resources = yield* transaction.queryRows<
+          RowDataPacket & { id: string }
+        >(`SELECT id FROM (${resourceDirectorySql()}) r WHERE relayId=?`, [id])
+        const changed = yield* removePolicyReferences(transaction, [
+          id,
+          ...resources.map((r) => r.id),
+        ])
         // Its instances leave their groups with it.
         yield* removeRelayFromInstanceGroups(transaction, id)
         yield* transaction.execute(
@@ -1365,8 +1377,10 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
         if (result.affectedRows !== 1) {
           return yield* Effect.fail(new Error("Relay not found"))
         }
+        return changed
       })
     )
+    if (yield* remove) publishPolicyChange()
   }
 )
 

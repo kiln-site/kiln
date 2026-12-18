@@ -1,4 +1,3 @@
-import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { scopeType, type ResourceType } from "@workspace/contracts"
 import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
@@ -8,6 +7,7 @@ import { InvalidRequestError, StateConflictError } from "@/effect/errors"
 import { locateInstanceEffect } from "@/effect/instance-ids"
 import {
   policiesInScope,
+  publishPolicyChange,
   readPolicies,
   verifyPolicyProof,
 } from "@/effect/security-policies"
@@ -28,7 +28,7 @@ import {
   type policyMutation,
   type SecurityPolicy,
 } from "@/lib/security-policies"
-import { exclusive, shared, resourceKey } from "@/operations/lanes"
+import { exclusive, shared, resourceKey, relayKey } from "@/operations/lanes"
 import {
   operation,
   platformAdministrator,
@@ -148,7 +148,10 @@ const checkTarget = Effect.fn("Policies.target")(function* (
       permission: "access.policies",
       user,
     })
-    return [shared(resourceKey(scope.resourceType, scope.relayId, p.subject))]
+    return [
+      shared(relayKey(scope.relayId)),
+      shared(resourceKey(scope.resourceType, scope.relayId, p.subject)),
+    ]
   }
   yield* platformAdministrator(user)
   if (skipValidation) return []
@@ -176,9 +179,13 @@ const checkTarget = Effect.fn("Policies.target")(function* (
       return yield* new InvalidRequestError({
         message: "That target no longer exists.",
       })
+    if (kind === "relay") for (const id of ids) locks.push(shared(relayKey(id)))
     if (kind === "resource")
       for (const row of rows)
-        locks.push(shared(resourceKey(row.kind, row.relayId, row.id)))
+        locks.push(
+          shared(relayKey(row.relayId)),
+          shared(resourceKey(row.kind, row.relayId, row.id))
+        )
   }
   return locks
 })
@@ -307,12 +314,7 @@ export const changePolicy = operation<
       )
     }),
   publish: ({ exit }) => {
-    if (exit._tag === "Success")
-      publishRealtimeChange({
-        type: "hearth.invalidate",
-        audience: { kind: "authenticated" },
-        topics: ["security-policies"],
-      })
+    if (exit._tag === "Success") publishPolicyChange()
   },
   audit: ({ input }) => ({ kind: "policy", id: input.policy.id }),
 })

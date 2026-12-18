@@ -28,7 +28,8 @@ export const securityPolicies: Migration = {
   }),
 }
 
-// Keep the rule and its ordered exceptions together, even on a startup retry.
+// Freeze the storage format here so later edits to the policy writer cannot
+// change how these migrations seed rules and their ordered exceptions.
 export const seedPolicy = Effect.fnUntraced(function* ({
   id,
   revision,

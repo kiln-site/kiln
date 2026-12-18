@@ -46,6 +46,11 @@ required, provide a destination such as `--storage local` instead of
 Choose **Target** to cover all instances, one instance, an instance type,
 a Relay, all Relays, a tag, one account or all accounts. **Your account**
 selects the signed-in account by ID. Account rules follow the person acting.
+A Relay target includes the Relay and every instance it hosts. Removing a
+Relay or an instance also removes policies targeting it directly and prunes
+its exclusions from other policies. The same cleanup applies to instances
+removed with their Relay.
+
 **Exclude targets** removes matches from that policy only. A CLI limit can
 only exclude accounts. Tag membership is checked when an action is requested.
 Removing a protection tag or adding an exclusion can require verification
