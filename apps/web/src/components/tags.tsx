@@ -615,17 +615,21 @@ export function TagField({
   value,
   onChange,
   kind,
+  inherited = noTags,
 }: {
   value: string[]
   onChange: (ids: string[]) => void
   /** What the tags will go on. */
   kind: TagSubjectKind
+  /** Tags chosen because the Relay has them. */
+  inherited?: ReadonlyArray<string>
 }) {
   const [open, setOpen] = React.useState(false)
   const { admin, tags } = useTags()
   const prefetch = usePrefetchTagEffects()
   if (!admin) return null
   const selected = tags.filter((t) => value.includes(t.id))
+  const fromRelay = selected.filter((t) => inherited.includes(t.id))
   return (
     <div className="grid min-w-0 gap-1">
       <DrawerPopover open={open} onOpenChange={setOpen}>
@@ -666,6 +670,11 @@ export function TagField({
           />
         </DrawerPopoverContent>
       </DrawerPopover>
+      {fromRelay.length ? (
+        <p className="type-meta truncate text-muted-foreground">
+          From the Relay: {fromRelay.map((t) => t.name).join(", ")}
+        </p>
+      ) : null}
     </div>
   )
 }
@@ -674,10 +683,77 @@ export function showTagWarning({ tagWarning }: { tagWarning?: string }) {
   if (tagWarning) showToast({ type: "warning", message: tagWarning })
 }
 
+const noTags: ReadonlyArray<string> = []
+
+// The tags on a Relay, which a new instance there starts with.
+function relayTagIds(tags: Entry[], relayId: string | undefined) {
+  if (!relayId) return noTags
+  return tags
+    .filter((tag) =>
+      tag.members.some((m) => m.kind === "relay" && m.instanceId === relayId)
+    )
+    .map((tag) => tag.id)
+}
+
+/**
+ * The tags a new instance starts with: its Relay's, until an administrator
+ * changes them. What they add or remove holds when another Relay is chosen.
+ * Unchanged, none are sent, and Hearth gives the instance its Relay's tags.
+ */
 export function useNewInstanceTags(kind: InstanceKind) {
-  const [ids, setIds] = React.useState<string[]>([])
-  return {
-    field: <TagField value={ids} onChange={setIds} kind={kind} />,
-    ids,
-  }
+  const { tags } = useTags()
+  const [changes, setChanges] = React.useState<{
+    add: ReadonlyArray<string>
+    remove: ReadonlyArray<string>
+  } | null>(null)
+  const chosen = React.useCallback(
+    (relayId?: string) => {
+      const inherited = relayTagIds(tags, relayId)
+      const add = changes?.add ?? noTags
+      const remove = changes?.remove ?? noTags
+      return {
+        inherited,
+        ids: [
+          ...inherited.filter((id) => !remove.includes(id)),
+          ...add.filter((id) => !inherited.includes(id)),
+        ],
+      }
+    },
+    [tags, changes]
+  )
+  const field = React.useCallback(
+    (relayId?: string) => {
+      const { inherited, ids } = chosen(relayId)
+      return (
+        <TagField
+          value={ids}
+          inherited={inherited}
+          kind={kind}
+          onChange={(next) =>
+            setChanges((previous) => {
+              const add = new Set(previous?.add)
+              const remove = new Set(previous?.remove)
+              for (const id of next)
+                if (!ids.includes(id)) {
+                  add.add(id)
+                  remove.delete(id)
+                }
+              for (const id of ids)
+                if (!next.includes(id)) {
+                  remove.add(id)
+                  add.delete(id)
+                }
+              return { add: [...add], remove: [...remove] }
+            })
+          }
+        />
+      )
+    },
+    [chosen, kind]
+  )
+  const ids = React.useCallback(
+    (relayId?: string) => (changes ? chosen(relayId).ids : undefined),
+    [changes, chosen]
+  )
+  return { field, ids }
 }

@@ -145,8 +145,8 @@ const AddServerForm = React.memo(function AddServerForm({
       className="h-full rounded-none border-0 bg-transparent"
       configuration={
         <AddServerConfiguration
-          tagField={tags.field}
-          tagIds={tags.ids}
+          tagField={tags.field(relayId)}
+          tagIds={tags.ids(relayId)}
           selection={selection}
           relays={relays}
           relayId={relayId}
@@ -172,7 +172,7 @@ const AddServerConfiguration = React.memo(function AddServerConfiguration({
   pending,
 }: {
   tagField: React.ReactNode
-  tagIds: string[]
+  tagIds: string[] | undefined
   selection: BrickSelection | null
   relays: Array<PersistedRelay>
   relayId: string

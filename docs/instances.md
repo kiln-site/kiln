@@ -182,6 +182,17 @@ confers no permissions. Relay memberships require `relay.read` to view and
 never expand into hosted members for schedules, backups or variable scopes.
 A copy has a new ID and starts untagged.
 
+A game server, App or database created on a tagged Relay starts with the
+Relay's tags, copied once as it is made: later changes to the Relay's tags
+never reach instances that already exist. Whoever creates it gets them,
+since a platform administrator chose them; this is the one way someone else
+adds membership. The create form shows them already chosen, marked as from
+the Relay, and a platform administrator can remove or add to them there. A
+choice made there replaces the Relay's tags, and tags a Kiln file or Brick
+names are added either way. A create that names no tag IDs, such as one from
+the CLI, inherits them; remove one afterwards like any other tag. Tunnels
+have no single Relay and inherit nothing.
+
 The tag picker says what tagging sets off. Each tag's row shows an icon for
 each kind of effect, such as backups, power, backup retention and shared
 variables, and says how many effects there are, or "Label only". Hovering

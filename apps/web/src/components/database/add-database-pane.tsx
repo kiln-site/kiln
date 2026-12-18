@@ -51,7 +51,11 @@ export const AddDatabasePane = React.memo(function AddDatabasePane({
   const idempotencyKeyFor = useIdempotencyKey()
   const create = useMutation({
     mutationFn: (values: NewDatabaseValues) => {
-      const input = { ...newDatabaseInput(values), tagIds: tags.ids, relayId }
+      const input = {
+        ...newDatabaseInput(values),
+        tagIds: tags.ids(relayId),
+        relayId,
+      }
       return createManagedDatabase({
         data: { ...input, idempotencyKey: idempotencyKeyFor(input) },
       })
@@ -82,7 +86,7 @@ export const AddDatabasePane = React.memo(function AddDatabasePane({
     >
       {(brick) => (
         <CreateDatabaseForm
-          tagField={tags.field}
+          tagField={tags.field(relayId)}
           brick={brick}
           // What went wrong creating from another Brick isn't this one's.
           error={

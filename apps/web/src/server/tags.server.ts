@@ -4,6 +4,7 @@ import { readPolicies } from "@/effect/security-policies"
 import { verifyAction } from "./policy-verification.server"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
+import { runAppEffect } from "@/effect/runtime"
 import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
@@ -245,13 +246,34 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
   return effects
 })
 
-// Only the creation flow can apply initial tags by name or ID. Manual
-// edits go through the public TagChange schema and require verification
-// when they weaken a policy on an existing instance.
+// Only the creation flow can apply initial tags by name or ID, or copy
+// its Relay's tags. Manual edits go through the public TagChange schema and
+// require verification when they weaken a policy on an existing instance.
 type Change =
   | TagChange
   | { action: "install"; add: string[]; subjects: string[] }
   | { action: "apply"; names: string[]; subjects: string[] }
+  | { action: "inherit"; subjects: [string] }
+
+// The tags on each instance's Relay, which a new instance starts with.
+// A tunnel has no single Relay, and a Relay never inherits from itself.
+const relayTags = Effect.fnUntraced(function* (ids: readonly string[]) {
+  const byInstance = new Map<string, string[]>()
+  if (!ids.length) return byInstance
+  const db = yield* Database
+  const rows = yield* db.queryRows<
+    RowDataPacket & { id: string; tag_id: string }
+  >(
+    "tags.relayTags",
+    `SELECT r.id,m.tag_id FROM (${resourceDirectorySql()}) r
+       JOIN ${t("tag_member")} m ON m.subject_id=r.relayId
+      WHERE r.id IN (${marks(ids)}) ORDER BY m.tag_id`,
+    [...ids]
+  )
+  for (const { id, tag_id } of rows)
+    byInstance.set(id, [...(byInstance.get(id) ?? []), tag_id])
+  return byInstance
+})
 
 const affected = Effect.fnUntraced(function* (input: Change) {
   const db = yield* Database
@@ -270,13 +292,15 @@ const affected = Effect.fnUntraced(function* (input: Change) {
           `SELECT id FROM ${t("tag")} WHERE name IN (${marks(input.names)})`,
           input.names
         )).map(({ id }) => id)
-      : [
-          ...new Set(
-            input.action === "install"
-              ? input.add
-              : [...input.add, ...input.remove]
-          ),
-        ]
+      : input.action === "inherit"
+        ? ((yield* relayTags(input.subjects)).get(input.subjects[0]) ?? [])
+        : [
+            ...new Set(
+              input.action === "install"
+                ? input.add
+                : [...input.add, ...input.remove]
+            ),
+          ]
   if (
     input.action === "assign" &&
     (!ids.length || input.remove.some((id) => input.add.includes(id)))
@@ -355,8 +379,12 @@ const lockTags = Effect.fnUntraced(function* (
 export const changeTags = operation<Change>()({
   name: "tag.change",
   doing: "Updating tags",
+  // A platform administrator chose the Relay's tags, so whoever created the
+  // instance on it starts with them. Nothing in an inherit names a tag.
   authorize: ({ user, input }) =>
-    platformAdministrator(user).pipe(Effect.flatMap(() => affected(input))),
+    input.action === "inherit"
+      ? affected(input)
+      : platformAdministrator(user).pipe(Effect.flatMap(() => affected(input))),
   locks: ({
     context: { ids, targets, relayIds, tunnelIds, schedules },
     input,
@@ -367,11 +395,18 @@ export const changeTags = operation<Change>()({
       : ids.map((id) => exclusive(tagKey(id)))),
     ...tunnelIds.map((id) => exclusive(partKey(tunnelKey(id), "tags"))),
     ...relayIds.map((id) => exclusive(partKey(relayKey(id), "tags"))),
+    ...(input.action === "inherit"
+      ? [...new Set(targets.map((r) => r.relayId))].map((id) =>
+          shared(partKey(relayKey(id), "tags"))
+        )
+      : []),
     ...targets.map((r) =>
       exclusive(partKey(resourceKey(r.kind, r.relayId, r.id), "tags"))
     ),
     ...schedules.map((id) => exclusive(scheduleSettingsKey(id))),
-    ...(input.action === "assign" || input.action === "install"
+    ...(input.action === "assign" ||
+    input.action === "install" ||
+    input.action === "inherit"
       ? input.subjects
           .filter((id) => id.length === 36)
           .map((id) => exclusive(backupKey(id)))
@@ -385,6 +420,9 @@ export const changeTags = operation<Change>()({
   }) =>
     Effect.gen(function* () {
       const db = yield* Database
+      // The Relay's tags were removed before this ran.
+      if (input.action === "inherit" && !ids.length)
+        return { id: input.subjects[0] }
       // A write link must not silently lower protection by retagging
       // an existing instance. A creator exemption still verifies provenance.
       if (input.action === "assign" && targets.length) {
@@ -543,7 +581,7 @@ export const changeTags = operation<Change>()({
       return { id }
     }),
   audit: ({ context, input }) =>
-    input.action === "apply"
+    input.action === "apply" || input.action === "inherit"
       ? {
           id: input.subjects[0]!,
           kind:
@@ -704,6 +742,9 @@ export function installTags(
 
 // The resources already exist. Finish their setup even if membership fails,
 // and report which ones need attention without exposing database errors.
+// An instance starts with its Relay's tags unless a platform administrator
+// chose its tags (`tagIds`, even none), which replace them. Named tags, from
+// a Kiln file or Brick, are added either way.
 export async function applyInstallTags(
   caller: PersonCaller,
   instances: readonly {
@@ -712,26 +753,36 @@ export async function applyInstallTags(
     tagIds?: string[] | undefined
   }[]
 ): Promise<{ tagWarning?: string }> {
+  const admin = isPlatformAdmin(caller.user)
   const failed: string[] = []
-  for (const { id, tags, tagIds = [] } of instances) {
-    if (!tags.length && !tagIds.length) continue
-    if (!isPlatformAdmin(caller.user))
-      return {
-        tagWarning:
-          "Only platform administrators can apply tags. These were skipped.",
-      }
-    if (tagIds.length) {
-      const selected = await recoverPromise(
-        () =>
-          runOperationPromise(
-            changeTags,
-            { action: "install", add: tagIds, subjects: [id] },
-            caller
-          ),
-        () => null
-      )
-      if (!selected) failed.push(id)
+  let skipped = false
+  const change = (input: Change, id: string) =>
+    recoverPromise(
+      () => runOperationPromise(changeTags, input, caller),
+      () => null
+    ).then((result) => {
+      if (!result && !failed.includes(id)) failed.push(id)
+    })
+  const inherit = instances.filter(({ tagIds }) => !admin || !tagIds)
+  const inherited = await recoverPromise(
+    () =>
+      runAppEffect("tags.inherit.read", relayTags(inherit.map(({ id }) => id))),
+    () => {
+      failed.push(...inherit.map(({ id }) => id))
+      return new Map<string, string[]>()
     }
+  )
+  for (const { id, tags, tagIds } of instances) {
+    if (!admin) {
+      if (tags.length || tagIds?.length) skipped = true
+      if (inherited.has(id))
+        await change({ action: "inherit", subjects: [id] }, id)
+      continue
+    }
+    if (tagIds?.length)
+      await change({ action: "install", add: tagIds, subjects: [id] }, id)
+    else if (!tagIds && inherited.has(id))
+      await change({ action: "inherit", subjects: [id] }, id)
     if (!tags.length) continue
     const apply = () =>
       runOperationPromise(
@@ -750,5 +801,10 @@ export async function applyInstallTags(
     ? {
         tagWarning: `Check Tags on Info for ${failed.join(", ")}. Some tags couldn't be applied.`,
       }
-    : {}
+    : skipped
+      ? {
+          tagWarning:
+            "Only platform administrators can apply tags. These were skipped.",
+        }
+      : {}
 }

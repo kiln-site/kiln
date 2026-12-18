@@ -11,13 +11,22 @@ import {
   defaultTagSchedulesSettingKey,
 } from "@/migrations/0130_default_tag_schedules"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRows, insertUser, selectRows } from "@/test/seed"
+import {
+  insertInstance,
+  insertRelay,
+  insertRows,
+  insertUser,
+  selectRows,
+} from "@/test/seed"
 import { seedDefaultTagSchedules } from "./default-tag-schedules.server"
 import { policyDefaults } from "@/migrations/0134_policy_defaults"
 import { policyExamples } from "@/migrations/0135_policy_examples"
-import { listTagEffects } from "./tags.server"
+import { applyInstallTags, listTagEffects } from "./tags.server"
 
 vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
+vi.mock("@/lib/realtime-source.server", () => ({
+  publishRealtimeChange: () => undefined,
+}))
 afterAll(() => disposeAppRuntime())
 
 const user = (id: string, role: "admin" | "user"): AuthenticatedUser => ({
@@ -131,6 +140,79 @@ describeMysql("What tags set off", () => {
         })
         // Schedules are administrators' business.
         assert.deepStrictEqual(yield* listTagEffects(user("bob", "user")), {})
+      })
+    )
+  })
+})
+
+describeMysql("A new instance's tags", () => {
+  layer(TestDatabase)((it) => {
+    it.effect("start as its Relay's unless an administrator chose them", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        for (const [id, role] of [
+          ["alice", "admin"],
+          ["bob", "user"],
+        ] as const)
+          yield* insertUser(id, { role, emailVerifiedAt: new Date(0) })
+        const relay = "r".repeat(12)
+        yield* insertRelay(relay)
+        yield* insertRelay("s".repeat(12))
+        const [prod, eu, other] = ["prod", "eu", "other"].map((name) => ({
+          id: crypto.randomUUID(),
+          name,
+        }))
+        yield* insertRows("tag", [prod!, eu!, other!])
+        yield* insertRows("tag_member", [
+          { tag_id: prod!.id, subject_id: relay },
+          { tag_id: eu!.id, subject_id: relay },
+        ])
+        const servers = ["a", "b", "c", "d", "e"].map((c) => c.repeat(12))
+        for (const id of servers.slice(0, 4)) yield* insertInstance(relay, id)
+        yield* insertInstance("s".repeat(12), servers[4]!)
+        const [byUser, chosen, none, refused, elsewhere] = servers as [
+          string,
+          string,
+          string,
+          string,
+          string,
+        ]
+        const install = (
+          caller: string,
+          id: string,
+          tagIds?: string[],
+          tags: string[] = []
+        ) =>
+          Effect.promise(() =>
+            applyInstallTags(
+              { user: user(caller, caller === "alice" ? "admin" : "user") },
+              [{ id, tags, tagIds }]
+            )
+          )
+
+        // Whoever creates it, it gets what an administrator put on the Relay.
+        assert.deepStrictEqual(yield* install("bob", byUser), {})
+        assert.deepStrictEqual(yield* install("alice", chosen, [other!.id]), {})
+        assert.deepStrictEqual(yield* install("alice", none, []), {})
+        // Someone else can't choose, or leave out, the Relay's tags.
+        const skipped = yield* install("bob", refused, [], ["other"])
+        assert.isString(skipped.tagWarning)
+        assert.deepStrictEqual(yield* install("bob", elsewhere), {})
+
+        const members = yield* selectRows<{
+          tag_id: string
+          subject_id: string
+        }>("tag_member")
+        const tagsOf = (id: string) =>
+          members
+            .filter((m) => m.subject_id === id)
+            .map((m) => [prod, eu, other].find((t) => t!.id === m.tag_id)!.name)
+            .sort()
+        assert.deepStrictEqual(tagsOf(byUser), ["eu", "prod"])
+        assert.deepStrictEqual(tagsOf(chosen), ["other"])
+        assert.deepStrictEqual(tagsOf(none), [])
+        assert.deepStrictEqual(tagsOf(refused), ["eu", "prod"])
+        assert.deepStrictEqual(tagsOf(elsewhere), [])
       })
     )
   })
