@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto"
-import { parse as parseLegacyUrl } from "node:url"
 
 import type { RowDataPacket } from "mysql2/promise"
-import webpush from "web-push"
+import * as webpush from "web-push"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 
 import appIcon192 from "@/assets/branding/app-icon-192.png?no-inline"
@@ -80,14 +79,9 @@ export class WebPush extends Context.Service<
     WebPush.of({
       send: (subscription, message, vapid) =>
         Effect.gen(function* () {
-          // web-push requests what Node's legacy parser reads; refuse an
-          // endpoint it would aim anywhere but the host that was checked.
-          if (
-            parseLegacyUrl(subscription.endpoint).hostname !==
-            new URL(subscription.endpoint).hostname
-          )
+          if (!isPushServiceEndpoint(subscription.endpoint))
             return yield* ExternalServiceError.make({
-              message: "Push endpoint host is ambiguous",
+              message: "Invalid push service endpoint",
               service: "web-push",
             })
           return yield* Effect.tryPromise({
