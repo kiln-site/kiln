@@ -1,6 +1,7 @@
 import { instanceKind, type ResourceType } from "@workspace/contracts"
 import { Effect } from "effect"
 
+import { removeDeletedResourcePolicies } from "@/effect/security-policies"
 import { deleteInstanceDeploymentsEffect } from "@/effect/app-deployments"
 import {
   instanceGroupOfEffect,
@@ -73,6 +74,7 @@ export const cleanUpDeletedResourceEffect = Effect.fn(
       )
     )
   }
+  yield* removeDeletedResourcePolicies(id)
   // Apps can't be shared, so they have no grants.
   if (kind !== "app") yield* deleteResourceAccessEffect(relayId, kind, id)
   yield* promiseEffect(async () => {
@@ -114,7 +116,9 @@ function cleanupStep<TError, TRequirements>(
 ) {
   return cleanup.pipe(
     Effect.asVoid,
-    Effect.catch((error) => reportCleanupFailureEffect(operation, resource, error))
+    Effect.catch((error) =>
+      reportCleanupFailureEffect(operation, resource, error)
+    )
   )
 }
 

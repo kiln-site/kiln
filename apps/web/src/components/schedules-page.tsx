@@ -128,6 +128,7 @@ import {
 } from "@/components/data-table-workspace"
 import {
   TargetCountsPopover,
+  useTagTargets,
   countTargets,
   type InstanceTarget,
   type TagTarget,
@@ -574,20 +575,9 @@ const ScheduleTable = React.memo(function ScheduleTable({
     () => new WeakMap<Schedule, ScheduleTableItem>(),
     [optionMap, scope]
   )
-  const { tags } = useTags()
+  const tags = useTagTargets()
   const tagTargets = React.useMemo(
-    () =>
-      new Map(
-        tags.map((tag) => [
-          tag.id,
-          {
-            id: tag.id,
-            name: tag.name,
-            kind: "tag" as const,
-            members: resourceMembers(tag).map((member) => member.instanceId),
-          },
-        ])
-      ),
+    () => new Map(tags.map((tag) => [tag.id, tag])),
     [tags]
   )
   const taggedItems = React.useMemo(

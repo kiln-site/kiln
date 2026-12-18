@@ -84,8 +84,9 @@ describeMysql("database migrations", () => {
           expect(Number(links[0]!.expires_at)).toBe(expires)
           expect(links[1]!.expires_at).toBeNull()
           const rows = yield* sql<{ id: string }>`
-            SELECT t.id FROM kiln_tag t JOIN kiln_security_policy p
-              ON JSON_UNQUOTE(JSON_EXTRACT(p.definition,'$.exclude[0].subject'))=t.id
+            SELECT t.id FROM kiln_tag t JOIN kiln_security_policy_exclusion e
+              ON e.target='tag' AND e.subject=t.id
+              JOIN kiln_security_policy p ON p.id=e.policy_id
             WHERE p.target='all'
           `
           expect(rows).toHaveLength(1)

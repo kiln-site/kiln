@@ -1,3 +1,4 @@
+import { seedPolicy } from "./0132_security_policies"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import type { Migration } from "@/effect/migrations"
@@ -62,10 +63,7 @@ export const policyExamples: Migration = {
         ])).length
       )
         continue
-      yield* sql.unsafe(
-        `INSERT INTO ${t("security_policy")} (id,revision,target,subject,definition) VALUES (?,1,?,?,?) ON DUPLICATE KEY UPDATE id=id`,
-        [policy.id, policy.target, policy.subject, JSON.stringify(policy)]
-      )
+      yield* seedPolicy(policy)
     }
   }),
 }

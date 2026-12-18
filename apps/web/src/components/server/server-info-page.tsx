@@ -1,4 +1,4 @@
-import { EffectivePolicies } from "@/components/security-policies"
+import { EffectivePolicies } from "@/components/effective-policies"
 import {
   InfoDangerAction,
   InfoDangerZone,

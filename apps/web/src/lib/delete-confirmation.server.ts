@@ -1,6 +1,5 @@
 import { scopeType, type ResourceKind } from "@workspace/contracts"
-import { deletionRules } from "@/effect/security-policies"
-import { requireTwoFactorCodeEffect } from "@/lib/auth-two-factor"
+import { deletionRules, verifyPolicyProof } from "@/effect/security-policies"
 import { relaySnapshotSchema } from "@workspace/contracts"
 import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
@@ -9,7 +8,6 @@ import { Database } from "@/effect/database"
 import { AuthenticationError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
-import { requireAccountPasswordEffect } from "@/lib/auth-password"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import {
@@ -53,24 +51,7 @@ export const requireDeleteConfirmationEffect = Effect.fn("deletion.confirm")(
           input.credentialId
         )
       : "password"
-    if (check === "none") return
-    if (check === "twoFactor") {
-      if (!input.headers)
-        return yield* new AuthenticationError({
-          message:
-            "This policy requires a two-factor code. Delete this instance in Hearth.",
-        })
-      return yield* requireTwoFactorCodeEffect(
-        input.user,
-        input.password,
-        input.headers
-      )
-    }
-    if (!input.password && !input.user.isDevelopmentBypass)
-      return yield* new AuthenticationError({
-        message: "This deletion requires your account password.",
-      })
-    yield* requireAccountPasswordEffect(input.user, input.password)
+    yield* verifyPolicyProof(input.user, check, input.password, input.headers)
   }
 )
 

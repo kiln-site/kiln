@@ -1,4 +1,4 @@
-import { EffectivePolicies } from "@/components/security-policies"
+import { EffectivePolicies } from "@/components/effective-policies"
 import * as React from "react"
 import { databaseEngineSupportsBrowsing } from "@workspace/contracts"
 import { useQuery } from "@tanstack/react-query"

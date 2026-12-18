@@ -1,3 +1,4 @@
+import { seedPolicy } from "@/migrations/0132_security_policies"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
@@ -14,7 +15,7 @@ import {
 import { CliAccessError } from "@/effect/errors"
 import { databaseTableName } from "@/lib/database-config"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRows, insertUser, selectRows } from "@/test/seed"
+import { insertUser, selectRows } from "@/test/seed"
 
 vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
 
@@ -88,13 +89,7 @@ describeMysql("CLI identity eligibility", () => {
             finalBackup: false,
             cliHours: 2,
           }
-          yield* insertRows("security_policy", {
-            id: policy.id,
-            revision: 1,
-            target: policy.target,
-            subject: policy.subject,
-            definition: JSON.stringify(policy),
-          })
+          yield* seedPolicy({ ...policy, exclude: [] })
           // A stricter account-wide limit explicitly excludes this account.
           const global = {
             ...policy,
@@ -104,13 +99,7 @@ describeMysql("CLI identity eligibility", () => {
             exclude: [{ target: "user", subject: principal.user.id }],
             cliHours: 1,
           }
-          yield* insertRows("security_policy", {
-            id: global.id,
-            revision: 1,
-            target: global.target,
-            subject: global.subject,
-            definition: JSON.stringify(global),
-          })
+          yield* seedPolicy(global)
           const { accessToken, credentialId } = yield* linkCli
           yield* TestClock.setTime(now + 7199999)
           assert.strictEqual(

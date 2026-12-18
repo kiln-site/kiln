@@ -1,4 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
+import { formatCliHours } from "@/lib/security-policies"
+import { queryKeys } from "@/lib/query-options"
 import { getCliWriteLimit } from "@/server/cli"
 import * as React from "react"
 import type { CliAccessDuration, CliAccessMode } from "@workspace/contracts"
@@ -134,7 +136,7 @@ export function CliAuthorizationPage({
   }, [canAdd, missingHint, returnTo])
   const [mode, setMode] = React.useState<CliAccessMode>("full_access")
   const { data: limit } = useQuery({
-    queryKey: ["cli-write-limit", selected?.userId],
+    queryKey: [...queryKeys.securityPolicies.writeLimit, selected?.userId],
     enabled: !!request && mode === "full_access",
     queryFn: () =>
       getCliWriteLimit({
@@ -337,7 +339,7 @@ export function CliAuthorizationPage({
               )}
               {maximum ? (
                 <SelectItem value="maximum">
-                  {maximum} {maximum === 1 ? "hour" : "hours"} (policy limit)
+                  {formatCliHours(maximum)} (policy limit)
                 </SelectItem>
               ) : null}
               <SelectItem value="indefinite" disabled={mode !== "read_only"}>
@@ -347,8 +349,8 @@ export function CliAuthorizationPage({
           </Select>
           {maximum ? (
             <span className="text-muted-foreground">
-              Write access is limited to {maximum}{" "}
-              {maximum === 1 ? "hour" : "hours"} for this account.
+              Write access is limited to {formatCliHours(maximum)} for this
+              account.
             </span>
           ) : null}
         </div>

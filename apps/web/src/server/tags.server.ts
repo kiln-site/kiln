@@ -143,10 +143,9 @@ export const listTags = Effect.fn("Tags.list")(function* (
 })
 
 // Tag effects expose administrator-only schedule and policy names.
-const tagPolicies = readPolicies(
-  "target='tag' OR JSON_LENGTH(definition,'$.exclude')>0",
-  []
-).pipe(Effect.map((policies) => policies.filter((p) => p.enabled)))
+const tagPolicies = readPolicies("tag").pipe(
+  Effect.map((policies) => policies.filter((p) => p.enabled))
+)
 
 /** What tagging an instance sets off, by tag. */
 export const listTagEffects = Effect.fn("Tags.effects")(function* (
@@ -458,7 +457,7 @@ export const changeTags = operation<Change>()({
           }
           if (input.action === "delete") {
             const [excluded] = yield* tx.queryRows(
-              `SELECT 1 FROM ${t("security_policy")} WHERE JSON_CONTAINS(definition,JSON_OBJECT('target','tag','subject',?), '$.exclude') LIMIT 1`,
+              `SELECT 1 FROM ${t("security_policy_exclusion")} WHERE target='tag' AND subject=? LIMIT 1`,
               [id]
             )
             if (excluded)

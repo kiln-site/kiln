@@ -6,7 +6,11 @@ import type { z } from "zod"
 import { Database } from "@/effect/database"
 import { InvalidRequestError, StateConflictError } from "@/effect/errors"
 import { locateInstanceEffect } from "@/effect/instance-ids"
-import { policiesInScope, readPolicies } from "@/effect/security-policies"
+import {
+  policiesInScope,
+  readPolicies,
+  verifyPolicyProof,
+} from "@/effect/security-policies"
 import {
   grantsAllowPermission,
   isPlatformAdmin,
@@ -14,18 +18,17 @@ import {
   requireRelayPermissionEffect,
   resourceTarget,
 } from "@/lib/access-control"
-import { requireAccountPasswordEffect } from "@/lib/auth-password"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { requireTwoFactorCodeEffect } from "@/lib/auth-two-factor"
 import { databaseTable as t } from "@/lib/database-config"
 import { resourceDirectorySql } from "@/lib/instance-directory"
 import {
   effectiveRules,
   requiresTwoFactor,
+  policyProof,
   type policyMutation,
   type SecurityPolicy,
 } from "@/lib/security-policies"
-import { exclusive } from "@/operations/lanes"
+import { exclusive, shared, resourceKey } from "@/operations/lanes"
 import {
   operation,
   platformAdministrator,
@@ -89,7 +92,7 @@ export const policyDirectory = Effect.fn("Policies.directory")(function* (
 ) {
   yield* platformAdministrator(user)
   const db = yield* Database
-  const policies = yield* readPolicies("1=1", [])
+  const policies = yield* readPolicies()
   const rows = yield* db.queryRows<
     RowDataPacket & {
       id: string
@@ -101,18 +104,6 @@ export const policyDirectory = Effect.fn("Policies.directory")(function* (
     "policies.instances",
     `SELECT * FROM (${resourceDirectorySql()}) r ORDER BY name`
   )
-  const memberships = yield* db.queryRows<
-    RowDataPacket & { tag_id: string; subject_id: string }
-  >(
-    "policies.tagMembers",
-    `SELECT tag_id,subject_id FROM ${t("tag_member")} WHERE CHAR_LENGTH(subject_id)=12`
-  )
-  const tags = new Map<string, string[]>()
-  for (const { tag_id, subject_id } of memberships) {
-    const members = tags.get(tag_id) ?? []
-    members.push(subject_id)
-    tags.set(tag_id, members)
-  }
   const options = (table: string) =>
     db
       .queryRows<RowDataPacket & { id: string; name: string }>(
@@ -130,10 +121,6 @@ export const policyDirectory = Effect.fn("Policies.directory")(function* (
         relayId,
       })),
       relay: yield* options("relay"),
-      tag: (yield* options("tag")).map((tag) => ({
-        ...tag,
-        members: tags.get(tag.id) ?? [],
-      })),
       user: (yield* db.queryRows<
         RowDataPacket & { id: string; name: string; email: string }
       >(
@@ -155,16 +142,17 @@ const checkTarget = Effect.fn("Policies.target")(function* (
     !p.exclude.length &&
     !(skipValidation && isPlatformAdmin(user))
   ) {
-    const { target } = yield* resource(p.subject)
+    const { target, scope } = yield* resource(p.subject)
     yield* requireRelayPermissionEffect({
       ...target,
       permission: "access.policies",
       user,
     })
-    return
+    return [shared(resourceKey(scope.resourceType, scope.relayId, p.subject))]
   }
   yield* platformAdministrator(user)
-  if (skipValidation) return
+  if (skipValidation) return []
+  const locks = []
   for (const kind of ["relay", "tag", "user", "resource"] as const) {
     const ids = [
       ...new Set(
@@ -177,16 +165,22 @@ const checkTarget = Effect.fn("Policies.target")(function* (
       ids.splice(ids.indexOf(user.id), 1)
     if (!ids.length) continue
     const db = yield* Database
-    const rows = yield* db.queryRows<RowDataPacket & { id: string }>(
+    const rows = yield* db.queryRows<
+      RowDataPacket & { id: string; kind: ResourceType; relayId: string }
+    >(
       "policies.target",
-      `SELECT id FROM ${kind === "resource" ? `(${resourceDirectorySql()}) r` : t(kind)} WHERE id IN (${ids.map(() => "?").join(",")})`,
+      `SELECT ${kind === "resource" ? "id,kind,relayId" : "id"} FROM ${kind === "resource" ? `(${resourceDirectorySql()}) r` : t(kind)} WHERE id IN (${ids.map(() => "?").join(",")})`,
       ids
     )
     if (ids.some((id) => !rows.some((r) => r.id === id)))
       return yield* new InvalidRequestError({
         message: "That target no longer exists.",
       })
+    if (kind === "resource")
+      for (const row of rows)
+        locks.push(shared(resourceKey(row.kind, row.relayId, row.id)))
   }
+  return locks
 })
 
 // CLI limits can only target accounts and exclude individual users.
@@ -210,14 +204,19 @@ export const changePolicy = operation<
   authorize: ({ user, input }) =>
     Effect.gen(function* () {
       const person = yield* signedIn(user)
-      yield* checkTarget(person, input.policy, input.action !== "save")
-      return person
+      const locks = yield* checkTarget(
+        person,
+        input.policy,
+        input.action !== "save"
+      )
+      return { user: person, locks }
     }),
-  locks: () => [exclusive("security-policies")],
-  run: ({ context: user, input: { policy, action, proof, headers } }) =>
+  // A deletion holds the resource exclusively through policy cleanup.
+  locks: ({ context }) => [exclusive("security-policies"), ...context.locks],
+  run: ({ context: { user }, input: { policy, action, proof, headers } }) =>
     Effect.gen(function* () {
       const db = yield* Database
-      const [previous] = yield* readPolicies("id=?", [policy.id])
+      const [previous] = yield* readPolicies({ id: policy.id })
       // Check authority over the stored scope, even on a retarget. An admin
       // can repair a rule after an excluded resource or account disappears.
       if (previous) yield* checkTarget(user, previous, true)
@@ -243,13 +242,13 @@ export const changePolicy = operation<
               "Turn on two-factor authentication in your account settings first.",
           })
         yield* checkTarget(user, saved, false)
-      } else if (
-        (previous && requiresTwoFactor(previous)) ||
-        (action === "save" &&
-          (user.twoFactorEnabled || requiresTwoFactor(saved)))
-      ) {
-        yield* requireTwoFactorCodeEffect(user, proof, headers)
-      } else yield* requireAccountPasswordEffect(user, proof)
+      }
+      yield* verifyPolicyProof(
+        user,
+        policyProof(previous, saved, action, user.twoFactorEnabled),
+        proof,
+        headers
+      )
       if (action === "remove") {
         yield* db.execute(
           "policies.remove",
@@ -260,17 +259,31 @@ export const changePolicy = operation<
       }
       yield* db.transaction("policies.save", (transaction) =>
         Effect.gen(function* () {
-          yield* transaction.execute(
-            `INSERT INTO ${t("security_policy")} (id,revision,target,subject,definition)
-     VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE revision=VALUES(revision),target=VALUES(target),subject=VALUES(subject),definition=VALUES(definition)`,
-            [
-              saved.id,
-              saved.revision,
-              saved.target,
-              saved.subject,
-              JSON.stringify(saved),
-            ]
-          )
+          const { id, revision, target, subject, exclude, ...rules } = saved
+          const definition = JSON.stringify(rules)
+          if (previous) {
+            const updated = yield* transaction.execute(
+              `UPDATE ${t("security_policy")} SET revision=?,target=?,subject=?,definition=? WHERE id=? AND revision=?`,
+              [revision, target, subject, definition, id, previous.revision]
+            )
+            if (!updated.affectedRows)
+              return yield* new StateConflictError({
+                message: "The policy changed. Refresh and try again.",
+              })
+            yield* transaction.execute(
+              `DELETE FROM ${t("security_policy_exclusion")} WHERE policy_id=?`,
+              [id]
+            )
+          } else
+            yield* transaction.execute(
+              `INSERT INTO ${t("security_policy")} (id,revision,target,subject,definition) VALUES (?,?,?,?,?)`,
+              [id, revision, target, subject, definition]
+            )
+          if (exclude.length)
+            yield* transaction.execute(
+              `INSERT INTO ${t("security_policy_exclusion")} (policy_id,position,target,subject) VALUES ${exclude.map(() => "(?,?,?,?)").join(",")}`,
+              exclude.flatMap((e, i) => [id, i, e.target, e.subject])
+            )
           // Shorten existing write links from issue time. Lifting the limit never revives a link.
           if (saved.enabled && saved.cliHours !== null) {
             // Upgrading preserves existing expirations. With unchanged

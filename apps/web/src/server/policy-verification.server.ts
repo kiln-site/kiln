@@ -1,15 +1,15 @@
-import { PermissionDeniedError } from "@/effect/errors"
+import { Result } from "effect"
+import { PermissionDeniedError, AuthenticationError } from "@/effect/errors"
 import { getRequest } from "@tanstack/react-start/server"
-import { matchingPolicies, type PolicyScope } from "@/effect/security-policies"
+import { matchingPolicies, verifyPolicyProof } from "@/effect/security-policies"
 import { runAppEffect } from "@/effect/runtime"
-import { requireAccountPassword } from "@/lib/auth-password"
-import { requireTwoFactorCodeEffect } from "@/lib/auth-two-factor"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   challengeHeader,
   effectiveRules,
   proofHeader,
   type Verification,
+  type PolicyScope,
 } from "@/lib/security-policies"
 import { requireEligibleResourceUser } from "@/server/auth"
 
@@ -26,24 +26,31 @@ export async function verifyAction(
       message:
         "This policy requires verification. Complete this action in Hearth.",
     })
-  if (check === "password" && user.isDevelopmentBypass)
-    return requireAccountPassword(user, "")
-  if (check === "twoFactor" && !user.twoFactorEnabled)
-    throw new Error("Enable two-factor authentication to perform this action.")
   const headers = getRequest().headers
   const proof = headers.get(proofHeader)
-  if (!proof)
+  // Let the shared verifier handle development identities and enrollment.
+  if (
+    !proof &&
+    !user.isDevelopmentBypass &&
+    (check !== "twoFactor" || user.twoFactorEnabled)
+  )
     throw new Response(null, {
       status: 428,
       headers: { [challengeHeader]: check },
     })
-  if (proof.length > 1536) throw new Error("Invalid verification.")
-  const value = decodeURIComponent(proof)
-  if (!value || value.length > 128) throw new Error("Invalid verification.")
-  if (check === "password") return requireAccountPassword(user, value)
+  let value = ""
+  if (proof) {
+    const invalid = () =>
+      new AuthenticationError({ message: "Invalid verification." })
+    if (proof.length > 1536) throw invalid()
+    value = Result.try(() => decodeURIComponent(proof)).pipe(
+      Result.getOrElse(() => "")
+    )
+    if (!value || value.length > 128) throw invalid()
+  }
   await runAppEffect(
     "policy.confirm",
-    requireTwoFactorCodeEffect(user, value, headers)
+    verifyPolicyProof(user, check, value, headers)
   )
 }
 

@@ -325,7 +325,7 @@ describeMysql("Deleting an instance", () => {
             agent: issued + 2 * hour,
             excluded: issued + 2 * hour,
           })
-        })
+        }).pipe(TestClock.withLive)
     )
     it.effect(
       "only changes the stored policy state and verifies the original rules before weakening them",
@@ -401,7 +401,7 @@ describeMysql("Deleting an instance", () => {
           assert.strictEqual((yield* rules).access, "twoFactor")
           const platform = yield* matchingPolicies(admin.id)
           assert.isTrue(platform.some((p) => p.id === secondFactor.id))
-        })
+        }).pipe(TestClock.withLive)
     )
 
     it.effect(
@@ -486,8 +486,60 @@ describeMysql("Deleting an instance", () => {
             yield* refusal(remove("database")),
             "PermissionDeniedError"
           )
-        }),
+        }).pipe(TestClock.withLive),
       60_000
+    )
+
+    it.effect(
+      "removes deleted instance policies and only their own exclusions",
+      () =>
+        Effect.gen(function* () {
+          yield* seed()
+          const user: AuthenticatedUser = { ...owner, role: "admin" }
+          const base = (yield* policyDirectory(user)).policies.find(
+            (p) => p.target === "all"
+          )!
+          const save = (policy: SecurityPolicy) =>
+            runOperation(
+              changePolicy,
+              {
+                policy,
+                action: "save",
+                proof: password,
+                headers: new Headers(),
+              },
+              { user }
+            )
+          const local = {
+            ...base,
+            id: randomUUID(),
+            revision: 0,
+            target: "resource" as const,
+            subject: serverId,
+            exclude: [],
+          }
+          yield* save(local)
+          const scoped = {
+            ...base,
+            exclude: [
+              ...base.exclude,
+              { target: "resource" as const, subject: serverId },
+            ],
+          }
+          yield* save(scoped)
+          yield* remove("server")
+          assert.strictEqual(
+            (yield* until(serverId, ["completed", "failed"]))?.status,
+            "completed"
+          )
+          const { policies } = yield* policyDirectory(user)
+          assert.isFalse(policies.some((p) => p.id === local.id))
+          const kept = policies.find((p) => p.id === base.id)!
+          assert.deepStrictEqual(kept.exclude, base.exclude)
+          assert.isAbove(kept.revision, base.revision + 1)
+          yield* save({ ...kept, name: "After cleanup" })
+        }).pipe(TestClock.withLive),
+      90_000
     )
 
     it.effect(

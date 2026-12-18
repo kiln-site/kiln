@@ -156,7 +156,8 @@ export async function listVolumeDeletionsHandler(input: {
 /**
  * Tries a deletion that stopped again, with its final backup or without
  * one. Dropping a final backup it was asked to take changes what was
- * confirmed, so it asks the deletion confirmation again. Once its Relay was
+ * confirmed, so it asks the deletion confirmation again. An unchanged
+ * retry still checks the current policy before starting a deletion. Once its Relay was
  * asked to delete it, it's finished as it was asked, with no new final
  * backup, and nothing more is asked.
  */

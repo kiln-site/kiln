@@ -1,8 +1,19 @@
-import { resourceTypeSchema } from "@workspace/contracts"
+import {
+  resourceTypeSchema,
+  type PermissionScopeType,
+} from "@workspace/contracts"
 import { z } from "zod"
 
 export const verification = z.enum(["none", "password", "twoFactor"])
 export type Verification = z.infer<typeof verification>
+export const policyActions = {
+  deletion: "Delete",
+  move: "Move",
+  access: "Change access",
+}
+export const policyKeys = <T extends object>(value: T) =>
+  Object.keys(value) as Array<keyof T>
+
 export const verificationLabels = {
   none: "No prompt",
   creator: "Creating CLI exempt",
@@ -126,3 +137,59 @@ export const policyMutation = z.strictObject({
   action: z.enum(["save", "enable", "disable", "remove"]),
   proof: z.string().max(128),
 })
+
+export type PolicyScope = {
+  resourceId: string
+  relayId: string
+  resourceType: PermissionScopeType
+}
+
+// Account rules follow the actor. All instances excludes Relays themselves,
+// while a Relay scope includes its hosted resources.
+export function matchesPolicyTarget(
+  ref: PolicyScopeRef,
+  userId: string | undefined,
+  scope: PolicyScope | undefined,
+  hasTag: (resourceId: string, tagId: string) => boolean
+) {
+  switch (ref.target) {
+    case "accounts":
+      return userId !== undefined
+    case "user":
+      return ref.subject === userId
+    case "relays":
+      return !!scope
+    case "relay":
+      return scope?.relayId === ref.subject
+    case "all":
+      return !!scope && scope.resourceType !== "relay"
+    case "kind":
+      return scope?.resourceType === ref.subject
+    case "resource":
+      return scope?.resourceId === ref.subject
+    case "tag":
+      return (
+        !!scope &&
+        scope.resourceType !== "relay" &&
+        hasTag(scope.resourceId, ref.subject)
+      )
+  }
+}
+
+export function policyProof(
+  previous: SecurityPolicy | undefined,
+  next: SecurityPolicy,
+  action: z.infer<typeof policyMutation>["action"],
+  enrolled: boolean
+): Verification {
+  if (action === "enable") return "none"
+  return (previous && requiresTwoFactor(previous)) ||
+    (action === "save" && (enrolled || requiresTwoFactor(next)))
+    ? "twoFactor"
+    : "password"
+}
+
+export function formatCliHours(hours: number) {
+  if (hours % 24 === 0) return hours === 24 ? "1 day" : hours / 24 + " days"
+  return hours === 1 ? "1 hour" : hours + " hours"
+}

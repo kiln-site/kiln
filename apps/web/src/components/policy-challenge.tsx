@@ -1,3 +1,5 @@
+import { authClient } from "@/lib/auth-client"
+import { AccountUsernameField } from "./account-username-field"
 import { createRoot } from "react-dom/client"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
@@ -9,6 +11,13 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@workspace/ui/components/dialog"
+
+function ChallengeUsername() {
+  const { data } = authClient.useSession()
+  return data?.user.email ? (
+    <AccountUsernameField email={data.user.email} />
+  ) : null
+}
 
 export function requestProof(twoFactor: boolean) {
   return new Promise<string | null>((resolve) => {
@@ -44,6 +53,7 @@ export function requestProof(twoFactor: boolean) {
           >
             <label className="grid gap-2 text-sm">
               {label}
+              {!twoFactor && <ChallengeUsername />}
               <Input
                 name="proof"
                 type={twoFactor ? "text" : "password"}

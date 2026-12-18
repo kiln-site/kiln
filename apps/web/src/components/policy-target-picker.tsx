@@ -3,8 +3,8 @@ import {
   countTargets,
   accountPickerItem,
   type ListedTarget,
+  type TagTarget,
 } from "@/components/target-counts-popover"
-import { useIsMobile } from "@workspace/ui/hooks/use-mobile"
 import { DataTableTextCell } from "@/components/data-table"
 import * as React from "react"
 import { Tag, Layers, ListFilter, ListX } from "lucide-react"
@@ -24,12 +24,16 @@ import {
 import { InstanceCard } from "@/components/instance-card"
 import { liveTagPickerItem, targetPickerItem } from "@/components/target-picker"
 import type { AnyPickerItem } from "@/lib/instance-picker-filters"
-import { targetLabels, type PolicyScopeRef } from "@/lib/security-policies"
+import {
+  matchesPolicyTarget,
+  targetLabels,
+  type PolicyScopeRef,
+} from "@/lib/security-policies"
 import type { getSecurityPolicies } from "@/server/security-policies"
 
 export type Directory = Awaited<
   ReturnType<typeof getSecurityPolicies>
->["options"]
+>["options"] & { tag: TagTarget[] }
 const key = ({ target, subject }: PolicyScopeRef) => target + ":" + subject
 const groups: InstancePickerGroup[] = [
   "all",
@@ -63,16 +67,6 @@ function policyTargetName(
   if (!name) return "Unavailable · " + ref.subject
   return ref.target === "tag" ? "Tag · " + name : name
 }
-// Tags can also hold Relays and tunnels. Only resource members match policies.
-function policyTags(options: Directory) {
-  const ids = new Set(options.resource.map((r) => r.id))
-  return options.tag.map((tag) => ({
-    ...tag,
-    kind: "tag" as const,
-    members: tag.members.filter((id) => ids.has(id)),
-  }))
-}
-
 // Index the directory once per query. An instance belonging to two
 // excluded tags contributes only once to the totals.
 export function policyTargetSummary(options: Directory, userId: string) {
@@ -100,49 +94,49 @@ export function policyTargetSummary(options: Directory, userId: string) {
   const accounts = new Map(
     options.user.map((u) => [u.id, { ...u, kind: "account" as const }])
   )
-  const tags = new Map(policyTags(options).map((tag) => [tag.id, tag]))
-  return (refs: PolicyScopeRef[]) => {
-    const matches = new Set<ListedTarget>()
-    for (const ref of refs) {
-      switch (ref.target) {
-        case "user": {
-          const user = accounts.get(ref.subject)
-          if (user) matches.add(user)
-          break
-        }
-        case "accounts":
-          for (const user of accounts.values()) matches.add(user)
-          break
-        case "relays":
-          for (const relay of relays.values()) matches.add(relay)
-          break
-        case "relay":
-        case "resource": {
-          const item = (ref.target === "relay" ? relays : resources).get(
-            ref.subject
-          )
-          if (item) matches.add(item)
-          break
-        }
-        case "tag": {
-          const tag = tags.get(ref.subject)
-          if (!tag) break
-          matches.add(tag)
-          for (const id of tag.members) {
-            const item = resources.get(id)
-            if (item) matches.add(item)
-          }
-          break
-        }
-        case "kind":
-        case "all":
-          for (const r of resources.values())
-            if (ref.target === "all" || scopeType(r.kind) === ref.subject)
-              matches.add(r)
-          break
-      }
+  const tags = new Map(options.tag.map((tag) => [tag.id, tag]))
+  const membership = new Map(
+    options.tag.map((tag) => [tag.id, new Set(tag.members)])
+  )
+  const hasTag = (id: string, tagId: string) =>
+    membership.get(tagId)?.has(id) ?? false
+  const instances = [...relays.values(), ...resources.values()].map((item) => ({
+    item,
+    scope: {
+      resourceId: item.id,
+      relayId: item.relayId,
+      resourceType: scopeType(item.kind),
+    },
+  }))
+  const byId = new Map(instances.map((entry) => [entry.item.id, entry]))
+  const resolved = new Map<string, ListedTarget[]>()
+  function resolve(ref: PolicyScopeRef) {
+    const cached = resolved.get(key(ref))
+    if (cached) return cached
+    const result: ListedTarget[] = []
+    if (ref.target === "user" || ref.target === "accounts") {
+      const candidates =
+        ref.target === "user" ? [accounts.get(ref.subject)] : accounts.values()
+      for (const user of candidates)
+        if (user && matchesPolicyTarget(ref, user.id, undefined, hasTag))
+          result.push(user)
+    } else {
+      const tag = ref.target === "tag" ? tags.get(ref.subject) : undefined
+      if (tag) result.push(tag)
+      const candidates = tag
+        ? tag.members.map((id) => byId.get(id))
+        : ref.target === "resource"
+          ? [byId.get(ref.subject)]
+          : instances
+      for (const entry of candidates)
+        if (entry && matchesPolicyTarget(ref, undefined, entry.scope, hasTag))
+          result.push(entry.item)
     }
-    const targets = [...matches]
+    resolved.set(key(ref), result)
+    return result
+  }
+  return (refs: PolicyScopeRef[]) => {
+    const targets = [...new Set(refs.flatMap(resolve))]
     const counts = countTargets(targets, {
       ...(refs.some((r) => ["resource", "all", "kind"].includes(r.target)) && {
         apps: 0,
@@ -175,8 +169,6 @@ export function PolicyTargetsCell({
   excluded?: boolean
   compact?: boolean
 }) {
-  const mobile = useIsMobile()
-  if (mobile !== compact) return null
   if (!summary.label)
     return <DataTableTextCell value="—" className="text-muted-foreground" />
   return (
@@ -239,7 +231,7 @@ export function PolicyTargetPicker({
       })
     }
     if (!accountsOnly) {
-      for (const tag of policyTags(options))
+      for (const tag of options.tag)
         add(liveTagPickerItem(tag, tag.members.length), {
           target: "tag",
           subject: tag.id,
@@ -268,6 +260,36 @@ export function PolicyTargetPicker({
     }
     return rows
   }, [user, options, accountsOnly, excludedKey])
+  // An excluded account or Relay may have disappeared since the last edit.
+  // Keep its selected row available for removal without clearing other choices.
+  const shown = React.useMemo(() => {
+    if (!excludeFrom || !selected.length) return items
+    const available = new Set(items.map((i) => i.key))
+    const stale = selected.filter(
+      (ref) => ref.target !== "kind" && !available.has(key(ref))
+    )
+    return [
+      ...stale.map((scope): Item => {
+        const name = policyTargetName(scope, options, user.id)
+        return {
+          scope,
+          key: key(scope),
+          identity: { kind: "group", id: key(scope) },
+          name,
+          searchText: name,
+          meta: "Unavailable",
+          card: (
+            <PickerCard
+              icon={<ListX className="size-4" />}
+              name={name}
+              meta="Unavailable · Uncheck to remove"
+            />
+          ),
+        }
+      }),
+      ...items,
+    ]
+  }, [excludeFrom, items, selected, options, user.id])
   const choices = excludeFrom
     ? accountsOnly
       ? []
@@ -320,7 +342,7 @@ export function PolicyTargetPicker({
           <InstancePickerContent<Item>
             ariaLabel={label}
             filters="local"
-            items={items}
+            items={shown}
             multiple={!!excludeFrom}
             footer={
               excludeFrom && selected.length > 0 ? (

@@ -3,6 +3,8 @@ import { useNavigate } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
 import { UserRound } from "lucide-react"
 
+import { useTags } from "@/components/tags"
+import { resourceMembers } from "@/lib/tags"
 import { scopeType } from "@workspace/contracts"
 import { cn } from "@workspace/ui/lib/utils"
 import {
@@ -47,6 +49,20 @@ export type TagTarget = {
   name: string
   members: readonly string[]
 }
+export function useTagTargets() {
+  const { tags } = useTags()
+  return React.useMemo(
+    () =>
+      tags.map((tag): TagTarget => ({
+        id: tag.id,
+        name: tag.name,
+        kind: "tag",
+        members: resourceMembers(tag).map((m) => m.instanceId),
+      })),
+    [tags]
+  )
+}
+
 export type ListedTarget =
   | InstanceTarget
   | TagTarget
@@ -105,12 +121,6 @@ export function countTargets(
       continue
     const field = countField[target.kind]
     result[field] = (result[field] ?? 0) + 1
-  }
-  // Leave room for the tag counter when several kinds match.
-  if (result.tags) {
-    for (const field of Object.values(countField)) {
-      if (result[field] === 0) delete result[field]
-    }
   }
   return result
 }
@@ -171,7 +181,7 @@ export const TargetCountsPopover = React.memo(function TargetCountsPopover({
                   label && "hidden max-w-full gap-2 overflow-hidden lg:flex"
                 )}
               >
-                <InstanceKindCounts counts={counts} />
+                <InstanceKindCounts counts={counts} hideEmpty={!!counts.tags} />
               </span>
             ))}
         </button>

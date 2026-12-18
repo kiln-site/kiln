@@ -1,3 +1,4 @@
+import { seedPolicy } from "@/migrations/0132_security_policies"
 import { randomUUID } from "node:crypto"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
@@ -131,13 +132,7 @@ describeMysql("deleting an instance from the CLI", () => {
               cliHours: null,
               ...rules,
             }
-            return insertRows("security_policy", {
-              id: definition.id,
-              target: definition.target,
-              subject: definition.subject,
-              revision: 1,
-              definition: JSON.stringify(definition),
-            })
+            return seedPolicy({ ...definition, exclude: [] })
           }
           yield* addPolicy({})
           const request = {
