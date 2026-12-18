@@ -16,8 +16,11 @@ a fresh tag such as `temp:instance-2` so existing instances keep their protectio
 Four examples start disabled. They cover agent cleanup, final backups,
 move verification and two-factor verification for access changes. The
 backup example excludes Apps, which cannot take final backups. The
-access example covers both instance and platform access changes. Edit
-the targets and exclusions before enabling an example. The table counts
+access example covers both instance and platform access changes. A fifth,
+**Back up new instances daily**, gives every new instance Kiln's
+`backup:daily` tag; it comes with that tag, so it's missing where the tag
+never was. While it gives the tag, the tag can't be deleted. Edit the
+targets and exclusions before enabling an example. The table counts
 each instance once per column, even if it belongs to several excluded tags.
 Disabled policies have no effect.
 

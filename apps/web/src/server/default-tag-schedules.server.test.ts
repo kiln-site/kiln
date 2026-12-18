@@ -5,6 +5,8 @@ import { afterAll, vi } from "vite-plus/test"
 
 import { emptyLimits } from "@/lib/backup-limits"
 import { tagBackupPolicies } from "@/migrations/0131_tag_backup_policies"
+import { policyDailyBackups } from "@/migrations/0136_policy_daily_backups"
+import { readPolicies } from "@/effect/security-policies"
 import {
   listTagRetention,
   setTagRetention,
@@ -103,6 +105,20 @@ describeMysql("Kiln's tag schedules", () => {
           }>`SELECT JSON_UNQUOTE(JSON_EXTRACT(action_config,'$.mode')) AS mode FROM ${action} WHERE schedule_id=${daily.id}`
           assert.equal(row?.mode, "incremental")
           assert.equal(policies[tagId("backup:daily")]?.quantityLimit, 30)
+
+          // New instances can start with backup:daily, once it's turned on,
+          // and an installation that already had the tag gets the same.
+          const seeded = () =>
+            Effect.map(readPolicies(), (all) =>
+              all.map((p) => [p.name, p.enabled, p.defaultTags])
+            )
+          const expected = [
+            ["Back up new instances daily", false, [tagId("backup:daily")]],
+          ]
+          assert.deepStrictEqual(yield* seeded(), expected)
+          yield* sql`DELETE FROM ${sql(databaseTableName("security_policy"))}`
+          yield* policyDailyBackups.run
+          assert.deepStrictEqual(yield* seeded(), expected)
         })
     )
     it.effect(
@@ -138,6 +154,9 @@ describeMysql("Kiln's tag schedules", () => {
             ["backup:daily", "backup:hourly", "backup:weekly", "restart:weekly"]
           )
           assert.deepStrictEqual(yield* selectRows("schedule_target"), [])
+          // Their backup:daily isn't Kiln's to give new instances.
+          yield* policyDailyBackups.run
+          assert.deepStrictEqual(yield* selectRows("security_policy"), [])
           for (const row of yield* schedules)
             assert.strictEqual(row.created_by, "alice")
 
