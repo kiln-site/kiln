@@ -130,8 +130,9 @@ const hearthRealtimeQueryScopes = {
     prefix(["security-policies"]),
     prefix(["cli-write-limit"]),
     exact(queryKeys.linkedClis),
+    exact(queryKeys.instanceTagEffects),
   ],
-  // What a tag sets off follows schedules, retention and variables, never
+  // What a tag sets off follows schedules, policies, retention and variables, never
   // membership, so tag edits leave it be.
   "instance-tags": [
     prefix(["backups", "policy"]),

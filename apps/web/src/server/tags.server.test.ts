@@ -13,6 +13,8 @@ import {
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRows, insertUser, selectRows } from "@/test/seed"
 import { seedDefaultTagSchedules } from "./default-tag-schedules.server"
+import { policyDefaults } from "@/migrations/0134_policy_defaults"
+import { policyExamples } from "@/migrations/0135_policy_examples"
 import { listTagEffects } from "./tags.server"
 
 vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
@@ -48,6 +50,8 @@ describeMysql("What tags set off", () => {
           emailVerifiedAt: new Date(0),
         })
         yield* seedDefaultTagSchedules()
+        yield* policyDefaults.run
+        yield* policyExamples.run
         const tags = yield* selectRows<{ id: string; name: string }>("tag")
         const tagId = (name: string) =>
           tags.find((tag) => tag.name === name)!.id
@@ -86,6 +90,13 @@ describeMysql("What tags set off", () => {
 
         const effects = yield* listTagEffects(user("alice", "admin"))
         assert.deepStrictEqual(effects, {
+          [tagId("Temp")]: [
+            {
+              kind: "policy",
+              name: "Require password on delete",
+              excluded: true,
+            },
+          ],
           [tagId("backup:hourly")]: [retention],
           [tagId("backup:daily")]: [
             {

@@ -1,11 +1,9 @@
 import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
 import { listTagRetention } from "./backup-tag-retention.server"
-import { shared } from "@/operations/lanes"
 import { readPolicies } from "@/effect/security-policies"
 import { verifyAction } from "./policy-verification.server"
-import { promiseEffect } from "@/effect/promise"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
-import { recoverPromise } from "@/effect/promise"
+import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
@@ -23,7 +21,13 @@ import {
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { TagChange } from "@/lib/tags"
 import type { TagEffect, TagEffectStep } from "@/lib/tag-effects"
-import { exclusive, partKey, relayKey, resourceKey } from "@/operations/lanes"
+import {
+  shared,
+  exclusive,
+  partKey,
+  relayKey,
+  resourceKey,
+} from "@/operations/lanes"
 import { PermissionDeniedError, StateConflictError } from "@/effect/errors"
 import {
   operation,
@@ -138,18 +142,20 @@ export const listTags = Effect.fn("Tags.list")(function* (
   }
 })
 
-/**
- * What tagging an instance sets off, by tag: the schedules that follow it
- * and the backup policy it applies. Schedules are administrators'
- * to see, so anyone else gets nothing.
- */
+// Tag effects expose administrator-only schedule and policy names.
+const tagPolicies = readPolicies(
+  "target='tag' OR JSON_LENGTH(definition,'$.exclude')>0",
+  []
+).pipe(Effect.map((policies) => policies.filter((p) => p.enabled)))
+
+/** What tagging an instance sets off, by tag. */
 export const listTagEffects = Effect.fn("Tags.effects")(function* (
   user: AuthenticatedUser
 ) {
   const effects: Record<string, Array<TagEffect>> = {}
   if (!isPlatformAdmin(user)) return effects
   const db = yield* Database
-  const [schedules, steps, retention, variables] = yield* Effect.all(
+  const [schedules, steps, retention, variables, policies] = yield* Effect.all(
     [
       db.queryRows<
         RowDataPacket & {
@@ -189,6 +195,7 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
           WHERE scope_kind='tag'
           ORDER BY name`
       ),
+      tagPolicies,
     ],
     { concurrency: "unbounded" }
   )
@@ -210,6 +217,17 @@ export const listTagEffects = Effect.fn("Tags.effects")(function* (
   }
   const add = (tagId: string, effect: TagEffect) =>
     (effects[tagId] ??= []).push(effect)
+  for (const policy of policies) {
+    if (policy.target === "tag")
+      add(policy.subject, {
+        kind: "policy",
+        name: policy.name,
+        excluded: false,
+      })
+    for (const ref of policy.exclude)
+      if (ref.target === "tag")
+        add(ref.subject, { kind: "policy", name: policy.name, excluded: true })
+  }
   for (const schedule of schedules)
     add(schedule.tag_id, {
       kind: "schedule",
@@ -371,21 +389,15 @@ export const changeTags = operation<Change>()({
       // A write link must not silently lower protection by retagging
       // an existing instance. A creator exemption still verifies provenance.
       if (input.action === "assign" && targets.length) {
-        const policies = yield* readPolicies(
-          "target='tag' OR JSON_LENGTH(definition,'$.exclude')>0",
-          []
+        const weakened = (yield* tagPolicies).filter(
+          (p) =>
+            (p.target === "tag" &&
+              (input.remove.includes(p.subject) ||
+                (input.add.includes(p.subject) && p.deletion === "none"))) ||
+            p.exclude.some(
+              (e) => e.target === "tag" && input.add.includes(e.subject)
+            )
         )
-        const weakened = policies
-          .filter((p) => p.enabled)
-          .filter(
-            (p) =>
-              (p.target === "tag" &&
-                (input.remove.includes(p.subject) ||
-                  (input.add.includes(p.subject) && p.deletion === "none"))) ||
-              p.exclude.some(
-                (e) => e.target === "tag" && input.add.includes(e.subject)
-              )
-          )
         // A creating CLI can mark its own disposable instances. Never
         // extend that exception to other links, tag removals or stronger rules.
         const own =

@@ -7,7 +7,7 @@ import {
   useQueryClient,
   queryOptions,
 } from "@tanstack/react-query"
-import { Hourglass, Power, Tag, Variable } from "lucide-react"
+import { Hourglass, Power, ShieldCheck, Tag, Variable } from "lucide-react"
 import {
   Tooltip,
   TooltipContent,
@@ -212,6 +212,10 @@ const topics: Record<
   TagEffectTopic,
   { Icon: React.ComponentType<{ className?: string }>; className: string }
 > = {
+  policy: {
+    Icon: ShieldCheck,
+    className: "text-orange-400 light:text-orange-600",
+  },
   backup: { Icon: BackupIcon, className: "text-sky-400 light:text-sky-600" },
   power: { Icon: Power, className: "text-amber-400 light:text-amber-600" },
   retention: {
