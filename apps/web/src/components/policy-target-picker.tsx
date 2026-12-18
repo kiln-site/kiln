@@ -214,7 +214,14 @@ export function PolicyTargetPicker({
   // Only what a new instance already has: no tags or instances.
   creationOnly?: boolean
 }) {
-  const user = useRouteContext({ from: "/_app", select: ({ user }) => user })
+  const user = useRouteContext({
+    from: "/_app",
+    select: ({ user }) => ({
+      id: user.id,
+      name: user.name,
+      email: user.email,
+    }),
+  })
   const label = excludeFrom ? "Exclude targets" : "Target"
   const excludedKey = excludeFrom && key(excludeFrom)
   const items = React.useMemo(() => {

@@ -96,7 +96,14 @@ export default function PolicyEditor({
   options?: Directory
   close: () => void
 }) {
-  const user = useRouteContext({ from: "/_app", select: ({ user }) => user })
+  const user = useRouteContext({
+    from: "/_app",
+    select: ({ user }) => ({
+      email: user.email,
+      isDevelopmentBypass: user.isDevelopmentBypass,
+      twoFactorEnabled: user.twoFactorEnabled,
+    }),
+  })
   const client = useQueryClient()
   const [p, set] = React.useState(initial)
   const [remove, setRemove] = React.useState(false)
