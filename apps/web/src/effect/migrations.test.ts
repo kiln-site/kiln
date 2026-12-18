@@ -63,7 +63,7 @@ describeMysql("database migrations", () => {
     )
 
     it.effect(
-      "preserves existing CLI expirations, Temp protection and subsequent policy removals",
+      "preserves existing CLI expirations, protection for existing tags and subsequent policy removals",
       () =>
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient
@@ -71,7 +71,7 @@ describeMysql("database migrations", () => {
           yield* applyMigrations(
             migrations.filter((migration) => migration.id < 134)
           )
-          yield* sql`INSERT INTO kiln_tag (id,name) VALUES ('original','Temp')`
+          yield* sql`INSERT INTO kiln_tag (id,name) VALUES ('original','temp:instance')`
           const issued = Date.UTC(2026, 0, 1)
           const expires = Date.UTC(2026, 3, 1)
           yield* sql`INSERT INTO kiln_cli_credential

@@ -90,7 +90,7 @@ describeMysql("What tags set off", () => {
 
         const effects = yield* listTagEffects(user("alice", "admin"))
         assert.deepStrictEqual(effects, {
-          [tagId("Temp")]: [
+          [tagId("temp:instance")]: [
             {
               kind: "policy",
               name: "Require password on delete",

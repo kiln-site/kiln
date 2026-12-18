@@ -301,7 +301,7 @@ describeMysql("Installing a group Brick", () => {
           )
           yield* policyDefaults.run
           const temp = (yield* listTags(user)).tags.find(
-            (tag) => tag.name === "Temp"
+            (tag) => tag.name === "temp:instance"
           )!
           const subjects = [group.apps[0]!.id, dbId]
           const assign = (credentialId: string) =>

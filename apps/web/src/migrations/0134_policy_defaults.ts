@@ -43,14 +43,15 @@ export const policyDefaults: Migration = {
       [tag]
     )
     if (!existing) {
-      let name = "Temp"
+      const base = "temp:instance"
+      let name = base
       for (
         let i = 2;
         (yield* sql.unsafe(`SELECT id FROM ${t("tag")} WHERE name=?`, [name]))
           .length;
         i++
       )
-        name = "Temp " + i
+        name = base + "-" + i
       yield* sql.unsafe(`INSERT INTO ${t("tag")} (id,name) VALUES (?,?)`, [
         tag,
         name,

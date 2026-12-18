@@ -547,7 +547,7 @@ databases:
           )
           yield* policyDefaults.run
           const selected = (yield* listTags(admin)).tags.find(
-            (tag) => tag.name === "Temp"
+            (tag) => tag.name === "temp:instance"
           )!
           const denied = yield* create()
           assert.include(denied.refused!, "administrators")
@@ -576,7 +576,7 @@ databases:
             tags
               .find((t) => t.name === name)
               ?.members.map((m) => m.instanceId) ?? []
-          assert.sameMembers(members("Temp"), [made.id])
+          assert.sameMembers(members("temp:instance"), [made.id])
           assert.sameMembers(members("Production"), [made.id])
           assert.sameMembers(members("Shared"), [made.id, dbId])
           assert.sameMembers(members("Storage"), [dbId])

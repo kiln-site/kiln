@@ -7,11 +7,11 @@ rules that apply to the signed-in person and the policies they came from.
 ## Defaults
 
 A migration creates two editable policies once. **Require password on delete**
-covers all instances except those tagged `Temp`. **Limit CLI write access**
+covers all instances except those tagged `temp:instance`. **Limit CLI write access**
 caps new write links at 30 days for all accounts. Upgrading preserves the
 expiration of every existing link. Changing or deleting either policy
 persists across restarts. If the tag name is already taken, Kiln creates
-a fresh tag such as `Temp 2` so existing instances keep their protection.
+a fresh tag such as `temp:instance-2` so existing instances keep their protection.
 
 Four examples start disabled. They cover agent cleanup, final backups,
 move verification and two-factor verification for access changes. The
@@ -25,7 +25,7 @@ Disabled policies have no effect.
 
 1. Create a disposable instance with the agent’s write link. A platform
    administrator can tag it at creation or use the creating link to run
-   `kiln tag add Temp <id>`. Check the tag named in the policy first.
+   `kiln tag add temp:instance <id>`. Check the tag named in the policy first.
 2. Confirm the ID, exact name and whether any data should be kept.
    For an authorized deletion without a backup, run
 
