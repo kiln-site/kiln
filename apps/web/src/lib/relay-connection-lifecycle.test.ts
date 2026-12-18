@@ -1,4 +1,10 @@
-import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto"
+import {
+  generateKeyPairSync,
+  type KeyObject,
+  randomBytes,
+  randomUUID,
+  sign,
+} from "node:crypto"
 import { once } from "node:events"
 
 import { it as effectIt } from "@effect/vitest"
@@ -376,7 +382,7 @@ async function setupRelayServer(
 
 function authenticateRelaySocket(
   socket: WebSocket,
-  relayPrivateKey: ReturnType<typeof generateKeyPairSync>["privateKey"],
+  relayPrivateKey: KeyObject,
   journal: { readonly id: string },
   requests: Array<RelayControlClientMessage>,
   answer?: RelayAnswer

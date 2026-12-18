@@ -26,10 +26,10 @@
     "doctor": "npx react-doctor@latest"
   },
   "devDependencies": {
-    "@effect/tsgo": "0.74.4",
+    "@effect/tsgo": "0.78.0",
     "effect": "4.2.1",
-    "tsrs": "7.1.0-beta.tsrs8",
-    "typescript": "^6",
+    "tsrs": "7.1.0-rc.3",
+    "typescript": "^7.1.2",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   },

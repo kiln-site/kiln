@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.10
 
-ARG VITE_PLUS_VERSION=1.0.0
+ARG VITE_PLUS_VERSION=1.11.1
 
 FROM ghcr.io/voidzero-dev/vite-plus:${VITE_PLUS_VERSION} AS runtime-deps
 

@@ -7,7 +7,7 @@ import { ScreenSharingDesktop } from "./desktop-screen-sharing.js"
 import { VoxlDesktop } from "./desktop-voxl.js"
 import { Desktop } from "./desktop.js"
 import { createServer as createHttpServer } from "node:http"
-import { createServer as createHttpsServer } from "node:https"
+import { createServer as createHttpsServer, Server as HttpsServer } from "node:https"
 import { createHmac, randomBytes, randomUUID } from "node:crypto"
 import { mkdir, rm, statfs } from "node:fs/promises"
 import { hostname } from "node:os"
@@ -2318,7 +2318,7 @@ function bootstrapDiscovery(
 }
 
 function tlsRefreshLoop() {
-  if (!activeTls || !("setSecureContext" in server)) {
+  if (!activeTls || !(server instanceof HttpsServer)) {
     return Effect.void
   }
   let nextDelay = activeTls.mode === "external" ? 60_000 : 6 * 60 * 60_000

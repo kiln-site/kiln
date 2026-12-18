@@ -6,7 +6,8 @@ import {
   CliChanges,
   CliRequests,
 } from "@workspace/contracts"
-import ts from "typescript"
+// TypeScript 7 no longer exposes the synchronous compiler API used here.
+import ts from "typescript-legacy"
 import { describe, expect, it } from "vite-plus/test"
 
 // Every server function is reachable by anyone who can send an HTTP request,
