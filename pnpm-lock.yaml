@@ -34,8 +34,8 @@ importers:
         specifier: 0.74.4
         version: 0.74.4
       effect:
-        specifier: 4.2.0
-        version: 4.2.0
+        specifier: 4.2.1
+        version: 4.2.1
       tsrs:
         specifier: 7.1.0-beta.tsrs8
         version: 7.1.0-beta.tsrs8
@@ -58,14 +58,14 @@ importers:
         specifier: 3.0.1
         version: 3.0.1(ajv@8.20.0)
       effect:
-        specifier: 4.2.0
-        version: 4.2.0
+        specifier: 4.2.1
+        version: 4.2.1
 
   apps/cli:
     dependencies:
       '@effect/platform-node':
-        specifier: 4.2.0
-        version: 4.2.0(effect@4.2.0)(redis@6.3.0(@opentelemetry/api@1.9.1))
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(redis@6.3.0(@opentelemetry/api@1.9.1))
       '@peculiar/asn1-schema':
         specifier: 2.10.0
         version: 2.10.0
@@ -76,8 +76,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/contracts
       effect:
-        specifier: 4.2.0
-        version: 4.2.0
+        specifier: 4.2.1
+        version: 4.2.1
       ssh2:
         specifier: 1.17.0
         version: 1.17.0
@@ -86,8 +86,8 @@ importers:
         version: 4.6.5
     devDependencies:
       '@effect/vitest':
-        specifier: 4.2.0
-        version: 4.2.0(effect@4.2.0)(vitest@5.0.1)
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(vitest@5.0.1)
       '@types/node':
         specifier: ^22.20.5
         version: 22.20.5
@@ -131,8 +131,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/ui
       effect:
-        specifier: 4.2.0
-        version: 4.2.0
+        specifier: 4.2.1
+        version: 4.2.1
       lucide-react:
         specifier: ^1.64.0
         version: 1.64.0(@types/react@19.3.0)(react@19.3.0)
@@ -183,8 +183,8 @@ importers:
   apps/relay:
     dependencies:
       '@effect/sql-sqlite-node':
-        specifier: 4.2.0
-        version: 4.2.0(effect@4.2.0)
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)
       '@peculiar/x509':
         specifier: 2.1.0
         version: 2.1.0
@@ -207,8 +207,8 @@ importers:
         specifier: 7.0.1
         version: 7.0.1
       effect:
-        specifier: 4.2.0
-        version: 4.2.0
+        specifier: 4.2.1
+        version: 4.2.1
       minimatch:
         specifier: 10.2.6
         version: 10.2.6
@@ -244,8 +244,8 @@ importers:
         version: 4.6.5
     devDependencies:
       '@effect/vitest':
-        specifier: 4.2.0
-        version: 4.2.0(effect@4.2.0)(vitest@5.0.1)
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(vitest@5.0.1)
       '@types/compress-commons':
         specifier: 7.0.1
         version: 7.0.1
@@ -328,8 +328,8 @@ importers:
         specifier: ^6.43.13
         version: 6.43.13
       '@effect/sql-mysql2':
-        specifier: 4.2.0
-        version: 4.2.0(@types/node@22.20.5)(effect@4.2.0)
+        specifier: 4.2.1
+        version: 4.2.1(@types/node@22.20.5)(effect@4.2.1)
       '@lezer/highlight':
         specifier: ^1.2.5
         version: 1.2.5
@@ -421,8 +421,8 @@ importers:
         specifier: ^3.29.0
         version: 3.29.0
       effect:
-        specifier: 4.2.0
-        version: 4.2.0
+        specifier: 4.2.1
+        version: 4.2.1
       lucide-react:
         specifier: ^1.64.0
         version: 1.64.0(@types/react@19.3.0)(react@19.3.0)
@@ -476,8 +476,8 @@ importers:
         version: 4.6.5
     devDependencies:
       '@effect/vitest':
-        specifier: 4.2.0
-        version: 4.2.0(effect@4.2.0)(vitest@5.0.1)
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(vitest@5.0.1)
       '@tailwindcss/vite':
         specifier: ^4.3.3
         version: 4.3.3(@voidzero-dev/vite-plus-core@1.0.0(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(typescript@6.0.3)(yaml@2.9.1))
@@ -533,8 +533,8 @@ importers:
         specifier: 5.10.1
         version: 5.10.1
       effect:
-        specifier: 4.2.0
-        version: 4.2.0
+        specifier: 4.2.1
+        version: 4.2.1
       zod:
         specifier: ^4.6.5
         version: 4.6.5
@@ -552,12 +552,12 @@ importers:
   packages/operations:
     dependencies:
       effect:
-        specifier: 4.2.0
-        version: 4.2.0
+        specifier: 4.2.1
+        version: 4.2.1
     devDependencies:
       '@effect/vitest':
-        specifier: 4.2.0
-        version: 4.2.0(effect@4.2.0)(vitest@5.0.1)
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(vitest@5.0.1)
       '@types/node':
         specifier: ^22.20.5
         version: 22.20.5
@@ -574,8 +574,8 @@ importers:
   packages/telemetry:
     dependencies:
       effect:
-        specifier: 4.2.0
-        version: 4.2.0
+        specifier: 4.2.1
+        version: 4.2.1
     devDependencies:
       '@types/node':
         specifier: ^22.20.5
@@ -1184,28 +1184,28 @@ packages:
   '@dotenvx/primitives@0.8.0':
     resolution: {integrity: sha512-VYJy0uhFm9zTJ1TxBaW/pA8bjbOM/OttaNMwZ1RHG4JKyRG7DhSdiqD1ipQoAyoD22olUtxbP78W9xY3Wd11bg==}
 
-  '@effect/platform-node-shared@4.2.0':
-    resolution: {integrity: sha512-jDUwIMXXv+K0cGVg/3P/rFeDNbmPZw1gMwLBXIl8YWo4tExNtE2BI6fSpiFG2ivF8vQ80ee9IZZ0D2YMoTXIEg==}
+  '@effect/platform-node-shared@4.2.1':
+    resolution: {integrity: sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.2.0
+      effect: ^4.2.1
 
-  '@effect/platform-node@4.2.0':
-    resolution: {integrity: sha512-WkG7WrPHMqwt4qEZJ7areQD3jrCqErPsfcwpi/qqgC2aw5ylkIf5iabNxKxzVyyqkkrM6Dmp5BKwZZ+9SXQKHw==}
+  '@effect/platform-node@4.2.1':
+    resolution: {integrity: sha512-CnhbuIoM8oxEzgsRznv7cCyaQtN8XBMoDuUtd7z/V759GlJOBZccu6L84Su5LQb+i1ywoZQ+K2laF8ZX9v7rHQ==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.2.0
+      effect: ^4.2.1
       redis: '>=5.1.0 <7.0.0'
 
-  '@effect/sql-mysql2@4.2.0':
-    resolution: {integrity: sha512-nxponoo9DYcxTuM2QysyNGYRrA8swmtp8El1Pyzx86/V5mbUSl4NBU7NPplfko1poLsbF3e4FtSb3gMYUpR7dg==}
+  '@effect/sql-mysql2@4.2.1':
+    resolution: {integrity: sha512-Hg+2HQtfd1C9HUsuptDY8Ump90M4LChTk5AfeC46yw5OlpICktOW43xTbhEIR8EsUdPikeBDM9PVNvSJng93aQ==}
     peerDependencies:
-      effect: ^4.2.0
+      effect: ^4.2.1
 
-  '@effect/sql-sqlite-node@4.2.0':
-    resolution: {integrity: sha512-nfhXkslZZESO7jrLhMCxkZLcY1ebfzOsfUL/Jv0Us9Vctw/qmSGhHEuV2ZfZqJzogHpdDnACa2berUdblZdOMw==}
+  '@effect/sql-sqlite-node@4.2.1':
+    resolution: {integrity: sha512-0GB2+aieNykbrC2IDNURRm1elicgk7TVxXRK0kIB1c50RCrE7XaVUKtzisXFsBt5+GY92gqwx7f32h8eNjb/0Q==}
     peerDependencies:
-      effect: ^4.2.0
+      effect: ^4.2.1
 
   '@effect/tsgo-darwin-arm64@0.74.4':
     resolution: {integrity: sha512-oQ4Y8v+LuJuEg0FcYqyIPgQpWRX4a/IwWn7Qzc6ZsHysGpbyu/X0q4RRAnSEee6Ayys+Vq5/YrW9xqzyJ/fZOg==}
@@ -1246,10 +1246,10 @@ packages:
     resolution: {integrity: sha512-9z1FnAE+opu3XRHOF0f79/4ajdUTdXGimOfKS18YJnEMfXngykp5tZpBkS3T4JcDIO8Jt0ouoZ4ZFlbuLrlqog==}
     hasBin: true
 
-  '@effect/vitest@4.2.0':
-    resolution: {integrity: sha512-Aifs7PrGY+6tSYrUjHsnWsdA/DY3RmPiwom0kIbF4U7pf3KwVPe5OllrBhUTQabdFiS4+trc76rPbPEwQBWIfA==}
+  '@effect/vitest@4.2.1':
+    resolution: {integrity: sha512-7F/u/v1xbegPssiyTjGUzpFe2U0V/+jJ4I0KgPPjdc4HNHb35fDPJBWd57Ok8GdT2EDF9n8DIa6EHMcFCCFQfg==}
     peerDependencies:
-      effect: ^4.2.0
+      effect: ^4.2.1
       vitest: 5.0.1
 
   '@emnapi/core@1.11.2':
@@ -5405,8 +5405,8 @@ packages:
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
 
-  effect@4.2.0:
-    resolution: {integrity: sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ==}
+  effect@4.2.1:
+    resolution: {integrity: sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==}
 
   electron-to-chromium@1.5.444:
     resolution: {integrity: sha512-5ss/uJfoDYDHT0lfJzT6FbcskIzROIOPf0BbbFkGcvDzoJU7i//9GDrwwIHQVmIsrAGiF3ihpADBRIsrEFt1rQ==}
@@ -8609,35 +8609,35 @@ snapshots:
 
   '@dotenvx/primitives@0.8.0': {}
 
-  '@effect/platform-node-shared@4.2.0(effect@4.2.0)':
+  '@effect/platform-node-shared@4.2.1(effect@4.2.1)':
     dependencies:
       '@types/ws': 8.18.2
-      effect: 4.2.0
+      effect: 4.2.1
       ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0(@opentelemetry/api@1.9.1))':
+  '@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.3.0(@opentelemetry/api@1.9.1))':
     dependencies:
-      '@effect/platform-node-shared': 4.2.0(effect@4.2.0)
-      effect: 4.2.0
+      '@effect/platform-node-shared': 4.2.1(effect@4.2.1)
+      effect: 4.2.1
       redis: 6.3.0(@opentelemetry/api@1.9.1)
       undici: 8.14.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/sql-mysql2@4.2.0(@types/node@22.20.5)(effect@4.2.0)':
+  '@effect/sql-mysql2@4.2.1(@types/node@22.20.5)(effect@4.2.1)':
     dependencies:
-      effect: 4.2.0
+      effect: 4.2.1
       mysql2: 3.24.6(@types/node@22.20.5)
     transitivePeerDependencies:
       - '@types/node'
 
-  '@effect/sql-sqlite-node@4.2.0(effect@4.2.0)':
+  '@effect/sql-sqlite-node@4.2.1(effect@4.2.1)':
     dependencies:
-      effect: 4.2.0
+      effect: 4.2.1
 
   '@effect/tsgo-darwin-arm64@0.74.4':
     optional: true
@@ -8670,9 +8670,9 @@ snapshots:
       '@effect/tsgo-win32-arm64': 0.74.4
       '@effect/tsgo-win32-x64': 0.74.4
 
-  '@effect/vitest@4.2.0(effect@4.2.0)(vitest@5.0.1)':
+  '@effect/vitest@4.2.1(effect@4.2.1)(vitest@5.0.1)':
     dependencies:
-      effect: 4.2.0
+      effect: 4.2.1
       vitest: 5.0.1(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(@vitest/browser-preview@5.0.1)(@vitest/ui@5.0.1(vitest@5.0.1))(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(typescript@6.0.3)(yaml@2.9.1)
 
   '@emnapi/core@1.11.2':
@@ -12422,7 +12422,7 @@ snapshots:
 
   ee-first@1.1.1: {}
 
-  effect@4.2.0: {}
+  effect@4.2.1: {}
 
   electron-to-chromium@1.5.444: {}
 

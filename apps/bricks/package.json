@@ -10,7 +10,7 @@
   "devDependencies": {
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
-    "effect": "4.2.0"
+    "effect": "4.2.1"
   },
   "engines": {
     "node": ">=20"
