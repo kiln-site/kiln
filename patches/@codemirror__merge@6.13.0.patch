@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index f3f9998639e0b29d8c6bfce1ff2f7914731b3b85..409b2f04a52dc030e4131d146ce863839c4946cb 100644
+index b447e0181868c4203ea38ace69049b0cf11a6ce1..3925bfce9a35b39e696821d90b9b22107c8aa330 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -776,7 +776,8 @@ const decorateChunks = view.ViewPlugin.fromClass(class {
@@ -22,7 +22,7 @@ index f3f9998639e0b29d8c6bfce1ff2f7914731b3b85..409b2f04a52dc030e4131d146ce86383
  function configChanged(s1, s2) {
      return s1.facet(mergeConfig) != s2.facet(mergeConfig);
  }
-@@ -1536,6 +1540,7 @@ function getOriginalDoc(state) {
+@@ -1554,6 +1558,7 @@ function getOriginalDoc(state) {
      return state.field(originalDoc);
  }
  const DeletionWidgets = new WeakMap;
@@ -30,7 +30,7 @@ index f3f9998639e0b29d8c6bfce1ff2f7914731b3b85..409b2f04a52dc030e4131d146ce86383
  class DeletionWidget extends view.WidgetType {
      constructor(buildDOM) {
          super();
-@@ -1546,7 +1551,8 @@ class DeletionWidget extends view.WidgetType {
+@@ -1564,7 +1569,8 @@ class DeletionWidget extends view.WidgetType {
      toDOM(view) { return this.dom || (this.dom = this.buildDOM(view)); }
  }
  function deletionWidget(state, chunk, hideContent) {
@@ -40,7 +40,7 @@ index f3f9998639e0b29d8c6bfce1ff2f7914731b3b85..409b2f04a52dc030e4131d146ce86383
      if (known)
          return known;
      let buildDOM = (view) => {
-@@ -1644,7 +1650,7 @@ function deletionWidget(state, chunk, hideContent) {
+@@ -1683,7 +1689,7 @@ function deletionWidget(state, chunk, hideContent) {
          side: -1,
          widget: new DeletionWidget(buildDOM)
      });
@@ -49,7 +49,7 @@ index f3f9998639e0b29d8c6bfce1ff2f7914731b3b85..409b2f04a52dc030e4131d146ce86383
      return deco;
  }
  /**
-@@ -1690,8 +1696,10 @@ function rejectChunk(view, pos) {
+@@ -1729,8 +1735,10 @@ function rejectChunk(view, pos) {
  }
  function buildDeletedChunks(state$1) {
      let builder = new state.RangeSetBuilder();
@@ -61,7 +61,7 @@ index f3f9998639e0b29d8c6bfce1ff2f7914731b3b85..409b2f04a52dc030e4131d146ce86383
          builder.add(ch.fromB, ch.fromB, deletionWidget(state$1, ch, !!hide));
      }
      return builder.finish();
-@@ -1699,7 +1707,9 @@ function buildDeletedChunks(state$1) {
+@@ -1738,7 +1746,9 @@ function buildDeletedChunks(state$1) {
  const deletedChunks = state.StateField.define({
      create: state => buildDeletedChunks(state),
      update(deco, tr) {
@@ -72,7 +72,7 @@ index f3f9998639e0b29d8c6bfce1ff2f7914731b3b85..409b2f04a52dc030e4131d146ce86383
      },
      provide: f => view.EditorView.decorations.from(f)
  });
-@@ -1712,10 +1722,25 @@ function chunkCanDisplayInline(state, chunk) {
+@@ -1751,10 +1761,25 @@ function chunkCanDisplayInline(state, chunk) {
      let a = state.field(originalDoc), b = state.doc;
      let linesA = a.lineAt(chunk.endA).number - a.lineAt(chunk.fromA).number + 1;
      let linesB = b.lineAt(chunk.endB).number - b.lineAt(chunk.fromB).number + 1;
@@ -99,7 +99,7 @@ index f3f9998639e0b29d8c6bfce1ff2f7914731b3b85..409b2f04a52dc030e4131d146ce86383
              if (ch.fromA < ch.toA) {
                  deleteCount += ch.toA - ch.fromA;
                  let deleted = a.sliceString(bA + ch.fromA, bA + ch.toA);
-@@ -1757,13 +1782,18 @@ function overrideChunkInline(state, chunk, builder, gutterBuilder) {
+@@ -1796,13 +1821,18 @@ function overrideChunkInline(state, chunk, builder, gutterBuilder) {
      let inline = chunkCanDisplayInline(state, chunk), i = 0;
      if (!inline)
          return false;
@@ -123,7 +123,7 @@ index f3f9998639e0b29d8c6bfce1ff2f7914731b3b85..409b2f04a52dc030e4131d146ce86383
          if (line.to >= chunk.endB)
              break;
 diff --git a/dist/index.js b/dist/index.js
-index 8322cf9b1d463a8e6b4b0ccb4e36069e2de53bda..02bf91e6c9a06fd8b4f7ca03a9a162d37917a17c 100644
+index 9a5cac7c392c9e9437fd9c9c3310ef3cea3ac5f6..68a5d96e66f270576011cd3a5959b36fa441d46e 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -774,7 +774,8 @@ const decorateChunks = /*@__PURE__*/ViewPlugin.fromClass(class {
@@ -146,7 +146,7 @@ index 8322cf9b1d463a8e6b4b0ccb4e36069e2de53bda..02bf91e6c9a06fd8b4f7ca03a9a162d3
  function configChanged(s1, s2) {
      return s1.facet(mergeConfig) != s2.facet(mergeConfig);
  }
-@@ -1534,6 +1538,7 @@ function getOriginalDoc(state) {
+@@ -1552,6 +1556,7 @@ function getOriginalDoc(state) {
      return state.field(originalDoc);
  }
  const DeletionWidgets = /*@__PURE__*/new WeakMap;
@@ -154,7 +154,7 @@ index 8322cf9b1d463a8e6b4b0ccb4e36069e2de53bda..02bf91e6c9a06fd8b4f7ca03a9a162d3
  class DeletionWidget extends WidgetType {
      constructor(buildDOM) {
          super();
-@@ -1544,7 +1549,8 @@ class DeletionWidget extends WidgetType {
+@@ -1562,7 +1567,8 @@ class DeletionWidget extends WidgetType {
      toDOM(view) { return this.dom || (this.dom = this.buildDOM(view)); }
  }
  function deletionWidget(state, chunk, hideContent) {
@@ -164,7 +164,7 @@ index 8322cf9b1d463a8e6b4b0ccb4e36069e2de53bda..02bf91e6c9a06fd8b4f7ca03a9a162d3
      if (known)
          return known;
      let buildDOM = (view) => {
-@@ -1642,7 +1648,7 @@ function deletionWidget(state, chunk, hideContent) {
+@@ -1681,7 +1687,7 @@ function deletionWidget(state, chunk, hideContent) {
          side: -1,
          widget: new DeletionWidget(buildDOM)
      });
@@ -173,7 +173,7 @@ index 8322cf9b1d463a8e6b4b0ccb4e36069e2de53bda..02bf91e6c9a06fd8b4f7ca03a9a162d3
      return deco;
  }
  /**
-@@ -1688,8 +1694,10 @@ function rejectChunk(view, pos) {
+@@ -1727,8 +1733,10 @@ function rejectChunk(view, pos) {
  }
  function buildDeletedChunks(state) {
      let builder = new RangeSetBuilder();
@@ -185,7 +185,7 @@ index 8322cf9b1d463a8e6b4b0ccb4e36069e2de53bda..02bf91e6c9a06fd8b4f7ca03a9a162d3
          builder.add(ch.fromB, ch.fromB, deletionWidget(state, ch, !!hide));
      }
      return builder.finish();
-@@ -1697,7 +1705,9 @@ function buildDeletedChunks(state) {
+@@ -1736,7 +1744,9 @@ function buildDeletedChunks(state) {
  const deletedChunks = /*@__PURE__*/StateField.define({
      create: state => buildDeletedChunks(state),
      update(deco, tr) {
@@ -196,7 +196,7 @@ index 8322cf9b1d463a8e6b4b0ccb4e36069e2de53bda..02bf91e6c9a06fd8b4f7ca03a9a162d3
      },
      provide: f => EditorView.decorations.from(f)
  });
-@@ -1710,10 +1720,25 @@ function chunkCanDisplayInline(state, chunk) {
+@@ -1749,10 +1759,25 @@ function chunkCanDisplayInline(state, chunk) {
      let a = state.field(originalDoc), b = state.doc;
      let linesA = a.lineAt(chunk.endA).number - a.lineAt(chunk.fromA).number + 1;
      let linesB = b.lineAt(chunk.endB).number - b.lineAt(chunk.fromB).number + 1;
@@ -223,7 +223,7 @@ index 8322cf9b1d463a8e6b4b0ccb4e36069e2de53bda..02bf91e6c9a06fd8b4f7ca03a9a162d3
              if (ch.fromA < ch.toA) {
                  deleteCount += ch.toA - ch.fromA;
                  let deleted = a.sliceString(bA + ch.fromA, bA + ch.toA);
-@@ -1755,13 +1780,18 @@ function overrideChunkInline(state, chunk, builder, gutterBuilder) {
+@@ -1794,13 +1819,18 @@ function overrideChunkInline(state, chunk, builder, gutterBuilder) {
      let inline = chunkCanDisplayInline(state, chunk), i = 0;
      if (!inline)
          return false;

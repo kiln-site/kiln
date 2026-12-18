@@ -13,7 +13,7 @@ allowBuilds:
   unrs-resolver: true
 
 patchedDependencies:
-  "@codemirror/merge@6.12.2": patches/@codemirror__merge@6.12.2.patch
+  "@codemirror/merge@6.13.0": patches/@codemirror__merge@6.13.0.patch
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@1.0.0
   vitest: 5.0.1
