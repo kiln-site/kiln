@@ -146,7 +146,7 @@ export const AddAppPane = React.memo(function AddAppPane({
       // source as the one below is saved.
       if (kilnFile && repository) {
         const made = {
-          tagIds: tags.ids,
+          tagIds: tags.ids(values.relayId),
           autoDeploy: repository.autoDeploy,
           branch: repository.branch,
           connectionId: repository.connectionId,
@@ -172,7 +172,7 @@ export const AddAppPane = React.memo(function AddAppPane({
       }
       const input = {
         ...values,
-        tagIds: tags.ids,
+        tagIds: tags.ids(values.relayId),
         references,
         sharedVariables: kilnVariables,
         database: appDatabaseInput(database, values.name),
@@ -477,7 +477,7 @@ function NewAppForm({
   pending,
   relays,
 }: {
-  tagField: React.ReactNode
+  tagField: (relayId: string) => React.ReactNode
   brick: Brick | null
   error: string | undefined
   onClose: () => void
@@ -666,7 +666,7 @@ function NewAppForm({
         />
       </div>
       <div className="min-w-0 space-y-3">
-        {tagField}
+        {tagField(relayId)}
         <AliasInput
           value={alias}
           onChange={setAlias}

@@ -18,6 +18,8 @@ A platform administrator can use `kiln tag create production`, then
 Membership never spreads to hosted instances or gateways. Check what uses a tag in
 Hearth before changing it. A change can affect schedule targets, retention
 and variable references. Tags grant no user permissions.
+A policy can give new game servers, Apps and databases tags as they're
+created, including from the CLI.
 
 ## Changes and readiness
 

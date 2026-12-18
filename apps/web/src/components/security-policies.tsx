@@ -60,11 +60,13 @@ export function SecurityPoliciesPage() {
   const rows = React.useMemo(() => {
     if (!data || !options) return undefined
     const summarize = policyTargetSummary(options, userId)
+    const tagNames = new Map(options.tag.map((t) => [t.id, t.name]))
+    const tagName = (id: string) => tagNames.get(id) ?? "Unavailable tag"
     return data.policies.map((policy) => ({
       policy,
       target: summarize([policy]),
       excluded: summarize(policy.exclude),
-      rules: describePolicy(policy),
+      rules: describePolicy(policy, tagName),
     }))
   }, [data, userId, options])
   const source = useLiveDataTableSource({

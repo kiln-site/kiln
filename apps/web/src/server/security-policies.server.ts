@@ -158,11 +158,13 @@ const checkTarget = Effect.fn("Policies.target")(function* (
   const locks = []
   for (const kind of ["relay", "tag", "user", "resource"] as const) {
     const ids = [
-      ...new Set(
-        [p, ...p.exclude]
+      ...new Set([
+        ...[p, ...p.exclude]
           .filter((item) => item.target === kind)
-          .map((item) => item.subject)
-      ),
+          .map((item) => item.subject),
+        // The tags it gives new instances must exist too.
+        ...(kind === "tag" ? p.defaultTags : []),
+      ]),
     ]
     if (kind === "user" && user.isDevelopmentBypass && ids.includes(user.id))
       ids.splice(ids.indexOf(user.id), 1)

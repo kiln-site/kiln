@@ -40,6 +40,7 @@ export function newPolicy(id?: string): SecurityPolicy {
     preventDelete: false,
     finalBackup: false,
     cliHours: null,
+    defaultTags: [],
   }
 }
 
@@ -52,7 +53,9 @@ export function describePolicy(
     | "finalBackup"
     | "preventDelete"
     | "cliHours"
-  >
+  > &
+    Partial<Pick<SecurityPolicy, "defaultTags">>,
+  tagName: (id: string) => string = () => "a tag"
 ) {
   return [
     ...policyKeys(policyActions).flatMap((action) => {
@@ -69,6 +72,9 @@ export function describePolicy(
     ...(p.finalBackup ? ["Final backup required"] : []),
     ...(p.cliHours
       ? ["CLI writes · " + formatCliHours(p.cliHours) + " max"]
+      : []),
+    ...(p.defaultTags?.length
+      ? ["New instances tagged · " + p.defaultTags.map(tagName).join(", ")]
       : []),
   ].join("   /   ")
 }

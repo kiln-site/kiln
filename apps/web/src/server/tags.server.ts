@@ -1,13 +1,20 @@
 import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
 import { listTagRetention } from "./backup-tag-retention.server"
-import { readPolicies } from "@/effect/security-policies"
+import { matchingPolicies, readPolicies } from "@/effect/security-policies"
+import { requireRelayPermissionEffect } from "@/lib/access-control"
+import type { PolicyScope } from "@/lib/security-policies"
 import { verifyAction } from "./policy-verification.server"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
-import { instanceKind, type ResourceKind } from "@workspace/contracts"
+import {
+  instanceKind,
+  scopeType,
+  type AccessPermission,
+  type ResourceKind,
+} from "@workspace/contracts"
 import { refuseResourcesBeingDeleted } from "@/effect/resource-deletions"
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { isDeadlock } from "@/effect/database-deadlocks"
@@ -33,6 +40,7 @@ import {
   operation,
   platformAdministrator,
   runOperationPromise,
+  signedIn,
   type PersonCaller,
 } from "@/operations/operation"
 import { memberAccessEffect } from "@/server/instance-group-access.server"
@@ -252,8 +260,50 @@ type Change =
   | TagChange
   | { action: "install"; add: string[]; subjects: string[] }
   | { action: "apply"; names: string[]; subjects: string[] }
+  // What policies give a new instance; nothing here names a tag of its own.
+  | { action: "defaults"; subjects: [string] }
 
-const affected = Effect.fnUntraced(function* (input: Change) {
+// The tags policies give a new instance there, made by this person.
+const creationDefaults = Effect.fnUntraced(function* (
+  userId: string,
+  scope: PolicyScope
+) {
+  const policies = yield* matchingPolicies(userId, [scope])
+  return [...new Set(policies.flatMap((p) => p.defaultTags))]
+})
+
+const createPermission = {
+  server: "instance.create",
+  app: "app.create",
+  database: "database.create",
+} as const satisfies Record<ResourceKind, AccessPermission>
+
+/** The tags a new instance there would start with, for its create form. */
+export const listCreationTags = Effect.fn("Tags.creation")(function* (
+  user: AuthenticatedUser,
+  where: { kind: ResourceKind; relayId: string }
+) {
+  // Only someone who may create one there learns what it would get.
+  yield* requireRelayPermissionEffect({
+    user,
+    relayId: where.relayId,
+    permission: createPermission[where.kind],
+  })
+  const ids = yield* creationDefaults(user.id, {
+    resourceId: "",
+    relayId: where.relayId,
+    resourceType: scopeType(where.kind),
+  })
+  if (!ids.length) return []
+  const db = yield* Database
+  return yield* db.queryRows<RowDataPacket & { id: string; name: string }>(
+    "tags.creation",
+    `SELECT id,name FROM ${t("tag")} WHERE id IN (${marks(ids)}) ORDER BY name`,
+    ids
+  )
+})
+
+const affected = Effect.fnUntraced(function* (input: Change, userId: string) {
   const db = yield* Database
   if (!("subjects" in input))
     return {
@@ -263,20 +313,22 @@ const affected = Effect.fnUntraced(function* (input: Change) {
       tunnelIds: [],
       schedules: [],
     }
-  const ids =
-    input.action === "apply"
-      ? (yield* db.queryRows<RowDataPacket & { id: string }>(
-          "tags.byName",
-          `SELECT id FROM ${t("tag")} WHERE name IN (${marks(input.names)})`,
-          input.names
-        )).map(({ id }) => id)
-      : [
-          ...new Set(
-            input.action === "install"
-              ? input.add
-              : [...input.add, ...input.remove]
-          ),
-        ]
+  let ids =
+    input.action === "defaults"
+      ? []
+      : input.action === "apply"
+        ? (yield* db.queryRows<RowDataPacket & { id: string }>(
+            "tags.byName",
+            `SELECT id FROM ${t("tag")} WHERE name IN (${marks(input.names)})`,
+            input.names
+          )).map(({ id }) => id)
+        : [
+            ...new Set(
+              input.action === "install"
+                ? input.add
+                : [...input.add, ...input.remove]
+            ),
+          ]
   if (
     input.action === "assign" &&
     (!ids.length || input.remove.some((id) => input.add.includes(id)))
@@ -298,6 +350,13 @@ const affected = Effect.fnUntraced(function* (input: Change) {
   const backups = subjects.filter((id) => id.length === 36)
   if (instances.length + backups.length !== subjects.length)
     return yield* invalidTag("One of these instances is no longer available.")
+  // Tunnels and Relays aren't made on one Relay, so no policy reaches them.
+  if (input.action === "defaults" && targets[0])
+    ids = yield* creationDefaults(userId, {
+      resourceId: targets[0].id,
+      relayId: targets[0].relayId,
+      resourceType: targets[0].kind,
+    })
   const schedules =
     targets.length && ids.length
       ? yield* db.queryRows<RowDataPacket & { schedule_id: string }>(
@@ -356,7 +415,12 @@ export const changeTags = operation<Change>()({
   name: "tag.change",
   doing: "Updating tags",
   authorize: ({ user, input }) =>
-    platformAdministrator(user).pipe(Effect.flatMap(() => affected(input))),
+    // Policies an administrator set choose a new instance's first tags,
+    // whoever creates it.
+    (input.action === "defaults"
+      ? signedIn(user)
+      : platformAdministrator(user)
+    ).pipe(Effect.flatMap((person) => affected(input, person.id))),
   locks: ({
     context: { ids, targets, relayIds, tunnelIds, schedules },
     input,
@@ -371,7 +435,9 @@ export const changeTags = operation<Change>()({
       exclusive(partKey(resourceKey(r.kind, r.relayId, r.id), "tags"))
     ),
     ...schedules.map((id) => exclusive(scheduleSettingsKey(id))),
-    ...(input.action === "assign" || input.action === "install"
+    ...(input.action === "assign" ||
+    input.action === "install" ||
+    input.action === "defaults"
       ? input.subjects
           .filter((id) => id.length === 36)
           .map((id) => exclusive(backupKey(id)))
@@ -385,6 +451,8 @@ export const changeTags = operation<Change>()({
   }) =>
     Effect.gen(function* () {
       const db = yield* Database
+      if (input.action === "defaults" && !ids.length)
+        return { id: input.subjects[0] }
       // A write link must not silently lower protection by retagging
       // an existing instance. A creator exemption still verifies provenance.
       if (input.action === "assign" && targets.length) {
@@ -456,6 +524,13 @@ export const changeTags = operation<Change>()({
             return []
           }
           if (input.action === "delete") {
+            const given = (yield* readPolicies()).find((p) =>
+              p.defaultTags.includes(id)
+            )
+            if (given)
+              return yield* invalidTag(
+                `The “${given.name}” policy gives new instances this tag. Remove it there first.`
+              )
             const [excluded] = yield* tx.queryRows(
               `SELECT 1 FROM ${t("security_policy_exclusion")} WHERE target='tag' AND subject=? LIMIT 1`,
               [id]
@@ -543,14 +618,16 @@ export const changeTags = operation<Change>()({
       return { id }
     }),
   audit: ({ context, input }) =>
-    input.action === "apply"
-      ? {
-          id: input.subjects[0]!,
-          kind:
-            context.targets[0]?.kind ??
-            (context.tunnelIds.length ? "tunnel" : "relay"),
-        }
-      : { id: context.ids[0]!, kind: "tag" },
+    input.action === "defaults" && !context.ids.length
+      ? null
+      : input.action === "apply" || input.action === "defaults"
+        ? {
+            id: input.subjects[0]!,
+            kind:
+              context.targets[0]?.kind ??
+              (context.tunnelIds.length ? "tunnel" : "relay"),
+          }
+        : { id: context.ids[0]!, kind: "tag" },
 })
 
 const publishTagChanges = (relays: string[]) =>
@@ -712,15 +789,35 @@ export async function applyInstallTags(
     tagIds?: string[] | undefined
   }[]
 ): Promise<{ tagWarning?: string }> {
+  const admin = isPlatformAdmin(caller.user)
   const failed: string[] = []
-  for (const { id, tags, tagIds = [] } of instances) {
-    if (!tags.length && !tagIds.length) continue
-    if (!isPlatformAdmin(caller.user))
-      return {
-        tagWarning:
-          "Only platform administrators can apply tags. These were skipped.",
-      }
-    if (tagIds.length) {
+  let skipped = false
+  const retried = (run: () => Promise<unknown>) =>
+    recoverPromise(run, (cause) =>
+      cause instanceof StateConflictError
+        ? recoverPromise(run, () => null)
+        : null
+    )
+  for (const { id, tags, tagIds } of instances) {
+    // What policies give, unless an administrator chose its tags on the
+    // form, policy tags among them. It waits its turn behind other work on
+    // the same tags rather than being refused.
+    if (!(admin && tagIds)) {
+      const given = await retried(() =>
+        runOperationPromise(
+          changeTags,
+          { action: "defaults", subjects: [id] },
+          { ...caller, initiator: "system" }
+        )
+      )
+      if (!given) failed.push(id)
+    }
+    if (!tags.length && !tagIds?.length) continue
+    if (!admin) {
+      skipped = true
+      continue
+    }
+    if (tagIds?.length) {
       const selected = await recoverPromise(
         () =>
           runOperationPromise(
@@ -730,19 +827,15 @@ export async function applyInstallTags(
           ),
         () => null
       )
-      if (!selected) failed.push(id)
+      if (!selected && !failed.includes(id)) failed.push(id)
     }
     if (!tags.length) continue
-    const apply = () =>
+    const result = await retried(() =>
       runOperationPromise(
         changeTags,
         { action: "apply", names: tags, subjects: [id] },
         caller
       )
-    const result = await recoverPromise(apply, (cause) =>
-      cause instanceof StateConflictError
-        ? recoverPromise(apply, () => null)
-        : null
     )
     if (!result && !failed.includes(id)) failed.push(id)
   }
@@ -750,5 +843,10 @@ export async function applyInstallTags(
     ? {
         tagWarning: `Check Tags on Info for ${failed.join(", ")}. Some tags couldn't be applied.`,
       }
-    : {}
+    : skipped
+      ? {
+          tagWarning:
+            "Only platform administrators can apply tags. These were skipped.",
+        }
+      : {}
 }

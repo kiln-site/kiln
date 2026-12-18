@@ -182,6 +182,11 @@ confers no permissions. Relay memberships require `relay.read` to view and
 never expand into hosted members for schedules, backups or variable scopes.
 A copy has a new ID and starts untagged.
 
+A new game server, App or database starts with the tags its policies give
+it, whoever creates it: see
+[Tags on creation](security-policies.md#tags-on-creation). Only new instances
+get them, as they're created; existing ones never do. Tunnels get none.
+
 The tag picker says what tagging sets off. Each tag's row shows an icon for
 each kind of effect, such as backups, power, backup retention and shared
 variables, and says how many effects there are, or "Label only". Hovering

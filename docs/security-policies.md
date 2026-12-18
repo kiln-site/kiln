@@ -82,6 +82,28 @@ immediately. Changing only the scope applies the limit to newly covered
 accounts. Renaming a policy leaves existing links alone. A limit never
 extends a link or changes read-only access.
 
+## Tags on creation
+
+**Tags on creation** gives every game server, App and database created in
+the policy's scope the tags you choose, whoever creates it: in Hearth, from
+the CLI, from a Kiln file or a group Brick. Target all instances, an
+instance type, a Relay, all Relays, one account or all accounts. An account
+target follows the person creating it. Exclusions can name accounts, Relays
+or instance types; a new instance has no tags yet, so a policy with tags on
+creation can't exclude tags or instances. Only new instances get the tags,
+just after they're created; changing the policy never retags existing ones,
+and Tunnels, copies and databases a followed Kiln file adds later get none.
+If tagging fails, the instance is still created and Hearth warns that some
+tags couldn't be applied; one left over from a creation that failed partway
+gets none. They're ordinary tags: anyone who can edit an
+instance's tags can remove them later.
+
+A create form with a tag picker shows the tags already chosen. A platform
+administrator can leave some out or add others; group Bricks and companion
+databases get them all. Anyone else gets them all, and still can't
+choose tags of their own. A tag a policy gives can't be deleted until the
+policy stops giving it.
+
 ## Delegating control
 
 Grant **People and access → Adjust policies** only to trusted people.
