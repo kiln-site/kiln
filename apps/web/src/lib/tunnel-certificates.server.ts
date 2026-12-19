@@ -1,5 +1,5 @@
 import "reflect-metadata"
-import { randomBytes, webcrypto } from "node:crypto"
+import { randomBytes } from "node:crypto"
 import { AsnConvert } from "@peculiar/asn1-schema"
 import {
   GeneralName,
@@ -35,10 +35,10 @@ export const renewAfter = 14 * day
 const algorithm = { name: "ECDSA", namedCurve: "P-256" }
 const signingAlgorithm = { name: "ECDSA", hash: "SHA-256" }
 const pair = () =>
-  webcrypto.subtle.generateKey(algorithm, true, ["sign", "verify"])
+  globalThis.crypto.subtle.generateKey(algorithm, true, ["sign", "verify"])
 const serial = () => "01" + randomBytes(15).toString("hex")
 const usage = () => new ExtendedKeyUsageExtension([ExtendedKeyUsage.serverAuth])
-const ca = async (key: webcrypto.CryptoKey, depth: number) => [
+const ca = async (key: CryptoKey, depth: number) => [
   new BasicConstraintsExtension(true, depth, true),
   new KeyUsagesExtension(
     KeyUsageFlags.keyCertSign | KeyUsageFlags.cRLSign,
@@ -85,9 +85,9 @@ export function requirePrivateSuffixes(domains: readonly string[]) {
   }
 }
 
-const privateKey = async (key: webcrypto.CryptoKey) =>
+const privateKey = async (key: CryptoKey) =>
   PemConverter.encode(
-    await webcrypto.subtle.exportKey("pkcs8", key),
+    await globalThis.crypto.subtle.exportKey("pkcs8", key),
     "PRIVATE KEY"
   )
 
@@ -132,7 +132,7 @@ export async function createTunnelIssuer(
     ),
   })
   const certificate = new X509Certificate(root.certificate)
-  const signingKey = await webcrypto.subtle.importKey(
+  const signingKey = await globalThis.crypto.subtle.importKey(
     "pkcs8",
     PemConverter.decodeFirst(root.privateKey),
     algorithm,
@@ -190,7 +190,7 @@ export async function issueTunnelCertificate(
     throw new Error("Choose names under the issuer’s private suffix")
   }
   const parent = new X509Certificate(issuer.certificate)
-  const signingKey = await webcrypto.subtle.importKey(
+  const signingKey = await globalThis.crypto.subtle.importKey(
     "pkcs8",
     PemConverter.decodeFirst(issuer.privateKey),
     algorithm,
@@ -235,7 +235,7 @@ export async function issueTunnelCertificate(
   return {
     chain: leaf.toString("pem") + "\n" + issuer.certificate,
     key: PemConverter.encode(
-      await webcrypto.subtle.exportKey("pkcs8", keys.privateKey),
+      await globalThis.crypto.subtle.exportKey("pkcs8", keys.privateKey),
       "PRIVATE KEY"
     ),
   }

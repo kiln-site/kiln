@@ -1,6 +1,7 @@
 import { relative, resolve } from "node:path"
 
-import ts from "typescript"
+// TypeScript 7 no longer exposes the synchronous compiler API used here.
+import ts from "typescript-legacy"
 import { describe, expect, it } from "vite-plus/test"
 
 // Work enters the Relay's lanes through runOperation, or admits itself
