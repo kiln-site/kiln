@@ -20,7 +20,14 @@ export const RealtimeSync = React.memo(function RealtimeSync() {
           // A preloaded match can still hold a resource the user lost.
           // Reuse each route's normal guards and fallback destinations.
           router.clearCache()
-          await router.invalidate({ sync: true })
+          // The shared refresh already updates the frame. Re-running
+          // its preload can join a sidebar read whose last observer
+          // disappears when the new permissions hide that navigation.
+          await router.invalidate({
+            sync: true,
+            filter: ({ routeId }) =>
+              routeId !== "__root__" && routeId !== "/_app",
+          })
         },
       }),
     [dbClient, queryClient, router]
