@@ -1800,6 +1800,23 @@ export function truncateInitialRelayName(value: string): string {
 
 export const relayNameSchema = z.string().trim().min(1).max(120)
 
+// Sent only to the Hearth that requested this dial. Never forward raw
+// network errors, which can include private addresses and credentials.
+export const relayDialIssueSchema = z
+  .enum(["dns", "refused", "timeout", "tls", "unreachable"])
+  .nullable()
+export type RelayDialIssue = z.infer<typeof relayDialIssueSchema>
+
+export function relayDialIssue(error: Error): NonNullable<RelayDialIssue> {
+  const code = "code" in error ? String(error.code) : ""
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "dns"
+  if (code === "ECONNREFUSED") return "refused"
+  if (code === "ETIMEDOUT" || error.message.includes("timed out"))
+    return "timeout"
+  if (/CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY/u.test(code)) return "tls"
+  return "unreachable"
+}
+
 export const relayConnectionSettingsSchema = z
   .object({
     hostname: z

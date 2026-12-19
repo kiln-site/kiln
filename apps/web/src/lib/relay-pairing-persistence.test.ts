@@ -1,7 +1,12 @@
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 
-import { persistPairedRelayEffect } from "@/lib/relay-registry"
+import {
+  loadPersistedRelay,
+  persistPairedRelayEffect,
+  updatePersistedRelay,
+} from "@/lib/relay-registry"
+import type { ControlRoute } from "@/lib/relay-routes"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRelay, selectRows } from "@/test/seed"
 
@@ -60,6 +65,89 @@ const unchanged = (createdBy: string) => [
 
 describeMysql("Relay pairing persistence", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "preserves alternate routes and disabled addresses when re-pairing",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* existingRelay("creator")
+          const id = pairedRelay.id
+          const controlRoutes: ControlRoute[] = [
+            {
+              id: "b8070c49-e9de-44a2-91fc-e961618a716f",
+              enabled: true,
+              hostname: "other.example.com",
+              port: 4100,
+            },
+            { id: "relay", enabled: true },
+            { id: "hearth", enabled: false },
+          ]
+          yield* Effect.tryPromise(() =>
+            updatePersistedRelay({ id, controlRoutes, canRestrict: true })
+          )
+          yield* persistPairedRelayEffect({
+            ...pairedRelay,
+            expectedExisting: true,
+            controlDial: "relay",
+          })
+          const saved = yield* Effect.promise(() => loadPersistedRelay(id))
+          assert.deepStrictEqual(saved?.controlRoutes, controlRoutes)
+          assert.strictEqual(saved?.controlDial, "hearth")
+          yield* Effect.flip(
+            Effect.tryPromise(() =>
+              updatePersistedRelay({
+                id,
+                canRestrict: true,
+                controlRoutes: controlRoutes.map((route) => ({
+                  ...route,
+                  enabled: false,
+                })),
+              })
+            )
+          )
+        })
+    )
+
+    it.effect(
+      "keeps a restricted direction across stale settings edits and re-pairing",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* existingRelay("creator")
+          const id = pairedRelay.id
+          const change = (
+            controlDial: "hearth" | "relay",
+            controlFallback: boolean,
+            canRestrict: boolean
+          ) =>
+            Effect.tryPromise(() =>
+              updatePersistedRelay({
+                id,
+                controlDial,
+                controlFallback,
+                canRestrict,
+              })
+            )
+          yield* Effect.flip(change("hearth", false, false))
+          const locked = yield* change("hearth", false, true)
+          assert.isFalse(locked.controlFallback)
+          yield* Effect.flip(change("hearth", true, false))
+          yield* Effect.flip(change("relay", true, false))
+          yield* Effect.flip(change("relay", false, false))
+          yield* persistPairedRelayEffect({
+            ...pairedRelay,
+            expectedExisting: true,
+            controlDial: "relay",
+          })
+          const [row] = yield* selectRows<{
+            control_dial: string
+            control_fallback: number
+          }>("relay")
+          assert.strictEqual(row?.control_dial, "hearth")
+          assert.isFalse(Boolean(row?.control_fallback))
+        })
+    )
+
     it.effect("repairs a creator's Relay in place and rotates its issuer", () =>
       Effect.gen(function* () {
         yield* resetDatabase

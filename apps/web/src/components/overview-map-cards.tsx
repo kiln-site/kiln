@@ -404,6 +404,43 @@ function Title({
   )
 }
 
+/** Compact endpoints for a single connection, using the overview's card anatomy. */
+export function ConnectionMapNode({
+  kind,
+  rect,
+  name,
+  address,
+  children,
+}: {
+  kind: "relay" | "kiln"
+  rect: OverviewRect
+  name: string
+  address: string
+  children: React.ReactNode
+}) {
+  const Icon = kind === "kiln" ? HearthMark : RelayKindIcon
+  return (
+    <div
+      style={nodeStyle(rect)}
+      className={cn(
+        cardClass,
+        "flex flex-col justify-between p-3",
+        kind === "kiln" && "border-primary/45"
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-2.5">
+        <IconBox tone={kind}>
+          <Icon className="size-4" />
+        </IconBox>
+        <Title name={name} meta={address} />
+      </div>
+      <div className="type-meta flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-muted-foreground">
+        {children}
+      </div>
+    </div>
+  )
+}
+
 /** Cloudflare's logo, when something uses it. */
 function ServiceMarks({
   services,

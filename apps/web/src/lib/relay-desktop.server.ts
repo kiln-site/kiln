@@ -211,7 +211,7 @@ async function carry(
   const relay = (await loadPersistedRelay(session.relay.id)) ?? session.relay
   const credentials = await loadRelayCredentials(relay.id)
   const control = relayControlEndpoint(relay)
-  const tunnel = relayReachedThroughTunnel(relay.id)
+  const tunnel = relayReachedThroughTunnel(relay)
     ? await openRelayTunnel(relay)
     : null
   if (socket.destroyed) {

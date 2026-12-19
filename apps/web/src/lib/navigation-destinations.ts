@@ -647,6 +647,7 @@ export function appDestinationHref(
 
 export type RelayDestinationId =
   | "info"
+  | "connections"
   | "terminal"
   | "desktop"
   | "volumes"
@@ -675,6 +676,14 @@ export const relayDestinations = [
     label: "Info",
     permission: "relay.read",
     to: "/relay/$relayId/info",
+  },
+  {
+    icon: Network,
+    id: "connections",
+    keywords: ["dial in", "dial out", "priority", "fallback", "control"],
+    label: "Connections",
+    permission: "relay.read",
+    to: "/relay/$relayId/connections",
   },
   {
     icon: TerminalSquare,

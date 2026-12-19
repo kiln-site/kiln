@@ -1,3 +1,4 @@
+import { defaultRoutes } from "@/lib/relay-routes"
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto"
 import { once } from "node:events"
 
@@ -21,6 +22,8 @@ import type {
 vi.mock("@/lib/relay-registry", () => ({
   listPersistedRelays: vi.fn(async () => []),
   loadRelayCredentials: vi.fn(),
+  loadPersistedRelay: vi.fn(async () => null),
+  rememberRelayBrowserOrigin: vi.fn(async () => undefined),
 }))
 vi.mock("@/lib/sftp-authorization", () => ({
   resolveSftpAuthorization: vi.fn(),
@@ -48,6 +51,7 @@ vi.mock("@/lib/authorization-delivery", () => ({
 import {
   closeRelayConnection,
   relayConnectionState,
+  relayRouteChecks,
   relayRpc,
 } from "@/lib/relay-connection"
 import { loadRelayCredentials } from "@/lib/relay-registry"
@@ -103,6 +107,40 @@ afterEach(() => {
   closeRelayConnection(relayId)
   vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+it("clears a reported dial-out failure on recovery and ignores arbitrary error text", async () => {
+  const fixture = await setupRelayServer()
+  try {
+    await relayRpc(fixture.endpoint, "relay.snapshot", {}, 1_000)
+    let seq = 1
+    const report = async (payload: unknown) => {
+      for (const socket of fixture.server.clients)
+        socket.send(
+          JSON.stringify({
+            event: "relay.dial",
+            id: randomUUID(),
+            payload,
+            seq: ++seq,
+            type: "event",
+            v: 1,
+          })
+        )
+      // The response follows the event on this socket.
+      await relayRpc(fixture.endpoint, "relay.snapshot", {}, 1_000)
+      return relayRouteChecks(relayId).relay?.issue
+    }
+    expect(await report("timeout")).toBe("Timed out")
+    expect(await report("untrusted error with private details")).toBe(
+      "Timed out"
+    )
+    expect(await report(null)).toBeUndefined()
+    expect(relayConnectionState(relayId).status).toBe("authenticated")
+  } finally {
+    closeRelayConnection(relayId)
+    for (const client of fixture.server.clients) client.terminate()
+    await new Promise<void>((resolve) => fixture.server.close(() => resolve()))
+  }
 })
 
 it("drops a Relay that stops answering on a socket that stays open", async () => {
@@ -306,6 +344,9 @@ async function setupRelayServer(
     caCertificatePem: null,
     clientId: "hearth-client",
     relayFingerprint: null,
+    controlDial: "hearth",
+    controlFallback: true,
+    controlRoutes: defaultRoutes("hearth"),
     relayName: "Test Relay",
     sendInstallationId: true,
     clientPrivateKeyPem: clientKeys.privateKey

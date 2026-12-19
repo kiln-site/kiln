@@ -81,11 +81,6 @@ function usageOf(relayId: string): Usage {
   return usage
 }
 
-/** What Hearth has carried for this Relay. */
-export function relayPassthroughUsage(relayId: string): PassthroughUsage {
-  return { ...usageOf(relayId) }
-}
-
 /** What Hearth has carried, for each Relay it carried anything for. */
 export function relayPassthroughUsages(): ReadonlyArray<
   PassthroughUsage & { readonly relayId: string }

@@ -47,6 +47,7 @@ import type {
   RelayControlResponse,
   RelayControlOperation,
   RelayDialBinding,
+  RelayDialIssue,
   RelayOperationLookup,
   RelaySnapshot,
 } from "@workspace/contracts"
@@ -168,6 +169,8 @@ export interface ControlSocketOptions {
    * control connection (`auth.response`'s `dial`), or forgets it on null.
    */
   readonly saveDial?: (clientId: string, url: string | null) => void
+  readonly dialIssue?: (clientId: string) => RelayDialIssue
+  readonly hearthDisconnected?: (clientId: string) => void
   readonly server: Server
   readonly state: RelayStateStore["Service"]
 }
@@ -705,6 +708,7 @@ function authenticateSocket(
   socket.once("close", (code, reason) => {
     if (authenticatedClient) {
       logSessionClosed(code, reason.toString())
+      if (!dial) options.hearthDisconnected?.(authenticatedClient.id)
     }
     authenticationTimeoutFiber.interruptUnsafe()
     authenticationAttempt?.interruptUnsafe()
@@ -1338,7 +1342,26 @@ function authenticateSocket(
       }
       send(socket, snapshot)
       if (socket.readyState !== WebSocket.OPEN) return
+      // Reuse the snapshot cadence, keeping this client's reachability out
+      // of the node snapshot shared with other Hearths.
+      let lastIssue: RelayDialIssue | undefined
+      const reportDial = () => {
+        const issue = options.dialIssue?.(client.id)
+        if (issue === undefined || issue === lastIssue) return
+        lastIssue = issue
+        const event: RelayControlEvent = {
+          event: "relay.dial",
+          id: randomUUID(),
+          payload: issue,
+          seq: ++eventSequence,
+          type: "event",
+          v: 1,
+        }
+        send(socket, event)
+      }
+      reportDial()
       unsubscribeSnapshots = options.subscribeSnapshots((payload) => {
+        reportDial()
         const previous = previousSnapshot
         const next = payload as RelaySnapshot
         previousSnapshot = next

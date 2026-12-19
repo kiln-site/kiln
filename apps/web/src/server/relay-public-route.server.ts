@@ -10,9 +10,14 @@ import { Clock, Effect } from "effect"
 
 import { promiseEffect } from "@/effect/promise"
 import { forkAppWorker } from "@/effect/runtime"
+import { allowsControlDial } from "@/lib/relay-routes"
 import { relayRpc } from "@/lib/relay-connection"
 import { publishRelayProxyChange } from "@/lib/relay-proxy-realtime.server"
-import type { PersistedRelay } from "@/lib/relay-registry"
+import {
+  activeRelay,
+  loadPersistedRelay,
+  type PersistedRelay,
+} from "@/lib/relay-registry"
 import { readRelayRoute } from "@/lib/relay-route-read.server"
 import { outsideOperation } from "@/operations/current"
 import { exclusive, partKey, relayKey } from "@/operations/lanes"
@@ -59,17 +64,34 @@ export function isPrivateAddress(host: string): boolean {
   )
 }
 
-const answersWithin = Effect.fnUntraced(function* (
+// A trial can spend minutes waiting for a certificate. Recheck before each
+// probe and before advancing the trial instead of holding the settings lane.
+const trialProblem = Effect.fnUntraced(function* (relay: PersistedRelay) {
+  const current = yield* promiseEffect(() => loadPersistedRelay(relay.id))
+  if (!current?.enabled || current.hostname !== relay.hostname) {
+    return "The Relay changed during the public route check."
+  }
+  if (!allowsControlDial(current, "hearth")) {
+    return "Hearth can’t check a public route while dial in is disabled."
+  }
+  return null
+})
+
+const checkAddress = Effect.fnUntraced(function* (
+  relay: PersistedRelay,
   url: URL,
   answer: string,
-  waitMs: number
+  waitMs: number,
+  timeoutMessage: string
 ) {
   const deadline = (yield* Clock.currentTimeMillis) + waitMs
   while (true) {
+    const problem = yield* trialProblem(relay)
+    if (problem) return problem
     if ((yield* promiseEffect(() => readRelayRoute(url))) === answer) {
-      return true
+      return yield* trialProblem(relay)
     }
-    if ((yield* Clock.currentTimeMillis) >= deadline) return false
+    if ((yield* Clock.currentTimeMillis) >= deadline) return timeoutMessage
     yield* Effect.sleep(READ_INTERVAL)
   }
 })
@@ -92,6 +114,8 @@ export const tryRelayPublicRoute = Effect.fn("relayPublicRoute.try")(function* (
     "relay.id": relay.id,
     "relay_public_route.automatic": input.automatic,
   })
+  const problem = yield* trialProblem(relay)
+  if (problem) return throughHearth(problem)
   if (isPrivateAddress(relay.hostname)) {
     return throughHearth(
       `${relay.hostname} is a private address, which the internet can't reach.`
@@ -119,18 +143,24 @@ export const tryRelayPublicRoute = Effect.fn("relayPublicRoute.try")(function* (
 
   let committed = false
   return yield* Effect.gen(function* () {
-    const plain = new URL(path, `http://${address}`)
-    if (!(yield* answersWithin(plain, answer, PLAIN_ROUTE_WAIT_MS))) {
-      return throughHearth(`Port 80 at ${address} doesn't lead to this Relay.`)
-    }
+    const plain = yield* checkAddress(
+      relay,
+      new URL(path, `http://${address}`),
+      answer,
+      PLAIN_ROUTE_WAIT_MS,
+      `Port 80 at ${address} doesn't lead to this Relay.`
+    )
+    if (plain) return throughHearth(plain)
     const certificate = yield* step({ id, step: "certificate" })
     if (certificate) return throughHearth(certificate)
-    const secure = new URL(path, `https://${address}`)
-    if (!(yield* answersWithin(secure, answer, CERTIFICATE_WAIT_MS))) {
-      return throughHearth(
-        `HTTPS at ${address} isn't working: Let's Encrypt gave no certificate, or port 443 doesn't lead to this Relay.`
-      )
-    }
+    const secure = yield* checkAddress(
+      relay,
+      new URL(path, `https://${address}`),
+      answer,
+      CERTIFICATE_WAIT_MS,
+      `HTTPS at ${address} isn't working: Let's Encrypt gave no certificate, or port 443 doesn't lead to this Relay.`
+    )
+    if (secure) return throughHearth(secure)
     const commit = yield* step({ id, step: "commit" })
     if (commit) return throughHearth(commit)
     committed = true
@@ -158,14 +188,12 @@ export const tryRelayPublicRoute = Effect.fn("relayPublicRoute.try")(function* (
 const checkAddedRelay = operation<string>()({
   name: "relay.publicRoute.added",
   doing: "Checking this Relay's public route",
-  authorize: ({ input }) =>
-    promiseEffect(async () => {
-      const { activeRelay } = await import("@/lib/relay-registry")
-      return { relay: await activeRelay(input) }
-    }),
+  authorize: () => Effect.void,
   locks: ({ input }) => [exclusive(partKey(relayKey(input), "proxy"))],
-  run: ({ context: { relay } }) =>
-    tryRelayPublicRoute(relay, { automatic: true }),
+  run: ({ input }) =>
+    promiseEffect(() => activeRelay(input)).pipe(
+      Effect.flatMap((relay) => tryRelayPublicRoute(relay, { automatic: true }))
+    ),
   audit: ({ input }) => ({ id: input, kind: "relay", relayId: input }),
   publish: ({ input }) => publishRelayProxyChange(input),
 })

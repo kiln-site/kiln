@@ -121,6 +121,7 @@ import { Route as AppInfraUpdatesChangelogRouteImport } from './routes/_app.infr
 import { Route as AppKilnInfoSplatRouteImport } from './routes/_app/kiln_.info.$'
 import { Route as AppRelayRelayIdIndexRouteImport } from './routes/_app/relay/$relayId.index'
 import { Route as AppRelayRelayIdSplatRouteImport } from './routes/_app/relay/$relayId.$'
+import { Route as AppRelayRelayIdConnectionsRouteImport } from './routes/_app/relay/$relayId.connections'
 import { Route as AppRelayRelayIdDatabaseRouteImport } from './routes/_app/relay/$relayId.database'
 import { Route as AppRelayRelayIdDesktopRouteImport } from './routes/_app/relay/$relayId.desktop'
 import { Route as AppRelayRelayIdFilesRouteImport } from './routes/_app/relay/$relayId.files'
@@ -718,6 +719,12 @@ const AppRelayRelayIdSplatRoute = AppRelayRelayIdSplatRouteImport.update({
   path: '/$',
   getParentRoute: () => AppRelayRelayIdRoute,
 } as any)
+const AppRelayRelayIdConnectionsRoute =
+  AppRelayRelayIdConnectionsRouteImport.update({
+    id: '/connections',
+    path: '/connections',
+    getParentRoute: () => AppRelayRelayIdRoute,
+  } as any)
 const AppRelayRelayIdDatabaseRoute = AppRelayRelayIdDatabaseRouteImport.update({
   id: '/database',
   path: '/database',
@@ -1007,6 +1014,7 @@ export interface FileRoutesByFullPath {
   '/infra/updates/changelog': typeof AppInfraUpdatesChangelogRoute
   '/kiln/info/$': typeof AppKilnInfoSplatRoute
   '/relay/$relayId/$': typeof AppRelayRelayIdSplatRoute
+  '/relay/$relayId/connections': typeof AppRelayRelayIdConnectionsRoute
   '/relay/$relayId/database': typeof AppRelayRelayIdDatabaseRoute
   '/relay/$relayId/desktop': typeof AppRelayRelayIdDesktopRoute
   '/relay/$relayId/files': typeof AppRelayRelayIdFilesRouteWithChildren
@@ -1144,6 +1152,7 @@ export interface FileRoutesByTo {
   '/infra/updates/changelog': typeof AppInfraUpdatesChangelogRoute
   '/kiln/info/$': typeof AppKilnInfoSplatRoute
   '/relay/$relayId/$': typeof AppRelayRelayIdSplatRoute
+  '/relay/$relayId/connections': typeof AppRelayRelayIdConnectionsRoute
   '/relay/$relayId/database': typeof AppRelayRelayIdDatabaseRoute
   '/relay/$relayId/desktop': typeof AppRelayRelayIdDesktopRoute
   '/relay/$relayId/files': typeof AppRelayRelayIdFilesRouteWithChildren
@@ -1293,6 +1302,7 @@ export interface FileRoutesById {
   '/_app/infra/updates/changelog': typeof AppInfraUpdatesChangelogRoute
   '/_app/kiln_/info/$': typeof AppKilnInfoSplatRoute
   '/_app/relay/$relayId/$': typeof AppRelayRelayIdSplatRoute
+  '/_app/relay/$relayId/connections': typeof AppRelayRelayIdConnectionsRoute
   '/_app/relay/$relayId/database': typeof AppRelayRelayIdDatabaseRoute
   '/_app/relay/$relayId/desktop': typeof AppRelayRelayIdDesktopRoute
   '/_app/relay/$relayId/files': typeof AppRelayRelayIdFilesRouteWithChildren
@@ -1442,6 +1452,7 @@ export interface FileRouteTypes {
     | '/infra/updates/changelog'
     | '/kiln/info/$'
     | '/relay/$relayId/$'
+    | '/relay/$relayId/connections'
     | '/relay/$relayId/database'
     | '/relay/$relayId/desktop'
     | '/relay/$relayId/files'
@@ -1579,6 +1590,7 @@ export interface FileRouteTypes {
     | '/infra/updates/changelog'
     | '/kiln/info/$'
     | '/relay/$relayId/$'
+    | '/relay/$relayId/connections'
     | '/relay/$relayId/database'
     | '/relay/$relayId/desktop'
     | '/relay/$relayId/files'
@@ -1727,6 +1739,7 @@ export interface FileRouteTypes {
     | '/_app/infra/updates/changelog'
     | '/_app/kiln_/info/$'
     | '/_app/relay/$relayId/$'
+    | '/_app/relay/$relayId/connections'
     | '/_app/relay/$relayId/database'
     | '/_app/relay/$relayId/desktop'
     | '/_app/relay/$relayId/files'
@@ -2598,6 +2611,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppRelayRelayIdSplatRouteImport
       parentRoute: typeof AppRelayRelayIdRoute
     }
+    '/_app/relay/$relayId/connections': {
+      id: '/_app/relay/$relayId/connections'
+      path: '/connections'
+      fullPath: '/relay/$relayId/connections'
+      preLoaderRoute: typeof AppRelayRelayIdConnectionsRouteImport
+      parentRoute: typeof AppRelayRelayIdRoute
+    }
     '/_app/relay/$relayId/database': {
       id: '/_app/relay/$relayId/database'
       path: '/database'
@@ -3066,6 +3086,7 @@ const AppRelayRelayIdFilesRouteWithChildren =
 
 interface AppRelayRelayIdRouteChildren {
   AppRelayRelayIdSplatRoute: typeof AppRelayRelayIdSplatRoute
+  AppRelayRelayIdConnectionsRoute: typeof AppRelayRelayIdConnectionsRoute
   AppRelayRelayIdDatabaseRoute: typeof AppRelayRelayIdDatabaseRoute
   AppRelayRelayIdDesktopRoute: typeof AppRelayRelayIdDesktopRoute
   AppRelayRelayIdFilesRoute: typeof AppRelayRelayIdFilesRouteWithChildren
@@ -3079,6 +3100,7 @@ interface AppRelayRelayIdRouteChildren {
 
 const AppRelayRelayIdRouteChildren: AppRelayRelayIdRouteChildren = {
   AppRelayRelayIdSplatRoute: AppRelayRelayIdSplatRoute,
+  AppRelayRelayIdConnectionsRoute: AppRelayRelayIdConnectionsRoute,
   AppRelayRelayIdDatabaseRoute: AppRelayRelayIdDatabaseRoute,
   AppRelayRelayIdDesktopRoute: AppRelayRelayIdDesktopRoute,
   AppRelayRelayIdFilesRoute: AppRelayRelayIdFilesRouteWithChildren,

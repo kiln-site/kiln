@@ -1,3 +1,4 @@
+import { allowsControlDial } from "@/lib/relay-routes"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { ArrowRight, Check, Waypoints, X } from "lucide-react"
@@ -51,6 +52,9 @@ function RelayPublicRouteFact({ relay }: { relay: RelayDirectoryEntry }) {
       ),
   })
   if (!canConfigure) return null
+  if (!allowsControlDial(relay, "hearth")) {
+    return <InfoFact label="Public route">Dial out only</InfoFact>
+  }
   return (
     <InfoFact label="Public route">
       <Button

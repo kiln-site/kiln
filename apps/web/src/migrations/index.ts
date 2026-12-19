@@ -132,6 +132,8 @@ import { securityPolicies } from "./0132_security_policies"
 import { cliCreators } from "./0133_cli_creators"
 import { policyDefaults } from "./0134_policy_defaults"
 import { policyExamples } from "./0135_policy_examples"
+import { relayRoutes } from "./0138_relay_routes"
+import { relayControlFallback } from "./0137_relay_control_fallback"
 import { policyDailyBackups } from "./0136_policy_daily_backups"
 import { tunnelHttps } from "@/migrations/0125_tunnel_https"
 import { tagTargets } from "./0124_tag_targets"
@@ -272,4 +274,6 @@ export const migrations: ReadonlyArray<Migration> = [
   policyDefaults,
   policyExamples,
   policyDailyBackups,
+  relayControlFallback,
+  relayRoutes,
 ]
