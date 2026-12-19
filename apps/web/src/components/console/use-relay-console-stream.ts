@@ -1,3 +1,4 @@
+import { usePersonalView } from "@/components/use-personal-view"
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Effect, Fiber, Queue, Stream } from "effect"
@@ -54,6 +55,7 @@ export function useRelayConsoleStream(
   canWrite = false,
   retryVersion = 0
 ) {
+  const personal = usePersonalView()
   const queryClient = useQueryClient()
   const { id: instanceId, kind: resourceKind, stream } = resource
   const consoleKey = React.useMemo(
@@ -616,6 +618,7 @@ export function useRelayConsoleStream(
     consoleTransport,
     instanceId,
     loadTiming,
+    personal,
     queryClient,
     relayConnected,
     relayId,

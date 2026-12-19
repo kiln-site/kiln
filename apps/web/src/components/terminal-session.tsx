@@ -1,3 +1,4 @@
+import { usePersonalView } from "@/components/use-personal-view"
 import "@xterm/xterm/css/xterm.css"
 
 import * as React from "react"
@@ -47,7 +48,11 @@ import {
   terminalStreamUrl,
   type TerminalStreamRecord,
 } from "@/lib/terminal-connection"
-import { claimTerminal, restartTerminal, writeTerminal } from "@/server/terminals"
+import {
+  claimTerminal,
+  restartTerminal,
+  writeTerminal,
+} from "@/server/terminals"
 
 // What the page's connection does with the person's session on its target.
 interface TerminalBackend {
@@ -139,6 +144,7 @@ export function TerminalSession({
   // Extra toolbar buttons from the page, before the terminal's own.
   toolbarActions?: React.ReactNode
 }) {
+  const personal = usePersonalView()
   const targetKey = JSON.stringify(target)
   const backend = React.useMemo<TerminalBackend>(() => {
     const parsed = JSON.parse(targetKey) as TerminalTarget
@@ -247,7 +253,12 @@ export function TerminalSession({
         </div>
       </div>
       <div className="relative min-h-0 flex-1">
-        <TerminalSurface ref={surface} backend={backend} events={events} />
+        <TerminalSurface
+          key={String(personal)}
+          ref={surface}
+          backend={backend}
+          events={events}
+        />
         {!atBottom && status.kind === "live" ? (
           <Button
             size="sm"

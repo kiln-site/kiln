@@ -51,7 +51,6 @@ import {
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
-import { useChangingAdminView } from "@/components/admin-view-change"
 import { AccountAvatar } from "@/components/account-avatar"
 import {
   AccountSwitcherSection,
@@ -217,7 +216,6 @@ const AppSidebarView = React.memo(function AppSidebarView({
   initialSelectedInstance,
   relayConfigured,
 }: AppSidebarViewProps) {
-  const changing = useChangingAdminView()
   return (
     <RouteCommandMenuProvider
       capabilities={capabilities}
@@ -241,10 +239,10 @@ const AppSidebarView = React.memo(function AppSidebarView({
                   </span>
                 </Link>
               </SidebarMenuButton>
-              {!changing && canUpdateRelays ? (
+              {canUpdateRelays ? (
                 <HeaderUpdateButton capabilities={capabilities} />
               ) : null}
-              {!changing && <HeaderNotificationsBell />}
+              <HeaderNotificationsBell />
             </SidebarMenuItem>
           </SidebarMenu>
         </SidebarHeader>
@@ -256,21 +254,17 @@ const AppSidebarView = React.memo(function AppSidebarView({
         <SidebarSeparator />
 
         <SidebarContent>
-          {!changing && (
-            <>
-              <InfrastructureNavigation
-                capabilities={capabilities}
-                initialSelectedInstance={initialSelectedInstance}
-                relayConfigured={relayConfigured}
-              />
+          <InfrastructureNavigation
+            capabilities={capabilities}
+            initialSelectedInstance={initialSelectedInstance}
+            relayConfigured={relayConfigured}
+          />
 
-              <SidebarInstanceNavigation
-                capabilities={capabilities}
-                initialSelectedInstance={initialSelectedInstance}
-                relayConfigured={relayConfigured}
-              />
-            </>
-          )}
+          <SidebarInstanceNavigation
+            capabilities={capabilities}
+            initialSelectedInstance={initialSelectedInstance}
+            relayConfigured={relayConfigured}
+          />
         </SidebarContent>
 
         <AccountNavigation capabilities={capabilities} user={user} />
@@ -2001,7 +1995,6 @@ function AccountNavigation({
 }
 
 function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
-  const changing = useChangingAdminView()
   const [open, setOpen] = React.useState(false)
   const prefetchAccounts = useBrowserAccountsPrefetch(!user.isDevelopmentBypass)
   const closeMenu = React.useCallback(() => setOpen(false), [])
@@ -2021,7 +2014,7 @@ function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
               name={user.name}
               userId={user.id}
             />
-            {!changing && <UnreadNotificationsIndicator />}
+            <UnreadNotificationsIndicator />
           </button>
         </PopoverTrigger>
         <PopoverContent
@@ -2032,11 +2025,7 @@ function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
         >
           <AccountSwitcherSection user={user} onNavigate={closeMenu} />
           <div className="-mx-1 my-1 h-px bg-border" />
-          {changing ? (
-            <div className="h-9" />
-          ) : (
-            <NotificationsMenuItem onSelect={closeMenu} />
-          )}
+          <NotificationsMenuItem onSelect={closeMenu} />
           <Link
             to="/settings/account"
             preload="intent"

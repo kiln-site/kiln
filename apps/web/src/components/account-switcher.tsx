@@ -10,10 +10,7 @@ import { cn } from "@workspace/ui/lib/utils"
 import { AccountAvatar, UserAvatar } from "@/components/account-avatar"
 import { InfoHint } from "@/components/info-page"
 import { recoverPromise } from "@/effect/promise"
-import {
-  useChangeAdminView,
-  useChangingAdminView,
-} from "@/components/admin-view-change"
+import { useChangeAdminView } from "@/components/admin-view-change"
 import { clearAppearanceCache } from "@/lib/appearance"
 import { authClient } from "@/lib/auth-client"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -209,7 +206,7 @@ function PersonalViewSwitch({ user }: { user: AuthenticatedUser }) {
   const switchId = React.useId()
   const [pending, setPending] = React.useState<boolean | null>(null)
   const applyView = useChangeAdminView()
-  const changing = useChangingAdminView() || pending !== null
+  const changing = pending !== null
   const changeView = async (personal: boolean) => {
     setPending(personal)
     await recoverPromise(

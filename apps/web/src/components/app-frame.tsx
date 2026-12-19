@@ -9,7 +9,6 @@ import {
   useSidebar,
 } from "@workspace/ui/components/sidebar"
 
-import { useChangingAdminView } from "@/components/admin-view-change"
 import { AppRouteContent } from "@/components/app-route-content"
 import { AppSidebar } from "@/components/app-sidebar"
 import { HearthUpdateReloadNotice } from "@/components/hearth-update-reload"
@@ -44,7 +43,6 @@ export const AppFrame = React.memo(function AppFrame({
 }: {
   children: React.ReactNode
 }) {
-  const changing = useChangingAdminView()
   const { data: uiPreferences } = useSuspenseQuery({
     ...uiPreferencesQueryOptions(),
     select: selectAppFramePreferences,
@@ -55,17 +53,13 @@ export const AppFrame = React.memo(function AppFrame({
       <AppearanceHydrator appearance={uiPreferences.appearance} />
       <InfraUpdateDialogProvider>
         <NotificationsProvider>
-          {!changing && (
-            <>
-              <AccountStatusSync />
-              <RealtimeSync />
-              <HearthUpdateReloadNotice />
-              <RelayConnectionToastMonitor />
-              <ResourceMigrationToasts />
-              <PushNotificationsPrompt />
-              <MobileSidebarNavigationDismiss />
-            </>
-          )}
+          <AccountStatusSync />
+          <RealtimeSync />
+          <HearthUpdateReloadNotice />
+          <RelayConnectionToastMonitor />
+          <ResourceMigrationToasts />
+          <PushNotificationsPrompt />
+          <MobileSidebarNavigationDismiss />
           <AppSidebar
             initialSelectedInstance={uiPreferences.selectedInstance}
           />
@@ -75,13 +69,7 @@ export const AppFrame = React.memo(function AppFrame({
               className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
             >
               {remindsOfRecoveryCode ? <RecoveryCodeToast /> : null}
-              {/* Keep Matches mounted so the router can commit refreshed
-                      guards and loaders while the old workspace is gone. */}
-              {changing ? (
-                children
-              ) : (
-                <AppRouteContent>{children}</AppRouteContent>
-              )}
+              <AppRouteContent>{children}</AppRouteContent>
             </div>
             <PanelFooter />
           </SidebarInset>

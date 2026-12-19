@@ -1,4 +1,7 @@
 import { useEffect } from "react"
+import { useRouter } from "@tanstack/react-router"
+
+import { followAdminView } from "@/components/admin-view-change"
 
 import { ensuringPromise, recoverPromise } from "@/effect/promise"
 import {
@@ -25,6 +28,7 @@ export function useFollowActiveAccount(
   userId: string | null,
   personal?: boolean
 ) {
+  const router = useRouter()
   // Set during render so requests from this tab's first effects carry it.
   setRenderedAccount(userId)
   useEffect(() => {
@@ -44,10 +48,9 @@ export function useFollowActiveAccount(
       if (
         userId &&
         event.key === adminViewStorageKey(userId) &&
-        personal !== undefined &&
-        event.newValue === String(!personal)
+        personal !== undefined
       )
-        window.location.reload()
+        void followAdminView(router)
       if (event.key === activeAccountStorageKey) reloadIfChanged(event.newValue)
     }
     const onResume = () => {
@@ -77,9 +80,9 @@ export function useFollowActiveAccount(
             async () => {
               const active = await getActiveBrowserAccount()
               if (disposed) return
-              if (personal !== undefined && active.personal !== personal)
-                window.location.reload()
-              else reloadIfChanged(active.id ?? "")
+              if (active.id !== userId) reloadIfChanged(active.id ?? "")
+              else if (personal !== undefined && active.personal !== personal)
+                await followAdminView(router)
             },
             () => undefined
           ),
@@ -107,5 +110,5 @@ export function useFollowActiveAccount(
       window.removeEventListener("focus", onResume)
       document.removeEventListener("visibilitychange", onResume)
     }
-  }, [userId, personal])
+  }, [userId, personal, router])
 }

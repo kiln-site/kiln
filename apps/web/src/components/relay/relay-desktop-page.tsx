@@ -1,3 +1,4 @@
+import { usePersonalView } from "@/components/use-personal-view"
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
@@ -238,6 +239,7 @@ function DesktopStream({
   desktop: RelayDesktop
   relayId: string
 }) {
+  const personal = usePersonalView()
   const [attempt, setAttempt] = React.useState(0)
   const [state, setState] = React.useState<StreamState>({ status: "opening" })
   const [connected, setConnected] = React.useState(true)
@@ -280,7 +282,7 @@ function DesktopStream({
         )
       }
     }
-  }, [attempt, connected, relayId, supported])
+  }, [attempt, connected, personal, relayId, supported])
 
   if (!supported) {
     return (
