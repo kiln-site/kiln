@@ -324,10 +324,11 @@ export async function publishResourceAccessChange(
   userIds: Array<string>,
   relayIds: Array<string>
 ) {
+  const accessChangedUsers = new Set(userIds)
   publishRealtimeChange({
     type: "access.changed",
     reauthenticate: false,
-    userIds: [...new Set(userIds)],
+    userIds: [...accessChangedUsers],
   })
   const { wakeAuthorizationDelivery } =
     await import("@/lib/authorization-delivery")
@@ -337,12 +338,14 @@ export async function publishResourceAccessChange(
   for (const relayId of new Set(relayIds))
     publishRealtimeChange({
       type: "hearth.invalidate",
+      accessChangedUsers,
       audience: { kind: "relays", relayIds: [relayId] },
       scope: { relayId },
       topics: ["access"],
     })
   publishRealtimeChange({
     type: "hearth.invalidate",
+    accessChangedUsers,
     audience: { kind: "platform-admins" },
     topics: ["access"],
   })
