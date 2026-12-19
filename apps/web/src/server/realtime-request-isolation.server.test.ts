@@ -133,8 +133,23 @@ describeMysql("realtime request isolation", () => {
             yield* adminAccess("/kiln/users", "target", true),
             403
           )
+          const platformUrls = [
+            "/api/kiln/database-export",
+            "/api/console/123456789012?kind=platform&stream=hearth",
+          ]
+          for (const url of platformUrls)
+            assert.strictEqual(yield* adminAccess(url, "target"), 403)
           const sql = yield* SqlClient.SqlClient
           yield* sql`UPDATE ${sql(databaseTableName("user"))} SET role = 'admin' WHERE id = 'target'`
+          for (const url of platformUrls)
+            assert.strictEqual(yield* adminAccess(url, "target"), 200)
+          assert.strictEqual(
+            yield* adminAccess(
+              "/api/console/123456789012?kind=relay",
+              "target"
+            ),
+            403
+          )
           assert.strictEqual(yield* adminAccess("/dashboard", "another"), 200)
           assert.strictEqual(yield* adminAccess("/dashboard", "target"), 403)
           assert.strictEqual(yield* adminAccess("/kiln/users", "target"), 200)

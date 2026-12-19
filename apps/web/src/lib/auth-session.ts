@@ -84,8 +84,9 @@ function browserUser(
   return { ...user, adminView: "personal" }
 }
 
-// The marker only selects a view for a verified admin. It can never
-// confer a role. SSR has the page URL, RPCs and streams carry the workspace.
+// Personal view is a display preference for an existing administrator.
+// The workspace marker cannot confer a role. Database downloads and
+// proxied platform logs use plain URLs without the RPC workspace header.
 export function requestUser(
   user: AuthenticatedUser,
   request: Request
@@ -93,6 +94,9 @@ export function requestUser(
   if (user.adminView !== "personal") return user
   const url = new URL(request.url)
   return isKilnPage(url.pathname) ||
+    url.pathname === "/api/kiln/database-export" ||
+    (url.pathname.startsWith("/api/console/") &&
+      url.searchParams.get("kind") === "platform") ||
     request.headers.get(kilnWorkspaceHeader) === "kiln" ||
     (url.pathname === "/api/realtime" &&
       url.searchParams.get("kilnWorkspace") === "kiln")
