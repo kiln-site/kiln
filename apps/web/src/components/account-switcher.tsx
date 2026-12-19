@@ -9,6 +9,7 @@ import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { AccountAvatar, UserAvatar } from "@/components/account-avatar"
+import { InfoHint } from "@/components/info-page"
 import { recoverPromise } from "@/effect/promise"
 import { adminViewStorageKey } from "@/lib/admin-view"
 import { visitedInstance } from "@/lib/recent-pages"
@@ -205,6 +206,7 @@ export const AccountSwitcherSection = React.memo(
 )
 
 function PersonalViewSwitch({ user }: { user: AuthenticatedUser }) {
+  const switchId = React.useId()
   const [pending, setPending] = React.useState<boolean | null>(null)
   const changeView = async (personal: boolean) => {
     setPending(personal)
@@ -232,20 +234,22 @@ function PersonalViewSwitch({ user }: { user: AuthenticatedUser }) {
   return (
     <>
       <div className="-mx-1 my-1 h-px bg-border" />
-      <label className={cn(menuRowClassName, "cursor-pointer py-2")}>
-        <span className="min-w-0 flex-1">
-          <span className="block font-medium">Personal view</span>
-          <span className="block text-xs text-muted-foreground">
-            Only what I own or what’s shared with me
-          </span>
-        </span>
+      <div className={cn(menuRowClassName, "h-9 gap-1")}>
+        <label htmlFor={switchId} className="cursor-pointer whitespace-nowrap">
+          Personal view
+        </label>
+        <InfoHint label="About personal view" title="Personal view">
+          Show only what you own or what’s shared with you. Platform admin pages
+          still show everything.
+        </InfoHint>
         <Switch
-          aria-label="Personal view"
+          id={switchId}
+          className="ml-auto"
           checked={pending ?? Boolean(user.adminView)}
           disabled={pending !== null}
           onCheckedChange={(checked) => void changeView(checked)}
         />
-      </label>
+      </div>
     </>
   )
 }
