@@ -3,7 +3,7 @@ import * as React from "react"
 import { startBrowserSpan, type BrowserSpan } from "@/lib/browser-telemetry"
 
 /**
- * How long an instance page takes to become useful, from the click or from
+ * How long a Hearth page takes to become useful, from the click or from
  * the start of a fresh tab: when its route resolved, its name painted, its
  * status was confirmed, and its main content was ready. Each milestone is a
  * `performance.measure` entry named `kiln:page:<milestone>`, readable in
@@ -18,6 +18,7 @@ export type PageMilestone =
   | "identity"
   | "status"
   | "content"
+  | "table"
 
 type Navigation = "hard" | "client"
 
@@ -32,6 +33,10 @@ interface PageOpen {
   identityServerRendered: boolean
   // The page reports no content milestone, though its route usually does.
   contentSkipped: boolean
+  tablePending: boolean
+  tableServerRendered: boolean
+  requests?: PerformanceObserver
+  completedRequests: number
   // When the navigations that led here began, if one was still pending.
   chainStartedAt: number
   // Requested, and painted: a page can request several in one frame.
@@ -94,7 +99,7 @@ export function startPageOpen(
   path = typeof window === "undefined" ? "" : window.location.pathname
 ): void {
   finishPageOpen("replaced")
-  if (!isInstanceRoute(routeId)) return
+  if (!routeId.startsWith("/_app/")) return
   const open: PageOpen = {
     id: nextId++,
     routeId,
@@ -106,6 +111,9 @@ export function startPageOpen(
       typeof document !== "undefined" &&
       document.querySelector("[data-page-identity]") !== null,
     contentSkipped: false,
+    tablePending: false,
+    tableServerRendered: false,
+    completedRequests: 0,
     chainStartedAt: startedAt,
     marked: new Set(),
     details: new Map(),
@@ -116,7 +124,9 @@ export function startPageOpen(
         "kiln.operation": "ui.page.open",
         "kiln.page.route": routeId,
         "kiln.page.navigation": navigation,
-        "kiln.instance.kind": instanceRoute.exec(routeId)?.[1],
+        ...(isInstanceRoute(routeId)
+          ? { "kiln.instance.kind": instanceRoute.exec(routeId)?.[1] }
+          : {}),
         ...attributes,
       },
     }),
@@ -126,6 +136,23 @@ export function startPageOpen(
     if (current === open) finishPageOpen("timeout")
   }, maximumOpenMs)
   current = open
+  if (navigation === "hard" && typeof document !== "undefined") {
+    const table = document.querySelector<HTMLElement>("[data-page-table]")
+    const state = table?.dataset.pageTable
+    if (state === "loading" || state === "ready" || state === "error") {
+      open.tableServerRendered = state !== "loading"
+      reportTable(state, Number(table?.dataset.pageRows))
+    }
+  }
+  if (
+    typeof PerformanceObserver !== "undefined" &&
+    PerformanceObserver.supportedEntryTypes.includes("resource")
+  ) {
+    open.requests = new PerformanceObserver((list) =>
+      recordRequests(open, list.getEntries())
+    )
+    open.requests.observe({ type: "resource" })
+  }
   notify()
 }
 
@@ -209,6 +236,14 @@ export function finishPageOpen(
   if (!open) return
   current = null
   clearTimeout(open.timeout)
+  if (open.requests) {
+    recordRequests(open, open.requests.takeRecords())
+    open.requests.disconnect()
+    open.span.setAttribute(
+      "kiln.page.requests_completed",
+      open.completedRequests
+    )
+  }
   open.span.setAttribute("kiln.page.result", result)
   open.span.end()
   notify()
@@ -251,6 +286,65 @@ export function usePageContentSkipped(skipped: boolean) {
   }, [openId, skipped])
 }
 
+/** The first shared table to settle, including an empty result or an error.
+ * A background refresh or loading another page does not block the open. */
+export function usePageTable(
+  state: "loading" | "error" | "ready",
+  rows: number
+) {
+  // Report during the commit, even on hydration when useSyncExternalStore
+  // still has its server snapshot. Re-arm retained tables without a render.
+  React.useLayoutEffect(() => {
+    const report = () => reportTable(state, rows)
+    report()
+    return subscribe(report)
+  }, [rows, state])
+}
+
+function reportTable(state: "loading" | "error" | "ready", rows: number) {
+  const open = current
+  if (!open || !resolvedPageOpenId() || open.marked.has("table")) return
+  if (state === "loading") {
+    open.tablePending = true
+    open.span.setAttribute("kiln.page.table_loading", true)
+    return
+  }
+  markPageMilestone("table", open.id, {
+    "kiln.page.table_loading": open.tablePending,
+    "kiln.page.table_ssr": open.tableServerRendered,
+    "kiln.page.table_result":
+      state === "error" ? "error" : rows ? "rows" : "empty",
+    "kiln.page.table_rows": rows,
+  })
+}
+
+// Only the function name emitted by Hearth. Resource URLs and query keys
+// include request data. Keep the span count bounded even on a slow open.
+function recordRequests(open: PageOpen, entries: PerformanceEntry[]) {
+  for (const entry of entries) {
+    const request = entry as PerformanceResourceTiming
+    if (
+      request.startTime < open.startedAt ||
+      !request.name.startsWith(window.location.origin + "/_serverFn/")
+    )
+      continue
+    const timing = request.serverTiming?.find((t) => t.name === "kiln-fn")
+    if (!timing) continue
+    open.completedRequests += 1
+    if (open.completedRequests > 20) continue
+    startBrowserSpan("Page request", {
+      parent: open.span,
+      startedAt: request.startTime,
+      attributes: {
+        "kiln.operation": "ui.page.request",
+        "kiln.server_function": timing.description,
+        "kiln.page.handler_ms": timing.duration,
+        "kiln.page.response_bytes": request.encodedBodySize,
+      },
+    }).end(undefined, request.responseEnd)
+  }
+}
+
 function usePageOpenId(): number {
   return React.useSyncExternalStore(subscribe, resolvedPageOpenId, () => 0)
 }
@@ -265,7 +359,9 @@ function resolvedPageOpenId(): number {
 
 function subscribe(listener: () => void) {
   listeners.add(listener)
-  return () => listeners.delete(listener)
+  return () => {
+    listeners.delete(listener)
+  }
 }
 
 function notify() {
@@ -274,8 +370,11 @@ function notify() {
 
 function finishIfReady(open: PageOpen) {
   if (current !== open) return
-  const required: Array<PageMilestone> = ["identity", "status"]
-  if (open.navigation === "client") required.push("route")
+  const required: Array<PageMilestone> = [
+    open.navigation === "client" ? "route" : "hydrated",
+  ]
+  if (isInstanceRoute(open.routeId)) required.push("identity", "status")
+  if (open.tablePending || open.marked.has("table")) required.push("table")
   if (contentRoutes.has(open.routeId) && !open.contentSkipped)
     required.push("content")
   if (required.every((milestone) => open.recorded.has(milestone)))
@@ -287,7 +386,11 @@ function paintedTime(
   milestone: PageMilestone,
   frame: number
 ): number {
-  if (milestone !== "identity" || !open.identityServerRendered) return frame
+  if (
+    !(milestone === "identity" && open.identityServerRendered) &&
+    !(milestone === "table" && open.tableServerRendered)
+  )
+    return frame
   const firstPaint = performance
     .getEntriesByType("paint")
     .find((entry) => entry.name === "first-contentful-paint")

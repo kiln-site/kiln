@@ -36,6 +36,7 @@ import {
   type DataTableSource,
   shouldRenderDataTableLoadMore,
 } from "@/lib/data-table-source"
+import { usePageTable } from "@/lib/page-timing"
 import { forkPromise } from "@/effect/promise"
 import { DataTableEmptyState } from "@/components/data-table-empty-state"
 
@@ -135,6 +136,7 @@ export function DataTableCompactList<TItem>({
   scrollRootRef: React.RefObject<Element | null>
   source: DataTableSource<TItem>
 }) {
+  usePageTable(source.body.kind, source.rows.length)
   if (source.body.kind === "loading") {
     return <DataTableLoadingState rowCount={source.body.rowCount} />
   }
@@ -257,6 +259,7 @@ function DataTableRowModel<TData extends RowData>({
     return () => window.cancelAnimationFrame(frame)
   }, [source.resetKey, sortingResetKey])
 
+  usePageTable(source.body.kind, rows.length)
   return (
     <DataTableRowsContext.Provider value={rows}>
       <div
@@ -287,6 +290,8 @@ function DataTableRowModel<TData extends RowData>({
           </span>
         ) : null}
         <table
+          data-page-table={source.body.kind}
+          data-page-rows={rows.length}
           aria-colcount={columnCount}
           aria-label={definition.ariaLabel}
           aria-rowcount={

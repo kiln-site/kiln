@@ -11,7 +11,7 @@ import {
 let hardLoadTimed = false
 
 /**
- * Starts timing each instance page open: from the start of the document on
+ * Starts timing each authenticated page open: from the start of the document on
  * a fresh tab, or from the click on client navigation. Pages mark their own
  * milestones as they paint. Mounted for every page, including public ones,
  * so navigations through them are still seen.
@@ -57,10 +57,15 @@ function hardLoadAttributes(): Record<string, unknown> {
     | PerformanceNavigationTiming
     | undefined
   if (!navigation) return {}
-  const serverLoad = navigation.serverTiming.find(
+  const firstPaint = performance.getEntriesByName(
+    "first-contentful-paint",
+    "paint"
+  )[0]
+  const serverLoad = navigation.serverTiming?.find(
     (entry) => entry.name === "load"
   )?.duration
   return {
+    ...(firstPaint && { "kiln.page.fcp_ms": Math.round(firstPaint.startTime) }),
     "kiln.page.ttfb_ms": Math.round(navigation.responseStart),
     "kiln.page.document_ms": Math.round(navigation.responseEnd),
     ...(serverLoad === undefined
