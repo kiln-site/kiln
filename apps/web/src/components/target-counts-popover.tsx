@@ -315,7 +315,7 @@ function targetListHref(
   identity: Exclude<TargetItem["identity"], { kind: "tag" }>
 ) {
   if (identity.kind === "account")
-    return `/kiln/info/users?user=${encodeURIComponent(identity.id)}`
+    return `/kiln/users?user=${encodeURIComponent(identity.id)}`
   if (identity.kind === "volume") {
     return `/relay/${encodeURIComponent(identity.relayId)}/volumes`
   }
@@ -330,7 +330,7 @@ function targetListHref(
   if (identity.kind === "tunnel") {
     return `/tunnel/${encodeURIComponent(identity.id)}`
   }
-  if (identity.platform) return "/kiln/info"
+  if (identity.platform) return "/kiln/system"
   return `/relay/${encodeURIComponent(identity.relayId)}`
 }
 

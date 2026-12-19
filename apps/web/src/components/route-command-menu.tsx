@@ -33,6 +33,7 @@ import {
   accessibleInfrastructureDestinations,
   automationDestinations,
   kilnDestinations,
+  homeDestinations,
   canAccessActivity,
   canAccessAutomations,
   canAccessBackups,
@@ -122,6 +123,7 @@ export function RouteCommandMenuProvider({
   const infrastructureRoutes =
     accessibleInfrastructureDestinations(capabilities)
   const manageRoutes = [
+    ...homeDestinations,
     ...(canAccessAutomations(capabilities) ? automationDestinations : []),
     ...(canAccessBackups(capabilities) ? [managementRoutes[0]!] : []),
     ...(canAccessActivity(capabilities) ? [managementRoutes[1]!] : []),
@@ -222,7 +224,7 @@ export function RouteCommandMenuProvider({
               <>
                 <CommandSeparator />
                 <RouteGroup
-                  heading="Kiln"
+                  heading="Platform admin"
                   routes={kilnDestinations}
                   onSelect={navigateToRoute}
                 />

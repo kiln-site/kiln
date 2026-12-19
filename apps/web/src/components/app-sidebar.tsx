@@ -149,8 +149,10 @@ import {
   canAccessActivity,
   canAccessAutomations,
   canAccessBackups,
-  firstAccessibleAppHref,
-  kilnDestinations,
+  homeDestinations,
+  adminDestination,
+  adminPages,
+  systemDestination,
   relayDestinations,
   serverDestinations,
   type AppDestination,
@@ -221,11 +223,7 @@ const AppSidebarView = React.memo(function AppSidebarView({
                 className="h-11 min-w-0 flex-1 hover:bg-transparent active:bg-transparent data-[state=open]:bg-transparent"
                 tooltip="Kiln"
               >
-                <Link
-                  aria-label="Kiln home"
-                  preload="intent"
-                  to={firstAccessibleAppHref(capabilities)}
-                >
+                <Link aria-label="Kiln home" preload="intent" to="/">
                   <HearthMark className="group-data-[collapsible=icon]:size-[40px]!" />
                   <span className="min-w-0 flex-1 truncate font-heading text-2xl font-semibold tracking-[0.04em]">
                     KILN
@@ -247,6 +245,25 @@ const AppSidebarView = React.memo(function AppSidebarView({
         <SidebarSeparator />
 
         <SidebarContent>
+          <SidebarGroup className="pb-0">
+            <SidebarMenu>
+              {homeDestinations.map((item) => (
+                <SidebarMenuItem key={item.to}>
+                  <SidebarMenuButton asChild tooltip={item.label}>
+                    <Link
+                      to={item.to}
+                      activeOptions={{ exact: true, includeSearch: false }}
+                      activeProps={{ "data-active": true }}
+                      preload="intent"
+                    >
+                      <item.icon />
+                      <span>{item.label}</span>
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              ))}
+            </SidebarMenu>
+          </SidebarGroup>
           <InfrastructureNavigation
             capabilities={capabilities}
             initialSelectedInstance={initialSelectedInstance}
@@ -657,9 +674,14 @@ function SidebarInstanceNavigation({
   // "server", a database selection ("db:<id>"), an app selection
   // ("app:<id>"), a Relay selection ("relay:<id>"), or null off instance
   // routes.
-  const kilnRoute = useRouterState({
-    select: (state) =>
-      state.matches.at(-1)?.routeId.startsWith("/_app/kiln") === true,
+  const section = useRouterState({
+    select: (state) => {
+      const route = state.matches.at(-1)?.routeId
+      if (route === "/_app/kiln/") return "admin-home"
+      return route?.startsWith("/_app/kiln")
+        ? "kiln"
+        : globalSectionFromRouteId(route)
+    },
   })
   const routeSelection = useRouterState({
     select: (state) => {
@@ -736,7 +758,14 @@ function SidebarInstanceNavigation({
     />
   )
 
-  if (kilnRoute) {
+  if (
+    section === "admin-home" ||
+    section === "dashboard" ||
+    section === "variables" ||
+    section === "settings"
+  )
+    return null
+  if (section === "kiln") {
     return <SidebarKilnNavigation capabilities={capabilities} followServices />
   }
   return databaseId ? (
@@ -822,9 +851,7 @@ const TunnelTabNavigation = React.memo(function TunnelTabNavigation({
   ))
 })
 
-const kilnSidebarDestinations = kilnDestinations.filter(
-  (destination) => !("sidebar" in destination)
-)
+const kilnSidebarDestinations = [...adminPages, systemDestination]
 
 // Kiln itself: Hearth and the services beside it, while one of its pages
 // is open, or when an administrator has nothing else to open.
@@ -853,22 +880,22 @@ function SidebarKilnNavigation({
               capabilities={capabilities}
               selection={{ kind: "kiln", host }}
             />
-            {kilnSidebarDestinations.map((item) => (
-              <SidebarMenuItem key={item.id}>
-                <SidebarMenuButton asChild tooltip={item.label}>
-                  <Link
-                    to={item.to}
-                    // Info stays lit on its tabs.
-                    activeOptions={{ includeSearch: false }}
-                    activeProps={{ "data-active": true }}
-                    preload="intent"
-                  >
-                    <item.icon />
-                    <span>{item.label}</span>
-                  </Link>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            ))}
+            {followServices &&
+              kilnSidebarDestinations.map((item) => (
+                <SidebarMenuItem key={item.to}>
+                  <SidebarMenuButton asChild tooltip={item.label}>
+                    <Link
+                      to={item.to}
+                      activeOptions={{ includeSearch: false }}
+                      activeProps={{ "data-active": true }}
+                      preload="intent"
+                    >
+                      <item.icon />
+                      <span>{item.label}</span>
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              ))}
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>
@@ -1297,9 +1324,8 @@ const InstanceSelector = React.memo(function InstanceSelector({
     (item: InstancePickerItem) => {
       closePicker()
       if (isKilnIdentity(item.identity)) {
-        // Already on one of Kiln's pages, stay on it.
-        if (!window.location.pathname.startsWith("/kiln/")) {
-          void navigate({ to: "/kiln/info" })
+        if (window.location.pathname !== "/kiln") {
+          void navigate({ to: "/kiln" })
         }
         return
       }
@@ -1965,6 +1991,7 @@ function AccountNavigation({
   const showBackups = canAccessBackups(capabilities)
   const showActivity = canAccessActivity(capabilities)
   const showManage =
+    capabilities.isPlatformAdmin ||
     showAutomations ||
     showBackups ||
     showActivity ||
@@ -1980,6 +2007,21 @@ function AccountNavigation({
             </SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
+                {capabilities.isPlatformAdmin ? (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton asChild tooltip={adminDestination.label}>
+                      <Link
+                        to={adminDestination.to}
+                        activeOptions={{ includeSearch: false }}
+                        activeProps={{ "data-active": true }}
+                        preload="intent"
+                      >
+                        <adminDestination.icon />
+                        <span>{adminDestination.label}</span>
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ) : null}
                 {showAutomations ? (
                   <SidebarMenuItem>
                     <SidebarMenuButton

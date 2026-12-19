@@ -5,7 +5,7 @@ import { z } from "zod"
 import { AdminUsers } from "@/components/admin-users"
 import { pageTitle } from "@/lib/page-title"
 
-export const Route = createFileRoute("/_app/kiln/info/users")({
+export const Route = createFileRoute("/_app/kiln/users")({
   // The person whose dialog is open, so it can be linked to and survives a
   // reload.
   validateSearch: z.object({ user: z.string().min(1).max(36).optional() }),

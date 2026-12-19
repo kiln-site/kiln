@@ -56,6 +56,8 @@ const PageTitle = React.memo(function PageTitle({
 })
 
 const sectionTitles: Record<PageSection, string> = {
+  dashboard: "Dashboard",
+  variables: "Variables",
   access: "Access",
   activity: "Activity",
   automations: "Automations",

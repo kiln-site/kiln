@@ -188,7 +188,7 @@ function PendingNotice({
   const waiting = [
     ...(hearth
       ? [
-          <Link key="hearth" className={link} to="/kiln/info">
+          <Link key="hearth" className={link} to="/kiln/system">
             Hearth
           </Link>,
         ]

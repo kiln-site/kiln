@@ -2,6 +2,7 @@ import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useRouterState } from "@tanstack/react-router"
 
+import { GlobalPageToolbar } from "@/components/global-page-toolbar"
 import { HearthMark } from "@/components/hearth-mark"
 import { InfraUpdatesButton } from "@/components/infra-layout"
 import {
@@ -20,16 +21,34 @@ import {
   WorkspaceIdentity,
   WorkspaceMetaSeparator,
 } from "@/components/workspace-header"
-import { kilnDestinations } from "@/lib/navigation-destinations"
+import {
+  adminDestination,
+  adminPages,
+  kilnDestinations,
+} from "@/lib/navigation-destinations"
 import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
 
-// Kiln's pages share a header naming it, the Relay it runs beside, and where
-// people open it, with what applies to all of its services.
+// Administration uses the regular page header. Only System and its tools
+// need the installation details and service actions.
 export const KilnWorkspaceShell = React.memo(function KilnWorkspaceShell({
   children,
 }: {
   children: React.ReactNode
 }) {
+  const adminPage = useRouterState({
+    select: (state) => {
+      const path = state.location.pathname.replace(/\/$/, "")
+      if (path === adminDestination.to) return adminDestination
+      return adminPages.find((item) => item.to === path)
+    },
+  })
+  if (adminPage) {
+    return (
+      <WorkspaceFrame header={<GlobalPageToolbar title={adminPage.label} />}>
+        <div className="flex min-h-0 flex-1 flex-col bg-card">{children}</div>
+      </WorkspaceFrame>
+    )
+  }
   return (
     <WorkspaceFrame
       header={
@@ -47,9 +66,9 @@ export const KilnWorkspaceShell = React.memo(function KilnWorkspaceShell({
 
 function KilnWorkspaceBoundary({ children }: { children: React.ReactNode }) {
   const host = useKilnHost()
-  // Info keeps its tabs, and its Overview says so itself.
+  // System explains when its host is missing.
   const hostless = useRouterState({
-    select: (state) => state.location.pathname.startsWith("/kiln/info"),
+    select: (state) => state.location.pathname.startsWith("/kiln/system"),
   })
   if (host || hostless) return children
   return <KilnUnreported />
@@ -138,7 +157,7 @@ function KilnRouteTitle() {
       return (
         kilnDestinations.find(
           (destination) => destination.to.split("/")[2] === segment
-        )?.label ?? "Info"
+        )?.label ?? "System"
       )
     },
   })

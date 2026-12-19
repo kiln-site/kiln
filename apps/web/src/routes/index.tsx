@@ -1,6 +1,6 @@
-import { databaseIdFromSelection } from "@/lib/database-route"
-import { relayIdFromSelection } from "@/lib/relay-route"
-import { firstAccessibleAppHref } from "@/lib/navigation-destinations"
+import { Dashboard } from "@/components/dashboard"
+import { UserDialogHost } from "@/components/user-dialog-host"
+import { loadAppFrame } from "@/lib/load-app-frame"
 import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import { createFileRoute, redirect } from "@tanstack/react-router"
 import { z } from "zod"
@@ -9,19 +9,13 @@ import { AuthPage } from "@/components/auth-page"
 import { recoverPromise } from "@/effect/promise"
 import { invitationReferenceFromRedirect } from "@/lib/invitation-auth"
 import { pageTitle } from "@/lib/page-title"
-import {
-  accessCapabilitiesQueryOptions,
-  relayReachabilityQueryOptions,
-  serverDirectoryQueryOptions,
-} from "@/lib/query-options"
-import { findRelayInstance } from "@/lib/relay-selectors"
+import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
 import { getInvitationPreview } from "@/server/access"
 import { getAuthState } from "@/server/auth"
 import {
   rememberActiveBrowserAccountSession,
   resumeBrowserAccountSession,
 } from "@/server/browser-accounts"
-import { getUiPreferences } from "@/server/preferences"
 
 export const Route = createFileRoute("/")({
   validateSearch: z.object({
@@ -45,7 +39,12 @@ export const Route = createFileRoute("/")({
     }
     if (state.user && search.addAccount && !state.user.isDevelopmentBypass) {
       await rememberActiveBrowserAccountSession()
-      return { ...state, addingAccount: true, invitationEmail: undefined }
+      return {
+        ...state,
+        dashboard: false,
+        addingAccount: true,
+        invitationEmail: undefined,
+      }
     }
     if (!state.user) {
       const reference = invitationReferenceFromRedirect(search.redirect)
@@ -60,6 +59,7 @@ export const Route = createFileRoute("/")({
         throw redirect({ href: search.redirect })
       return {
         ...state,
+        dashboard: false,
         addingAccount: false,
         invitationEmail: invitation?.email,
       }
@@ -73,62 +73,18 @@ export const Route = createFileRoute("/")({
     if (search.redirect?.startsWith("/")) {
       throw redirect({ href: search.redirect })
     }
-    const capabilities = await context.queryClient.ensureQueryData(
-      accessCapabilitiesQueryOptions()
-    )
-    if (
-      !capabilities.isPlatformAdmin &&
-      !capabilities.canManageRelays &&
-      capabilities.grants.length === 0
-    ) {
-      throw redirect({ href: firstAccessibleAppHref(capabilities) })
+    await context.queryClient.ensureQueryData(accessCapabilitiesQueryOptions())
+    return {
+      ...state,
+      addingAccount: false,
+      invitationEmail: undefined,
+      dashboard: true,
     }
-    // Hearth's own records and connection state decide where to land,
-    // without asking any Relay for its workloads.
-    const [reachability, instances, uiPreferences] = await Promise.all([
-      context.queryClient.ensureQueryData(relayReachabilityQueryOptions()),
-      context.queryClient.ensureQueryData(serverDirectoryQueryOptions()),
-      getUiPreferences(),
-    ])
-    const rememberedDatabase = databaseIdFromSelection(
-      uiPreferences.selectedInstance
-    )
-    if (rememberedDatabase) {
-      throw redirect({
-        to: "/db/$databaseId",
-        params: { databaseId: rememberedDatabase },
-      })
-    }
-    const rememberedRelay = relayIdFromSelection(uiPreferences.selectedInstance)
-    if (rememberedRelay) {
-      throw redirect({
-        to: "/relay/$relayId",
-        params: { relayId: rememberedRelay },
-      })
-    }
-    if (!reachability.some((relay) => relay.status === "connected")) {
-      if (
-        state.user.isDevelopmentBypass ||
-        state.user.role === "admin" ||
-        state.user.role === "relay_creator"
-      ) {
-        throw redirect({ to: "/infra/relays" })
-      }
-      throw redirect({ href: firstAccessibleAppHref(capabilities) })
-    }
-    const rememberedInstance = findRelayInstance(
-      instances,
-      uiPreferences.selectedInstance
-    )
-    if (!rememberedInstance) throw redirect({ to: "/infra/servers" })
-    throw redirect({
-      to: "/server/$serverId/console",
-      params: { serverId: rememberedInstance.id },
-    })
   },
-  loader: async ({ parentMatchPromise }) => ({
-    homeUrl: (await parentMatchPromise).loaderData?.homeUrl,
-  }),
+  loader: async ({ context, parentMatchPromise }) => {
+    if (context.dashboard) await loadAppFrame(context.queryClient)
+    return { homeUrl: (await parentMatchPromise).loaderData?.homeUrl }
+  },
   head: ({ loaderData, match }) => ({
     // Sign-up links and signed-out redirects add queries to this one page.
     // Search engines should list it once, without them.
@@ -138,17 +94,22 @@ export const Route = createFileRoute("/")({
     meta: [
       {
         title: pageTitle(
-          match.context.addingAccount ? "Add Account" : "Sign In"
+          match.context.dashboard
+            ? "Dashboard"
+            : match.context.addingAccount
+              ? "Add Account"
+              : "Sign In"
         ),
       },
     ],
   }),
-  component: LoginRoute,
+  component: HomeRoute,
 })
 
-function LoginRoute() {
+function HomeRoute() {
   const search = Route.useSearch()
   const {
+    dashboard,
     addingAccount,
     developmentBypassEnabled,
     emailDeliveryEnabled,
@@ -157,6 +118,12 @@ function LoginRoute() {
     setupTokenRequired,
     signupEnabled,
   } = Route.useRouteContext()
+  if (dashboard)
+    return (
+      <UserDialogHost>
+        <Dashboard />
+      </UserDialogHost>
+    )
   return (
     <AuthPage
       addingAccount={addingAccount}

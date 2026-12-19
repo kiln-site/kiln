@@ -107,7 +107,11 @@ const GlobalRouteFrame = React.memo(function GlobalRouteFrame({
     <WorkspaceFrame header={<GlobalPageToolbar section={section} />}>
       <div
         data-slot="global-route-content"
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background/55"
+        className={
+          section === "variables"
+            ? "flex min-h-0 flex-1 flex-col bg-card"
+            : "min-h-0 min-w-0 flex-1 overflow-y-auto bg-background/55"
+        }
       >
         {section === "infra" ? (
           <InfraShell>{children}</InfraShell>

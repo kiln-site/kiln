@@ -1034,7 +1034,7 @@ const BackupTargetAnchor = React.memo(function BackupTargetAnchor({
   }
 
   return (
-    <Link className={className} preload="intent" to="/kiln/info">
+    <Link className={className} preload="intent" to="/kiln/system">
       {children}
     </Link>
   )

@@ -64,8 +64,8 @@ function PrivateNetworks({
       <InfoHint label="About private networks" title="Private networks">
         <p>
           Each network uses a /24. Docker networks and host routes reduce the
-          available count. Change KILN_RELAY_NETWORK_POOL in Kiln → Info →
-          Settings.
+          available count. Change KILN_RELAY_NETWORK_POOL in Platform admin →
+          Platform settings.
         </p>
       </InfoHint>
     </InfoFact>

@@ -1,3 +1,4 @@
+import { RememberInstance } from "@/lib/recent-instances"
 import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
 
@@ -5,15 +6,9 @@ import { AppNotFoundPage } from "@/components/app-error-page"
 import { UserDialogHost } from "@/components/user-dialog-host"
 import {
   accessCapabilitiesQueryOptions,
-  appDirectoryQueryOptions,
-  iconIndexQueryOptions,
   authStateQueryOptions,
-  instanceFavoritesQueryOptions,
-  managedDatabaseDirectoryQueryOptions,
-  relaysQueryOptions,
-  serverNavigationQueryOptions,
-  uiPreferencesQueryOptions,
 } from "@/lib/query-options"
+import { loadAppFrame } from "@/lib/load-app-frame"
 
 export const Route = createFileRoute("/_app")({
   staleTime: Infinity,
@@ -36,41 +31,16 @@ export const Route = createFileRoute("/_app")({
     await context.queryClient.ensureQueryData(accessCapabilitiesQueryOptions())
     return { user }
   },
-  // The sidebar and command menu list and count what the user can reach
-  // from Hearth's own records. Load them with the frame so it renders
-  // complete in the first HTML, without asking any Relay. Game servers can
-  // number in the thousands, so the frame loads only the one it opens and
-  // their count; the picker loads the rest when opened.
-  loader: async ({ context }) => {
-    await Promise.all([
-      context.queryClient
-        .ensureQueryData(uiPreferencesQueryOptions())
-        .then((preferences) =>
-          context.queryClient.ensureQueryData(
-            serverNavigationQueryOptions({
-              selectedServerId: preferences.selectedInstance,
-            })
-          )
-        ),
-      context.queryClient.ensureQueryData(appDirectoryQueryOptions()),
-      context.queryClient.ensureQueryData(
-        managedDatabaseDirectoryQueryOptions()
-      ),
-      context.queryClient.ensureQueryData(relaysQueryOptions()),
-      // Stars render with their rows instead of popping in afterwards.
-      context.queryClient.ensureQueryData(instanceFavoritesQueryOptions()),
-      // Icons too, so no kind icon shows first and is swapped out. They're
-      // only decoration, so failing to load them never fails the page.
-      context.queryClient.prefetchQuery(iconIndexQueryOptions()),
-    ])
-  },
+  loader: ({ context }) => loadAppFrame(context.queryClient),
   component: AuthenticatedApp,
   notFoundComponent: AppNotFoundPage,
 })
 
 function AuthenticatedApp() {
+  const { user } = Route.useRouteContext()
   return (
     <UserDialogHost>
+      <RememberInstance userId={user.id} />
       <Outlet />
     </UserDialogHost>
   )

@@ -5,7 +5,7 @@ import { kilnSettingsCollectionOptions } from "@/lib/collections/kiln-settings"
 import { pageTitle } from "@/lib/page-title"
 import { kilnInstallationIdQueryOptions } from "@/lib/query-options"
 
-export const Route = createFileRoute("/_app/kiln/info/settings")({
+export const Route = createFileRoute("/_app/kiln/settings")({
   // Hearth database reads, so the first HTML can include every row. Nothing
   // is returned: what a loader returns is sent to the browser.
   loader: async ({ context }) => {

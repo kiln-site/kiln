@@ -1,7 +1,6 @@
 import type { ComponentType } from "react"
 import {
   Bell,
-  BellRing,
   CalendarDays,
   CircleUserRound,
   CloudCog,
@@ -712,59 +711,70 @@ export const relayDestinations = [
   },
 ] as const satisfies ReadonlyArray<RelayDestination>
 
-export type KilnDestinationId =
-  | "info"
-  | "logs"
-  | "security"
-  | "terminal"
-  | "viewer"
-
-export interface KilnDestination extends NavigationDestination {
-  id: KilnDestinationId
-  // A tab of another destination, found from the command menu but left out
-  // of the sidebar.
-  sidebar?: false
-}
-
-// Kiln itself: Hearth, its database and cache, and the Traefik in front of
-// them. Platform administrators only.
-export const kilnDestinations = [
+export const homeDestinations = [
   {
-    icon: SlidersHorizontal,
-    id: "info",
-    keywords: [
-      "kiln",
-      "system",
-      "hearth",
-      "panel",
-      "mysql",
-      "valkey",
-      "cache",
-      "traefik",
-      "https",
-      "platform",
-      "repair",
-      "recovery",
-    ],
-    label: "Info",
-    to: "/kiln/info",
+    icon: LayoutDashboard,
+    label: "Dashboard",
+    to: "/",
+    keywords: ["home", "recent", "favorites"],
+  },
+  {
+    icon: Variable,
+    label: "Variables",
+    to: "/variables",
+    keywords: ["environment", "personal", "secrets"],
+  },
+] as const satisfies ReadonlyArray<NavigationDestination>
+
+export const adminDestination = {
+  icon: ShieldCheck,
+  label: "Platform admin",
+  to: "/kiln",
+  keywords: ["kiln", "administration"],
+} as const
+
+export const adminPages = [
+  {
+    icon: Users,
+    label: "Users",
+    to: "/kiln/users",
+    keywords: ["access", "invitations"],
+    description: "Manage accounts, invitations and platform access.",
   },
   {
     icon: ShieldAlert,
-    id: "security",
-    keywords: [
-      "kiln",
-      "security",
-      "vulnerabilities",
-      "cve",
-      "sbom",
-      "images",
-      "hosts",
-    ],
     label: "Security",
-    sidebar: false,
-    to: "/kiln/info/security",
+    to: "/kiln/security",
+    keywords: ["cve", "recovery", "vulnerabilities"],
+    description: "Review security findings and save your recovery code.",
   },
+  {
+    icon: ShieldCheck,
+    label: "Policies",
+    to: "/kiln/policies",
+    keywords: ["rules", "security"],
+    description: "Set security rules for instances.",
+  },
+  {
+    icon: Settings2,
+    label: "Platform settings",
+    to: "/kiln/settings",
+    keywords: ["configuration", "installation"],
+    description: "Configure Hearth and defaults for every Relay.",
+  },
+] as const
+
+export const systemDestination = {
+  icon: SlidersHorizontal,
+  label: "System",
+  to: "/kiln/system",
+  keywords: ["hearth", "mysql", "cache", "traefik", "repair", "services"],
+} as const
+
+export const kilnDestinations = [
+  adminDestination,
+  ...adminPages,
+  systemDestination,
   {
     icon: Table2,
     id: "viewer",
@@ -786,17 +796,6 @@ export const kilnDestinations = [
     label: "Terminal",
     to: "/kiln/terminal",
   },
-] as const satisfies ReadonlyArray<KilnDestination>
-
-// The tabs of Kiln's Info page.
-export const kilnInfoSections = [
-  { icon: LayoutDashboard, label: "Overview", to: "/kiln/info" },
-  { icon: Users, label: "Users", to: "/kiln/info/users" },
-  { icon: ShieldCheck, label: "Policies", to: "/kiln/info/policies" },
-  { icon: BellRing, label: "Alerts", to: "/kiln/info/alerts" },
-  { icon: Variable, label: "Variables", to: "/kiln/info/variables" },
-  { icon: ShieldAlert, label: "Security", to: "/kiln/info/security" },
-  { icon: Settings2, label: "Settings", to: "/kiln/info/settings" },
 ] as const
 
 // Granted on the Relay itself.
