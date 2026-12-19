@@ -9,9 +9,10 @@ import { tunnelsQueryOptions } from "@/lib/query-options"
 export const Route = createFileRoute("/_app/tunnel/$tunnelId")({
   staleTime: Infinity,
   beforeLoad: async ({ context, params }) => {
-    const tunnels = await context.queryClient.ensureQueryData(
-      tunnelsQueryOptions()
-    )
+    const tunnels = await context.queryClient.fetchQuery({
+      ...tunnelsQueryOptions(),
+      staleTime: Infinity,
+    })
     // A tunnel added moments ago may not be in the cached list yet.
     const tunnel =
       selectTunnel(tunnels, params.tunnelId) ??

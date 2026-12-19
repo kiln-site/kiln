@@ -7,9 +7,10 @@ import { renderRead } from "@/lib/render-reads"
 export const Route = createFileRoute("/_app/app/$appId")({
   staleTime: Infinity,
   beforeLoad: async ({ context, params }) => {
-    const apps = await context.queryClient.ensureQueryData(
-      appDirectoryQueryOptions()
-    )
+    const apps = await context.queryClient.fetchQuery({
+      ...appDirectoryQueryOptions(),
+      staleTime: Infinity,
+    })
     // An app created moments ago may not be in the cached directory yet.
     const app =
       apps.find((candidate) => candidate.id === params.appId) ??

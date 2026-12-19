@@ -9,9 +9,10 @@ import {
 export const Route = createFileRoute("/_app/db/$databaseId")({
   staleTime: Infinity,
   beforeLoad: async ({ context, params }) => {
-    const databases = await context.queryClient.ensureQueryData(
-      managedDatabaseDirectoryQueryOptions()
-    )
+    const databases = await context.queryClient.fetchQuery({
+      ...managedDatabaseDirectoryQueryOptions(),
+      staleTime: Infinity,
+    })
     // A database created moments ago may not be in the cached directory yet.
     const database =
       databases.find((candidate) => candidate.id === params.databaseId) ??

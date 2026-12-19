@@ -1,19 +1,29 @@
 import * as React from "react"
 import { useDbClient } from "@tanstack/react-db"
 import { useQueryClient } from "@tanstack/react-query"
+import { useRouter } from "@tanstack/react-router"
 
 import { getRelayInstancesCollection } from "@/lib/collections/relay-instances"
 import { startRealtimeSync } from "@/lib/realtime-sync"
 
 export const RealtimeSync = React.memo(function RealtimeSync() {
+  const router = useRouter()
   const dbClient = useDbClient()
   const queryClient = useQueryClient()
 
   // The cleanup closes EventSource and clears every retry/watchdog timer;
   // async work also observes `closed` before applying results.
   React.useEffect(
-    () => startRealtimeSync(queryClient, getRelayInstancesCollection(dbClient)),
-    [dbClient, queryClient]
+    () =>
+      startRealtimeSync(queryClient, getRelayInstancesCollection(dbClient), {
+        onAccessChange: async () => {
+          // A preloaded match can still hold a resource the user lost.
+          // Reuse each route's normal guards and fallback destinations.
+          router.clearCache()
+          await router.invalidate({ sync: true })
+        },
+      }),
+    [dbClient, queryClient, router]
   )
 
   return null

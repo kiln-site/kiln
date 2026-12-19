@@ -9,8 +9,10 @@ import { renderRead } from "@/lib/render-reads"
 export const Route = createFileRoute("/_app/relay/$relayId")({
   staleTime: Infinity,
   beforeLoad: async ({ context, params }) => {
-    const relays =
-      await context.queryClient.ensureQueryData(relaysQueryOptions())
+    const relays = await context.queryClient.fetchQuery({
+      ...relaysQueryOptions(),
+      staleTime: Infinity,
+    })
     // A Relay paired moments ago may not be in the cached list yet.
     const relay =
       relays.find((candidate) => candidate.id === params.relayId) ??
