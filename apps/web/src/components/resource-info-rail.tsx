@@ -288,9 +288,11 @@ const InfoRailOwner = React.memo(function InfoRailOwner({
 // The Relay the instance runs on, with its ID to copy. It opens the Relay for
 // those who manage it; others see just the name the instance reports.
 export function InfoRailRelayLink({
+  linked = true,
   name,
   relayId,
 }: {
+  linked?: boolean
   name: string
   relayId: string
 }) {
@@ -303,7 +305,7 @@ export function InfoRailRelayLink({
   )
   const { data } = useQuery({ ...relaysQueryOptions(), select })
   const copyId = <CopyRelayIdButton relayId={relayId} />
-  if (!data) {
+  if (!linked || !data) {
     return (
       <InfoRailRow action={copyId} leading={<RelayKindIcon />}>
         {name}
@@ -432,8 +434,10 @@ type BackupsResource =
 
 // Opens the instance's backups on the Backups page, with how many it keeps.
 export function InfoRailBackupsLink({
+  linked = true,
   resource,
 }: {
+  linked?: boolean
   resource: BackupsResource
 }) {
   const { id, kind, relayId } = resource
@@ -459,6 +463,16 @@ export function InfoRailBackupsLink({
     select,
   })
   if (!canReadBackups) return null
+  if (!linked) {
+    return (
+      <InfoRailRow
+        leading={<Archive />}
+        detail={<BackupCount resource={resource} />}
+      >
+        Backups
+      </InfoRailRow>
+    )
+  }
   return (
     <InfoRailLink
       to="/backups/runs"

@@ -9,3 +9,11 @@ export function usePersonalView() {
     select: ({ user }) => user.adminView === "personal",
   })
 }
+
+// Kiln keeps full access, but links leaving it open in the browser's
+// selected view. Don't offer admin shortcuts to those destinations.
+export function usePersonalViewOutsideKiln() {
+  return app.useRouteContext({
+    select: ({ user }) => Boolean(user.adminView),
+  })
+}
