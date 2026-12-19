@@ -111,6 +111,11 @@ export function realtimeSubscriptions(): number {
   return state.listeners.size
 }
 
+/** A read-only checkpoint before the document starts fetching its data. */
+export function currentRealtimeCursor() {
+  return { epoch: state.epoch, sequence: state.sequence }
+}
+
 export function allocateRealtimeCursor(): {
   epoch: string
   sequence: number
