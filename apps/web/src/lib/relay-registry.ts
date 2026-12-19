@@ -72,7 +72,7 @@ import { systemOwner } from "@/lib/system-schedules"
 import { CredentialError, ResourceNotFoundError } from "@/effect/errors"
 import { runAppEffect } from "@/effect/runtime"
 import { databasePool } from "@/lib/database"
-import type { RelaySelection } from "@/lib/relay-selection"
+import { selectRelayIds, type RelaySelection } from "@/lib/relay-selection"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets, kilnPublicUrl } from "@/lib/environment"
 import {
@@ -171,12 +171,10 @@ export interface RelayAdministration {
   service: z.infer<typeof relaySnapshotSchema>["relay"]
 }
 
-export interface RelayRow extends RowDataPacket {
+interface RelayMetadataRow extends RowDataPacket {
   browser_origin: string
   client_actions: string
   client_id: string
-  client_private_key_ciphertext: string
-  client_public_key: string
   client_role: "custom" | "full_access" | "read_only"
   control_dial: RelayControlDirection
   control_fallback: number
@@ -196,10 +194,19 @@ export interface RelayRow extends RowDataPacket {
   node_platform: string | null
   node_version: string | null
   port: number
+  use_tls: number
+}
+
+export interface RelayRow extends RelayMetadataRow {
+  client_private_key_ciphertext: string
+  client_public_key: string
   relay_ca_certificate: string | null
   relay_public_key: string
   send_installation_id?: number
-  use_tls: number
+}
+
+interface DirectoryRow extends RelayMetadataRow {
+  managed_tls: number
 }
 
 const pairingEnvelopeSchema = z.object({
@@ -280,38 +287,16 @@ export async function listPersistedRelays(): Promise<Array<PersistedRelay>> {
   return runAppEffect("relays.list", listPersistedRelaysEffect())
 }
 
-export async function loadPersistedRelay(
-  id: string
-): Promise<PersistedRelay | null> {
-  const row = await findPersistedRelayRow(id)
-  return row ? toPersistedRelay(row) : null
-}
-
-export async function findPersistedRelayRow(
-  id: string
-): Promise<RelayRow | null> {
-  return runAppEffect("relays.find", findPersistedRelayRowEffect(id))
-}
-
-const findPersistedRelayRowEffect = Effect.fn("relays.find")(function* (
+export const loadPersistedRelayEffect = Effect.fn("relays.find")(function* (
   id: string
 ) {
-  const database = yield* Database
-  const rows = yield* database.queryRows<RelayRow>(
-    "relay_find",
-    `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
-            client_id, client_role, client_actions, issuer_generation, enabled,
-            last_connected_at, last_error, managed_ember_count,
-            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes,
-            relay_public_key, relay_ca_certificate,
-            client_public_key, client_private_key_ciphertext, created_by, created_at
-       FROM ${databaseTable("relay")}
-      WHERE id = ?
-      LIMIT 1`,
-    [id]
-  )
-  return rows[0] ?? null
+  const rows = yield* readRelayDirectory(selectRelayIds([id]))
+  return rows.at(0) ?? null
 })
+
+export function loadPersistedRelay(id: string) {
+  return runAppEffect("relays.find", loadPersistedRelayEffect(id))
+}
 
 /** The saved Relay a public-key fingerprint authenticates, if any. */
 export async function loadPersistedRelayByFingerprint(
@@ -374,21 +359,45 @@ export const readRelayEndpoints = Effect.fn("relays.endpoints")(function* (
     }))
 })
 
-export const listPersistedRelaysEffect = Effect.fn("relays.list")(function* () {
+/** A directory read has an explicit scope. Connection credentials stay in
+ * the pairing, issuance and authenticated connection paths. */
+export const readRelayDirectory = Effect.fn("relays.directory")(function* (
+  scope: RelaySelection | "all" | "enabled"
+) {
+  const selection = typeof scope === "string" ? null : scope
+  if (selection?.values.length === 0) return []
+  const where = selection
+    ? `WHERE ${selection.where("id")}`
+    : scope === "enabled"
+      ? "WHERE enabled = TRUE"
+      : ""
+  yield* Effect.annotateCurrentSpan(
+    "relay.scope",
+    selection ? "selected" : scope
+  )
   const database = yield* Database
-  const rows = yield* database.queryRows<RelayRow>(
-    "relays_list",
+  const rows = yield* database.queryRows<DirectoryRow>(
+    "relays_directory",
     `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
             node_arch, node_platform, node_version, control_dial, control_fallback, control_routes,
-            relay_public_key, relay_ca_certificate,
-            client_public_key, client_private_key_ciphertext, created_by, created_at
+            relay_ca_certificate IS NOT NULL AS managed_tls, created_by, created_at
        FROM ${databaseTable("relay")}
-      ORDER BY name ASC, created_at ASC`
+      ${where}
+      ${selection ? "" : "ORDER BY name ASC, created_at ASC"}`,
+    selection?.values ?? []
   )
-  return rows.map(toPersistedRelay)
+  return (
+    selection ? rows.filter((row) => selection.includes(row.id)) : rows
+  ).map(toPersistedRelay)
 })
+
+export const listPersistedRelaysEffect = () => readRelayDirectory("all")
+
+export function listEnabledRelays() {
+  return runAppEffect("relays.enabled", readRelayDirectory("enabled"))
+}
 
 export const loadEnabledRelayForIssuanceEffect = Effect.fn(
   "relays.issuance.load"
@@ -1322,9 +1331,7 @@ export const setPersistedRelayEnabledEffect = Effect.fn("relays.setEnabled")(
         })
       )
     }
-    const relay = (yield* listPersistedRelaysEffect()).find(
-      (item) => item.id === id
-    )
+    const relay = yield* loadPersistedRelayEffect(id)
     if (!relay) {
       return yield* Effect.fail(
         ResourceNotFoundError.make({
@@ -1925,7 +1932,7 @@ export function verifyPairingResponse(
   }
 }
 
-function savedControlRoutes(row: RelayRow) {
+function savedControlRoutes(row: RelayMetadataRow) {
   if (row.control_routes == null) return defaultRoutes(row.control_dial)
   return relayRoutesSchema.parse(
     typeof row.control_routes === "string"
@@ -1934,7 +1941,7 @@ function savedControlRoutes(row: RelayRow) {
   )
 }
 
-function toPersistedRelay(row: RelayRow): PersistedRelay {
+function toPersistedRelay(row: RelayRow | DirectoryRow): PersistedRelay {
   return {
     actions: z
       .array(z.string())
@@ -1962,7 +1969,10 @@ function toPersistedRelay(row: RelayRow): PersistedRelay {
     lastError: row.last_error,
     managedEmberCount:
       row.managed_ember_count === null ? null : Number(row.managed_ember_count),
-    managedTls: row.relay_ca_certificate !== null,
+    managedTls:
+      "managed_tls" in row
+        ? Boolean(row.managed_tls)
+        : row.relay_ca_certificate !== null,
     name: row.name,
     nodeArch: row.node_arch,
     nodePlatform: row.node_platform,
@@ -1988,8 +1998,7 @@ export async function activeRelay(
     })
 ): Promise<PersistedRelay> {
   const relay = await loadPersistedRelay(id)
-  // Preserve exact matching even on case-insensitive database collations.
-  if (relay?.id !== id) throw missing()
+  if (!relay) throw missing()
   if (!relay.enabled) throw relayPausedError()
   return relay
 }

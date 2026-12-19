@@ -65,7 +65,7 @@ import {
 import {
   decryptPrivateKey,
   encryptPrivateKey,
-  findPersistedRelayRow,
+  loadPersistedRelayEffect,
   findPersistedRelayRowByFingerprint,
   inspectPersistedRelay,
   listPersistedRelays,
@@ -1259,9 +1259,7 @@ const pairJoinedRelay = Effect.fn("relayJoin.pair")(function* (
     )
   }
   const existing = intent.replacesRelayId
-    ? yield* promiseEffect(() =>
-        findPersistedRelayRow(intent.replacesRelayId ?? "")
-      )
+    ? yield* loadPersistedRelayEffect(intent.replacesRelayId)
     : null
   const name =
     intent.name ??
@@ -1520,9 +1518,7 @@ const replaceInstallation = Effect.fnUntraced(function* (
   const { relayRpc } = yield* promiseEffect(
     () => import("@/lib/relay-connection")
   )
-  const relay = (yield* promiseEffect(listPersistedRelays)).find(
-    (candidate) => candidate.id === envelope.relayId
-  )
+  const relay = yield* loadPersistedRelayEffect(envelope.relayId)
   if (!relay) return yield* Effect.fail(new Error("The Relay isn't saved"))
   yield* promiseEffect(() =>
     relayRpc(
@@ -1578,9 +1574,7 @@ const relayCall = Effect.fnUntraced(function* (
   const { relayRpc } = yield* promiseEffect(
     () => import("@/lib/relay-connection")
   )
-  const relay = (yield* promiseEffect(listPersistedRelays)).find(
-    (candidate) => candidate.id === relayId
-  )
+  const relay = yield* loadPersistedRelayEffect(relayId)
   if (!relay) return yield* Effect.fail(new Error("The Relay isn't saved"))
   return yield* promiseEffect(() =>
     relayRpc(relay, operation, payload, timeoutMs, subject)
