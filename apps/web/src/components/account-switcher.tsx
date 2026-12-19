@@ -4,8 +4,10 @@ import type { QueryClient } from "@tanstack/react-query"
 import { Check, LoaderCircle, UserRoundPlus, Users } from "lucide-react"
 
 import { Result } from "effect"
+import { useSidebar } from "@workspace/ui/components/sidebar"
 import { Switch } from "@workspace/ui/components/switch"
 import { showToast } from "@workspace/ui/components/sonner"
+import { mobileBreakpoint } from "@workspace/ui/hooks/use-mobile"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { AccountAvatar, UserAvatar } from "@/components/account-avatar"
@@ -205,6 +207,28 @@ export const AccountSwitcherSection = React.memo(
   }
 )
 
+// Only the tab that changed views should reopen its menu after the reload.
+const reopenMenuKey = "kiln:reopen-account-menu"
+
+export function useAccountMenuOpen(userId: string) {
+  const [open, setOpen] = React.useState(false)
+  const { isMobile, setOpenMobile } = useSidebar()
+  React.useEffect(() => {
+    Result.try(() => {
+      if (sessionStorage.getItem(reopenMenuKey) !== userId) return
+      // Hydration starts with the desktop sidebar. Let the mobile sheet
+      // mount its own menu before consuming the request.
+      if (!isMobile && window.innerWidth < mobileBreakpoint) {
+        setOpenMobile(true)
+        return
+      }
+      sessionStorage.removeItem(reopenMenuKey)
+      setOpen(true)
+    })
+  }, [isMobile, setOpenMobile, userId])
+  return [open, setOpen] as const
+}
+
 function PersonalViewSwitch({ user }: { user: AuthenticatedUser }) {
   const switchId = React.useId()
   const [pending, setPending] = React.useState<boolean | null>(null)
@@ -213,6 +237,7 @@ function PersonalViewSwitch({ user }: { user: AuthenticatedUser }) {
     await recoverPromise(
       async () => {
         await setPersonalView({ data: personal })
+        Result.try(() => sessionStorage.setItem(reopenMenuKey, user.id))
         Result.try(() =>
           window.localStorage.setItem(
             adminViewStorageKey(user.id),

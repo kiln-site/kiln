@@ -55,6 +55,7 @@ import { AccountAvatar } from "@/components/account-avatar"
 import {
   AccountSwitcherSection,
   signOutAllAccounts,
+  useAccountMenuOpen,
   useBrowserAccountsPrefetch,
 } from "@/components/account-switcher"
 import { HearthMark } from "@/components/hearth-mark"
@@ -1995,7 +1996,7 @@ function AccountNavigation({
 }
 
 function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
-  const [open, setOpen] = React.useState(false)
+  const [open, setOpen] = useAccountMenuOpen(user.id)
   const prefetchAccounts = useBrowserAccountsPrefetch(!user.isDevelopmentBypass)
   const closeMenu = React.useCallback(() => setOpen(false), [])
 
@@ -2049,7 +2050,7 @@ function ExpandedAccountRow({
   isMobile: boolean
   user: AuthenticatedUser
 }) {
-  const [open, setOpen] = React.useState(false)
+  const [open, setOpen] = useAccountMenuOpen(user.id)
   const closeMenu = React.useCallback(() => setOpen(false), [])
   const prefetchAccounts = useBrowserAccountsPrefetch(!user.isDevelopmentBypass)
   return (
