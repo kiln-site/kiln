@@ -580,7 +580,13 @@ export function ChangeVariable({
                 </Button>
               ) : null}
               <InstancePickerField
-                label={choices.isPending ? "Loading scopes…" : "Scope"}
+                label={
+                  choices.isPending
+                    ? "Loading scopes…"
+                    : choices.isError && !choices.data
+                      ? "Scope (limited choices)"
+                      : "Scope"
+                }
                 disabled={choices.isPending}
                 title="Choose a scope"
                 value={scope ? <ScopeCard scope={scope} /> : null}

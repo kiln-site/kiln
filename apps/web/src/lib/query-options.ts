@@ -470,6 +470,7 @@ export const variableTableQueryOptions = queryOptions({
 export const variableScopesQueryOptions = queryOptions({
   queryKey: [...queryKeys.sharedValues, "scopes"] as const,
   queryFn: ({ signal }) => getVariableScopes({ signal }),
+  staleTime: 30_000,
 })
 
 export const valueLibraryQueryOptions = queryOptions({
