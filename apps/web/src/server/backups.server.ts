@@ -54,9 +54,7 @@ import {
   type AccessGrant,
 } from "@/lib/access-control"
 import { hasBackupPermission } from "@/lib/backup-access"
-import {
-  appBackupPermission,
-} from "@/lib/backup-target-permissions"
+import { appBackupPermission } from "@/lib/backup-target-permissions"
 import {
   requireBackupTargetPermission,
   requireBackupTargetRestore,
@@ -321,9 +319,8 @@ export async function cancelBackupHandler(
   // Finished before it could be stopped: a bucket copy it uploaded waits for
   // Hearth to see it, as after any report of a create that succeeded.
   if (changed && task.status === "succeeded") {
-    const { requestBucketCopyChecks } = await import(
-      "@/lib/bucket-copy-checks.server"
-    )
+    const { requestBucketCopyChecks } =
+      await import("@/lib/bucket-copy-checks.server")
     requestBucketCopyChecks()
   }
   if (task.status !== "cancelled") {
@@ -1140,11 +1137,12 @@ async function appBackupFilter(
     ),
     recoverPromise(
       // Saved IDs are unioned in below, including ones the Relay hasn't imported.
-      async () => readAppVolumes(
-        await activeRelay(app.relayId),
-        { view: "app-backups", appId: app.appId, configured: [] },
-        { subject: userId, timeoutMs: 10_000 }
-      ),
+      async () =>
+        readAppVolumes(
+          await activeRelay(app.relayId),
+          { view: "app-backups", appId: app.appId, configured: [] },
+          { subject: userId, timeoutMs: 10_000 }
+        ),
       () => null
     ),
   ])

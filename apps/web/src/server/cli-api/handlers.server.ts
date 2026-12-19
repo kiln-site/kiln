@@ -3216,7 +3216,9 @@ const volumeAmong = (
 
 // One of them, by its ID, or its name where only one has it. A name can
 // look like an ID, so one that's another volume's ID too names neither.
-const namedVolume = <V extends Pick<CliVolumeRow, "id" | "name" | "dockerName">>(
+const namedVolume = <
+  V extends Pick<CliVolumeRow, "id" | "name" | "dockerName">,
+>(
   volumes: ReadonlyArray<V>,
   name: string
 ): Effect.Effect<V, CliNotFound | CliInvalid> => {
