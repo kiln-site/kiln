@@ -154,7 +154,7 @@ export function instancePagePath(kind: InstanceKind, id: string): string {
   return `/${instancePageSegments[kind]}/${encodeURIComponent(id)}`
 }
 
-const instancePageSegments = {
+export const instancePageSegments = {
   app: "app",
   database: "db",
   relay: "relay",

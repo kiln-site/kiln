@@ -32,10 +32,12 @@ import {
 
 import {
   deploymentDuration,
-  deploymentStatusPresentation,
-  deploymentTriggerLabels,
-  databaseDeploymentTriggerLabels,
-  serverDeploymentTriggerLabels,
+  requestTarget,
+  statusOf,
+  triggerLabel,
+  instanceName,
+  type Deployment,
+  type RequestDeployment,
   shortCommit,
   shortDigest,
 } from "@/components/app/app-deployment-presentation"
@@ -82,59 +84,16 @@ import {
   type DeploymentsScope,
 } from "@/lib/query-options"
 import { redeployAppDeployment } from "@/server/app-deployments"
-import type {
-  DeploymentView,
-  ServerDeploymentView,
-} from "@/server/app-deployments.server"
+import type { ServerDeploymentView } from "@/server/app-deployments.server"
 
 // Every App's deployments, every game server's installs, redeploys, and
 // changes of Brick, and every database's redeploys, newest first, across
 // the Relays the person can read. Scoped to one App or game server, this
 // is its history.
 
-// A tunnel's deployments are on its own page.
-type Deployment = Exclude<DeploymentView, { kind: "gateway" }>
 type AppDeployment = Extract<Deployment, { kind: "app" }>
-// One the Relay runs as a single request and logs under Hearth's ID.
-type RequestDeployment = Exclude<Deployment, { kind: "app" }>
-
-// What a game server's or a database's deployment is of.
-function requestTarget(deployment: RequestDeployment) {
-  return deployment.kind === "server"
-    ? {
-        id: deployment.instanceId,
-        idLabel: "Game server ID",
-        name: deployment.serverName,
-      }
-    : {
-        id: deployment.databaseId,
-        idLabel: "Database ID",
-        name: deployment.databaseName,
-      }
-}
 type ScopeKind = "app" | "relay" | "server"
-
 export type AppDeploymentsScope = DeploymentsScope
-
-function triggerLabel(deployment: Deployment): string {
-  return deployment.kind === "server"
-    ? serverDeploymentTriggerLabels[deployment.trigger]
-    : deployment.kind === "database"
-      ? databaseDeploymentTriggerLabels[deployment.trigger]
-      : deploymentTriggerLabels[deployment.trigger]
-}
-
-function instanceName(deployment: Deployment): string {
-  return deployment.kind === "app"
-    ? deployment.appName
-    : requestTarget(deployment).name
-}
-
-function statusOf(deployment: Deployment) {
-  return deploymentStatusPresentation(
-    deployment.kind === "app" ? deployment : { ...deployment, rolling: null }
-  )
-}
 
 const columnHelper = createDataTableColumnHelper<Deployment>()
 const searchFields = [

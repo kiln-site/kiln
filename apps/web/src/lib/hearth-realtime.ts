@@ -42,12 +42,21 @@ const groupQueries = [
   prefix(queryKeys.icons.details),
 ]
 
+// These lists are filtered by the viewer’s current grants, even when a
+// change on one Relay leaves the viewer with access to the page.
+const accessFilteredLists = [
+  prefix(queryKeys.appDeployments.all({})),
+  prefix(queryKeys.sharedValues),
+  exact(queryKeys.tunnels),
+]
+
 const hearthRealtimeQueryScopes = {
   access: [
+    ...accessFilteredLists,
     exact(queryKeys.securityPolicies.directory),
     ...groupQueries,
     exact(queryKeys.relay.reachability),
-    exact(queryKeys.servers.directory),
+    prefix(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
     exact(queryKeys.apps.directory),
     exact(queryKeys.databases.directory),
@@ -105,7 +114,7 @@ const hearthRealtimeQueryScopes = {
   ],
   databases: [prefix(["instance-inventory", "database"])],
   domains: [
-    exact(queryKeys.servers.directory),
+    prefix(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
     prefix(["domains"]),
   ],
@@ -116,7 +125,7 @@ const hearthRealtimeQueryScopes = {
   "github-sync": [prefix(["github-sync"])],
   "instance-directory": [
     exact(queryKeys.securityPolicies.directory),
-    exact(queryKeys.servers.directory),
+    prefix(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
     exact(queryKeys.schedules.options),
     exact(queryKeys.icons.index),
@@ -139,7 +148,7 @@ const hearthRealtimeQueryScopes = {
     prefix(["backups", "usage"]),
     prefix(queryKeys.securityPolicies.instances),
     exact(queryKeys.instanceTags),
-    prefix(["shared-values"]),
+    prefix(queryKeys.sharedValues),
     prefix(["backups", "runs"]),
   ],
   "instance-web-routes": [prefix(["web-routes"]), exact(manualWebHostnamesKey)],
@@ -171,7 +180,7 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.relay.reachability),
     exact(queryKeys.relays),
     exact(queryKeys.databases.directory),
-    exact(queryKeys.servers.directory),
+    prefix(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
     exact(queryKeys.apps.directory),
     exact(queryKeys.domains.settings),
@@ -207,9 +216,10 @@ function queryScopes(
     // One Relay's access edit: refresh that Relay's records and what the
     // viewer can reach, never the platform user or invitation lists.
     return [
+      ...accessFilteredLists,
       ...groupQueries,
       exact(queryKeys.relay.reachability),
-      exact(queryKeys.servers.directory),
+      prefix(queryKeys.servers.directory),
       prefix(queryKeys.servers.navigation),
       exact(queryKeys.apps.directory),
       exact(queryKeys.databases.directory),
@@ -237,7 +247,7 @@ function queryScopes(
   }
   if (topic === "domains" && scope?.instanceId) {
     return [
-      exact(queryKeys.servers.directory),
+      prefix(queryKeys.servers.directory),
       prefix(queryKeys.servers.navigation),
       exact(queryKeys.domains.settings),
       exact(queryKeys.domains.instance(scope.relayId, scope.instanceId)),

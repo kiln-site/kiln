@@ -94,7 +94,7 @@ export function RecoveryCodeStep() {
               <DialogTitle>Skip for now?</DialogTitle>
               <DialogDescription>
                 Without the code, you can't restore Kiln on a new machine. You
-                can save it later from Kiln → Info → Security
+                can save it later from Platform admin → Security
                 {status.needsTwoFactor || revealed
                   ? " with a two-factor code."
                   : "."}

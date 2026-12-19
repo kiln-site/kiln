@@ -1,7 +1,9 @@
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
-import { useRouterState } from "@tanstack/react-router"
+import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query"
+import { getRouteApi, Link, useRouterState } from "@tanstack/react-router"
 
+import { SectionNavigation } from "@/components/section-navigation"
+import { InfraSyncButton } from "@/components/infra-sync-button"
 import { HearthMark } from "@/components/hearth-mark"
 import { InfraUpdatesButton } from "@/components/infra-layout"
 import {
@@ -11,7 +13,7 @@ import {
 import {
   kilnPresentation,
   kilnVersion,
-  useKilnHost,
+  useVisibleKilnHost,
 } from "@/components/kiln/kiln-presentation"
 import { WorkspaceFrame } from "@/components/workspace-frame"
 import {
@@ -20,39 +22,149 @@ import {
   WorkspaceIdentity,
   WorkspaceMetaSeparator,
 } from "@/components/workspace-header"
-import { kilnDestinations } from "@/lib/navigation-destinations"
-import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
+import {
+  systemPages,
+  systemDestination,
+  homeDestinations,
+  kilnDestinations,
+} from "@/lib/navigation-destinations"
+import {
+  instanceInventoryScope,
+  recheckInstanceObservations,
+} from "@/lib/instance-inventory"
+import { accessCapabilitiesQueryOptions, queryKeys } from "@/lib/query-options"
 
-// Kiln's pages share a header naming it, the Relay it runs beside, and where
-// people open it, with what applies to all of its services.
+const root = getRouteApi("__root__")
+const pages = [...homeDestinations, ...kilnDestinations]
+
+// Everyone can select Kiln. Its service inventory and controls stay admin-only.
 export const KilnWorkspaceShell = React.memo(function KilnWorkspaceShell({
   children,
 }: {
   children: React.ReactNode
 }) {
+  const page = useRouterState({
+    select: (state) =>
+      pages.find((item) => item.to === state.matches.at(-1)?.pathname) ??
+      systemDestination,
+  })
+  const system = systemPages.some((item) => item.to === page.to)
+  const { data: access } = useSuspenseQuery(accessCapabilitiesQueryOptions())
+  const host = useVisibleKilnHost(access.isPlatformAdmin, system)
+  const status = host?.status ?? null
+  const version = kilnVersion(status)
+  const presentation = kilnPresentation(host)
+  const url = root.useLoaderData().homeUrl
   return (
     <WorkspaceFrame
       header={
-        <React.Suspense fallback={<WorkspaceHeader identity={null} />}>
-          <KilnWorkspaceHeader />
-        </React.Suspense>
+        <WorkspaceHeader
+          identity={
+            <WorkspaceIdentity name="Kiln" title={page.label} statusConfirmed>
+              {host && presentation.tone !== "success" && (
+                <>
+                  <span className="shrink-0">{presentation.label}</span>
+                  <WorkspaceMetaSeparator />
+                </>
+              )}
+              {version && (
+                <>
+                  <span className="shrink-0 font-mono">{version}</span>
+                  <WorkspaceMetaSeparator />
+                </>
+              )}
+              {host && (
+                <span className="hidden min-w-0 items-center gap-1.5 @[32rem]:inline-flex">
+                  <span className="truncate">On {host.relayName}</span>
+                  <WorkspaceMetaSeparator />
+                </span>
+              )}
+              <WorkspaceCopyValueButton
+                label="Kiln's address"
+                value={status?.hearthUrl ?? new URL(url).origin}
+              />
+            </WorkspaceIdentity>
+          }
+          actions={
+            system ? (
+              <div className="flex shrink-0 items-center gap-2">
+                {host && status?.canManage && (
+                  <KilnRepairButton relayId={host.relayId} />
+                )}
+                {access.canUpdateRelays && <InfraUpdatesButton />}
+                <KilnRefreshButton />
+              </div>
+            ) : page.to === "/dashboard" ? (
+              <DashboardActions canUpdate={access.canUpdateRelays} />
+            ) : null
+          }
+        />
       }
     >
-      <React.Suspense fallback={<div className="min-h-0 flex-1 bg-card" />}>
-        <KilnWorkspaceBoundary>{children}</KilnWorkspaceBoundary>
-      </React.Suspense>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-card">
+        {system && (
+          <SectionNavigation
+            label="System tools"
+            title="System"
+            className="mx-3 mt-2 sm:mx-5"
+            sections={systemPages}
+            renderLink={(item, props) => (
+              <Link
+                to={item.to}
+                preload="intent"
+                activeOptions={{ exact: true, includeSearch: false }}
+                {...props}
+              />
+            )}
+          />
+        )}
+        <React.Suspense fallback={<div className="min-h-0 flex-1 bg-card" />}>
+          {system && !host && page.to !== systemDestination.to ? (
+            <KilnUnreported />
+          ) : (
+            children
+          )}
+        </React.Suspense>
+      </div>
     </WorkspaceFrame>
   )
 })
 
-function KilnWorkspaceBoundary({ children }: { children: React.ReactNode }) {
-  const host = useKilnHost()
-  // Info keeps its tabs, and its Overview says so itself.
-  const hostless = useRouterState({
-    select: (state) => state.location.pathname.startsWith("/kiln/info"),
-  })
-  if (host || hostless) return children
-  return <KilnUnreported />
+function DashboardActions({ canUpdate }: { canUpdate: boolean }) {
+  const client = useQueryClient()
+  return (
+    <div className="flex shrink-0 items-center gap-2">
+      {canUpdate && <InfraUpdatesButton />}
+      <InfraSyncButton
+        label="Refresh dashboard"
+        sync={() =>
+          Promise.all([
+            recheckInstanceObservations(client, {
+              queryKey: instanceInventoryScope(),
+              type: "active",
+            }),
+            client.refetchQueries({
+              queryKey: queryKeys.servers.directory,
+              type: "active",
+            }),
+            ...[
+              queryKeys.access.capabilities,
+              queryKeys.appDeployments.all({}),
+              queryKeys.instanceFavorites,
+              queryKeys.kilnPlatform.all,
+              queryKeys.notifications,
+              queryKeys.apps.directory,
+              queryKeys.databases.directory,
+              queryKeys.relays,
+              queryKeys.tunnels,
+            ].map((queryKey) =>
+              client.refetchQueries({ queryKey, exact: true, type: "active" })
+            ),
+          ])
+        }
+      />
+    </div>
+  )
 }
 
 export function KilnUnreported() {
@@ -69,78 +181,4 @@ export function KilnUnreported() {
       </div>
     </section>
   )
-}
-
-const KilnWorkspaceHeader = React.memo(function KilnWorkspaceHeader() {
-  const host = useKilnHost()
-  const status = host?.status ?? null
-  const version = kilnVersion(status)
-  const presentation = kilnPresentation(host)
-  const { data: canUpdate } = useQuery({
-    ...accessCapabilitiesQueryOptions(),
-    select: selectCanUpdateRelays,
-  })
-  return (
-    <WorkspaceHeader
-      identity={
-        <WorkspaceIdentity
-          name="Kiln"
-          statusConfirmed
-          title={<KilnRouteTitle />}
-        >
-          {presentation.tone !== "success" ? (
-            <>
-              <span className="shrink-0">{presentation.label}</span>
-              <WorkspaceMetaSeparator />
-            </>
-          ) : null}
-          {version ? (
-            <>
-              <span className="shrink-0 font-mono">{version}</span>
-              <WorkspaceMetaSeparator />
-            </>
-          ) : null}
-          {host ? (
-            <span className="hidden shrink-0 items-center gap-1.5 @[32rem]:inline-flex">
-              <span className="truncate">On {host.relayName}</span>
-              {status?.hearthUrl ? <WorkspaceMetaSeparator /> : null}
-            </span>
-          ) : null}
-          {status?.hearthUrl ? (
-            <WorkspaceCopyValueButton
-              label="Kiln's address"
-              value={status.hearthUrl}
-            />
-          ) : null}
-        </WorkspaceIdentity>
-      }
-      actions={
-        <div className="flex shrink-0 items-center gap-2">
-          {host && status?.canManage ? (
-            <KilnRepairButton relayId={host.relayId} />
-          ) : null}
-          {canUpdate ? <InfraUpdatesButton className="shrink-0" /> : null}
-          <KilnRefreshButton />
-        </div>
-      }
-    />
-  )
-})
-
-function selectCanUpdateRelays(capabilities: { canUpdateRelays: boolean }) {
-  return capabilities.canUpdateRelays
-}
-
-function KilnRouteTitle() {
-  const title = useRouterState({
-    select: (state) => {
-      const segment = state.location.pathname.split("/")[2]
-      return (
-        kilnDestinations.find(
-          (destination) => destination.to.split("/")[2] === segment
-        )?.label ?? "Info"
-      )
-    },
-  })
-  return <>{title}</>
 }

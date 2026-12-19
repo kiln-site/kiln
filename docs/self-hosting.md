@@ -416,7 +416,7 @@ Platform backups exclude that volume.
 
 Most of these are also [Kiln's settings](kiln-settings.md). For those, the
 value set here is only the first one: once Hearth has started with it, change
-it in **Kiln › Info › Settings**, and what's set here no longer counts.
+it in **Kiln › Platform admin › Settings**, and what's set here no longer counts.
 
 Hearth checks all of its settings as it starts. One it can't use, such as a
 port that isn't a number, stops it with an error naming the variable, rather
@@ -557,8 +557,8 @@ code also opens incremental backups
 Right after the first administrator account is created, Hearth asks for the
 recovery code to be saved before opening the app, and until a platform
 administrator says it's saved, a notification stays on every page; its
-**Save** opens the code on **Kiln → Info → Security**
-(`/kiln/info/security?recoveryCode=save`, or `/setup/recovery` while nobody has
+**Save** opens the code on **Kiln → Platform admin → Security**
+(`/kiln/security?recoveryCode=save`, or `/setup/recovery` while nobody has
 saved it). Hearth reads the code from the Relay hosting Kiln each time and
 never stores it. It shows it masked, with three ways to keep it:
 
@@ -664,7 +664,7 @@ present and the file missing, Apple downloads return HTTP 503.
 ### Restoring on the same machine
 
 While Hearth works, restore one of Kiln's backups from **Backups**, and undo it
-from Kiln's Info page.
+from Kiln's System page.
 
 Otherwise, this puts a backup back into the Kiln already here, also when its
 database volume was lost:
@@ -938,7 +938,7 @@ again.
 
 #### Check it worked
 
-- Sign in at Kiln's address. The Kiln button's Info shows Hearth, its database,
+- Sign in at Kiln's address. Kiln → Platform admin → System shows Hearth, its database,
   its cache and Traefik as this Relay's, with Restart buttons.
 - Update the Relay from the Updates dialog, which shows the platform Relay can
   replace itself.

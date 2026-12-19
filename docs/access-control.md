@@ -279,7 +279,7 @@ services, schedule Kiln's backups, and use the remaining platform permissions
 in `apps/web/src/lib/permissions.ts`: backup storage and limits, the default
 appearance, and overriding the public-port range.
 
-Accounts are managed from Kiln → Info → Users, which lists everyone. Opening
+Accounts are managed from Kiln → Platform admin → Users, which lists everyone. Opening
 a person shows their account, sign-in methods, what they own or can reach,
 and links to their activity. The server decides which account actions the
 dialog offers (`getUserProfile`): it blocks, with the reason, what the

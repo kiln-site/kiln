@@ -1,6 +1,6 @@
 # Shared variables
 
-Open **Kiln → Info → Variables** to manage saved values. Each row shows
+Open **Kiln → Variables** to manage saved values. Each row shows
 the variable, its scope and the Apps using it. Use the eye to reveal the
 value or the copy button to copy it. Pasted copies aren't tracked.
 
@@ -118,7 +118,7 @@ Anyone who can change the code the App runs can use its environment.
 
 Use the pencil to edit a reference or replace it with a literal. **Remove**
 deletes that line from the draft. Save to apply either change. App-scoped
-variables are edited at their source. Delete them in **Kiln → Info → Variables**.
+variables are edited at their source. Delete them in **Kiln → Variables**.
 A followed Brick or Kiln file still controls the values it sets.
 
 The buttons beside a row copy the name, the displayed reference or literal,
@@ -190,18 +190,18 @@ for an App environment value. In files marked as templates you can put
 references inside text. Missing metadata stops deployment, for example
 when an image deployment asks for a Git commit.
 
-| Name | Fields |
-| --- | --- |
-| `self` | `id`, `name`, `alias`, `host`, `address`, `domain`, `url` |
-| `relay` | `id`, `name`, `hostname`, `address` |
-| `group` | `id`, `name` |
-| `account` | `id` of the App owner |
-| `git` | `repository`, `branch`, `commit` |
-| `deploy` | `id`, `timestamp` |
-| `brick` | `id`, `name`, `version` of a followed Brick |
-| `kiln` | `version`, `environment` (Hearth's `dev` or `prod`), `installation-id` (admin owner only) |
-| `var` | An input granted to this App, such as `var.NETWORK_NAME` |
-| `env` | An environment variable in a template file, such as `env.DB_HOST` |
+| Name      | Fields                                                                                    |
+| --------- | ----------------------------------------------------------------------------------------- |
+| `self`    | `id`, `name`, `alias`, `host`, `address`, `domain`, `url`                                 |
+| `relay`   | `id`, `name`, `hostname`, `address`                                                       |
+| `group`   | `id`, `name`                                                                              |
+| `account` | `id` of the App owner                                                                     |
+| `git`     | `repository`, `branch`, `commit`                                                          |
+| `deploy`  | `id`, `timestamp`                                                                         |
+| `brick`   | `id`, `name`, `version` of a followed Brick                                               |
+| `kiln`    | `version`, `environment` (Hearth's `dev` or `prod`), `installation-id` (admin owner only) |
+| `var`     | An input granted to this App, such as `var.NETWORK_NAME`                                  |
+| `env`     | An environment variable in a template file, such as `env.DB_HOST`                         |
 
 An instance alias can provide `id`, `name` or `alias`. Databases also
 provide `host`, `port`, `username`, `password`, `database` and `url`.

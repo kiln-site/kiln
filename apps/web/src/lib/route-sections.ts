@@ -20,3 +20,13 @@ export function globalSectionFromRouteId(
   if (routeId?.startsWith("/_app/settings")) return "settings"
   return null
 }
+
+// The signed-in home and Variables share Kiln's instance workspace.
+// Only the routes under /kiln require platform administration.
+export function isKilnRoute(routeId: string | undefined) {
+  return (
+    routeId === "/_app/dashboard" ||
+    routeId === "/_app/variables" ||
+    routeId?.startsWith("/_app/kiln") === true
+  )
+}

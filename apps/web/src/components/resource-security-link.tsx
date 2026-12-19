@@ -45,7 +45,7 @@ export const InfoRailSecurityLink = React.memo(function InfoRailSecurityLink({
   ) : null
   return platformAdmin ? (
     <InfoRailLink
-      to="/kiln/info/security"
+      to="/kiln/security"
       search={{ scope }}
       preload="intent"
       detail={detail}

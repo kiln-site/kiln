@@ -15,6 +15,8 @@ import {
   uiPreferencesQueryOptions,
 } from "@/lib/query-options"
 
+import { RememberPage } from "@/lib/recent-pages"
+
 export const Route = createFileRoute("/_app")({
   staleTime: Infinity,
   beforeLoad: async ({ context, location }) => {
@@ -69,8 +71,10 @@ export const Route = createFileRoute("/_app")({
 })
 
 function AuthenticatedApp() {
+  const { user } = Route.useRouteContext()
   return (
     <UserDialogHost>
+      <RememberPage userId={user.id} />
       <Outlet />
     </UserDialogHost>
   )

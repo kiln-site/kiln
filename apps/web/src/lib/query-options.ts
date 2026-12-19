@@ -376,6 +376,7 @@ export const queryKeys = {
   releaseHistory: ["updates", "release-history"] as const,
   relayRelease: (relayId: string, version: string) =>
     ["updates", "relay", relayId, version] as const,
+  sharedValues: ["shared-values"] as const,
   instanceFavorites: ["instance-favorites"] as const,
   instanceTags: ["instance-tags"] as const,
   instanceTagEffects: ["instance-tags", "effects"] as const,
@@ -734,10 +735,16 @@ export function managedDatabaseDirectoryQueryOptions() {
   })
 }
 
-export function serverDirectoryQueryOptions() {
+// A small set of known IDs can be resolved without shipping the fleet.
+// Keep selections under the same prefix so every directory change reaches them.
+export function serverDirectoryQueryOptions(ids?: string[]) {
+  const selected = ids?.slice().sort()
   return queryOptions({
-    queryKey: queryKeys.servers.directory,
-    queryFn: ({ signal }) => getInfraServerDirectory({ signal }),
+    queryKey: selected
+      ? ([...queryKeys.servers.directory, selected] as const)
+      : queryKeys.servers.directory,
+    queryFn: ({ signal }) =>
+      getInfraServerDirectory({ signal, data: selected }),
     refetchOnWindowFocus: false,
     staleTime: 30_000,
   })

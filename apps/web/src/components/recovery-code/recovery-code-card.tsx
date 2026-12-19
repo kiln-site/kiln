@@ -16,7 +16,7 @@ const RecoveryCodeDialog = React.lazy(async () => ({
 }))
 
 /**
- * Kiln → Info → Security's recovery code: whether it's saved, whether a
+ * Platform admin → Security's recovery code: whether it's saved, whether a
  * backup it restores is kept away from this machine, and a way to save it.
  * Its dialog is open while the page's address says so.
  */

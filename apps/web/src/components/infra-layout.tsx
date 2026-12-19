@@ -81,7 +81,7 @@ export const InfraToolbarActions = React.memo(function InfraToolbarActions() {
               size="sm"
               variant="outline"
             >
-              <Link aria-label="Open Kiln's services" to="/kiln/info">
+              <Link aria-label="Open Kiln's services" to="/kiln/system">
                 <HearthMark className="size-4" />
                 <span className="hidden sm:inline">Kiln</span>
               </Link>

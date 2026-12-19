@@ -1,6 +1,3 @@
-import { databaseIdFromSelection } from "@/lib/database-route"
-import { relayIdFromSelection } from "@/lib/relay-route"
-import { firstAccessibleAppHref } from "@/lib/navigation-destinations"
 import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import { createFileRoute, redirect } from "@tanstack/react-router"
 import { z } from "zod"
@@ -9,19 +6,12 @@ import { AuthPage } from "@/components/auth-page"
 import { recoverPromise } from "@/effect/promise"
 import { invitationReferenceFromRedirect } from "@/lib/invitation-auth"
 import { pageTitle } from "@/lib/page-title"
-import {
-  accessCapabilitiesQueryOptions,
-  relayReachabilityQueryOptions,
-  serverDirectoryQueryOptions,
-} from "@/lib/query-options"
-import { findRelayInstance } from "@/lib/relay-selectors"
 import { getInvitationPreview } from "@/server/access"
 import { getAuthState } from "@/server/auth"
 import {
   rememberActiveBrowserAccountSession,
   resumeBrowserAccountSession,
 } from "@/server/browser-accounts"
-import { getUiPreferences } from "@/server/preferences"
 
 export const Route = createFileRoute("/")({
   validateSearch: z.object({
@@ -34,7 +24,7 @@ export const Route = createFileRoute("/")({
     signup: z.union([z.literal(true), z.literal("true")]).optional(),
     verified: z.union([z.literal(true), z.literal("true")]).optional(),
   }),
-  beforeLoad: async ({ context, search }) => {
+  beforeLoad: async ({ search }) => {
     const state = await getAuthState()
     // A sign-in abandoned at two-factor, or a revoked session, can leave
     // other accounts signed in on this browser with none active.
@@ -73,58 +63,7 @@ export const Route = createFileRoute("/")({
     if (search.redirect?.startsWith("/")) {
       throw redirect({ href: search.redirect })
     }
-    const capabilities = await context.queryClient.ensureQueryData(
-      accessCapabilitiesQueryOptions()
-    )
-    if (
-      !capabilities.isPlatformAdmin &&
-      !capabilities.canManageRelays &&
-      capabilities.grants.length === 0
-    ) {
-      throw redirect({ href: firstAccessibleAppHref(capabilities) })
-    }
-    // Hearth's own records and connection state decide where to land,
-    // without asking any Relay for its workloads.
-    const [reachability, instances, uiPreferences] = await Promise.all([
-      context.queryClient.ensureQueryData(relayReachabilityQueryOptions()),
-      context.queryClient.ensureQueryData(serverDirectoryQueryOptions()),
-      getUiPreferences(),
-    ])
-    const rememberedDatabase = databaseIdFromSelection(
-      uiPreferences.selectedInstance
-    )
-    if (rememberedDatabase) {
-      throw redirect({
-        to: "/db/$databaseId",
-        params: { databaseId: rememberedDatabase },
-      })
-    }
-    const rememberedRelay = relayIdFromSelection(uiPreferences.selectedInstance)
-    if (rememberedRelay) {
-      throw redirect({
-        to: "/relay/$relayId",
-        params: { relayId: rememberedRelay },
-      })
-    }
-    if (!reachability.some((relay) => relay.status === "connected")) {
-      if (
-        state.user.isDevelopmentBypass ||
-        state.user.role === "admin" ||
-        state.user.role === "relay_creator"
-      ) {
-        throw redirect({ to: "/infra/relays" })
-      }
-      throw redirect({ href: firstAccessibleAppHref(capabilities) })
-    }
-    const rememberedInstance = findRelayInstance(
-      instances,
-      uiPreferences.selectedInstance
-    )
-    if (!rememberedInstance) throw redirect({ to: "/infra/servers" })
-    throw redirect({
-      to: "/server/$serverId/console",
-      params: { serverId: rememberedInstance.id },
-    })
+    throw redirect({ to: "/dashboard", replace: true })
   },
   loader: async ({ parentMatchPromise }) => ({
     homeUrl: (await parentMatchPromise).loaderData?.homeUrl,

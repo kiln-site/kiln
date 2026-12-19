@@ -4,7 +4,7 @@ import { policyDirectoryOptions } from "@/lib/security-policy-queries"
 import { tagsQuery } from "@/lib/query-options"
 import { pageTitle } from "@/lib/page-title"
 
-export const Route = createFileRoute("/_app/kiln/info/policies")({
+export const Route = createFileRoute("/_app/kiln/policies")({
   loader: ({ context }) =>
     Promise.all([
       context.queryClient.prefetchQuery(policyDirectoryOptions()),

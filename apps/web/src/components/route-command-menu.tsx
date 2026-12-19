@@ -33,6 +33,7 @@ import {
   accessibleInfrastructureDestinations,
   automationDestinations,
   kilnDestinations,
+  homeDestinations,
   canAccessActivity,
   canAccessAutomations,
   canAccessBackups,
@@ -183,6 +184,12 @@ export function RouteCommandMenuProvider({
           <CommandInput placeholder="Search routes..." />
           <CommandList className="max-h-[min(28rem,60dvh)] p-1">
             <CommandEmpty>No matching routes.</CommandEmpty>
+            <RouteGroup
+              heading="Kiln"
+              routes={homeDestinations}
+              onSelect={navigateToRoute}
+            />
+            <CommandSeparator />
             {selectedServerRoutes.length > 0 ? (
               <>
                 <RouteGroup
@@ -222,7 +229,7 @@ export function RouteCommandMenuProvider({
               <>
                 <CommandSeparator />
                 <RouteGroup
-                  heading="Kiln"
+                  heading="Platform admin"
                   routes={kilnDestinations}
                   onSelect={navigateToRoute}
                 />

@@ -66,7 +66,20 @@ export function useKilnHost(): KilnPlatformHost | null {
   return useSuspenseQuery({
     ...kilnPlatformQueryOptions(),
     select: selectKilnHost,
+    refetchInterval: false,
   }).data
+}
+
+// Only the System workspace polls. Other pages and the picker reuse the
+// same administrative service data without starting timers.
+export function useVisibleKilnHost(admin: boolean, follow = false) {
+  const { data } = useQuery({
+    ...kilnPlatformQueryOptions(),
+    enabled: admin,
+    select: selectKilnHost,
+    ...(!follow && { refetchInterval: false as const, staleTime: 60_000 }),
+  })
+  return admin ? (data ?? null) : null
 }
 
 export interface KilnBackupHost {

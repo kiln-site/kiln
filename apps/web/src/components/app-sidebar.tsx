@@ -1,4 +1,3 @@
-import type { TunnelsResult } from "@/server/tunnels"
 import type { UpdateIndicator } from "@/server/updates"
 import * as React from "react"
 import {
@@ -75,7 +74,7 @@ import { InstanceCard, isKilnIdentity } from "@/components/instance-card"
 import {
   kilnPresentation,
   kilnVersion,
-  selectKilnHost,
+  useVisibleKilnHost,
 } from "@/components/kiln/kiln-presentation"
 import {
   AppKindIcon,
@@ -111,13 +110,23 @@ import {
 } from "@/components/infra-update-dialog-provider"
 import type { KilnPlatformHost } from "@/server/platform"
 import { disableDevelopmentBypass } from "@/server/auth"
+import {
+  kilnPickerKey,
+  kilnPickerItem,
+  sidebarPickerKey,
+  serverPickerItem,
+  relayPickerItem,
+  databasePickerItem,
+  appPickerItem,
+  tunnelPickerItem,
+} from "@/components/instance-picker-items"
+import type { TunnelsResult } from "@/server/tunnels"
 import { engineLabel } from "@/components/database/database-presentation"
 import {
   databaseIdFromSelection,
   databaseSelectionValue,
   type ManagedDatabaseDirectoryEntry,
 } from "@/lib/database-route"
-import type { getManagedDatabaseDirectory } from "@/server/databases"
 import {
   appIdFromSelection,
   appSelectionValue,
@@ -136,7 +145,7 @@ import {
   useTunnel,
 } from "@/components/tunnel/tunnel-data"
 import type { TunnelWorkspaceValue as TunnelView } from "@/components/tunnel/tunnel-workspace-context"
-import { globalSectionFromRouteId } from "@/lib/route-sections"
+import { globalSectionFromRouteId, isKilnRoute } from "@/lib/route-sections"
 import type { GlobalSection } from "@/lib/route-sections"
 import {
   accessibleDestinationsForApp,
@@ -149,8 +158,10 @@ import {
   canAccessActivity,
   canAccessAutomations,
   canAccessBackups,
-  firstAccessibleAppHref,
-  kilnDestinations,
+  homeDestinations,
+  systemPages,
+  adminPages,
+  systemDestination,
   relayDestinations,
   serverDestinations,
   type AppDestination,
@@ -221,11 +232,7 @@ const AppSidebarView = React.memo(function AppSidebarView({
                 className="h-11 min-w-0 flex-1 hover:bg-transparent active:bg-transparent data-[state=open]:bg-transparent"
                 tooltip="Kiln"
               >
-                <Link
-                  aria-label="Kiln home"
-                  preload="intent"
-                  to={firstAccessibleAppHref(capabilities)}
-                >
+                <Link aria-label="Kiln home" preload="intent" to="/dashboard">
                   <HearthMark className="group-data-[collapsible=icon]:size-[40px]!" />
                   <span className="min-w-0 flex-1 truncate font-heading text-2xl font-semibold tracking-[0.04em]">
                     KILN
@@ -654,13 +661,12 @@ function SidebarInstanceNavigation({
   initialSelectedInstance: string | null
   relayConfigured: boolean
 }) {
+  const kilnRoute = useRouterState({
+    select: (state) => isKilnRoute(state.matches.at(-1)?.routeId),
+  })
   // "server", a database selection ("db:<id>"), an app selection
   // ("app:<id>"), a Relay selection ("relay:<id>"), or null off instance
   // routes.
-  const kilnRoute = useRouterState({
-    select: (state) =>
-      state.matches.at(-1)?.routeId.startsWith("/_app/kiln") === true,
-  })
   const routeSelection = useRouterState({
     select: (state) => {
       const params = state.matches.at(-1)?.params as
@@ -694,12 +700,17 @@ function SidebarInstanceNavigation({
   const showApps =
     relayConfigured &&
     destinations.some((destination) => destination.to === "/infra/apps")
-  // Without servers, the sidebar opens the first database, then app, then
-  // Relay, then Kiln for platform administrators, so whatever the user can
-  // reach still fills it, even before a Relay is added.
-  const kilnFallback = capabilities.isPlatformAdmin ? (
-    <SidebarKilnNavigation capabilities={capabilities} followServices={false} />
-  ) : null
+  const kilnFallback = (
+    <SidebarKilnNavigation capabilities={capabilities} onKilnPage={false} />
+  )
+  if (kilnRoute || selection === kilnPickerKey) {
+    return (
+      <SidebarKilnNavigation
+        capabilities={capabilities}
+        onKilnPage={kilnRoute}
+      />
+    )
+  }
   const relayFallback = relayConfigured ? (
     <SidebarRelayNavigation
       capabilities={capabilities}
@@ -736,9 +747,6 @@ function SidebarInstanceNavigation({
     />
   )
 
-  if (kilnRoute) {
-    return <SidebarKilnNavigation capabilities={capabilities} followServices />
-  }
   return databaseId ? (
     <SidebarDatabaseNavigation
       capabilities={capabilities}
@@ -822,29 +830,30 @@ const TunnelTabNavigation = React.memo(function TunnelTabNavigation({
   ))
 })
 
-const kilnSidebarDestinations = kilnDestinations.filter(
-  (destination) => !("sidebar" in destination)
-)
+const kilnSidebarDestinations = [systemDestination, ...adminPages]
 
-// Kiln itself: Hearth and the services beside it, while one of its pages
-// is open, or when an administrator has nothing else to open.
+// Keep Kiln selected when visiting global pages, just like other instances.
 function SidebarKilnNavigation({
   capabilities,
-  followServices,
+  onKilnPage,
 }: {
   capabilities: NavigationAccessCapabilities
-  // Polls Kiln's services, as its own pages do. Elsewhere it only names Kiln.
-  followServices: boolean
+  onKilnPage: boolean
 }) {
-  const { data: host = null } = useQuery({
-    ...kilnPlatformQueryOptions(),
-    select: selectKilnHost,
-    ...(followServices
-      ? null
-      : { refetchInterval: false, staleTime: kilnPickerStaleTime }),
+  const host = useVisibleKilnHost(capabilities.isPlatformAdmin)
+  const active = useRouterState({
+    select: (state) => {
+      const path = state.matches.at(-1)?.pathname
+      return systemPages.some((page) => page.to === path)
+        ? systemDestination.to
+        : path
+    },
   })
   return (
     <>
+      {onKilnPage && active !== "/dashboard" && (
+        <RememberSelectedInstance selection={kilnPickerKey} />
+      )}
       <SidebarSeparator />
       <SidebarGroup>
         <SidebarGroupContent>
@@ -853,14 +862,16 @@ function SidebarKilnNavigation({
               capabilities={capabilities}
               selection={{ kind: "kiln", host }}
             />
-            {kilnSidebarDestinations.map((item) => (
-              <SidebarMenuItem key={item.id}>
-                <SidebarMenuButton asChild tooltip={item.label}>
+            {homeDestinations.map((item) => (
+              <SidebarMenuItem key={item.to}>
+                <SidebarMenuButton
+                  asChild
+                  tooltip={item.label}
+                  isActive={active === item.to}
+                >
                   <Link
                     to={item.to}
-                    // Info stays lit on its tabs.
-                    activeOptions={{ includeSearch: false }}
-                    activeProps={{ "data-active": true }}
+                    activeOptions={{ exact: true, includeSearch: false }}
                     preload="intent"
                   >
                     <item.icon />
@@ -870,6 +881,29 @@ function SidebarKilnNavigation({
               </SidebarMenuItem>
             ))}
           </SidebarMenu>
+          {capabilities.isPlatformAdmin && (
+            <>
+              <SidebarGroupLabel className="type-technical-label mt-2">
+                Platform admin
+              </SidebarGroupLabel>
+              <SidebarMenu>
+                {kilnSidebarDestinations.map((item) => (
+                  <SidebarMenuItem key={item.to}>
+                    <SidebarMenuButton
+                      asChild
+                      tooltip={item.label}
+                      isActive={active === item.to}
+                    >
+                      <Link to={item.to} preload="intent">
+                        <item.icon />
+                        <span>{item.label}</span>
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </>
+          )}
         </SidebarGroupContent>
       </SidebarGroup>
     </>
@@ -1251,7 +1285,7 @@ type InstanceSelection =
   | { kind: "tunnel"; view: TunnelView }
   | {
       kind: "kiln"
-      host: ReturnType<typeof selectKilnHost>
+      host: KilnPlatformHost | null
     }
   | { kind: "none"; serverCount: number }
 
@@ -1297,9 +1331,9 @@ const InstanceSelector = React.memo(function InstanceSelector({
     (item: InstancePickerItem) => {
       closePicker()
       if (isKilnIdentity(item.identity)) {
-        // Already on one of Kiln's pages, stay on it.
-        if (!window.location.pathname.startsWith("/kiln/")) {
-          void navigate({ to: "/kiln/info" })
+        persistSelectedInstance(kilnPickerKey)
+        if (window.location.pathname !== "/dashboard") {
+          void navigate({ to: "/dashboard" })
         }
         return
       }
@@ -1570,11 +1604,7 @@ function SelectorInstanceName({
 }
 
 // Kiln, with its own logo: the panel itself and the services beside it.
-function SelectorKilnName({
-  host,
-}: {
-  host: ReturnType<typeof selectKilnHost>
-}) {
+function SelectorKilnName({ host }: { host: KilnPlatformHost | null }) {
   const version = kilnVersion(host?.status ?? null)
   return (
     <>
@@ -1585,13 +1615,15 @@ function SelectorKilnName({
           <HearthMark className="size-4.5 group-data-[collapsible=icon]:size-5" />
         }
         iconClassName="border-sidebar-border/70 bg-background/25 group-data-[collapsible=icon]:absolute group-data-[collapsible=icon]:inset-0 group-data-[collapsible=icon]:size-full group-data-[collapsible=icon]:rounded-none group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent"
-        meta={[version ? kilnReleaseLabel(version) : null, host?.relayName]
-          .filter(Boolean)
-          .join(" · ")}
+        meta={
+          [version ? kilnReleaseLabel(version) : null, host?.relayName]
+            .filter(Boolean)
+            .join(" · ") || "Hearth"
+        }
         metaClassName="text-sidebar-muted-foreground"
         name="Kiln"
         nameClassName="type-control-sm text-sidebar-foreground"
-        status={kilnPresentation(host)}
+        status={host ? kilnPresentation(host) : undefined}
         statusClassName="ring-popover"
         textClassName="group-data-[collapsible=icon]:sr-only"
       />
@@ -1662,35 +1694,16 @@ const SidebarInstancePicker = React.memo(function SidebarInstancePicker({
     enabled: showTunnels,
     select: selectSidebarTunnelPickerItems,
   })
-  // Kiln's own pages follow its services; the picker only names it, so it
-  // doesn't poll them.
-  const showKiln = capabilities.isPlatformAdmin
-  const { data: kilnHost = null } = useQuery({
-    ...kilnPlatformQueryOptions(),
-    enabled: showKiln,
-    refetchInterval: false,
-    select: selectKilnHost,
-    staleTime: kilnPickerStaleTime,
-  })
+  const kilnHost = useVisibleKilnHost(capabilities.isPlatformAdmin)
   const items = React.useMemo(
-    () =>
-      !showKiln &&
-      databaseItems.length === 0 &&
-      relayItems.length === 0 &&
-      appItems.length === 0 &&
-      tunnelItems.length === 0
-        ? serverItems
-        : [
-            // Kiln leads, so a fresh installation's picker isn't empty.
-            ...(showKiln
-              ? [sidebarKilnPickerItem(kilnHost)]
-              : emptyPickerItems),
-            ...serverItems,
-            ...(showDatabases ? databaseItems : emptyPickerItems),
-            ...(showApps ? appItems : emptyPickerItems),
-            ...(showTunnels ? tunnelItems : emptyPickerItems),
-            ...(showRelays ? relayItems : emptyPickerItems),
-          ],
+    () => [
+      kilnPickerItem(kilnHost),
+      ...serverItems,
+      ...(showDatabases ? databaseItems : emptyPickerItems),
+      ...(showApps ? appItems : emptyPickerItems),
+      ...(showTunnels ? tunnelItems : emptyPickerItems),
+      ...(showRelays ? relayItems : emptyPickerItems),
+    ],
     [
       appItems,
       showTunnels,
@@ -1701,7 +1714,6 @@ const SidebarInstancePicker = React.memo(function SidebarInstancePicker({
       serverItems,
       showApps,
       showDatabases,
-      showKiln,
       showRelays,
     ]
   )
@@ -1712,7 +1724,7 @@ const SidebarInstancePicker = React.memo(function SidebarInstancePicker({
       emptyMessage="No managed instances"
       items={items}
       selectedKeys={selectedKeys}
-      viewAll
+      viewAll={items.length > 1}
       onNavigate={onNavigate}
       onSelect={onSelect}
     />
@@ -1720,105 +1732,30 @@ const SidebarInstancePicker = React.memo(function SidebarInstancePicker({
 })
 
 const emptyPickerItems: Array<InstancePickerItem> = []
-const kilnPickerKey = "kiln"
 const kilnPickerStaleTime = 60_000
-
-// Kiln itself, shown through the Relay on its host like the other pickers
-// show it, with the status of its services.
-function sidebarKilnPickerItem(
-  host: KilnPlatformHost | null
-): InstancePickerItem {
-  const version = kilnVersion(host?.status ?? null)
-  const relayId = host?.relayId ?? ""
-  return {
-    identity: { id: relayId, kind: "relay", platform: true, relayId },
-    key: kilnPickerKey,
-    meta:
-      [version ? kilnReleaseLabel(version) : null, host?.relayName]
-        .filter(Boolean)
-        .join(" · ") || "Hearth",
-    name: "Kiln",
-    searchText: `hearth platform ${host?.relayName ?? ""}`,
-    status: kilnPresentation(host),
-  }
-}
-
-function sidebarPickerKey(
-  kind: InstancePickerItem["identity"]["kind"],
-  relayId: string,
-  id: string
-) {
-  return `${kind}:${relayId}:${id}`
-}
 
 function selectSidebarServerPickerItems(
   servers: ReadonlyArray<SidebarInstance>
-): Array<InstancePickerItem> {
-  return servers.map((instance) => ({
-    identity: {
-      brickId: instance.brickId,
-      id: instance.id,
-      implementation: instance.implementation,
-      kind: "server",
-      relayId: instance.relayId,
-    },
-    key: sidebarPickerKey("server", instance.relayId, instance.id),
-    meta: `${instance.implementation} ${instance.version} · ${instance.id}`,
-    name: instance.name,
-    searchText: `${instance.id} ${instance.relayName}`,
-  }))
+) {
+  return servers.map(serverPickerItem)
 }
 
-function selectSidebarRelayPickerItems(
-  relays: Array<RelayDirectoryEntry>
-): Array<InstancePickerItem> {
-  return relays.map((relay) => ({
-    identity: { id: relay.id, kind: "relay", relayId: relay.id },
-    key: sidebarPickerKey("relay", relay.id, relay.id),
-    meta: `${relay.nodeArch ?? "unknown"} · ${
-      relay.nodeVersion ? kilnReleaseLabel(relay.nodeVersion) : relay.id
-    }`,
-    name: relay.name,
-    searchText: `${relay.id} ${relay.nodeVersion ?? ""}`,
-  }))
+function selectSidebarRelayPickerItems(relays: Array<RelayDirectoryEntry>) {
+  return relays.map(relayPickerItem)
 }
 
 function selectSidebarDatabasePickerItems(
-  databases: Awaited<ReturnType<typeof getManagedDatabaseDirectory>>
-): Array<InstancePickerItem> {
-  return databases.map((database) => ({
-    identity: { id: database.id, kind: "database", relayId: database.relayId },
-    key: sidebarPickerKey("database", database.relayId, database.id),
-    meta: `${engineLabel(database.engine)} · ${database.id}`,
-    name: database.name,
-    searchText: `${database.id} ${database.relayName}`,
-  }))
+  databases: Array<ManagedDatabaseDirectoryEntry>
+) {
+  return databases.map(databasePickerItem)
 }
 
-function selectSidebarAppPickerItems(
-  apps: Array<AppDirectoryEntry>
-): Array<InstancePickerItem> {
-  return apps.map((app) => ({
-    identity: { id: app.id, kind: "app", relayId: app.relayId },
-    key: sidebarPickerKey("app", app.relayId, app.id),
-    meta: `App · ${app.id}`,
-    name: app.name,
-    searchText: `${app.id} ${app.relayName}`,
-  }))
+function selectSidebarAppPickerItems(apps: Array<AppDirectoryEntry>) {
+  return apps.map(appPickerItem)
 }
 
-function selectSidebarTunnelPickerItems(
-  result: TunnelsResult
-): Array<InstancePickerItem> {
-  return result.tunnels.map((tunnel) => ({
-    identity: { id: tunnel.id, kind: "tunnel", relayId: "" },
-    key: sidebarPickerKey("tunnel", "", tunnel.id),
-    meta: `Tailscale · ${tunnel.id}`,
-    name: tunnel.name,
-    searchText: `${tunnel.id} ${tunnel.domains.join(" ")}`,
-    // The Relays' inventories don't list tunnels; their gateways say.
-    status: tunnelStatus(tunnel),
-  }))
+function selectSidebarTunnelPickerItems(result: TunnelsResult) {
+  return result.tunnels.map(tunnelPickerItem)
 }
 
 const InstanceTabNavigation = React.memo(function InstanceTabNavigation({

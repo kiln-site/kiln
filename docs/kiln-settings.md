@@ -1,6 +1,6 @@
 # Kiln's settings
 
-**Kiln › Info › Settings** lists the settings of one Kiln installation:
+**Kiln › Platform admin › Settings** lists the settings of one Kiln installation:
 Hearth and every Relay. Each is named for the environment variable it used
 to be set with. The list, with what each setting accepts, is
 `packages/contracts/src/kiln-settings.ts`. A variable that has to match how a

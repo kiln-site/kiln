@@ -1,5 +1,8 @@
 import { findRelayInstance } from "@/lib/relay-selectors"
 
+// Bound ID selections sent in a GET. Larger lists use the complete directory.
+export const serverSelectionLimit = 64
+
 /**
  * Which game server the sidebar and command menu open: the one in the URL,
  * else the one last selected, else the first the user can reach.
