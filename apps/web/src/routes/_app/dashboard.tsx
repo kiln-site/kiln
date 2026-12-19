@@ -4,7 +4,11 @@ import { Dashboard } from "@/components/dashboard"
 import { notificationsQueryOptions } from "@/lib/collections/notifications"
 import { accessibleInfrastructureDestinations } from "@/lib/navigation-destinations"
 import { serverSelectionLimit } from "@/lib/server-navigation"
-import { dashboardSources } from "@/lib/dashboard-queries"
+import { readRecentPages } from "@/lib/recent-pages"
+import {
+  dashboardServerQueryOptions,
+  dashboardSources,
+} from "@/lib/dashboard-queries"
 import { pageTitle } from "@/lib/page-title"
 import {
   deploymentsQueryOptions,
@@ -15,7 +19,7 @@ import {
 import { routeAccessCapabilities } from "@/lib/route-access"
 
 export const Route = createFileRoute("/_app/dashboard")({
-  loader: async ({ context: { queryClient } }) => {
+  loader: async ({ context: { queryClient, user } }) => {
     const access = await routeAccessCapabilities(queryClient)
     // Start the same reads as the inbox and Deployments page while the
     // frame loads. Neither should block navigation or fail the page.
@@ -27,19 +31,20 @@ export const Route = createFileRoute("/_app/dashboard")({
     const favorites = await queryClient.ensureQueryData(
       instanceFavoritesQueryOptions()
     )
-    const { favoriteServers, favoriteTunnels } = dashboardSources(
+    const { serverIds, showTunnels } = dashboardSources(
       access,
-      favorites
+      favorites,
+      readRecentPages(user.id)
     )
     const full = serverDirectoryQueryOptions()
-    if (favoriteServers.length)
+    if (serverIds.length)
       void queryClient.prefetchQuery(
-        favoriteServers.length > serverSelectionLimit ||
+        serverIds.length > serverSelectionLimit ||
           queryClient.getQueryData(full.queryKey)
           ? full
-          : serverDirectoryQueryOptions(favoriteServers)
+          : dashboardServerQueryOptions(serverIds)
       )
-    if (favoriteTunnels) void queryClient.prefetchQuery(tunnelsQueryOptions())
+    if (showTunnels) void queryClient.prefetchQuery(tunnelsQueryOptions())
   },
   head: () => ({ meta: [{ title: pageTitle("Dashboard") }] }),
   component: Dashboard,

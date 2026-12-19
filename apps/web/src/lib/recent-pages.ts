@@ -90,6 +90,12 @@ function subscribe(listener: () => void) {
   return () => window.removeEventListener("storage", listener)
 }
 
+// Browser navigations can prefetch the same IDs as the mounted dashboard.
+// The server only knows the account's favorites.
+export function readRecentPages(userId: string) {
+  return typeof window === "undefined" ? [] : parse(read(userId))
+}
+
 export function useRecentPages(userId: string) {
   const value = React.useSyncExternalStore(
     subscribe,

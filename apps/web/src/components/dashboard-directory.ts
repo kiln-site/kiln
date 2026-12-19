@@ -1,5 +1,5 @@
 import * as React from "react"
-import { instancePagePath, instancePageSegments } from "@workspace/contracts"
+import { instancePagePath } from "@workspace/contracts"
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
 import { Activity, Bell, Users } from "lucide-react"
 import type { InstancePickerItem } from "@/components/instance-picker"
@@ -49,7 +49,10 @@ import {
   tunnelsQueryOptions,
 } from "@/lib/query-options"
 import { serverSelectionLimit } from "@/lib/server-navigation"
-import { dashboardSources } from "@/lib/dashboard-queries"
+import {
+  dashboardServerQueryOptions,
+  dashboardSources,
+} from "@/lib/dashboard-queries"
 import { visitedInstance, type Visit } from "@/lib/recent-pages"
 
 interface DashboardInstance extends InstancePickerItem {
@@ -70,60 +73,31 @@ export function useDashboardDirectory(
   )
   const { data: relays } = useSuspenseQuery(relaysQueryOptions())
   const host = useVisibleKilnHost(access.isPlatformAdmin)
-  const wanted = React.useMemo(() => {
-    const sources = dashboardSources(access, favorites)
-    const ids = new Set(favorites.map((f) => f.id))
-    const servers = new Set<string>()
-    let tunnel = false
-    for (const visit of visits) {
-      const entry = visitedInstance(visit.path)
-      if (!entry) continue
-      ids.add(entry.id)
-      if (
-        entry.root === instancePageSegments.server &&
-        !sources.favoriteServers.includes(entry.id)
-      )
-        servers.add(entry.id)
-      if (entry.root === instancePageSegments.tunnel) tunnel = true
-    }
-    return {
-      ...sources,
-      ids,
-      recentServers: [...servers],
-      recentTunnel: tunnel,
-    }
-  }, [access, favorites, visits])
-  const showServers =
-    wanted.servers &&
-    (wanted.favoriteServers.length > 0 || wanted.recentServers.length > 0)
-  const showTunnels =
-    wanted.tunnels && (wanted.favoriteTunnels || wanted.recentTunnel)
-  // Reuse the picker's full directory when available. Otherwise keep the
-  // loader's favorites separate from the browser's additional recent IDs.
-  const large = wanted.favoriteServers.length > serverSelectionLimit
+  const wanted = React.useMemo(
+    () => dashboardSources(access, favorites, visits),
+    [access, favorites, visits]
+  )
+  // Prefer the picker's full directory if it's already loaded.
+  const showServers = wanted.serverIds.length > 0
+  const large = wanted.serverIds.length > serverSelectionLimit
   const servers = useQuery({
     ...serverDirectoryQueryOptions(),
     enabled: (query) =>
       showServers && (large || query.state.data !== undefined),
   })
   const narrow = showServers && !large && !servers.data
-  const favoriteServers = useQuery({
-    ...serverDirectoryQueryOptions(wanted.favoriteServers),
-    enabled: narrow && wanted.favoriteServers.length > 0,
+  const selected = useQuery({
+    ...dashboardServerQueryOptions(wanted.serverIds),
+    enabled: narrow,
   })
-  const recentServers = useQuery({
-    ...serverDirectoryQueryOptions(wanted.recentServers),
-    enabled: narrow && wanted.recentServers.length > 0,
-  })
+  const directory = narrow ? selected : servers
   const tunnels = useQuery({
     ...tunnelsQueryOptions(),
-    enabled: showTunnels,
+    enabled: wanted.showTunnels,
   })
   // Disabling a query leaves its old data in the cache.
-  const games = showServers ? servers.data : undefined
-  const starredGames = narrow ? favoriteServers.data : undefined
-  const recentGames = narrow ? recentServers.data : undefined
-  const network = showTunnels ? tunnels.data : undefined
+  const games = showServers ? directory.data : undefined
+  const network = wanted.showTunnels ? tunnels.data : undefined
   const items = React.useMemo(() => {
     const entries = new Map<string, DashboardInstance>()
     function add<T extends { label: string }>(
@@ -153,10 +127,7 @@ export function useDashboardDirectory(
           accessibleDestinationsForDatabase(db, access),
           databaseDestinationHref
         )
-    for (const game of games ?? [
-      ...(starredGames ?? []),
-      ...(recentGames ?? []),
-    ])
+    for (const game of games ?? [])
       if (wanted.ids.has(game.id))
         add(
           serverPickerItem(game),
@@ -185,18 +156,7 @@ export function useDashboardDirectory(
       })
     }
     return entries
-  }, [
-    apps,
-    databases,
-    relays,
-    host,
-    games,
-    starredGames,
-    recentGames,
-    network,
-    access,
-    wanted,
-  ])
+  }, [apps, databases, relays, host, games, network, access, wanted])
   const starred = favorites.flatMap((favorite) => {
     const item = items.get(favorite.id)
     return item &&
@@ -205,25 +165,17 @@ export function useDashboardDirectory(
       ? [{ favorite, item }]
       : []
   })
-  const favoriteDirectory =
-    wanted.favoriteServers.length === 0
-      ? null
-      : narrow
-        ? favoriteServers
-        : servers
   return {
     starred,
     items,
     loading:
-      servers.isLoading ||
-      favoriteServers.isLoading ||
-      recentServers.isLoading ||
-      tunnels.isLoading,
+      (showServers && directory.isLoading) ||
+      (wanted.showTunnels && tunnels.isLoading),
     loadingFavorites:
-      favoriteDirectory?.isLoading ||
+      (wanted.favoriteServers && directory.isLoading) ||
       (wanted.favoriteTunnels && tunnels.isLoading),
     error:
-      favoriteDirectory?.error ??
+      (wanted.favoriteServers ? directory.error : null) ??
       (wanted.favoriteTunnels ? tunnels.error : null),
   }
 }

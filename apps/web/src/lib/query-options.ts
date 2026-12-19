@@ -745,13 +745,6 @@ export function serverDirectoryQueryOptions(ids?: string[]) {
       : queryKeys.servers.directory,
     queryFn: ({ signal }) =>
       getInfraServerDirectory({ signal, data: selected }),
-    // Moving a game server between Favorites and Recents changes both
-    // selections. Keep only rows still requested by this list while it loads.
-    placeholderData: (previous) => {
-      if (!selected) return undefined
-      const kept = previous?.filter((row) => selected.includes(row.id))
-      return kept?.length ? kept : undefined
-    },
     refetchOnWindowFocus: false,
     staleTime: 30_000,
   })
