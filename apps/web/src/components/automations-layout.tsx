@@ -7,6 +7,7 @@ import { SectionNavigation } from "@/components/section-navigation"
 import type { ServerPickerOption } from "@/components/server-scope-picker"
 import { ServerScopePicker } from "@/components/server-scope-picker"
 import {
+  automationScope,
   ScheduleScopeContext,
   scheduleTargetKindLabel,
   type ScheduleScope,
@@ -143,12 +144,7 @@ const AutomationsNavigation = React.memo(function AutomationsNavigation() {
         <Link
           to={tab.to}
           activeOptions={{ exact: false }}
-          search={(previous) => ({
-            // Backups' search can scope to an App, which automations don't.
-            kind: previous.kind === "app" ? undefined : previous.kind,
-            relay: previous.relay,
-            target: previous.target,
-          })}
+          search={automationScope}
           {...props}
         />
       )}

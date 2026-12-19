@@ -1,20 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { CalendarDays } from "lucide-react"
 
-import { SettingsPlaceholderPage } from "@/components/settings-placeholder-page"
+import { ScheduleCalendarPage } from "@/components/schedule-calendar-page"
 import { pageTitle } from "@/lib/page-title"
+import { schedulesQueryOptions } from "@/lib/query-options"
 
 export const Route = createFileRoute("/_app/automations/calendar")({
+  loader: async ({ context }) => {
+    await context.queryClient.ensureQueryData(schedulesQueryOptions())
+  },
   head: () => ({ meta: [{ title: pageTitle("Schedule Calendar") }] }),
-  component: ScheduleCalendarRoute,
+  component: ScheduleCalendarPage,
 })
-
-function ScheduleCalendarRoute() {
-  return (
-    <SettingsPlaceholderPage
-      title="Calendar"
-      description="A calendar view of upcoming schedule runs will live here."
-      icon={CalendarDays}
-    />
-  )
-}

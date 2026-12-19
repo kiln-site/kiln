@@ -28,3 +28,16 @@ export function scheduleTargetKindLabel(kind: ScheduleTarget["kind"]) {
   if (kind === "all") return "All instances"
   return "Relay"
 }
+
+/** Carry only the instance selection across automation tabs. */
+export function automationScope({
+  kind,
+  relay,
+  target,
+}: {
+  kind?: ScheduleScopeKind
+  relay?: string
+  target?: string
+}) {
+  return { kind, relay, target }
+}
