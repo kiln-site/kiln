@@ -12,6 +12,7 @@ import { cn } from "@workspace/ui/lib/utils"
 import { CloudflareProxyStatus } from "@/components/cloudflare-proxy-status"
 import {
   DataTableActionGroup,
+  DataTableIconAction,
   DataTableEmptyState,
 } from "@/components/data-table"
 import { DataTable } from "@/components/data-table-view"
@@ -439,16 +440,16 @@ const RouteActions = React.memo(function RouteActions({
   return (
     <DataTableActionGroup>
       {row.edit ? (
-        <IconAction
+        <DataTableIconAction
           label={`Edit ${row.address}`}
           tooltip="Edit"
           onClick={() => onEdit(row.id)}
         >
           <Pencil />
-        </IconAction>
+        </DataTableIconAction>
       ) : null}
       {row.remove || row.removeBlocked ? (
-        <IconAction
+        <DataTableIconAction
           destructive
           disabled={!row.remove}
           label={row.remove?.label ?? `Remove ${row.address}`}
@@ -456,49 +457,8 @@ const RouteActions = React.memo(function RouteActions({
           onClick={() => onRemove(row.id)}
         >
           {row.remove?.disconnects ? <Unplug /> : <Trash2 />}
-        </IconAction>
+        </DataTableIconAction>
       ) : null}
     </DataTableActionGroup>
   )
 })
-
-function IconAction({
-  children,
-  destructive = false,
-  disabled = false,
-  label,
-  tooltip,
-  onClick,
-}: {
-  children: React.ReactNode
-  destructive?: boolean
-  disabled?: boolean
-  label: string
-  tooltip: string
-  onClick: () => void
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        {/* A disabled button shows no tooltip, so the span takes the hover. */}
-        <span className="inline-flex">
-          <Button
-            aria-label={label}
-            className={cn(
-              destructive &&
-                "text-destructive hover:bg-destructive/10 hover:text-destructive light:hover:bg-destructive/20"
-            )}
-            disabled={disabled}
-            size="icon-sm"
-            type="button"
-            variant="ghost"
-            onClick={onClick}
-          >
-            {children}
-          </Button>
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>{tooltip}</TooltipContent>
-    </Tooltip>
-  )
-}

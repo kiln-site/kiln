@@ -157,7 +157,7 @@ async function passRelayRequest(
     )
   }
   const control = relayControlEndpoint(relay)
-  const throughTunnel = relayReachedThroughTunnel(relay.id)
+  const throughTunnel = relayReachedThroughTunnel(relay)
   const ca =
     !throughTunnel && control.useTls
       ? (credentials.caCertificatePem ?? undefined)

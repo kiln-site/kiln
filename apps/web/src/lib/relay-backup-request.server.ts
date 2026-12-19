@@ -50,7 +50,7 @@ export async function requestRelayBackup(
   signal: AbortSignal
 ): Promise<IncomingMessage> {
   const endpoint = relayControlEndpoint(relay)
-  const tunnel = relayReachedThroughTunnel(relay.id)
+  const tunnel = relayReachedThroughTunnel(relay)
     ? await openRelayTunnel(relay)
     : null
   const useTls = endpoint.useTls && !tunnel

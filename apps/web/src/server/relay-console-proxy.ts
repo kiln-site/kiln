@@ -82,7 +82,7 @@ export async function* openHearthRelayConsoleStream(input: {
   const protocol = control.useTls ? "wss" : "ws"
   // A Relay that dialed Hearth is reached through a tunnel it opens, which
   // already speaks TLS to its listener when that needs it.
-  const tunnel = relayReachedThroughTunnel(relay.id)
+  const tunnel = relayReachedThroughTunnel(relay)
     ? await openRelayTunnel(relay)
     : null
   const socket = new WebSocket(

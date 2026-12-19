@@ -130,6 +130,7 @@ function InfoPagerButton({
 // A titled group of facts, with its actions in the header.
 export function InfoSection({
   action,
+  className,
   children,
   content = false,
   icon,
@@ -137,6 +138,7 @@ export function InfoSection({
   title,
 }: {
   action?: React.ReactNode
+  className?: string
   // Left out when the header says it all, such as actions alone.
   children?: React.ReactNode
   // Holds something other than facts, such as a drop zone; "flush" runs it
@@ -148,7 +150,7 @@ export function InfoSection({
   title: string
 }) {
   return (
-    <section className="min-w-0 border bg-background/45">
+    <section className={cn("min-w-0 border bg-background/45", className)}>
       {/* On narrow screens, actions that don't fit beside the title wrap
           below it rather than squeezing it out. */}
       <header

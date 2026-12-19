@@ -44,7 +44,7 @@ import {
   relayPart,
   renameRelayOperation,
   renameRelaySchema,
-  updateRelaySchema,
+  changeRelayConnectionSchema,
 } from "@/server/relay-operations.server"
 import { removeRelayThenCleanup } from "@/server/relay-removal"
 import { managedRelays } from "@/server/relay-snapshots.server"
@@ -187,7 +187,7 @@ function attachRelayOwners(
 }
 
 export const updateRelay = createServerFn({ method: "POST" })
-  .validator(updateRelaySchema)
+  .validator(changeRelayConnectionSchema)
   .handler(async ({ data }) =>
     runOperationPromise(changeRelayConnectionOperation, data, {
       user: await requireEligibleResourceUser(),
@@ -198,17 +198,36 @@ export const updateRelay = createServerFn({ method: "POST" })
 export const getRelayConnection = createServerFn({ method: "GET" })
   .validator(relayIdSchema)
   .handler(async ({ data }) => {
-    await requireRelayAdministrator(data.id, "relay.read")
-    const [{ relayConnectionOpener }, { relayPassthroughUsage }] =
-      await Promise.all([
-        import("@/lib/relay-connection"),
-        import("@/lib/relay-passthrough-limits.server"),
-      ])
+    const user = await requireRelayAdministrator(data.id, "relay.read")
+    const [
+      {
+        activeRelayRoute,
+        relayConnectionState,
+        relayRouteChecks,
+        relayConnectionSnapshot,
+      },
+      { hearthDialUrl, relayControlEndpoint, relayControlSocketUrl },
+      { loadPersistedRelay },
+    ] = await Promise.all([
+      import("@/lib/relay-connection"),
+      import("@/lib/relay-control-endpoint"),
+      import("@/lib/relay-registry"),
+    ])
+    const relay = await loadPersistedRelay(data.id)
+    if (!relay) throw new Error("Relay not found")
+    const target = hearthDialUrl()
+    const advertised = relayConnectionSnapshot(data.id)?.relay
     return {
-      openedBy: relayConnectionOpener(data.id),
-      // What Hearth carried for it, for transfers browsers can't send it
-      // directly, since Hearth started.
-      throughHearth: relayPassthroughUsage(data.id),
+      canRestrict: isPlatformAdmin(user),
+      active: activeRelayRoute(data.id),
+      checks: relayRouteChecks(data.id),
+      advertised: {
+        publicHost: advertised?.publicHost ?? null,
+        host: advertised?.sftp.host ?? null,
+      },
+      dialIn: relayControlSocketUrl(relayControlEndpoint(relay)),
+      dialOut: target?.replace(/^http/u, "ws") ?? null,
+      state: relayConnectionState(data.id),
     }
   })
 

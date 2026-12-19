@@ -30,9 +30,11 @@ export const relayControlDialPath = "/api/relays/control"
 export const relayTunnelPath = "/api/relays/tunnel"
 export const relayTunnelProtocol = "kiln-relay-tunnel.v1" as const
 export const relayTunnelTokenHeader = "x-kiln-tunnel-token"
-// How Hearth closes a connection a Relay opened: it already has one to that
-// Relay it keeps, or it doesn't know the Relay.
+// At the dial-out step Hearth waits this long before trying the next route.
+// A Relay told to try again needs to retry within this window.
+export const relayDialGraceMs = 8_000
 export const relayDialCloseCodes = {
+  connecting: 1013,
   duplicate: 4409,
   unknownRelay: 4404,
 } as const

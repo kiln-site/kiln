@@ -1,3 +1,4 @@
+import { defaultRoutes } from "@/lib/relay-routes"
 import { generateKeyPairSync } from "node:crypto"
 
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test"
@@ -72,6 +73,8 @@ const relay = {
   browserOrigin: "https://relay.example.com",
   clientId: "client-one",
   controlDial: "hearth",
+  controlFallback: true,
+  controlRoutes: defaultRoutes("hearth"),
   createdAt: "2026-01-01T00:00:00.000Z",
   createdBy: "user-one",
   enabled: true,

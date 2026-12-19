@@ -148,6 +148,9 @@ function applyRealtimeEvent(input: ApplyRealtimeEventInput): void {
       status: event.status,
       updating: event.updating ?? false,
     })
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.relayControlDial(event.relayId),
+    })
     refreshUpdatesForReachability(queryClient, event)
     // Every observation on this Relay depends on its reachability.
     void recheckInstanceObservations(queryClient, {
@@ -249,7 +252,10 @@ function refreshUpdatesForReachability(
     shown.reachable &&
     (inspected === undefined || inspected.pending || inspected.reachable)
   if (reachable === (event.status === "connected")) return
-  void queryClient.invalidateQueries({ exact: true, queryKey: queryKeys.updates })
+  void queryClient.invalidateQueries({
+    exact: true,
+    queryKey: queryKeys.updates,
+  })
   void queryClient.invalidateQueries({
     exact: true,
     queryKey: queryKeys.updateEligibility,

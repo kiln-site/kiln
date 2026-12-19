@@ -1,3 +1,4 @@
+import { defaultRoutes } from "@/lib/relay-routes"
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto"
 import { once } from "node:events"
 import { createServer } from "node:http"
@@ -45,11 +46,14 @@ vi.mock("@/lib/authorization-delivery", () => ({
 import {
   closeRelayConnection,
   relayConnectionOpener,
+  relayRouteChecks,
   relayRpc,
 } from "@/lib/relay-connection"
-import type { RelayEndpoint } from "@/lib/relay-control-endpoint"
 import { handleRelayControlUpgrade } from "@/lib/relay-control-dial.server"
-import { openRelayTunnel } from "@/lib/relay-tunnel.server"
+import {
+  openRelayTunnel,
+  relayReachedThroughTunnel,
+} from "@/lib/relay-tunnel.server"
 import { loadPersistedRelay, loadRelayCredentials } from "@/lib/relay-registry"
 
 const relayId = "relay-control-dial-test"
@@ -81,22 +85,6 @@ let hearthOrigin = ""
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
-  vi.mocked(loadRelayCredentials).mockResolvedValue({
-    caCertificatePem: null,
-    clientId,
-    relayFingerprint: null,
-    clientPrivateKeyPem: clientKeys.privateKey
-      .export({ format: "pem", type: "pkcs8" })
-      .toString(),
-    clientPublicKeyPem: clientKeys.publicKey
-      .export({ format: "pem", type: "spki" })
-      .toString(),
-    relayPublicKeyPem: relayKeys.publicKey
-      .export({ format: "pem", type: "spki" })
-      .toString(),
-    relayName: "Test Relay",
-    sendInstallationId: false,
-  })
   // Hearth, as Relays dial it.
   const server = createServer()
   server.on("upgrade", (request, socket, head) => {
@@ -117,6 +105,116 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
+})
+
+it("tries an alternate address after a failed route and skips disabled addresses", async () => {
+  let blocked = false
+  const disabled = createTcpServer((socket) => {
+    blocked = true
+    socket.destroy()
+  })
+  const fallback = createTcpServer((socket) => socket.destroy())
+  for (const server of [disabled, fallback]) {
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    onCleanup(
+      () => new Promise<void>((resolve) => server.close(() => resolve()))
+    )
+  }
+  const id = randomUUID()
+  const relay = relayAt(
+    (disabled.address() as AddressInfo).port,
+    "hearth",
+    true,
+    [
+      {
+        id: randomUUID(),
+        hostname: "127.0.0.1",
+        port: await closedPort(),
+        enabled: true,
+      },
+      { id: "hearth", enabled: false },
+      {
+        id,
+        hostname: "127.0.0.1",
+        port: (fallback.address() as AddressInfo).port,
+        enabled: true,
+      },
+      { id: "relay", enabled: true },
+    ]
+  )
+  const reached = once(fallback, "connection")
+  await expect(
+    advanceUntil(relayRpc(relay, "relay.snapshot", {}))
+  ).rejects.toThrow()
+  await advanceUntil(reached)
+  expect(blocked).toBe(false)
+})
+
+it("retains a failed proxy's diagnosis after switching to dial out", async () => {
+  const proxy = createServer((_request, response) => {
+    response.writeHead(521, { "cf-ray": "abcdef1234567890-ATL" })
+    response.end()
+  })
+  proxy.listen(0, "127.0.0.1")
+  await once(proxy, "listening")
+  onCleanup(() => new Promise<void>((resolve) => proxy.close(() => resolve())))
+  const relay = relayAt((proxy.address() as AddressInfo).port, "hearth")
+  await expect(
+    advanceUntil(relayRpc(relay, "relay.snapshot", {}))
+  ).rejects.toThrow()
+  const dialing = await dialHearth()
+  await dialing.authenticate()
+  await advanceUntil(until(() => relayConnectionOpener(relayId) === "relay"))
+  expect(relayRouteChecks(relayId).hearth).toMatchObject({
+    cloudflare: "ATL",
+    issue: "HTTP 521",
+  })
+})
+
+it("refuses even a paired Relay dialing out when only dial in is allowed", async () => {
+  const relay = relayAt(await closedPort(), "hearth", false)
+  await expect(
+    advanceUntil(relayRpc(relay, "relay.snapshot", {}))
+  ).rejects.toThrow()
+  const dialing = await dialHearth()
+  await advanceUntil(dialing.closed)
+  expect(dialing.responses).toEqual([])
+  expect(relayConnectionOpener(relayId)).toBeNull()
+})
+
+it("waits for dial out without contacting the Relay, even on retries", async () => {
+  let contacted = false
+  const listener = createTcpServer((socket) => {
+    contacted = true
+    socket.destroy()
+  })
+  listener.listen(0, "127.0.0.1")
+  await once(listener, "listening")
+  onCleanup(
+    () => new Promise<void>((resolve) => listener.close(() => resolve()))
+  )
+  const relay = relayAt(
+    (listener.address() as AddressInfo).port,
+    "relay",
+    false
+  )
+  expect(relayReachedThroughTunnel(relay)).toBe(true)
+  // Even a caller holding an old endpoint must obey the persisted restriction.
+  const stale = {
+    ...relay,
+    controlDial: "hearth" as const,
+    controlFallback: true,
+    controlRoutes: defaultRoutes("hearth"),
+  }
+  await expect(
+    advanceUntil(relayRpc(stale, "relay.snapshot", {}))
+  ).rejects.toThrow()
+  await vi.advanceTimersByTimeAsync(30_000)
+  const dialing = await dialHearth()
+  await dialing.authenticate()
+  await advanceUntil(until(() => relayConnectionOpener(relayId) === "relay"))
+  expect(contacted).toBe(false)
 })
 
 it("refuses a challenge it didn't ask for, and a Relay it doesn't know", async () => {
@@ -214,8 +312,34 @@ it("takes a tunnel only for a token it asked for, and carries bytes through it",
   stream.destroy()
 })
 
-function relayAt(port: number, controlDial: "hearth" | "relay"): RelayEndpoint {
+function relayAt(
+  port: number,
+  controlDial: "hearth" | "relay",
+  controlFallback = true,
+  controlRoutes = defaultRoutes(controlDial)
+) {
+  vi.mocked(loadRelayCredentials).mockResolvedValue({
+    caCertificatePem: null,
+    clientId,
+    relayFingerprint: null,
+    clientPrivateKeyPem: clientKeys.privateKey
+      .export({ format: "pem", type: "pkcs8" })
+      .toString(),
+    clientPublicKeyPem: clientKeys.publicKey
+      .export({ format: "pem", type: "spki" })
+      .toString(),
+    relayPublicKeyPem: relayKeys.publicKey
+      .export({ format: "pem", type: "spki" })
+      .toString(),
+    controlDial,
+    controlFallback,
+    controlRoutes,
+    relayName: "Test Relay",
+    sendInstallationId: false,
+  })
   const relay = {
+    controlFallback,
+    controlRoutes,
     controlDial,
     hostname: "127.0.0.1",
     id: relayId,
