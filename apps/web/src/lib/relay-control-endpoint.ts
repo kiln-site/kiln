@@ -9,14 +9,7 @@ import {
   savedSettings,
 } from "@/lib/settings"
 
-// Which side opens a Relay's control connection: Hearth dialing the Relay,
-// or the Relay dialing Hearth.
-export type RelayControlDirection = "hearth" | "relay"
-
 export interface RelayEndpoint {
-  // Which side this Hearth keeps when both can connect; left as the
-  // connection has it when not given.
-  controlDial?: RelayControlDirection
   hostname: string
   id: string
   managedTls?: boolean
@@ -80,6 +73,11 @@ export function relayControlEndpoint(relay: RelayEndpoint): RelayEndpoint {
     port: managedRelayPort(),
     useTls: true,
   }
+}
+
+export function relayControlSocketUrl(endpoint: RelayEndpoint): string {
+  const protocol = endpoint.useTls ? "wss" : "ws"
+  return `${protocol}://${formatHost(endpoint.hostname)}:${endpoint.port}/v1/socket`
 }
 
 interface RelayPairingOriginOptions {

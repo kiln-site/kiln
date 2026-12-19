@@ -10,12 +10,13 @@ import { Clock, Effect } from "effect"
 
 import { promiseEffect } from "@/effect/promise"
 import { forkAppWorker } from "@/effect/runtime"
+import { allowsControlDial } from "@/lib/relay-routes"
 import { relayRpc } from "@/lib/relay-connection"
 import { publishRelayProxyChange } from "@/lib/relay-proxy-realtime.server"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { readRelayRoute } from "@/lib/relay-route-read.server"
 import { outsideOperation } from "@/operations/current"
-import { exclusive, partKey, relayKey } from "@/operations/lanes"
+import { exclusive, partKey, relayKey, shared } from "@/operations/lanes"
 import { operation, runOperation } from "@/operations/operation"
 
 // A Relay added connecting to Hearth stays reachable the whole time this
@@ -92,6 +93,11 @@ export const tryRelayPublicRoute = Effect.fn("relayPublicRoute.try")(function* (
     "relay.id": relay.id,
     "relay_public_route.automatic": input.automatic,
   })
+  if (!allowsControlDial(relay, "hearth")) {
+    return throughHearth(
+      "Hearth can’t check a public route while dial out only is required."
+    )
+  }
   if (isPrivateAddress(relay.hostname)) {
     return throughHearth(
       `${relay.hostname} is a private address, which the internet can't reach.`
@@ -158,14 +164,18 @@ export const tryRelayPublicRoute = Effect.fn("relayPublicRoute.try")(function* (
 const checkAddedRelay = operation<string>()({
   name: "relay.publicRoute.added",
   doing: "Checking this Relay's public route",
-  authorize: ({ input }) =>
+  authorize: () => Effect.void,
+  locks: ({ input }) => [
+    exclusive(partKey(relayKey(input), "proxy")),
+    shared(partKey(relayKey(input), "settings")),
+  ],
+  run: ({ input }) =>
     promiseEffect(async () => {
       const { activeRelay } = await import("@/lib/relay-registry")
-      return { relay: await activeRelay(input) }
-    }),
-  locks: ({ input }) => [exclusive(partKey(relayKey(input), "proxy"))],
-  run: ({ context: { relay } }) =>
-    tryRelayPublicRoute(relay, { automatic: true }),
+      return activeRelay(input)
+    }).pipe(
+      Effect.flatMap((relay) => tryRelayPublicRoute(relay, { automatic: true }))
+    ),
   audit: ({ input }) => ({ id: input, kind: "relay", relayId: input }),
   publish: ({ input }) => publishRelayProxyChange(input),
 })

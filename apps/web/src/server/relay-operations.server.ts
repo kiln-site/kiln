@@ -1,3 +1,4 @@
+import { relayRoutesSchema } from "@/lib/relay-routes"
 import { Effect } from "effect"
 import {
   relayConnectionSettingsSchema,
@@ -26,18 +27,17 @@ import { operation, signedIn } from "@/operations/operation"
 // renaming a Relay, changing where Hearth reaches it, and confirming a
 // Relay that answered a join.
 
-export const updateRelaySchema = z
-  .object({ id: relayFingerprintSchema })
-  .extend(relayConnectionSettingsSchema.shape)
-  .extend({ controlDial: z.enum(["hearth", "relay"]).optional() })
-
 // What changing a Relay's connection takes: Edit connection sends the whole
 // address, the CLI only what it changes. What's left out stays as the row
 // has it when the change is saved, not as anyone read it before.
 export const changeRelayConnectionSchema = z
   .object({ id: relayFingerprintSchema })
   .extend(relayConnectionSettingsSchema.partial().shape)
-  .extend({ controlDial: z.enum(["hearth", "relay"]).optional() })
+  .extend({
+    controlDial: z.enum(["hearth", "relay"]).optional(),
+    controlFallback: z.boolean().optional(),
+    controlRoutes: relayRoutesSchema.optional(),
+  })
 
 export const renameRelaySchema = z.object({
   name: relayNameSchema,
@@ -102,10 +102,13 @@ export const changeRelayConnectionOperation = operation<
   doing: "Changing this Relay's settings",
   authorize: ({ input, user }) => relayAdministration(user, input.id),
   locks: ({ input }) => [exclusive(relayPart(input.id, "settings"))],
-  run: ({ input }) =>
+  run: ({ input, context: { user } }) =>
     promiseEffect(async () => {
       const { updatePersistedRelay } = await import("@/lib/relay-registry")
-      return updatePersistedRelay(input)
+      return updatePersistedRelay({
+        ...input,
+        canRestrict: isPlatformAdmin(user),
+      })
     }),
   audit: ({ input }) => relayAudit(input.id),
 })

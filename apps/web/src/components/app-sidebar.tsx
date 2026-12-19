@@ -1102,6 +1102,8 @@ function relayTabRoute(tab: RelayDestinationId) {
       return "/relay/$relayId/files" as const
     case "info":
       return "/relay/$relayId/info" as const
+    case "connections":
+      return "/relay/$relayId/connections" as const
     case "terminal":
       return "/relay/$relayId/terminal"
     case "desktop":

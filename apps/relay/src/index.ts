@@ -1826,6 +1826,8 @@ const controlSocket = attachControlSocket({
       (kind, id) => lanes.isFrozen(kind, id)
     ),
   runEffect: (effect) => runRelayEffect("relay.control.state", effect),
+  dialIssue: (clientId) => controlDials.issueFor(clientId),
+  hearthDisconnected: (clientId) => controlDials.hearthDisconnected(clientId),
   saveDial: (clientId, url) => {
     controlDials.save(clientId, url)
   },

@@ -50,10 +50,11 @@ import { z } from "zod"
 
 import { Database } from "@/effect/database"
 import { loadedKilnInstallationId } from "@/effect/installation"
-import { promiseEffect } from "@/effect/promise"
+import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { forkAppWorker } from "@/effect/runtime"
 import { databaseTable } from "@/lib/database-config"
 import { kilnInstallScriptUrl, kilnPublicUrl } from "@/lib/environment"
+import { allowsControlDial } from "@/lib/relay-routes"
 import { hearthDialUrl, relayPairingOrigin } from "@/lib/relay-control-endpoint"
 import { relayNameForNewPairing } from "@/lib/relay-names"
 import {
@@ -68,6 +69,7 @@ import {
   findPersistedRelayRowByFingerprint,
   inspectPersistedRelay,
   listPersistedRelays,
+  loadPersistedRelayByFingerprint,
   pairingResponseSchema,
   persistPairedRelayEffect,
   publicKeyFingerprint,
@@ -1695,7 +1697,10 @@ async function relayReachProblem(
   reachChecks.set(joinId, check)
   check.askedAt = now
   if (!check.checking && now - check.checkedAt > REACH_RECHECK_MS) {
-    check.checking = relayReach(envelope).then((problem) => {
+    check.checking = recoverPromise(
+      () => relayReach(envelope),
+      () => "Could not check the Relay address."
+    ).then((problem) => {
       check.problem = problem
       check.checkedAt = Date.now()
       check.checking = null
@@ -1738,7 +1743,12 @@ const joinReach = Effect.fn("relayJoin.reach")(function* (
   return problem
 })
 
-function relayReach(envelope: RelayJoinEnvelope): Promise<string | null> {
+async function relayReach(envelope: RelayJoinEnvelope): Promise<string | null> {
+  // A rejoin can announce a new address. Check the saved direction before
+  // even the preview's reachability probe opens a socket to that address.
+  const saved = await loadPersistedRelayByFingerprint(envelope.relayFingerprint)
+  if (saved && !allowsControlDial(saved, "hearth"))
+    return "This Relay only dials out."
   const origin = relayPairingOrigin({
     browserOrigin: new URL(envelope.browserOrigin),
     caCertificatePem: envelope.caCertificatePem,

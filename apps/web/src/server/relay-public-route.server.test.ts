@@ -70,6 +70,28 @@ const tryRoute = Effect.fnUntraced(function* () {
 describeMysql("Looking for a Relay's public route", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "does not probe a dial-out-only Relay even when it has a public address",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(relayId, {
+            hostname: relayHost,
+            control_dial: "relay",
+            control_fallback: false,
+          })
+          const saved = yield* Effect.promise(() => loadPersistedRelay(relayId))
+          if (!saved) return yield* Effect.die("The Relay wasn't saved")
+          route.read = () => {
+            throw new Error("Unexpected direct connection")
+          }
+          const outcome = yield* tryRelayPublicRoute(saved, {
+            automatic: false,
+          })
+          assert.strictEqual(outcome.status, "through-hearth")
+        })
+    )
+
+    it.effect(
       "leaves the Relay alone when port 80 leads to another machine",
       () =>
         Effect.gen(function* () {

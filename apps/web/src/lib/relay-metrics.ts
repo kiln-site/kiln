@@ -2,7 +2,7 @@ import { Cause, Effect, Exit, Fiber, Metric, Predicate } from "effect"
 import type { RelayControlOperation } from "@workspace/contracts"
 
 import { forkAppWorker } from "@/effect/runtime"
-import type { RelayControlDirection } from "@/lib/relay-control-endpoint"
+import type { RelayControlDirection } from "@/lib/relay-routes"
 
 /**
  * Hearth's side of each Relay's control connection: the requests it waits

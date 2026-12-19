@@ -172,13 +172,44 @@ where someone on the network could still get in the way.
 
 #### Relays Hearth can't reach
 
-A Relay's control connection can be opened from either end. Hearth opens
-it to the Relay, or the Relay opens it to Hearth (`/api/relays/control` on
-`KILN_URL`), and each Relay saved in Hearth prefers one, with the other as a
-fallback: Relays joined since Kiln could do this prefer to connect
-themselves, and older ones are still reached by Hearth. Every Relay keeps
-connecting to Hearth as a standby, so one whose address stops working
-reconnects on its own.
+Open **Connections** on a Relay to see which route is active. **Dial in**
+means Hearth opens the connection to the Relay at `/v1/socket`. **Dial out**
+means the Relay connects to Hearth at `/api/relays/control`. Both carry
+traffic in both directions. Select a route on the map to see its address.
+Latency is the round trip of a WebSocket ping on the live connection.
+
+Drag the handles or use their arrow keys to set priority. Kiln tries enabled
+routes in order when connecting. At the dial-out step, Hearth gives the
+Relay eight seconds to connect before trying the next address. **Add route**
+adds an alternate TLS address for this same Relay. The address must match
+the certificate presented by the Relay or its proxy. The two built-in
+routes follow the Relay's address and Hearth's dial URL. Disable either
+with its switch. Changes apply immediately. Changing the preferred route
+or dial-out permission can interrupt an active connection.
+
+Discovered addresses come from the Relay’s advertised addresses and observed
+connections. Check the port before adding one. A shared address in
+`100.64.0.0/10` may belong to Tailscale or another network using that range.
+Kiln never probes blocked endpoints for discovery.
+
+Red routes show the last observed failure. For example, HTTP 521 with a
+Cloudflare hop means the edge responded but couldn’t connect to the origin.
+Check where the Relay listens and which port Cloudflare targets. A Relay
+can report dial-out failures over a working dial-in connection. A timeout
+alone doesn’t identify which firewall or access rule is responsible.
+
+A platform administrator can restrict a Relay to **Dial in only** or
+**Dial out only**. The restriction applies even when a manager changes the
+order. With dial out only, Hearth skips public route checks and uses the
+Relay's tunnel for console, desktop, files and backups sent through Hearth.
+Use a join link to pair it again. Disabling dial out tells the Relay to
+forget its target. To switch from dial in only to dial out only, allow both
+directions and put dial out first. Once dial out is active, restrict
+the direction.
+
+These settings apply to a paired Relay. Initial enrollment can still check
+an address, and browsers may have direct connections. Hiding Hearth’s IP
+also requires a protected dial endpoint.
 
 When Hearth can't reach a joining Relay, it also puts the Relay in
 `hearth` proxy mode. Its consoles, file uploads and downloads, and backup

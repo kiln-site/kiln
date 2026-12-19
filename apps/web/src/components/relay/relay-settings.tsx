@@ -16,7 +16,6 @@ import { InstanceProfileActions } from "@/components/instance-profile"
 import { RelayKindIcon } from "@/components/instance-kind-icon"
 import { useRelayLiveStatus } from "@/components/relay/relay-presentation"
 import { RelayVersion } from "@/components/relay/relay-version"
-import { formatBytes } from "@/lib/format-bytes"
 import { canAccessRelayPermission } from "@/lib/navigation-destinations"
 import type { AccessPermission } from "@/lib/permissions"
 import {
@@ -26,6 +25,7 @@ import {
   relaySnapshotQueryOptions,
 } from "@/lib/query-options"
 import type { RelayFleetSnapshot } from "@/lib/relay-fleet"
+import { controlOrder, direction } from "@/lib/relay-routes"
 import type { RelayDirectoryEntry } from "@/lib/relay-route"
 
 // Loaded when someone opens it, so the Relays page stays out of this route.
@@ -145,8 +145,7 @@ function RelayDatabaseButton({ relay }: { relay: RelayDirectoryEntry }) {
   )
 }
 
-// Opens the Relay's settings dialog: name, address, and proxy. It lives on
-// the Proxy section, the Info page's only one with settings to change.
+// Opens the name, address and proxy dialog.
 export function RelayConfigureButton({
   relay,
 }: {
@@ -175,63 +174,29 @@ export function RelayConfigureButton({
   )
 }
 
-// Which side opened the control connection, against which one Hearth
-// prefers; the other stays a fallback.
 function RelayConnectionFact({ relay }: { relay: RelayDirectoryEntry }) {
   const { connected } = useRelayLiveStatus(relay)
   const { data } = useQuery({
     ...relayControlDialQueryOptions(relay.id),
     enabled: connected,
   })
-  const openedBy = connected ? (data?.openedBy ?? null) : null
-  const carried = data?.throughHearth
+  const active = connected ? data?.active : null
+  const first = controlOrder(relay)[0]
   return (
-    <InfoDetails
-      title="Connection"
-      trigger={
-        openedBy === null
-          ? "Not connected"
-          : openedBy === "relay"
-            ? "The Relay connects to Hearth"
-            : "Hearth connects to the Relay"
-      }
+    <Link
+      className="text-primary-ink hover:underline"
+      to="/relay/$relayId/connections"
+      params={{ relayId: relay.id }}
     >
-      <p>
-        {relay.controlDial === "relay"
-          ? "This Relay connects to Hearth itself, so it works behind a router without forwarding ports. When it can't, Hearth connects to it instead."
-          : "Hearth connects to this Relay. When it can't, a Relay that can connects to Hearth instead."}
-      </p>
-      <InfoDetailRow
-        label="Prefers"
-        value={
-          relay.controlDial === "relay"
-            ? "The Relay connecting"
-            : "Hearth connecting"
-        }
-      />
-      <p>Configure changes which side Hearth prefers.</p>
-      {carried &&
-      (carried.open > 0 ||
-        carried.bytesToRelay + carried.bytesFromRelay > 0 ||
-        carried.refused > 0) ? (
-        <>
-          <InfoDetailRow
-            label="Through Hearth"
-            value={`${carried.open} open · ${formatBytes(carried.bytesToRelay + carried.bytesFromRelay)} carried`}
-          />
-          {carried.refused > 0 ? (
-            <InfoDetailRow
-              label="Turned away"
-              value={`${carried.refused} while Hearth was full`}
-            />
-          ) : null}
-          <p>
-            Transfers browsers can't send this Relay directly pass through
-            Hearth. Counted since Hearth last started.
-          </p>
-        </>
-      ) : null}
-    </InfoDetails>
+      {active
+        ? direction(active) === "relay"
+          ? "Dial out"
+          : "Dial in"
+        : connected
+          ? "Connections"
+          : "Not connected"}
+      {active && active.id !== first?.id ? " (fallback)" : null}
+    </Link>
   )
 }
 

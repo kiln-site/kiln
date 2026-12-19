@@ -9,7 +9,8 @@ import { createWebSocketStream } from "ws"
 import type { WebSocket } from "ws"
 
 import { relayConnectionOpener, relayRpc } from "@/lib/relay-connection"
-import type { RelayEndpoint } from "@/lib/relay-control-endpoint"
+import { allowsControlDial, type RelayControlPolicy } from "@/lib/relay-routes"
+import { type RelayEndpoint } from "@/lib/relay-control-endpoint"
 import { loadRelayCredentials } from "@/lib/relay-registry"
 
 // Tunnels: how Hearth reaches the listener of a Relay that dials it. Hearth
@@ -43,10 +44,16 @@ export function waitingRelayTunnels(): number {
 /**
  * Whether Hearth reaches this Relay's listener through tunnels: while the
  * Relay holds the control connection it opened, Hearth may not be able to
- * reach it at all.
+ * reach it at all. Dial-out-only Relays must also use a tunnel when
+ * disconnected, so a failed transfer cannot silently dial them directly.
  */
-export function relayReachedThroughTunnel(relayId: string): boolean {
-  return relayConnectionOpener(relayId) === "relay"
+export function relayReachedThroughTunnel(
+  relay: RelayControlPolicy & { id: string }
+): boolean {
+  return (
+    !allowsControlDial(relay, "hearth") ||
+    relayConnectionOpener(relay.id) === "relay"
+  )
 }
 
 /**

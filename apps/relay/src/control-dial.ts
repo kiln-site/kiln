@@ -1,12 +1,14 @@
 import {
   RelayDialHelloSchema,
+  relayDialIssue,
+  type RelayDialIssue,
   relayControlDialPath,
   relayControlMaxFrameBytes,
   relayControlProtocol,
   relayDialCloseCodes,
 } from "@workspace/contracts"
 import type { RelayDialBinding } from "@workspace/contracts"
-import { Effect, Fiber, Option, Schema } from "effect"
+import { Deferred, Effect, Fiber, Option, Schema } from "effect"
 import { WebSocket } from "ws"
 
 import { listenForDialWake } from "./dial-wake.js"
@@ -62,6 +64,9 @@ export interface ControlDialOptions {
 
 export interface ControlDials {
   readonly close: () => Promise<void>
+  readonly issueFor: (clientId: string) => RelayDialIssue
+  /** An authenticated connection this Hearth opened has ended. */
+  readonly hearthDisconnected: (clientId: string) => void
   /** Saves where a Hearth client asked to be dialed, or forgets it. */
   readonly save: (clientId: string, url: string | null) => void
   /** Where the Relay dials a Hearth client, as a WebSocket URL, if it does. */
@@ -96,6 +101,8 @@ export function relayDialUrl(value: string): URL | null {
 }
 
 interface Dial {
+  // A duplicate waits only while the session Hearth kept is still open.
+  hearthDisconnected: Deferred.Deferred<void>
   // Whether the log says when it first reaches Hearth, as for a Relay that
   // just joined.
   announce: boolean
@@ -105,6 +112,7 @@ interface Dial {
   inSession: boolean
   // Whether the log already says Hearth can't be reached, once a streak, so
   // it says when Hearth is reached again.
+  issue: RelayDialIssue
   unreachable: boolean
   readonly url: string
 }
@@ -182,8 +190,10 @@ export function startControlDials(options: ControlDialOptions): ControlDials {
         if (dials.has(clientId)) continue
         const dial: Dial = {
           announce: woken,
+          hearthDisconnected: Deferred.makeUnsafe<void>(),
           fiber: null,
           inSession: false,
+          issue: null,
           unreachable: false,
           url,
         }
@@ -246,6 +256,11 @@ export function startControlDials(options: ControlDialOptions): ControlDials {
           return Fiber.interruptAll(fibers)
         })
       ),
+    issueFor: (clientId) => dials.get(clientId)?.issue ?? null,
+    hearthDisconnected: (clientId) => {
+      const dial = dials.get(clientId)
+      if (dial) Deferred.doneUnsafe(dial.hearthDisconnected, Effect.void)
+    },
     urlFor: (clientId) =>
       Effect.runPromise(
         options.state
@@ -299,6 +314,8 @@ const dialLoop = (
       const standingBy =
         ended.code === relayDialCloseCodes.duplicate ||
         ended.code === HEARTH_CONNECTING_CODE
+      dial.issue =
+        standingBy || ended.reached ? null : (ended.issue ?? "unreachable")
       if (standingBy && dial.unreachable) {
         dial.unreachable = false
         console.log(`Reached Hearth at ${origin} again.`)
@@ -315,9 +332,22 @@ const dialLoop = (
           `Hearth at ${origin} doesn't know this Relay. Trying again in a while.`
         )
       }
-      if (Date.now() - startedAt >= STABLE_SESSION_MS) failures = 0
+      // A planned disconnect or a standby reply is a reachable Hearth.
+      // Don't carry earlier outages into a requested change of direction.
+      if (
+        standingBy ||
+        (ended.reached && ended.code === 1000) ||
+        Date.now() - startedAt >= STABLE_SESSION_MS
+      )
+        failures = 0
       failures += 1
-      yield* Effect.sleep(retryDelay(ended.code, failures, refusals))
+      const delay = Effect.sleep(retryDelay(ended.code, failures, refusals))
+      if (ended.code === relayDialCloseCodes.duplicate) {
+        yield* Effect.raceFirst(delay, Deferred.await(dial.hearthDisconnected))
+      } else {
+        yield* delay
+      }
+      dial.hearthDisconnected = Deferred.makeUnsafe<void>()
     }
   })
 
@@ -342,8 +372,10 @@ const dialOnce = (options: ControlDialOptions, clientId: string, dial: Dial) =>
   Effect.callback<{
     readonly code: number | null
     readonly error: string | null
+    readonly issue: RelayDialIssue
     readonly reached: boolean
   }>((resume) => {
+    let issue: RelayDialIssue = null
     let adopted = false
     let error: string | null = null
     let cfRay: string | undefined
@@ -368,6 +400,7 @@ const dialOnce = (options: ControlDialOptions, clientId: string, dial: Dial) =>
         socket.close(4400, "Expected Hearth's hello")
         return
       }
+      dial.issue = null
       adopted = true
       dial.inSession = true
       if (dial.announce) {
@@ -390,6 +423,7 @@ const dialOnce = (options: ControlDialOptions, clientId: string, dial: Dial) =>
       )
     })
     socket.on("error", (cause) => {
+      issue ??= relayDialIssue(cause)
       error ??= cause.message
     })
     socket.once("close", (code, reason) => {
@@ -399,6 +433,7 @@ const dialOnce = (options: ControlDialOptions, clientId: string, dial: Dial) =>
       resume(
         Effect.succeed({
           code: closed,
+          issue,
           // It opened and then closed: say how, rather than "no answer".
           error:
             error ??

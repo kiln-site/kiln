@@ -12,6 +12,11 @@ import { ArrowDown, ArrowUp, ArrowUpDown, LoaderCircle } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import { Skeleton } from "@workspace/ui/components/skeleton"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
 import { useIsMobile } from "@workspace/ui/hooks/use-mobile"
 import { cn } from "@workspace/ui/lib/utils"
 import {
@@ -592,6 +597,49 @@ export const dataTableRowMenuTriggerClassName =
 /** Leave space beside the menu for the tag picker on phone rows. */
 export const dataTableSharedMenuTriggerClassName =
   "max-md:h-full max-md:w-10 max-md:rounded-none"
+
+export function DataTableIconAction({
+  children,
+  destructive = false,
+  disabled = false,
+  label,
+  tooltip,
+  onClick,
+}: {
+  children: React.ReactNode
+  destructive?: boolean
+  disabled?: boolean
+  label: string
+  tooltip: string
+  onClick: () => void
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        {/* A disabled button shows no tooltip, so the span takes the hover. */}
+        <span className="inline-flex">
+          <Button
+            aria-label={label}
+            className={cn(
+              disabled && "text-muted-foreground",
+              destructive &&
+                !disabled &&
+                "text-destructive hover:bg-destructive/10 hover:text-destructive light:hover:bg-destructive/20"
+            )}
+            disabled={disabled}
+            size="icon-sm"
+            type="button"
+            variant="ghost"
+            onClick={onClick}
+          >
+            {children}
+          </Button>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{tooltip}</TooltipContent>
+    </Tooltip>
+  )
+}
 
 export function DataTableActionGroup({
   children,

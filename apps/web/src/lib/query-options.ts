@@ -1074,7 +1074,8 @@ export function relayControlDialQueryOptions(relayId: string) {
   return queryOptions({
     queryFn: () => getRelayConnection({ data: { id: relayId } }),
     queryKey: queryKeys.relayControlDial(relayId),
-    refetchInterval: 30_000,
+    // Reachability is pushed. Sample the ping and route diagnostics while visible.
+    refetchInterval: 10_000,
     staleTime: 10_000,
   })
 }

@@ -30,6 +30,7 @@ import {
   relayAuthChallengeTranscript,
   relayAuthResponseTranscript,
   relayControlProtocol,
+  relayDialCloseCodes,
   relayCreateDatabaseSchema,
   relayInstanceActionSchema,
   relaySnapshotDeltaFeature,
@@ -906,6 +907,23 @@ describe("Relay dialing Hearth", () => {
     })
   })
 
+  it("can take over from a closed Hearth session while its dial is on standby", async () => {
+    const relay = await startRelay({ dials: true })
+    const hearth = await relay.pair()
+    const remote = await startFakeHearth()
+    const direct = await relay.connect(hearth, { dial: remote.url })
+    const standby = await remote.nextDial()
+    standby.socket.close(relayDialCloseCodes.duplicate)
+    await once(standby.socket, "close")
+    direct.socket.close()
+    expect(await remote.dialedAtOnce()).toBe(true)
+    const incoming = await remote.nextDial()
+    incoming.socket.send(
+      JSON.stringify(authResponse(incoming.challenge, hearth))
+    )
+    expect((await incoming.inbox.next()).type).toBe("auth.ready")
+  })
+
   it("dials only Hearth's control path over HTTP(S)", () => {
     expect(relayDialUrl("https://kiln.example/api/relays/control")?.href).toBe(
       "wss://kiln.example/api/relays/control"
@@ -1029,6 +1047,7 @@ async function startRelay(
     initialSnapshot: async () => initialSnapshot,
     journalId,
     runEffect: (effect) => runtime.runPromise(effect),
+    hearthDisconnected: (clientId) => dials?.hearthDisconnected(clientId),
     saveDial: (clientId, url) => dials?.save(clientId, url),
     server,
     state,

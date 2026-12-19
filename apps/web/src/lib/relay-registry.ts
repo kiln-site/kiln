@@ -49,8 +49,21 @@ import {
   unreachablePairingError,
 } from "@/lib/relay-pairing-errors"
 import {
-  relayPairingOrigin,
+  defaultRoutes,
+  direction,
+  relayRoutesSchema,
+  routeAddress,
+  type ControlRoute,
+  allowsControlDial,
+  controlOrder,
   type RelayControlDirection,
+  type RelayControlPolicy,
+} from "@/lib/relay-routes"
+import {
+  hearthDialUrl,
+  relayControlEndpoint,
+  relayControlSocketUrl,
+  relayPairingOrigin,
 } from "@/lib/relay-control-endpoint"
 import { relayNameForNewPairing } from "@/lib/relay-names"
 import { keepAllInstancesOn } from "@/lib/schedule-all-instances.server"
@@ -72,13 +85,10 @@ import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
 const RELAY_PRIVATE_KEY_PURPOSE = "kiln-relay-client-private-key"
 
-export interface PersistedRelay {
+export interface PersistedRelay extends RelayControlPolicy {
   actions: ReadonlyArray<string>
   browserOrigin: string
   clientId: string
-  // Which side opens the control connection when both can: Hearth, or the
-  // Relay dialing out to Hearth. The other stays a fallback.
-  controlDial: RelayControlDirection
   createdAt: string
   createdBy: string | null
   enabled: boolean
@@ -167,6 +177,8 @@ export interface RelayRow extends RowDataPacket {
   client_public_key: string
   client_role: "custom" | "full_access" | "read_only"
   control_dial: RelayControlDirection
+  control_fallback: number
+  control_routes: unknown
   created_at: number
   created_by: string | null
   enabled: number
@@ -280,7 +292,7 @@ export async function findPersistedRelayRow(
     `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
-            node_arch, node_platform, node_version, control_dial,
+            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes,
             relay_public_key, relay_ca_certificate,
             client_public_key, client_private_key_ciphertext, created_by, created_at
        FROM ${databaseTable("relay")}
@@ -306,7 +318,7 @@ export async function findPersistedRelayRowByFingerprint(
     `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
-            node_arch, node_platform, node_version, control_dial,
+            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes,
             relay_public_key, relay_ca_certificate,
             client_public_key, client_private_key_ciphertext, created_by, created_at
        FROM ${databaseTable("relay")}
@@ -324,7 +336,7 @@ export const listPersistedRelaysEffect = Effect.fn("relays.list")(function* () {
     `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
-            node_arch, node_platform, node_version, control_dial,
+            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes,
             relay_public_key, relay_ca_certificate,
             client_public_key, client_private_key_ciphertext, created_by, created_at
        FROM ${databaseTable("relay")}
@@ -342,7 +354,7 @@ export const loadEnabledRelayForIssuanceEffect = Effect.fn(
     `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
-            node_arch, node_platform, node_version, control_dial,
+            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes,
             relay_public_key, relay_ca_certificate,
             client_public_key, client_private_key_ciphertext, created_by, created_at
        FROM ${databaseTable("relay")}
@@ -785,6 +797,11 @@ async function pairWithEnvelope(
   if (creatorUserId && existing && existing.created_by !== creatorUserId) {
     throw new Error("You can only manage Relays you created")
   }
+  if (existing && !allowsControlDial(toPersistedRelay(existing), "hearth")) {
+    throw new Error(
+      "This Relay only dials out. Use a join link to pair it again."
+    )
+  }
   // One Relay per address: a machine set up again under a new identity
   // still has its old one here.
   const [holders] = await databasePool.query<Array<RelayRow>>(
@@ -1040,7 +1057,7 @@ export function persistPairedRelayEffect(input: {
                       client_role = ?, client_actions = ?, enabled = TRUE,
                       issuer_generation = issuer_generation + 1,
                       send_installation_id = COALESCE(?, send_installation_id),
-                      control_dial = COALESCE(?, control_dial),
+                      control_dial = IF(control_fallback AND control_routes IS NULL, COALESCE(?, control_dial), control_dial),
                       last_error = NULL, updated_at = ?
                 WHERE id = ?`,
             [
@@ -1106,36 +1123,101 @@ export function persistPairedRelayEffect(input: {
 // Each setting not given is left as it was, in the same statement, so two
 // changes to different settings both stand.
 export async function updatePersistedRelay(input: {
+  canRestrict: boolean
   // Which side opens the control connection.
   controlDial?: RelayControlDirection | undefined
+  controlFallback?: boolean | undefined
+  controlRoutes?: ControlRoute[] | undefined
   hostname?: string | undefined
   id: string
   port?: number | undefined
   useTls?: boolean | undefined
 }): Promise<PersistedRelay> {
   const before = await loadPersistedRelay(input.id)
+  if (!before) throw new Error("Relay not found")
+  const fallback = input.controlFallback ?? before.controlFallback
+  const routes = input.controlRoutes ?? before.controlRoutes
+  const next = {
+    controlDial: input.controlDial ?? before.controlDial,
+    controlFallback: fallback,
+    controlRoutes: routes,
+  }
+  const [first] = controlOrder(next)
+  if (!first) throw new Error("Keep at least one allowed route enabled.")
+  next.controlDial = direction(first)
+  if (
+    !input.canRestrict &&
+    (fallback !== before.controlFallback ||
+      (!fallback && next.controlDial !== before.controlDial))
+  ) {
+    throw new Error(
+      "Only a platform administrator can change a connection restriction."
+    )
+  }
+  const changed =
+    next.controlDial !== before.controlDial ||
+    fallback !== before.controlFallback ||
+    JSON.stringify(routes) !== JSON.stringify(before.controlRoutes)
+  if (changed) {
+    const target = hearthDialUrl()
+    const direct = relayControlSocketUrl(relayControlEndpoint(before))
+    const addresses = routes.map((r) =>
+      routeAddress(r, direct, target)?.toLowerCase()
+    )
+    if (new Set(addresses).size !== addresses.length)
+      throw new Error("That route already exists.")
+    if (next.controlDial === "relay" && !target)
+      throw new Error(
+        "Configure Hearth’s Relay dial URL before choosing dial out."
+      )
+    if (
+      !allowsControlDial(next, "hearth") &&
+      !allowsControlDial(before, "relay")
+    ) {
+      throw new Error(
+        "Enable dial out alongside dial in first so Hearth can send its address to the Relay."
+      )
+    }
+  }
   const [result] = await databasePool.execute<
     import("mysql2/promise").ResultSetHeader
   >(
     `UPDATE ${databaseTable("relay")}
         SET hostname = COALESCE(?, hostname), port = COALESCE(?, port),
             use_tls = COALESCE(?, use_tls),
-            control_dial = COALESCE(?, control_dial), updated_at = ?
+            control_dial = COALESCE(?, control_dial),
+            control_fallback = COALESCE(?, control_fallback),
+            control_routes = COALESCE(?, control_routes), updated_at = ?
       WHERE id = ?`,
     [
       input.hostname ?? null,
       input.port ?? null,
       input.useTls ?? null,
-      input.controlDial ?? null,
+      changed ? next.controlDial : null,
+      input.controlFallback ?? null,
+      changed ? JSON.stringify(routes) : null,
       Date.now(),
       input.id,
     ]
   )
   if (result.affectedRows !== 1) throw new Error("Relay not found")
-  // Connecting again, the side it now prefers opens the connection.
-  if (input.controlDial && input.controlDial !== before?.controlDial) {
-    const { closeRelayConnection } = await import("@/lib/relay-connection")
-    closeRelayConnection(input.id)
+  if (changed) {
+    const { activeRelayRoute, closeRelayConnection } =
+      await import("@/lib/relay-connection")
+    // Edits to standby addresses need no interruption. A change to dial-out
+    // permission does need a fresh handshake to deliver the new target.
+    const previous = controlOrder(before)[0]
+    if (
+      activeRelayRoute(input.id)?.id !== first.id ||
+      previous?.id !== first.id ||
+      ("hostname" in first &&
+        (!("hostname" in previous) ||
+          previous.hostname !== first.hostname ||
+          previous.port !== first.port)) ||
+      allowsControlDial(next, "relay") !== allowsControlDial(before, "relay")
+    ) {
+      closeRelayConnection(input.id)
+    }
   }
   const relay = await inspectPersistedRelay(input.id)
   publishRelayCollectionChange(relay.id)
@@ -1531,15 +1613,16 @@ export function loadRelayCredentials(
  * Relay, and whether it sends its installation ID (`send_installation_id`),
  * which a Relay with none saves as its own.
  */
-export type RelayConnectionCredentials = RelayCredentials & {
-  /**
-   * Its public-key fingerprint. A Relay not yet updated to instance IDs
-   * still names itself by it; Hearth accepts that only so it can update it.
-   */
-  relayFingerprint: string | null
-  relayName: string
-  sendInstallationId: boolean
-}
+export type RelayConnectionCredentials = RelayCredentials &
+  RelayControlPolicy & {
+    /**
+     * Its public-key fingerprint. A Relay not yet updated to instance IDs
+     * still names itself by it; Hearth accepts that only so it can update it.
+     */
+    relayFingerprint: string | null
+    relayName: string
+    sendInstallationId: boolean
+  }
 
 export const loadRelayCredentialsEffect = Effect.fn("relays.credentials")(
   function* (id: string) {
@@ -1549,7 +1632,7 @@ export const loadRelayCredentialsEffect = Effect.fn("relays.credentials")(
       `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
               client_id, client_role, client_actions, issuer_generation, enabled,
               last_connected_at, last_error, managed_ember_count,
-              node_arch, node_platform, node_version, control_dial,
+              node_arch, node_platform, node_version, control_dial, control_fallback, control_routes,
               relay_public_key, relay_ca_certificate,
               client_public_key, client_private_key_ciphertext,
               send_installation_id
@@ -1567,6 +1650,9 @@ export const loadRelayCredentialsEffect = Effect.fn("relays.credentials")(
     }
     return {
       ...(yield* decryptRelayCredentialsEffect(encryptedRelayCredentials(row))),
+      controlDial: row.control_dial,
+      controlFallback: Boolean(row.control_fallback),
+      controlRoutes: savedControlRoutes(row),
       relayFingerprint: row.fingerprint,
       relayName: row.name,
       sendInstallationId: Boolean(row.send_installation_id),
@@ -1805,6 +1891,15 @@ export function verifyPairingResponse(
   }
 }
 
+function savedControlRoutes(row: RelayRow) {
+  if (row.control_routes == null) return defaultRoutes(row.control_dial)
+  return relayRoutesSchema.parse(
+    typeof row.control_routes === "string"
+      ? JSON.parse(row.control_routes)
+      : row.control_routes
+  )
+}
+
 function toPersistedRelay(row: RelayRow): PersistedRelay {
   return {
     actions: z
@@ -1817,6 +1912,8 @@ function toPersistedRelay(row: RelayRow): PersistedRelay {
     browserOrigin: row.browser_origin,
     clientId: row.client_id,
     controlDial: row.control_dial,
+    controlFallback: Boolean(row.control_fallback),
+    controlRoutes: savedControlRoutes(row),
     createdAt: new Date(row.created_at).toISOString(),
     createdBy: row.created_by,
     enabled: Boolean(row.enabled),
