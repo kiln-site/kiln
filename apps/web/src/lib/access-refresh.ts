@@ -34,17 +34,26 @@ const viewerQueryKeys: ReadonlyArray<QueryKey> = [
 /**
  * Rereads everything the viewer's grants decide after they change: a grant
  * added or revoked, or a different view of the same account. Shown reads
- * refetch in place, so rows appear and disappear without unmounting a page
- * or clearing a cache; other cached reads, query collections' included, are
- * marked stale and reread when next shown. A read already in flight started
- * under the old grants: it is replaced, and whoever waits on it gets the new
- * answer instead.
+ * refetch in place, so rows appear and disappear without unmounting a page.
+ * Discard unused answers so revisiting a page cannot flash revoked rows.
+ * Replace reads that started under old grants so their callers receive
+ * the new answer, including loaders waiting for an initial result.
  */
 export async function refreshAccessQueries(
   queryClient: QueryClient,
   { beforeRefetch, skip }: AccessRefreshOptions = {}
 ): Promise<void> {
   const included = (query: Query) => !skip?.(query)
+  // ensureQueryData accepts stale data. Discard idle answers without
+  // observers, including hydrated reads that have no query function yet.
+  // Keep query-backed collections and loaders waiting on a first read.
+  queryClient.removeQueries({
+    predicate: (query) =>
+      included(query) &&
+      query.getObserversCount() === 0 &&
+      query.state.fetchStatus === "idle" &&
+      (!isViewerQuery(query) || !query.options.queryFn),
+  })
   restartReads(queryClient, included)
   await queryClient.invalidateQueries({
     predicate: included,
@@ -103,10 +112,11 @@ function restartReads(
   const reads = queryClient
     .getQueryCache()
     .findAll({ fetchStatus: "fetching", predicate: included })
-    // Loading the next page of a list: it is reread with the list.
-    .filter((query) => !query.state.fetchMeta?.fetchMore)
+
   notifyManager.batch(() => {
     for (const query of reads) {
+      // Restart from the first page under the new grants. A previous
+      // cursor can point past rows that are now visible.
       void query.cancel({ silent: true })
       // Started here, in the same tick, not inside the fork: the cancelled
       // read hands its waiters over only to a read already running.

@@ -1,4 +1,8 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query"
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryObserver,
+} from "@tanstack/react-query"
 import { expect, test, vi } from "vite-plus/test"
 
 import { refreshAccessQueries } from "./access-refresh"
@@ -38,6 +42,7 @@ test("a grant change refreshes shown and cached reads outside the realtime topic
       queryFn: async () => visible,
       staleTime: Infinity,
     })
+    expect(revisited.getCurrentResult().data).toBeUndefined()
     const stopRevisited = revisited.subscribe(() => {})
     await vi.waitFor(() =>
       expect(revisited.getCurrentResult().data).toEqual(visible)
@@ -103,6 +108,31 @@ test("routes revalidate on the new access before shown reads refetch", async () 
   } finally {
     stopAuth()
     stopPage()
+    client.clear()
+  }
+})
+
+test("another page arriving under old grants cannot append revoked rows", async () => {
+  const client = new QueryClient()
+  const late = deferred<string[]>()
+  let first = ["old"]
+  const list = new InfiniteQueryObserver(client, {
+    queryKey: ["directory"],
+    initialPageParam: 0,
+    getNextPageParam: () => 1,
+    queryFn: async ({ pageParam }) => (pageParam === 0 ? first : late.promise),
+  })
+  const stop = list.subscribe(() => {})
+  try {
+    await list.refetch()
+    const next = list.fetchNextPage()
+    first = ["kept"]
+    await refreshAccessQueries(client)
+    late.resolve(["revoked"])
+    await next
+    expect(list.getCurrentResult().data?.pages).toEqual([["kept"]])
+  } finally {
+    stop()
     client.clear()
   }
 })
