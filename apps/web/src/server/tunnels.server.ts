@@ -771,7 +771,7 @@ async function saveTunnelHandler(
         : `This tunnel needs Relay ${relayId}, which is no longer available.`,
     })
   }
-  const currentResult = await loadGateways(relays)
+  const currentResult = await loadGateways(relays, { includeSnapshots: true })
   requireCompleteGatewayList(currentResult.unavailableRelays)
   const current = currentResult.gateways
   const currentForStack = current.filter((gateway) => gateway.tailnetId === id)
@@ -1756,7 +1756,12 @@ function groupGateways(
   )
 }
 
-async function loadGateways(relays: ReadonlyArray<PersistedRelay>): Promise<{
+// Only changing bindings needs the game servers behind each gateway. A
+// tunnel listing can succeed even when the Relay cannot build its snapshot.
+async function loadGateways(
+  relays: ReadonlyArray<PersistedRelay>,
+  { includeSnapshots = false } = {}
+): Promise<{
   gateways: Array<GatewayOverview>
   snapshots: Map<string, RelaySnapshot>
   unavailableRelays: TunnelsResult["unavailableRelays"]
@@ -1767,9 +1772,11 @@ async function loadGateways(relays: ReadonlyArray<PersistedRelay>): Promise<{
       (relay) =>
         promiseEffect(async () => {
           const [snapshot, stacks] = await Promise.all([
-            relayRpc(relay, "relay.snapshot", {}, 5_000).then((value) =>
-              relaySnapshotSchema.parse(value)
-            ),
+            includeSnapshots
+              ? relayRpc(relay, "relay.snapshot", {}, 5_000).then((value) =>
+                  relaySnapshotSchema.parse(value)
+                )
+              : null,
             relayRpc(relay, "tunnel.list", {}, 5_000).then((value) =>
               tunnelsSchema.parse(value)
             ),

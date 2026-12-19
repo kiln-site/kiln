@@ -289,7 +289,15 @@ export async function loadPersistedRelay(
 export async function findPersistedRelayRow(
   id: string
 ): Promise<RelayRow | null> {
-  const [rows] = await databasePool.query<Array<RelayRow>>(
+  return runAppEffect("relays.find", findPersistedRelayRowEffect(id))
+}
+
+const findPersistedRelayRowEffect = Effect.fn("relays.find")(function* (
+  id: string
+) {
+  const database = yield* Database
+  const rows = yield* database.queryRows<RelayRow>(
+    "relay_find",
     `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
@@ -302,7 +310,7 @@ export async function findPersistedRelayRow(
     [id]
   )
   return rows[0] ?? null
-}
+})
 
 /** The saved Relay a public-key fingerprint authenticates, if any. */
 export async function loadPersistedRelayByFingerprint(
@@ -1943,8 +1951,9 @@ export async function activeRelay(
       resource: "relay",
     })
 ): Promise<PersistedRelay> {
-  const relay = (await listPersistedRelays()).find((item) => item.id === id)
-  if (!relay) throw missing()
+  const relay = await loadPersistedRelay(id)
+  // Preserve exact matching even on case-insensitive database collations.
+  if (relay?.id !== id) throw missing()
   if (!relay.enabled) throw relayPausedError()
   return relay
 }
