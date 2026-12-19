@@ -1,4 +1,5 @@
 import * as React from "react"
+import { useQuery } from "@tanstack/react-query"
 import { LoaderCircle } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -25,7 +26,8 @@ import {
   PortKindIcon,
   TunnelKindIcon,
 } from "@/components/instance-kind-icon"
-import { Field } from "@/components/network/fields"
+import { Field, type DomainSuffix } from "@/components/network/fields"
+import { routeDomainSuffixesQueryOptions } from "@/lib/query-options"
 import { recoverPromise } from "@/effect/promise"
 import { notALoginField } from "@/lib/not-a-login-field"
 
@@ -35,6 +37,26 @@ import { notALoginField } from "@/lib/not-a-login-field"
 
 /** What someone adds a route as. */
 export type RouteForm = "domain" | "port" | "tunnel"
+
+const noSuffixes: ReadonlyArray<DomainSuffix> = []
+function selectSuffixes(names: ReadonlyArray<string>): Array<DomainSuffix> {
+  return names.map((suffix) => ({
+    empty: null,
+    note: "DNS by Kiln",
+    suffix,
+    tunnel: false,
+  }))
+}
+
+// Suggestions never block opening or typing in the form.
+export function useRouteDomainSuffixes(form: RouteForm) {
+  const { data } = useQuery({
+    ...routeDomainSuffixesQueryOptions(),
+    enabled: form === "domain",
+    select: selectSuffixes,
+  })
+  return data ?? noSuffixes
+}
 
 const forms: Record<
   RouteForm,

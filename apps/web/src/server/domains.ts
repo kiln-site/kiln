@@ -31,6 +31,7 @@ import {
   deleteDomainConnectionHandler,
   discoverCloudflareDomainsHandler,
   getDomainSettingsHandler,
+  getRouteDomainSuffixesHandler,
   getManualWebHostnamesHandler,
   manualDomainInputSchema,
   refreshCloudflareDomainsHandler,
@@ -407,6 +408,10 @@ export interface ManualDomainOverview {
 export const refreshCloudflareDomains = createServerFn({
   method: "POST",
 }).handler(() => refreshCloudflareDomainsHandler())
+
+export const getRouteDomainSuffixes = createServerFn({ method: "GET" }).handler(
+  () => getRouteDomainSuffixesHandler()
+)
 
 export const getDomainSettings = createServerFn({ method: "GET" }).handler(() =>
   getDomainSettingsHandler()

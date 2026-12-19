@@ -34,7 +34,10 @@ import {
   reconcileResourceAddressesEffect,
   saveWebRouteHostnamesEffect,
 } from "./addresses.server"
-import { saveDomainConnectionHandler } from "./domain-settings.server"
+import {
+  getRouteDomainSuffixesHandler,
+  saveDomainConnectionHandler,
+} from "./domain-settings.server"
 import { addDatabaseName, updateDatabaseName } from "./database-public.server"
 import {
   getResourceWebHostnamesHandler,
@@ -407,6 +410,42 @@ const disabledCache = Layer.succeed(AppCache)({
 
 describeMysql("web route hostnames", () => {
   layer(Layer.merge(TestDatabase, disabledCache))((it) => {
+    it.effect(
+      "offers only enabled personal and platform domains in the route editor",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          yield* insertConnection({
+            id: "other",
+            ownerId: "another-user",
+            zones: [ownerZone],
+            vanity: [
+              {
+                domain: "private.example",
+                zoneId: ownerZone.id,
+                zoneName: ownerZone.name,
+              },
+            ],
+          })
+          for (const enabled of [true, false]) {
+            yield* insertRows("domain", {
+              domain: enabled ? "mine.owner.example" : "off.owner.example",
+              integration_id: "owner1",
+              zone_id: ownerZone.id,
+              zone_name: ownerZone.name,
+              is_default: enabled,
+              enabled,
+              created_at: 0,
+              updated_at: 0,
+            })
+          }
+          assert.deepEqual(
+            yield* Effect.promise(() => getRouteDomainSuffixesHandler()),
+            ["mine.owner.example", "play.kiln.site"]
+          )
+        })
+    )
+
     it.effect(
       "follows a personal zone transfer without any vanity domains",
       () =>

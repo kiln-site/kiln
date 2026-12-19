@@ -20,6 +20,7 @@ import {
   listDomainConnectionsEffect,
   listManualDomainsEffect,
   listUsableVanityDomainsEffect,
+  listRouteDomainSuffixesEffect,
   loadDomainConnectionCredentialEffect,
   loadDomainConnectionEffect,
   refreshDomainConnectionZonesEffect,
@@ -92,6 +93,14 @@ import type {
   SaveDomainConnectionInput,
   WebHostnameOverview,
 } from "@/server/domains"
+
+export async function getRouteDomainSuffixesHandler() {
+  const user = await requireEligibleResourceUser()
+  return runAppEffect(
+    "domains.routeSuffixes",
+    listRouteDomainSuffixesEffect(user.id)
+  )
+}
 
 /** Whether a person may see and change a connection. */
 function canManageConnection(

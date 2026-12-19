@@ -24,10 +24,6 @@ import {
   type ManagedDatabase,
 } from "@/components/database/database-presentation"
 import { useDatabaseWorkspace } from "@/components/database/database-workspace-context"
-import {
-  vanityDomainChoices,
-  type DomainSettings,
-} from "@/components/domains-shared"
 import type { IdentityStatusPresentation } from "@/components/identity-name"
 import { InfoCopyValue, InfoFact, InfoRailCard } from "@/components/info-page"
 import { instanceKindIcons } from "@/components/instance-kind-icon"
@@ -52,6 +48,7 @@ import {
   orderForms,
   RouteDialog,
   RoutePane,
+  useRouteDomainSuffixes,
   type RouteDialogState,
   type RouteForm,
 } from "@/components/network/route-dialog"
@@ -84,7 +81,6 @@ import { forkPromise } from "@/effect/promise"
 import { createDataTableSearchStore } from "@/lib/data-table-search"
 import { instanceInventoryScope } from "@/lib/instance-inventory"
 import {
-  domainSettingsQueryOptions,
   managedDatabaseCredentialQueryOptions,
   queryKeys,
   resourceWebHostnamesQueryOptions,
@@ -109,7 +105,6 @@ const AdoptRecordDialog = React.lazy(() =>
 )
 
 const namePrefix = "name:"
-const noSuffixes: ReadonlyArray<DomainSuffix> = []
 const noNames: ReadonlyArray<ResourceWebHostname> = []
 
 // Where opening it stands, as its Relay says.
@@ -141,15 +136,6 @@ const memberIcons = {
   database: instanceKindIcons.database,
   instance: instanceKindIcons.server,
 } as const
-
-function selectSuffixes(data: DomainSettings): Array<DomainSuffix> {
-  return vanityDomainChoices(data).map(({ domain }) => ({
-    empty: null,
-    note: "DNS by Kiln",
-    suffix: domain,
-    tunnel: false,
-  }))
-}
 
 type Removal =
   | { hostname: ResourceWebHostname; kind: "name" }
@@ -211,10 +197,6 @@ function DatabaseNetwork({ database }: { database: ManagedDatabase }) {
   const names = useQuery(
     resourceWebHostnamesQueryOptions(relayId, "database", id)
   )
-  const { data: suffixes } = useQuery({
-    ...domainSettingsQueryOptions(),
-    select: selectSuffixes,
-  })
   const { check: checkCertificate } = useCheckWebCertificate(resource)
   const candidates = useDatabaseMemberCandidates(database)
   const { pendingKey, toggle } = useDatabaseNetworkToggle(database)
@@ -468,7 +450,6 @@ function DatabaseNetwork({ database }: { database: ManagedDatabase }) {
           opened={Boolean(open)}
           port={publicPort}
           state={dialog}
-          suffixes={suffixes ?? noSuffixes}
           tunnels={tunnels}
           onClose={closeDialog}
         />
@@ -567,7 +548,6 @@ function DatabaseRouteDialog({
   opened,
   port,
   state,
-  suffixes,
   tunnels,
   onClose,
 }: {
@@ -580,7 +560,6 @@ function DatabaseRouteDialog({
   /** The port every one of its domains is reached at. */
   port: number
   state: RouteDialogState
-  suffixes: ReadonlyArray<DomainSuffix>
   tunnels: TunnelRoutes
   onClose: () => void
 }) {
@@ -605,6 +584,7 @@ function DatabaseRouteDialog({
         : "domain"
       : (start?.form ?? forms[0] ?? "domain")
   )
+  const suffixes = useRouteDomainSuffixes(form)
   const target = React.useMemo(
     (): TargetInstance => ({
       address: database.hostname,

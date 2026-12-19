@@ -54,6 +54,7 @@ import {
 } from "@/server/github-sync"
 import {
   getDomainSettings,
+  getRouteDomainSuffixes,
   getInstanceDomain,
   getManualWebHostnames,
   getResourceWebHostnames,
@@ -1379,6 +1380,13 @@ export function brickVersionsQueryOptions(type: string, variant: string) {
     queryKey: queryKeys.brickVersions(type, variant),
     queryFn: () => getBrickVersions({ data: { type, variant } }),
     staleTime: 30 * 60 * 1000,
+  })
+}
+
+export function routeDomainSuffixesQueryOptions() {
+  return queryOptions({
+    queryKey: [...queryKeys.domains.settings, "route-suffixes"] as const,
+    queryFn: () => getRouteDomainSuffixes(),
   })
 }
 
