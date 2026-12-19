@@ -138,6 +138,28 @@ function appContainers(id = appId) {
   )
 }
 
+it("checks only this Relay's services for an App's routes, including stopped services", async () => {
+  const { apps } = await createdApp()
+  expect(await apps.routeContainers(appId)).toEqual([])
+  const labels = {
+    "kiln.app.id": appId,
+    "kiln.app.service": "web",
+    "kiln.relay.owner": TEST_NAMESPACE,
+    "kiln.resource.kind": "app",
+  }
+  fakeDocker.addContainer({ name: "web", labels, networks: ["edge"] })
+  fakeDocker.addContainer({
+    name: "foreign",
+    labels: { ...labels, "kiln.relay.owner": "another" },
+  })
+  expect(await apps.routeContainers(appId)).toEqual([
+    { labels, networks: ["edge"], service: "web" },
+  ])
+  await expect(apps.routeContainers("b".repeat(12))).rejects.toThrow(
+    "App not found"
+  )
+})
+
 describe("rolling deployments", () => {
   it("stops the running container first when it writes to a mounted path, but not when it only reads one", async () => {
     const harness = await createdApp()

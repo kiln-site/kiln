@@ -3032,6 +3032,7 @@ function containerSummary(container: FakeContainer): Record<string, unknown> {
       Type: mount.type,
     })),
     Names: [`/${container.name}`],
+    NetworkSettings: { Networks: Object.fromEntries(container.networks) },
     Ports: Object.entries(container.portBindings).flatMap(([port, hosts]) => {
       const [privatePort = "0", type = "tcp"] = port.split("/")
       const exposed = { PrivatePort: Number(privatePort), Type: type }
