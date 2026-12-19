@@ -120,6 +120,8 @@ export function startRealtimeSync(
   let streamWatchdog: ReturnType<typeof setInterval> | null = null
   let accessRefresh: Promise<void> = Promise.resolve()
   let queuedAccessRefresh: Promise<void> | null = null
+  let reconnectAccess: ((sequence?: number) => void) | null = null
+  let recheckAccessOnOpen = false
   let accessRefreshRetry: ReturnType<typeof setTimeout> | null = null
   let accessRefreshFailures = 0
   const pendingHearthRefreshes = new Map<
@@ -458,10 +460,18 @@ export function startRealtimeSync(
           status: "unconfigured",
         })
       }
+      // A grant might have changed while the stream was offline. The
+      // first reset on reconnect also needs to rerun the route guards.
+      const reauthorize = recheckAccessOnOpen || event.authorization === true
+      recheckAccessOnOpen = false
+      if (reconnectAccess) {
+        reconnectAccess(event.sequence)
+        return
+      }
       requestReset(
         event.sequence,
         event.hearth || (epochChanged && !initialEpoch),
-        event.authorization === true
+        reauthorize
       )
       return
     }
@@ -504,6 +514,8 @@ export function startRealtimeSync(
     if (!closed && isOtherHearthBuild(event.data)) hearthUpdateReload.start()
   }
   const handleError = () => {
+    recheckAccessOnOpen = true
+    reconnectAccess?.()
     if (closed || checkingAuthentication) return
     checkingAuthentication = ensuringPromise(
       () =>
@@ -524,8 +536,10 @@ export function startRealtimeSync(
     )
   }
   const disconnectSource = () => {
+    reconnectAccess?.()
     const activeSource = source
     if (!activeSource) return
+    recheckAccessOnOpen = true
     source = null
     activeSource.removeEventListener("kiln", handleEvent)
     activeSource.removeEventListener(hearthBuildEvent, handleHearthBuild)
@@ -549,16 +563,29 @@ export function startRealtimeSync(
     open: connectSource,
     close: disconnectSource,
   })
+  const refreshAccess = (sequence = 0) => {
+    const refresh = requestAccessRefresh()
+    requestReset(sequence, false, true)
+    return refresh
+  }
   const sync: RunningRealtimeSync = {
     queryClient,
     refreshAccess: ({ reconnectStream = false }) => {
-      if (reconnectStream && source) {
-        disconnectSource()
-        connectSource()
-      }
-      const refresh = requestAccessRefresh()
-      requestReset(0, false, true)
-      return refresh
+      if (!reconnectStream || !source) return refreshAccess()
+      disconnectSource()
+      connectSource()
+      // Each connection begins with a reset. Upgrade that reset to an
+      // access change so it cannot cancel and repeat the new view's reads.
+      // A stalled connection must never hold up a change of view.
+      return new Promise<void>((resolve) => {
+        const resume = (sequence = 0) => {
+          clearTimeout(timer)
+          reconnectAccess = null
+          resolve(refreshAccess(sequence))
+        }
+        const timer = setTimeout(resume, 1_000)
+        reconnectAccess = resume
+      })
     },
   }
   runningSync = sync

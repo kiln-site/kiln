@@ -31,6 +31,26 @@ const viewerQueryKeys: ReadonlyArray<QueryKey> = [
   queryKeys.access.capabilities,
 ]
 
+// These reads are already filtered for the caller and don't depend on
+// a particular open resource. Start them with the session read so a table
+// doesn't wait for the router or for a Relay to answer.
+const directoryKeys: ReadonlyArray<QueryKey> = [
+  queryKeys.servers.directory,
+  queryKeys.apps.directory,
+  queryKeys.databases.directory,
+  queryKeys.relays,
+  queryKeys.tunnels,
+  queryKeys.schedules.all,
+  queryKeys.instanceGroups.list,
+]
+
+function isDirectory(query: Query) {
+  return (
+    query.queryKey[0] === "activity" ||
+    directoryKeys.some((key) => sameKey(key, query.queryKey))
+  )
+}
+
 /**
  * Rereads everything the viewer's grants decide after they change: a grant
  * added or revoked, or a different view of the same account. Shown reads
@@ -59,6 +79,13 @@ export async function refreshAccessQueries(
     predicate: included,
     refetchType: "none",
   })
+  const directories = queryClient.refetchQueries(
+    {
+      type: "active",
+      predicate: (query) => included(query) && isDirectory(query),
+    },
+    { cancelRefetch: false }
+  )
   await queryClient.refetchQueries(
     { predicate: (query) => included(query) && isViewerQuery(query) },
     { cancelRefetch: false, throwOnError: true }
@@ -76,6 +103,7 @@ export async function refreshAccessQueries(
     )
   }
   await Promise.all([
+    directories,
     // A read the revalidation already repeated is no longer invalidated.
     queryClient.refetchQueries(
       {
@@ -83,6 +111,7 @@ export async function refreshAccessQueries(
           included(query) &&
           query.state.isInvalidated &&
           !isViewerQuery(query) &&
+          !isDirectory(query) &&
           !isBackupRuns(query),
         type: "active",
       },
