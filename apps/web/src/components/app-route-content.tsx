@@ -36,7 +36,7 @@ import {
   type ServerWorkspace,
 } from "@/lib/server-workspace"
 import { useRouteServerId } from "@/lib/use-server-workspace"
-import { globalSectionFromRouteId } from "@/lib/route-sections"
+import { globalSectionFromRouteId, isKilnRoute } from "@/lib/route-sections"
 import type { GlobalSection } from "@/lib/route-sections"
 
 export function AppRouteContent({ children }: { children: React.ReactNode }) {
@@ -51,7 +51,7 @@ function AppRouteViewport({ children }: { children: React.ReactNode }) {
       if (routeId?.startsWith("/_app/app/")) return "app"
       if (routeId?.startsWith("/_app/relay/")) return "relay"
       if (routeId?.startsWith("/_app/tunnel/")) return "tunnel"
-      if (routeId?.startsWith("/_app/kiln")) return "kiln"
+      if (isKilnRoute(routeId)) return "kiln"
       return state.matches.some(
         (match) => match.status === "notFound" || match._notFound
       )
@@ -107,11 +107,7 @@ const GlobalRouteFrame = React.memo(function GlobalRouteFrame({
     <WorkspaceFrame header={<GlobalPageToolbar section={section} />}>
       <div
         data-slot="global-route-content"
-        className={
-          section === "variables"
-            ? "flex min-h-0 flex-1 flex-col bg-card"
-            : "min-h-0 min-w-0 flex-1 overflow-y-auto bg-background/55"
-        }
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background/55"
       >
         {section === "infra" ? (
           <InfraShell>{children}</InfraShell>

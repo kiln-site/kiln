@@ -69,6 +69,18 @@ export function useKilnHost(): KilnPlatformHost | null {
   }).data
 }
 
+// On shared pages only admins see services. The workspace header polls,
+// and the picker and dashboard reuse that result without their own timers.
+export function useVisibleKilnHost(admin: boolean, follow = false) {
+  const { data } = useQuery({
+    ...kilnPlatformQueryOptions(),
+    enabled: admin,
+    select: selectKilnHost,
+    ...(!follow && { refetchInterval: false as const, staleTime: 60_000 }),
+  })
+  return admin ? (data ?? null) : null
+}
+
 export interface KilnBackupHost {
   relayId: string
   relayName: string

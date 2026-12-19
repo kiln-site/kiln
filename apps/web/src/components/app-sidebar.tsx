@@ -75,7 +75,7 @@ import { InstanceCard, isKilnIdentity } from "@/components/instance-card"
 import {
   kilnPresentation,
   kilnVersion,
-  selectKilnHost,
+  useVisibleKilnHost,
 } from "@/components/kiln/kiln-presentation"
 import {
   AppKindIcon,
@@ -136,7 +136,7 @@ import {
   useTunnel,
 } from "@/components/tunnel/tunnel-data"
 import type { TunnelWorkspaceValue as TunnelView } from "@/components/tunnel/tunnel-workspace-context"
-import { globalSectionFromRouteId } from "@/lib/route-sections"
+import { globalSectionFromRouteId, isKilnRoute } from "@/lib/route-sections"
 import type { GlobalSection } from "@/lib/route-sections"
 import {
   accessibleDestinationsForApp,
@@ -150,7 +150,7 @@ import {
   canAccessAutomations,
   canAccessBackups,
   homeDestinations,
-  adminDestination,
+  systemPages,
   adminPages,
   systemDestination,
   relayDestinations,
@@ -245,25 +245,6 @@ const AppSidebarView = React.memo(function AppSidebarView({
         <SidebarSeparator />
 
         <SidebarContent>
-          <SidebarGroup className="pb-0">
-            <SidebarMenu>
-              {homeDestinations.map((item) => (
-                <SidebarMenuItem key={item.to}>
-                  <SidebarMenuButton asChild tooltip={item.label}>
-                    <Link
-                      to={item.to}
-                      activeOptions={{ exact: true, includeSearch: false }}
-                      activeProps={{ "data-active": true }}
-                      preload="intent"
-                    >
-                      <item.icon />
-                      <span>{item.label}</span>
-                    </Link>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
-            </SidebarMenu>
-          </SidebarGroup>
           <InfrastructureNavigation
             capabilities={capabilities}
             initialSelectedInstance={initialSelectedInstance}
@@ -671,18 +652,12 @@ function SidebarInstanceNavigation({
   initialSelectedInstance: string | null
   relayConfigured: boolean
 }) {
+  const kilnRoute = useRouterState({
+    select: (state) => isKilnRoute(state.matches.at(-1)?.routeId),
+  })
   // "server", a database selection ("db:<id>"), an app selection
   // ("app:<id>"), a Relay selection ("relay:<id>"), or null off instance
   // routes.
-  const section = useRouterState({
-    select: (state) => {
-      const route = state.matches.at(-1)?.routeId
-      if (route === "/_app/kiln/") return "admin-home"
-      return route?.startsWith("/_app/kiln")
-        ? "kiln"
-        : globalSectionFromRouteId(route)
-    },
-  })
   const routeSelection = useRouterState({
     select: (state) => {
       const params = state.matches.at(-1)?.params as
@@ -716,12 +691,17 @@ function SidebarInstanceNavigation({
   const showApps =
     relayConfigured &&
     destinations.some((destination) => destination.to === "/infra/apps")
-  // Without servers, the sidebar opens the first database, then app, then
-  // Relay, then Kiln for platform administrators, so whatever the user can
-  // reach still fills it, even before a Relay is added.
-  const kilnFallback = capabilities.isPlatformAdmin ? (
-    <SidebarKilnNavigation capabilities={capabilities} followServices={false} />
-  ) : null
+  const kilnFallback = (
+    <SidebarKilnNavigation capabilities={capabilities} onKilnPage={false} />
+  )
+  if (kilnRoute || selection === kilnPickerKey) {
+    return (
+      <SidebarKilnNavigation
+        capabilities={capabilities}
+        onKilnPage={kilnRoute}
+      />
+    )
+  }
   const relayFallback = relayConfigured ? (
     <SidebarRelayNavigation
       capabilities={capabilities}
@@ -758,16 +738,6 @@ function SidebarInstanceNavigation({
     />
   )
 
-  if (
-    section === "admin-home" ||
-    section === "dashboard" ||
-    section === "variables" ||
-    section === "settings"
-  )
-    return null
-  if (section === "kiln") {
-    return <SidebarKilnNavigation capabilities={capabilities} followServices />
-  }
   return databaseId ? (
     <SidebarDatabaseNavigation
       capabilities={capabilities}
@@ -851,27 +821,28 @@ const TunnelTabNavigation = React.memo(function TunnelTabNavigation({
   ))
 })
 
-const kilnSidebarDestinations = [...adminPages, systemDestination]
+const kilnSidebarDestinations = [systemDestination, ...adminPages]
 
-// Kiln itself: Hearth and the services beside it, while one of its pages
-// is open, or when an administrator has nothing else to open.
+// Keep Kiln selected when visiting global pages, just like other instances.
 function SidebarKilnNavigation({
   capabilities,
-  followServices,
+  onKilnPage,
 }: {
   capabilities: NavigationAccessCapabilities
-  // Polls Kiln's services, as its own pages do. Elsewhere it only names Kiln.
-  followServices: boolean
+  onKilnPage: boolean
 }) {
-  const { data: host = null } = useQuery({
-    ...kilnPlatformQueryOptions(),
-    select: selectKilnHost,
-    ...(followServices
-      ? null
-      : { refetchInterval: false, staleTime: kilnPickerStaleTime }),
+  const host = useVisibleKilnHost(capabilities.isPlatformAdmin)
+  const active = useRouterState({
+    select: (state) => {
+      const path = state.location.pathname
+      return systemPages.some((page) => page.to === path)
+        ? systemDestination.to
+        : path
+    },
   })
   return (
     <>
+      {onKilnPage && <RememberSelectedInstance selection={kilnPickerKey} />}
       <SidebarSeparator />
       <SidebarGroup>
         <SidebarGroupContent>
@@ -880,23 +851,48 @@ function SidebarKilnNavigation({
               capabilities={capabilities}
               selection={{ kind: "kiln", host }}
             />
-            {followServices &&
-              kilnSidebarDestinations.map((item) => (
-                <SidebarMenuItem key={item.to}>
-                  <SidebarMenuButton asChild tooltip={item.label}>
-                    <Link
-                      to={item.to}
-                      activeOptions={{ includeSearch: false }}
-                      activeProps={{ "data-active": true }}
-                      preload="intent"
-                    >
-                      <item.icon />
-                      <span>{item.label}</span>
-                    </Link>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
+            {homeDestinations.map((item) => (
+              <SidebarMenuItem key={item.to}>
+                <SidebarMenuButton
+                  asChild
+                  tooltip={item.label}
+                  isActive={active === item.to}
+                >
+                  <Link
+                    to={item.to}
+                    activeOptions={{ exact: true, includeSearch: false }}
+                    preload="intent"
+                  >
+                    <item.icon />
+                    <span>{item.label}</span>
+                  </Link>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            ))}
           </SidebarMenu>
+          {capabilities.isPlatformAdmin && (
+            <>
+              <SidebarGroupLabel className="type-technical-label mt-2">
+                Platform admin
+              </SidebarGroupLabel>
+              <SidebarMenu>
+                {kilnSidebarDestinations.map((item) => (
+                  <SidebarMenuItem key={item.to}>
+                    <SidebarMenuButton
+                      asChild
+                      tooltip={item.label}
+                      isActive={active === item.to}
+                    >
+                      <Link to={item.to} preload="intent">
+                        <item.icon />
+                        <span>{item.label}</span>
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </>
+          )}
         </SidebarGroupContent>
       </SidebarGroup>
     </>
@@ -1278,7 +1274,7 @@ type InstanceSelection =
   | { kind: "tunnel"; view: TunnelView }
   | {
       kind: "kiln"
-      host: ReturnType<typeof selectKilnHost>
+      host: KilnPlatformHost | null
     }
   | { kind: "none"; serverCount: number }
 
@@ -1324,8 +1320,8 @@ const InstanceSelector = React.memo(function InstanceSelector({
     (item: InstancePickerItem) => {
       closePicker()
       if (isKilnIdentity(item.identity)) {
-        if (window.location.pathname !== "/kiln") {
-          void navigate({ to: "/kiln" })
+        if (window.location.pathname !== "/") {
+          void navigate({ to: "/" })
         }
         return
       }
@@ -1596,11 +1592,7 @@ function SelectorInstanceName({
 }
 
 // Kiln, with its own logo: the panel itself and the services beside it.
-function SelectorKilnName({
-  host,
-}: {
-  host: ReturnType<typeof selectKilnHost>
-}) {
+function SelectorKilnName({ host }: { host: KilnPlatformHost | null }) {
   const version = kilnVersion(host?.status ?? null)
   return (
     <>
@@ -1611,13 +1603,15 @@ function SelectorKilnName({
           <HearthMark className="size-4.5 group-data-[collapsible=icon]:size-5" />
         }
         iconClassName="border-sidebar-border/70 bg-background/25 group-data-[collapsible=icon]:absolute group-data-[collapsible=icon]:inset-0 group-data-[collapsible=icon]:size-full group-data-[collapsible=icon]:rounded-none group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent"
-        meta={[version ? kilnReleaseLabel(version) : null, host?.relayName]
-          .filter(Boolean)
-          .join(" · ")}
+        meta={
+          [version ? kilnReleaseLabel(version) : null, host?.relayName]
+            .filter(Boolean)
+            .join(" · ") || "Hearth"
+        }
         metaClassName="text-sidebar-muted-foreground"
         name="Kiln"
         nameClassName="type-control-sm text-sidebar-foreground"
-        status={kilnPresentation(host)}
+        status={host ? kilnPresentation(host) : undefined}
         statusClassName="ring-popover"
         textClassName="group-data-[collapsible=icon]:sr-only"
       />
@@ -1688,35 +1682,16 @@ const SidebarInstancePicker = React.memo(function SidebarInstancePicker({
     enabled: showTunnels,
     select: selectSidebarTunnelPickerItems,
   })
-  // Kiln's own pages follow its services; the picker only names it, so it
-  // doesn't poll them.
-  const showKiln = capabilities.isPlatformAdmin
-  const { data: kilnHost = null } = useQuery({
-    ...kilnPlatformQueryOptions(),
-    enabled: showKiln,
-    refetchInterval: false,
-    select: selectKilnHost,
-    staleTime: kilnPickerStaleTime,
-  })
+  const kilnHost = useVisibleKilnHost(capabilities.isPlatformAdmin)
   const items = React.useMemo(
-    () =>
-      !showKiln &&
-      databaseItems.length === 0 &&
-      relayItems.length === 0 &&
-      appItems.length === 0 &&
-      tunnelItems.length === 0
-        ? serverItems
-        : [
-            // Kiln leads, so a fresh installation's picker isn't empty.
-            ...(showKiln
-              ? [sidebarKilnPickerItem(kilnHost)]
-              : emptyPickerItems),
-            ...serverItems,
-            ...(showDatabases ? databaseItems : emptyPickerItems),
-            ...(showApps ? appItems : emptyPickerItems),
-            ...(showTunnels ? tunnelItems : emptyPickerItems),
-            ...(showRelays ? relayItems : emptyPickerItems),
-          ],
+    () => [
+      sidebarKilnPickerItem(kilnHost),
+      ...serverItems,
+      ...(showDatabases ? databaseItems : emptyPickerItems),
+      ...(showApps ? appItems : emptyPickerItems),
+      ...(showTunnels ? tunnelItems : emptyPickerItems),
+      ...(showRelays ? relayItems : emptyPickerItems),
+    ],
     [
       appItems,
       showTunnels,
@@ -1727,7 +1702,6 @@ const SidebarInstancePicker = React.memo(function SidebarInstancePicker({
       serverItems,
       showApps,
       showDatabases,
-      showKiln,
       showRelays,
     ]
   )
@@ -1738,7 +1712,7 @@ const SidebarInstancePicker = React.memo(function SidebarInstancePicker({
       emptyMessage="No managed instances"
       items={items}
       selectedKeys={selectedKeys}
-      viewAll
+      viewAll={items.length > 1}
       onNavigate={onNavigate}
       onSelect={onSelect}
     />
@@ -1765,7 +1739,9 @@ function sidebarKilnPickerItem(
         .join(" · ") || "Hearth",
     name: "Kiln",
     searchText: `hearth platform ${host?.relayName ?? ""}`,
-    status: kilnPresentation(host),
+    status: host
+      ? kilnPresentation(host)
+      : { label: "Hearth", tone: "neutral" },
   }
 }
 
@@ -1991,7 +1967,6 @@ function AccountNavigation({
   const showBackups = canAccessBackups(capabilities)
   const showActivity = canAccessActivity(capabilities)
   const showManage =
-    capabilities.isPlatformAdmin ||
     showAutomations ||
     showBackups ||
     showActivity ||
@@ -2007,21 +1982,6 @@ function AccountNavigation({
             </SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {capabilities.isPlatformAdmin ? (
-                  <SidebarMenuItem>
-                    <SidebarMenuButton asChild tooltip={adminDestination.label}>
-                      <Link
-                        to={adminDestination.to}
-                        activeOptions={{ includeSearch: false }}
-                        activeProps={{ "data-active": true }}
-                        preload="intent"
-                      >
-                        <adminDestination.icon />
-                        <span>{adminDestination.label}</span>
-                      </Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ) : null}
                 {showAutomations ? (
                   <SidebarMenuItem>
                     <SidebarMenuButton

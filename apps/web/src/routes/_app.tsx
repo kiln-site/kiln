@@ -1,4 +1,3 @@
-import { RememberInstance } from "@/lib/recent-instances"
 import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
 
@@ -37,10 +36,8 @@ export const Route = createFileRoute("/_app")({
 })
 
 function AuthenticatedApp() {
-  const { user } = Route.useRouteContext()
   return (
     <UserDialogHost>
-      <RememberInstance userId={user.id} />
       <Outlet />
     </UserDialogHost>
   )

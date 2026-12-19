@@ -716,7 +716,7 @@ export const homeDestinations = [
     icon: LayoutDashboard,
     label: "Dashboard",
     to: "/",
-    keywords: ["home", "recent", "favorites"],
+    keywords: ["home", "kiln", "dashboard"],
   },
   {
     icon: Variable,
@@ -726,41 +726,30 @@ export const homeDestinations = [
   },
 ] as const satisfies ReadonlyArray<NavigationDestination>
 
-export const adminDestination = {
-  icon: ShieldCheck,
-  label: "Platform admin",
-  to: "/kiln",
-  keywords: ["kiln", "administration"],
-} as const
-
 export const adminPages = [
   {
     icon: Users,
     label: "Users",
     to: "/kiln/users",
     keywords: ["access", "invitations"],
-    description: "Manage accounts, invitations and platform access.",
   },
   {
     icon: ShieldAlert,
     label: "Security",
     to: "/kiln/security",
     keywords: ["cve", "recovery", "vulnerabilities"],
-    description: "Review security findings and save your recovery code.",
   },
   {
     icon: ShieldCheck,
     label: "Policies",
     to: "/kiln/policies",
     keywords: ["rules", "security"],
-    description: "Set security rules for instances.",
   },
   {
     icon: Settings2,
-    label: "Platform settings",
+    label: "Settings",
     to: "/kiln/settings",
-    keywords: ["configuration", "installation"],
-    description: "Configure Hearth and defaults for every Relay.",
+    keywords: ["configuration", "installation", "platform settings"],
   },
 ] as const
 
@@ -771,9 +760,7 @@ export const systemDestination = {
   keywords: ["hearth", "mysql", "cache", "traefik", "repair", "services"],
 } as const
 
-export const kilnDestinations = [
-  adminDestination,
-  ...adminPages,
+export const systemPages = [
   systemDestination,
   {
     icon: Table2,
@@ -797,6 +784,8 @@ export const kilnDestinations = [
     to: "/kiln/terminal",
   },
 ] as const
+
+export const kilnDestinations = [...systemPages, ...adminPages] as const
 
 // Granted on the Relay itself.
 export function canAccessRelayPermission(
@@ -944,13 +933,14 @@ export function canAccessAccessManagement(
   )
 }
 
+export function canReadSchedules(capabilities: NavigationAccessCapabilities) {
+  return hasScopedPermission(capabilities, "schedule.read")
+}
+
 export function canAccessAutomations(
   capabilities: NavigationAccessCapabilities
 ): boolean {
-  return (
-    hasScopedPermission(capabilities, "schedule.read") ||
-    canUseSyncs(capabilities)
-  )
+  return canReadSchedules(capabilities) || canUseSyncs(capabilities)
 }
 
 /** Syncs write files, so they're for whoever may edit files somewhere. */

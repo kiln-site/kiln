@@ -1,6 +1,4 @@
 export type GlobalSection =
-  | "dashboard"
-  | "variables"
   | "access"
   | "activity"
   | "backups"
@@ -13,8 +11,6 @@ export type GlobalSection =
 export function globalSectionFromRouteId(
   routeId: string | undefined
 ): GlobalSection {
-  if (routeId === "/") return "dashboard"
-  if (routeId === "/_app/variables") return "variables"
   if (routeId?.startsWith("/_app/infra")) return "infra"
   if (routeId?.startsWith("/_app/backups")) return "backups"
   if (routeId?.startsWith("/_app/automations")) return "automations"
@@ -23,4 +19,14 @@ export function globalSectionFromRouteId(
   if (routeId === "/_app/notifications") return "notifications"
   if (routeId?.startsWith("/_app/settings")) return "settings"
   return null
+}
+
+// The signed-in home and Variables share Kiln's instance workspace.
+// Only the routes under /kiln require platform administration.
+export function isKilnRoute(routeId: string | undefined) {
+  return (
+    routeId === "/" ||
+    routeId === "/_app/variables" ||
+    routeId?.startsWith("/_app/kiln") === true
+  )
 }

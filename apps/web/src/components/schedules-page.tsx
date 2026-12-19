@@ -18,10 +18,6 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query"
 import {
-  Rocket,
-  ShieldCheck,
-  BrushCleaning,
-  Download,
   ArrowDown,
   ArrowUp,
   Check,
@@ -31,7 +27,6 @@ import {
   CircleCheck,
   CircleHelp,
   CircleX,
-  Code2,
   Copy,
   EllipsisVertical,
   FolderSync,
@@ -43,10 +38,8 @@ import {
   Pencil,
   Play,
   Plus,
-  Power,
   RefreshCw,
   Server,
-  Timer,
   Trash2,
   TriangleAlert,
   X,
@@ -149,7 +142,14 @@ import {
 import { statusColumnWidth } from "@/components/instance-name-presentation"
 import { RelativeTime } from "@/components/relative-time"
 import { StatusIndicator } from "@/components/status-indicator"
-import { BackupIcon } from "@/components/backup-icon"
+import {
+  ActionIcon,
+  RunStatusDot,
+  actionDetails,
+  durationLabel,
+  scheduleNextRun,
+  type Schedule,
+} from "@/components/schedule-presentation"
 import {
   DrawerPopover,
   DrawerPopoverContent,
@@ -238,12 +238,10 @@ import { getRelaySnapshot } from "@/server/relay"
 import {
   createSchedule,
   deleteSchedule,
-  getSchedules,
   runScheduleNow,
   updateSchedule,
 } from "@/server/schedules"
 
-type Schedule = Awaited<ReturnType<typeof getSchedules>>[number]
 type RelaySnapshot = Awaited<ReturnType<typeof getRelaySnapshot>>
 type BackupStorage = Awaited<ReturnType<typeof getBackupStorage>>[number]
 type EditorMode = { kind: "create" } | { kind: "edit"; schedule: Schedule }
@@ -4110,24 +4108,6 @@ function DeleteScheduleDialog({
   )
 }
 
-function RunStatusDot({
-  status,
-}: {
-  status: Schedule["runs"][number]["status"]
-}) {
-  const label = status.replaceAll("_", " ")
-  return (
-    <span
-      className={`type-label inline-flex items-center gap-1.5 capitalize ${status === "succeeded" ? "text-emerald-400" : status === "failed" || status === "interrupted" ? "text-destructive" : status === "partial" || status === "running" ? "text-amber-300" : "text-muted-foreground"}`}
-    >
-      <span
-        className={`size-1.5 shrink-0 rounded-full ${status === "succeeded" ? "bg-emerald-400" : status === "failed" || status === "interrupted" ? "bg-destructive" : status === "partial" || status === "running" ? `${status === "running" ? "animate-pulse " : ""}bg-amber-400` : "bg-muted-foreground"}`}
-      />
-      <span className="hidden sm:inline">{label}</span>
-    </span>
-  )
-}
-
 function RunResultIcon({
   status,
   className,
@@ -4182,64 +4162,6 @@ function TargetIcon({
   return <Icon className={className} aria-hidden="true" />
 }
 
-const actionDetails = {
-  console_command: {
-    label: "Command",
-    icon: Code2,
-    description: "Run a console or shell command",
-  },
-  backup: {
-    label: "Backup",
-    icon: BackupIcon,
-    description: "Create a backup to a destination",
-  },
-  power: {
-    label: "Power",
-    icon: Power,
-    description: "Start, stop, or restart instances",
-  },
-  wait: {
-    label: "Wait",
-    icon: Timer,
-    description: "Pause before the next action",
-  },
-  deploy: {
-    label: "Deploy",
-    icon: Rocket,
-    description: "Redeploy an instance",
-  },
-  check_updates: {
-    label: "Check for updates",
-    icon: RefreshCw,
-    description: "Check Kiln or instance versions",
-  },
-  security_scan: {
-    label: "Security scan",
-    icon: ShieldCheck,
-    description: "Scan vulnerabilities or refresh inventory",
-  },
-  docker_cleanup: {
-    label: "Docker cleanup",
-    icon: BrushCleaning,
-    description: "Remove unused images and build cache",
-  },
-  sync: {
-    label: "Sync",
-    icon: FolderSync,
-    description: "Sync files from GitHub",
-  },
-  run_schedule: {
-    label: "Run schedule",
-    icon: ListTodo,
-    description: "Run another schedule and wait",
-  },
-  update_kiln: {
-    label: "Update Kiln",
-    icon: Download,
-    description: "Update Hearth and all Relays",
-  },
-}
-
 const scheduleActionItems = scheduleActionTypeSchema.options.map((type) => {
   const { label, description } = actionDetails[type]
   return {
@@ -4261,17 +4183,6 @@ const scheduleActionItems = scheduleActionTypeSchema.options.map((type) => {
 const standardScheduleActionItems = scheduleActionItems.filter(
   ({ key }) => !scheduleRequiresAdmin(key)
 )
-
-function ActionIcon({
-  type,
-  className,
-}: {
-  type: ScheduleAction["type"]
-  className?: string
-}) {
-  const Icon = actionDetails[type].icon
-  return <Icon className={className} aria-hidden="true" />
-}
 
 function actionLabel(type: ScheduleAction["type"]) {
   return actionDetails[type].label
@@ -4772,15 +4683,6 @@ function historySearchText(entry: AutomationHistoryEntry) {
   ].join(" ")
 }
 
-function durationLabel(durationMs: number) {
-  const safeDuration = Math.max(0, durationMs)
-  if (safeDuration < 1_000) return `${safeDuration} ms`
-  if (safeDuration < 60_000) return `${(safeDuration / 1_000).toFixed(1)} s`
-  const minutes = Math.floor(safeDuration / 60_000)
-  const seconds = Math.round((safeDuration % 60_000) / 1_000)
-  return `${minutes}m ${seconds}s`
-}
-
 /** In the browser's time zone, or `timeZone` where the label is rendered on the server too. */
 function timestampLabel(date: Date, timeZone?: string) {
   let formatter = timestampFormatters.get(timeZone ?? "")
@@ -4802,17 +4704,6 @@ function fullTimestampLabel(date: Date) {
     timeStyle: "long",
   })
   return fullTimestampFormatter.format(date)
-}
-
-function scheduleNextRun(schedule: Schedule) {
-  if (schedule.hearthNextRunAt != null)
-    return schedule.hearthNextRunAt ? new Date(schedule.hearthNextRunAt) : null
-  const times = schedule.deployments.flatMap((deployment) =>
-    deployment.nextRunAt ? [new Date(deployment.nextRunAt)] : []
-  )
-  return (
-    times.sort((left, right) => left.getTime() - right.getTime())[0] ?? null
-  )
 }
 
 function scheduleLastRun(
