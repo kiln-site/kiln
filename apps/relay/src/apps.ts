@@ -542,11 +542,17 @@ export class AppDriver {
   }
 
   async get(appId: string): Promise<RelayApp> {
-    const app = (await this.#existing()).find(
-      (candidate) => candidate.id === appId
-    )
-    if (!app) throw new Error("App not found")
-    return app
+    // An App exists from the moment its network is created, even before
+    // its first deploy. Only inspect containers belonging to this App.
+    const [containers, networks, host] = await Promise.all([
+      this.#appContainers(appId),
+      this.#networks(),
+      this.#hostDataDirectory(),
+    ])
+    if (!containers.length && !networks.includes(appId))
+      throw new Error("App not found")
+    await this.#restoreDeployment(appId)
+    return this.#toApp(appId, containers, host)
   }
 
   /** Creates an app's network and data directory, calling `onPhase` first. */
