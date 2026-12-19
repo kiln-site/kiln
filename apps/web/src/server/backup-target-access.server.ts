@@ -1,21 +1,17 @@
-import {
-  relayVolumesSchema,
-  type BackupTarget,
-  type BackupTargetKind,
-} from "@workspace/contracts"
+import { type BackupTarget, type BackupTargetKind } from "@workspace/contracts"
 
 import {
   PermissionDeniedError,
   ResourceNotFoundError,
   StateConflictError,
 } from "@/effect/errors"
+import { readRelayVolumes } from "@/lib/volume-reads.server"
 import { isPlatformAdmin, listUserGrants } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   grantsAllowBackup,
   type BackupAction,
 } from "@/lib/backup-target-permissions"
-import { relayRpc } from "@/lib/relay-connection"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { grantHasPermission } from "@/lib/permissions"
 
@@ -82,9 +78,7 @@ export async function volumeUsersOf(
   relay: PersistedRelay,
   userId: string
 ): Promise<(volumeId: string) => Array<string> | null> {
-  const { protection, volumes } = relayVolumesSchema.parse(
-    await relayRpc(relay, "relay.volumes.read", {}, 30_000, userId)
-  )
+  const { protection, volumes } = await readRelayVolumes(relay, userId)
   return (volumeId) => {
     const volume = volumes.find((candidate) => candidate.id === volumeId)
     if (!volume) return null

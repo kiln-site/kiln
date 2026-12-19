@@ -839,6 +839,25 @@ export const relayUncoveredMountSchema = z.object({
   // The volume's Docker name, or the path on the node.
   source: z.string(),
 })
+// The table needs sizes. Backup and deletion checks need the complete
+// inventory, including missing references and mounts outside managed data.
+export const relayVolumeReadSchema = z.discriminatedUnion("view", [
+  z.strictObject({ view: z.literal("inventory") }),
+  z.strictObject({
+    view: z.literal("names"),
+    id: relayVolumeIdSchema.nullable(),
+  }),
+  z.strictObject({ view: z.literal("table") }),
+  z.strictObject({ view: z.literal("app"), appId: volumeAppIdSchema }),
+  // Include configurations that haven't reached the Relay's import yet.
+  z.strictObject({
+    view: z.literal("app-backups"),
+    appId: volumeAppIdSchema,
+    configured: z.array(relayVolumeIdSchema).max(64),
+  }),
+])
+export type RelayVolumeRead = z.infer<typeof relayVolumeReadSchema>
+
 export const relayVolumesSchema = z.object({
   // Whether the Relay can reach its host's files, and so volumes' contents.
   filesAvailable: z.boolean(),
@@ -858,6 +877,14 @@ export const relayVolumesSchema = z.object({
   ),
   uncovered: z.array(relayUncoveredMountSchema),
   volumes: z.array(relayVolumeSchema),
+})
+export const relayVolumeNamesSchema = z.object({
+  volumes: z.array(
+    relayVolumeSchema.pick({ id: true, name: true, dockerName: true })
+  ),
+})
+export const relayVolumeTableSchema = relayVolumesSchema.omit({
+  uncovered: true,
 })
 /**
  * The volumes an App's backup takes with it: every Kiln volume it uses,

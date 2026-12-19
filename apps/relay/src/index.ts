@@ -120,6 +120,7 @@ import {
   type RelayProxyTrialInput,
   relayStorageSyncSchema,
   relayVolumeCreateSchema,
+  relayVolumeReadSchema,
   relayVolumeDeleteSchema,
   relayDockerCleanupInputSchema,
   relayDockerPolicyWriteSchema,
@@ -3046,11 +3047,21 @@ async function executeControlRequest(
       )
       return {}
     }
-    case "relay.volumes.read":
-      return {
-        ...(await runRelayEffect("relay.volumes.read", volumes.list())),
-        filesAvailable: await hostFiles.ready(),
+    case "relay.volumes.read": {
+      const read = relayVolumeReadSchema.parse(request.payload)
+      if (read.view === "names") {
+        return runRelayEffect("relay.volumes.read", volumes.names(read.id))
       }
+      const [listing, filesAvailable] = await Promise.all([
+        runRelayEffect("relay.volumes.read", volumes.list(read)),
+        hostFiles.ready(),
+      ])
+      if (read.view === "table") {
+        const { measuring, missing, protection, volumes } = listing
+        return { filesAvailable, measuring, missing, protection, volumes }
+      }
+      return { ...listing, filesAvailable }
+    }
     case "relay.docker.policy.read":
       return runRelayEffect("relay.docker.policy.read", dockerCleanup.policy())
     case "relay.docker.policy.write":

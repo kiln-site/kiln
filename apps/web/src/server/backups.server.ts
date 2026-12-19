@@ -5,9 +5,9 @@ import {
   ResourceNotFoundError,
   StateConflictError,
 } from "@/effect/errors"
+import { readAppVolumes } from "@/lib/volume-reads.server"
 import {
   relaySnapshotSchema,
-  relayVolumesSchema,
   type AccessGrantScopeType,
   type BackupArtifactKind,
   type BackupDownloadFormat,
@@ -1139,16 +1139,12 @@ async function appBackupFilter(
       loadAppConfigEffect(app.relayId, app.appId)
     ),
     recoverPromise(
-      async () => {
-        const relay = (await listPersistedRelays()).find(
-          (candidate) => candidate.id === app.relayId && candidate.enabled
-        )
-        return relay
-          ? relayVolumesSchema.parse(
-              await relayRpc(relay, "relay.volumes.read", {}, 10_000, userId)
-            )
-          : null
-      },
+      // Saved IDs are unioned in below, including ones the Relay hasn't imported.
+      async () => readAppVolumes(
+        await activeRelay(app.relayId),
+        { view: "app-backups", appId: app.appId, configured: [] },
+        { subject: userId, timeoutMs: 10_000 }
+      ),
       () => null
     ),
   ])

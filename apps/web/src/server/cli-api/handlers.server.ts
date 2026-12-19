@@ -241,6 +241,7 @@ import {
   createVolume,
   deleteVolumeFor,
   relayVolumesFor,
+  relayVolumeNamesFor,
   renameVolume,
 } from "@/server/relay-volumes.server"
 import {
@@ -3097,11 +3098,11 @@ const ports = HttpApiBuilder.group(CliApi, "ports", (handlers) =>
     )
 )
 
-type RelayVolumeRead = Awaited<
+type CliVolumeRow = Awaited<
   ReturnType<typeof relayVolumesFor>
 >["volumes"][number]
 
-const cliVolume = (volume: RelayVolumeRead) => ({
+const cliVolume = (volume: CliVolumeRow) => ({
   id: volume.id,
   name: volume.name,
   kind: volume.kind,
@@ -3163,7 +3164,7 @@ const volumesAmong = (id: string) =>
         filesAvailable: boolean
         measuring: boolean
         referencesKnown: boolean
-        volumes: ReadonlyArray<RelayVolumeRead>
+        volumes: ReadonlyArray<CliVolumeRow>
       }> => {
         if (holder.kind !== "relay") {
           return appVolumesFor(user, {
@@ -3215,10 +3216,10 @@ const volumeAmong = (
 
 // One of them, by its ID, or its name where only one has it. A name can
 // look like an ID, so one that's another volume's ID too names neither.
-const namedVolume = (
-  volumes: ReadonlyArray<RelayVolumeRead>,
+const namedVolume = <V extends Pick<CliVolumeRow, "id" | "name" | "dockerName">>(
+  volumes: ReadonlyArray<V>,
   name: string
-): Effect.Effect<RelayVolumeRead, CliNotFound | CliInvalid> => {
+): Effect.Effect<V, CliNotFound | CliInvalid> => {
   const wanted = name.trim()
   const [first, ...others] = volumes.filter(
     (volume) => volume.id === name || volume.name === wanted
@@ -3441,7 +3442,7 @@ const mountSource = (
           return { type: "volume" as const, volumeId: source.volume }
         }
         const { volumes } = yield* promiseEffect(() =>
-          relayVolumesFor(user, app.relayId)
+          relayVolumeNamesFor(user, app.relayId)
         )
         const volume = yield* namedVolume(volumes, source.volume)
         if (volume.id === null) {

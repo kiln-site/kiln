@@ -6,7 +6,6 @@ import {
   relayControlDeadlineMs,
   relaySnapshotSchema,
   relaySubject,
-  relayVolumesSchema,
 } from "@workspace/contracts"
 import { Cause, Duration, Effect, Schema } from "effect"
 import { Activity, DurableClock } from "effect/workflow"
@@ -17,6 +16,7 @@ import {
   reserveInstanceBackupEffect,
   reserveResourceBackupEffect,
 } from "@/effect/backups"
+import { readVolumeNames } from "@/lib/volume-reads.server"
 import { promiseEffect } from "@/effect/promise"
 import {
   finalBackupStateEffect,
@@ -724,9 +724,7 @@ const resourceOnRelay = (input: DeletionInput) =>
       )
     }
     if (input.kind === "volume") {
-      const { volumes } = relayVolumesSchema.parse(
-        await relayRpc(relay, "relay.volumes.read", {}, 30_000)
-      )
+      const { volumes } = await readVolumeNames(relay, input.resourceId)
       return volumes.some((volume) => volume.id === input.resourceId)
     }
     // An App is never asked after: see deleteAppOnRelay.

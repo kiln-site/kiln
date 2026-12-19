@@ -73,6 +73,79 @@ async function listed(volumes: RelayVolumes) {
 }
 
 describe("Relay volumes", () => {
+  it("scopes shared mounts, missing references and saved volumes to the App being read", async () => {
+    const harness = await relayHarness()
+    const volumes = await relayVolumes(harness)
+    const other = "b".repeat(12)
+    const missing = "c".repeat(40)
+    const saved = "d".repeat(40)
+    const unrelated = "e".repeat(40)
+    await pairHearth(harness, "hearth-a")
+    await harness.apps.create({ id: appId, name: "Website" })
+    await harness.apps.create({ id: other, name: "Worker" })
+    const shared = await run(volumes.create(volumeId, "Shared"))
+    await run(volumes.create(saved, "Saved"))
+    await run(volumes.create(unrelated, "Other"))
+    for (const id of [appId, other]) {
+      fakeDocker.addContainer({
+        name: id,
+        labels: {
+          "kiln.app.id": id,
+          "kiln.relay.owned": "true",
+          "kiln.relay.owner": TEST_NAMESPACE,
+          "kiln.resource.kind": "app",
+        },
+        mounts: [
+          { destination: "/data", source: shared.dockerName, type: "volume" },
+          { destination: "/temp", source: id.padEnd(64, "0"), type: "volume" },
+        ],
+      })
+    }
+    await run(
+      volumes.importAppReferences(
+        "hearth-a",
+        connect(volumes, "hearth-a"),
+        [
+          { appId, volumeIds: [missing] },
+          { appId: other, volumeIds: [unrelated, missing] },
+        ],
+        []
+      )
+    )
+    await run(volumes.rename(saved, "Unpublished"))
+    expect((await run(volumes.names(saved))).volumes).toEqual([
+      {
+        id: saved,
+        name: "Unpublished",
+        dockerName: volumes.dockerName(saved, "Saved"),
+      },
+    ])
+    const app = await run(volumes.list({ view: "app", appId }))
+    expect(app.volumes.map((v) => v.id)).toEqual([volumeId])
+    expect(app.volumes[0]?.mounts.map((m) => m.resourceId)).toEqual([appId])
+    expect(app.missing).toEqual([{ appId, volumeId: missing }])
+    expect(app.uncovered.map((m) => m.appId)).toEqual([appId])
+    const preview = await run(
+      volumes.list({ view: "app-backups", appId, configured: [saved] })
+    )
+    expect(preview.volumes.flatMap((v) => (v.id ? [v.id] : [])).sort()).toEqual(
+      [volumeId, saved]
+    )
+    const all = await run(volumes.list())
+    expect(all.uncovered.map((m) => m.appId).sort()).toEqual([appId, other])
+    expect(all.volumes.find((v) => v.id === volumeId)?.mounts).toHaveLength(2)
+    const table = await run(volumes.list({ view: "table" }))
+    expect(table.missing).toEqual([
+      { appId, volumeId: missing },
+      { appId: other, volumeId: missing },
+    ])
+    expect(table.volumes.flatMap((v) => (v.id ? [v.id] : [])).sort()).toEqual([
+      volumeId,
+      saved,
+      unrelated,
+    ])
+  })
+
   it("makes a Docker volume named after its ID and name, labeled as the Relay's", async () => {
     const volumes = await relayVolumes()
 

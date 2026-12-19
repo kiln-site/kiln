@@ -26,7 +26,8 @@ export function appVolumesOf(
 /**
  * Whether a volume is one App's alone: a Kiln volume that App uses, which
  * no other App names or mounts and no other container mounts. Such a volume
- * can be deleted once its App is gone.
+ * can be deleted once its App is gone. Only pass a full inventory row.
+ * An App-scoped read deliberately omits other Apps sharing the volume.
  */
 export function appOwnsVolume(volume: RelayVolume, appId: string): boolean {
   return (

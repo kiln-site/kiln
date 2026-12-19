@@ -78,6 +78,8 @@ Kiln's own, replacing the mclo.gs upload game servers have now.
   Relays with `"all"`. Check access before contacting Relays.
 - Scope SQL and Docker reads at the source. Reuse `relayRpc` and the
   existing [Relay operation plan](relay-operations.md).
+  In `volume-reads.server.ts`, App views omit other users of shared
+  volumes. Always use full inventory for ownership and deletion checks.
 - Start independent reads together after route guards. Stream slow reads
   with `renderRead` and defer picker data until needed. Measure time to
   usable rows and CLI completion on populated hosts.

@@ -13,6 +13,13 @@ import {
 
 export const RELAY_OWNER_LABEL = "kiln.relay.owner"
 
+/** Narrow Docker listings before reading labels. Check Relay ownership too. */
+export function appFilters(appId: string) {
+  return {
+    label: ["kiln.resource.kind=app", `kiln.app.id=${physicalKey(appId)}`],
+  }
+}
+
 export interface RelayResourceNames {
   // The name an app's service answers to on its network, which routes and
   // connections reach it by. An App from before 12-character IDs keeps the

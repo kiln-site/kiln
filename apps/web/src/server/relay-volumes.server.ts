@@ -3,11 +3,16 @@ import { Effect } from "effect"
 import {
   RELAY_VOLUME_REFERENCES_PENDING,
   relayVolumeSchema,
-  relayVolumesSchema,
 } from "@workspace/contracts"
 import { z } from "zod"
 
 import { ResourceNotFoundError, StateConflictError } from "@/effect/errors"
+import {
+  readAppVolumes,
+  readRelayVolumes,
+  readVolumeTable,
+  readVolumeNames,
+} from "@/lib/volume-reads.server"
 import { importRelayAppVolumeReferencesEffect } from "@/effect/managed-apps"
 import { promiseEffect } from "@/effect/promise"
 import { requireRelayPermission } from "@/lib/access-control"
@@ -48,20 +53,23 @@ import { authorizedRelayFor } from "@/server/relay-access"
 // A Relay's volumes, read and changed for its Volumes page, an App's, and
 // the CLI alike (`relay-volumes.ts` holds the pages' server functions).
 
-// A Relay's Docker named volumes, with what mounts and uses each, what Apps
-// mount that no volume Kiln manages holds, and whether the Relay knows yet
-// which volumes every Hearth's Apps' configurations name; Hearth sends its
-// own when it connects. Docker measures every volume for their sizes, so
-// this can take a while. Its page and the CLI read them alike.
+export async function relayVolumeNamesFor(
+  user: AuthenticatedUser,
+  relayId: string
+) {
+  const relay = await authorizedRelayFor(user, relayId, "relay.read")
+  return readVolumeNames(relay, null)
+}
+
+// The Relay table and CLI show sizes and usage. The backup picker shares
+// this read and needs missing references to block incomplete backups.
 export async function relayVolumesFor(
   user: AuthenticatedUser,
   relayId: string
 ) {
   const relay = await authorizedRelayFor(user, relayId, "relay.read")
-  const { filesAvailable, measuring, missing, protection, uncovered, volumes } =
-    relayVolumesSchema.parse(
-      await databaseRpc(relay, "relay.volumes.read", {}, 30_000)
-    )
+  const { filesAvailable, measuring, missing, protection, volumes } =
+    await readVolumeTable(relay)
   // This Hearth's own import failed and is being sent again.
   const { relayVolumeReferencesState } = await import("@/lib/relay-connection")
   const retrying =
@@ -69,10 +77,8 @@ export async function relayVolumesFor(
   return {
     filesAvailable,
     measuring,
-    // Volumes Apps name that the Relay doesn't have.
     missing,
     protection: { ...protection, retrying },
-    uncovered,
     volumes,
   }
 }
@@ -89,15 +95,10 @@ export async function appVolumesFor(
 ) {
   const { relay } = await authorizedAppFor(user, data, "app.read")
   const { filesAvailable, measuring, protection, uncovered, volumes } =
-    relayVolumesSchema.parse(
-      await databaseRpc(
-        relay,
-        "relay.volumes.read",
-        {},
-        30_000,
-        undefined,
-        signal
-      )
+    await readAppVolumes(
+      relay,
+      { view: "app", appId: data.appId },
+      signal ? { signal } : {}
     )
   // Only whether: why not names other Hearths, which are the Relay's.
   return {
@@ -280,10 +281,7 @@ async function deletableVolume(
   relay: Parameters<typeof databaseRpc>[0],
   volumeId: string
 ) {
-  const read = async () =>
-    relayVolumesSchema.parse(
-      await databaseRpc(relay, "relay.volumes.read", {}, 30_000)
-    )
+  const read = () => readRelayVolumes(relay)
   let listed = await read()
   if (!listed.protection.ready) {
     await importVolumeReferences(relay.id)
