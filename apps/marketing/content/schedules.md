@@ -15,6 +15,12 @@ Choose a tag under **Targets** for a [nightly backup that follows a tag](/tags).
 
 Custom cron uses UTC. Presets convert local time to UTC when saved. Hover over **Next** for the time in your browser’s time zone. Check it after daylight saving changes.
 
+## See upcoming runs
+
+Open **Automations → Calendar** to compare schedules in your browser’s time zone. The strip starts at the current hour. Each tile covers one hour. The brightest tile marks the next run, and lighter shading marks later runs. Hover over or tap a shaded tile to see the first scheduled time in that hour.
+
+Use the arrows to browse future 24-hour blocks and **Now** to return. **Next run** always shows the next time reported by Hearth or the Relay, even outside the visible block. Select a schedule name to open its **History**. Manage or pause schedules under **Schedules**.
+
 ## Limit the targets
 
 Selecting a group saves its current members. Add new members to the schedule separately. Limit each step to compatible targets. Commands go to the game console or a shell in the database or selected App service.
