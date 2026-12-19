@@ -23,6 +23,7 @@ import {
 } from "@/lib/file-root-permissions"
 import type { AccessPermission, PlatformPermission } from "@/lib/permissions"
 import {
+  isPlatformAdmin,
   platformRoleHasPermission,
   grantHasPermission,
 } from "@/lib/permissions"
@@ -109,9 +110,7 @@ export async function listUserGrants(
 
 export const listUserGrantsEffect = loadResourceGrantsEffect
 
-export function isPlatformAdmin(user: AuthenticatedUser): boolean {
-  return user.isDevelopmentBypass || user.role === "admin"
-}
+export { isPlatformAdmin }
 
 export function isRelayCreator(user: AuthenticatedUser): boolean {
   return !user.isDevelopmentBypass && user.role === "relay_creator"
@@ -138,6 +137,7 @@ export function hasPlatformPermission(
   return (
     isAccountEnabled(user) &&
     isAccountVerified(user) &&
+    user.adminView !== "personal" &&
     (user.isDevelopmentBypass ||
       platformRoleHasPermission(user.role, permission))
   )

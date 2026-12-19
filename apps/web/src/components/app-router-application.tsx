@@ -1,6 +1,7 @@
 import { Matches, useRouterState } from "@tanstack/react-router"
 import type { RouterState } from "@tanstack/react-router"
 
+import type { AuthenticatedUser } from "@/lib/auth-session"
 import { AppDocument } from "@/components/app-document"
 import { AppRouterErrorBoundary } from "@/components/app-error-page"
 import { AppFrame } from "@/components/app-frame"
@@ -13,11 +14,11 @@ export function AppRouterApplication() {
     select: (state) => state.matches.some((match) => match.routeId === "/_app"),
   })
 
-  const userId = useRouterState({ select: selectSignedInUserId })
+  const user = useRouterState({ select: selectSignedInUser })
 
   return (
     <AppDocument>
-      {userId ? <ActiveAccountFollower userId={userId} /> : null}
+      {user ? <ActiveAccountFollower user={user} /> : null}
       <PageTimingMonitor />
       <ServiceWorker />
       <AppRouterErrorBoundary>
@@ -33,16 +34,20 @@ export function AppRouterApplication() {
   )
 }
 
+type AccountView = Pick<AuthenticatedUser, "id" | "adminView">
+
 // Any page loaded for a signed-in user names that user in its route context.
-function selectSignedInUserId(state: RouterState): string | null {
+function selectSignedInUser(state: RouterState) {
   const context = state.matches.at(-1)?.context as
-    | { user?: { id: string } | null }
+    | { user?: AccountView | null }
     | undefined
-  return context?.user?.id ?? null
+  return context?.user
+    ? { id: context.user.id, adminView: context.user.adminView }
+    : null
 }
 
 /** Keeps this tab acting only as the account it renders. */
-function ActiveAccountFollower({ userId }: { userId: string }) {
-  useFollowActiveAccount(userId)
+function ActiveAccountFollower({ user }: { user: AccountView }) {
+  useFollowActiveAccount(user.id, Boolean(user.adminView))
   return null
 }

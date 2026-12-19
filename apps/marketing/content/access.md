@@ -2,6 +2,12 @@
 
 Invite someone to a specific resource and grant only the actions they need.
 
+## Switch to personal view
+
+Platform administrators see everything by default. Click your name in the sidebar and turn on **Personal view** to see only what you own or what someone has shared with you. A grant on a Relay can include the instances it hosts.
+
+This choice applies to your account across tabs in this browser. The **Platform admin** pages under **Kiln** stay available with full access. Turn off **Personal view** to see everything again.
+
 ## Invite a teammate
 
 1. Open **Access**. Choose one or more Relays, game servers or databases and enter their email.

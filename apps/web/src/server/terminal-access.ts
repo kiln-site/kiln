@@ -1,6 +1,6 @@
 import type { TerminalTarget } from "@workspace/contracts"
 
-import { isPlatformAdmin, requireRelayPermission } from "@/lib/access-control"
+import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { authorizedAppFor } from "@/server/app-access"
@@ -63,7 +63,7 @@ export async function authorizeTerminal(
     // Kiln's own containers are for platform administrators.
     case "platform": {
       const { platformRelay } = await import("@/server/platform-access.server")
-      if (!isPlatformAdmin(user)) {
+      if (user.role !== "admin") {
         throw new Error(
           "Only platform administrators can open Kiln's terminals"
         )

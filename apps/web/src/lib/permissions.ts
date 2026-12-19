@@ -1,3 +1,4 @@
+import type { AuthenticatedUser } from "@/lib/auth-session"
 import { accessPermissions, type AccessPermission } from "@workspace/contracts"
 
 export { accessPermissions }
@@ -5,6 +6,13 @@ export type { AccessPermission }
 
 export const platformRoles = ["admin", "relay_creator", "user"] as const
 export type PlatformRole = (typeof platformRoles)[number]
+
+export function isPlatformAdmin(user: AuthenticatedUser): boolean {
+  return (
+    user.adminView !== "personal" &&
+    (user.isDevelopmentBypass || user.role === "admin")
+  )
+}
 
 export const platformPermissions = [
   "platform.appearance.manage-default",

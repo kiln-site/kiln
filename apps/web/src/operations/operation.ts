@@ -19,6 +19,7 @@ import { runAppEffect } from "@/effect/runtime"
 import { shownInActivity, type ConfigurationSummary } from "@/lib/activity"
 import { publishActivity } from "@/lib/activity-realtime.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { isPlatformAdmin } from "@/lib/permissions"
 import {
   recordOperationAudit,
   type AuditActor,
@@ -193,7 +194,7 @@ export const platformAdministrator = (
 ): Effect.Effect<AuthenticatedUser, Error> =>
   signedIn(user).pipe(
     Effect.filterOrFail(
-      (person) => person.role === "admin",
+      isPlatformAdmin,
       () => new Error("Platform administrator required")
     )
   )

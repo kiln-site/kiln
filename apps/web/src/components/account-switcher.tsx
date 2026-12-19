@@ -3,11 +3,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import type { QueryClient } from "@tanstack/react-query"
 import { Check, LoaderCircle, UserRoundPlus, Users } from "lucide-react"
 
+import { Result } from "effect"
+import { Switch } from "@workspace/ui/components/switch"
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { AccountAvatar, UserAvatar } from "@/components/account-avatar"
 import { recoverPromise } from "@/effect/promise"
+import { adminViewStorageKey } from "@/lib/admin-view"
+import { visitedInstance } from "@/lib/recent-pages"
 import { clearAppearanceCache } from "@/lib/appearance"
 import { authClient } from "@/lib/auth-client"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -19,6 +23,7 @@ import {
 } from "@/lib/browser-accounts"
 import {
   getBrowserAccounts,
+  setPersonalView,
   switchBrowserAccountSession,
 } from "@/server/browser-accounts"
 
@@ -193,10 +198,57 @@ export const AccountSwitcherSection = React.memo(
             </a>
           </>
         )}
+        {user.role === "admin" && <PersonalViewSwitch user={user} />}
       </div>
     )
   }
 )
+
+function PersonalViewSwitch({ user }: { user: AuthenticatedUser }) {
+  const [pending, setPending] = React.useState<boolean | null>(null)
+  const changeView = async (personal: boolean) => {
+    setPending(personal)
+    await recoverPromise(
+      async () => {
+        await setPersonalView({ data: personal })
+        Result.try(() =>
+          window.localStorage.setItem(
+            adminViewStorageKey(user.id),
+            String(personal)
+          )
+        )
+        // Discard this view's queries, collections and connections. A resource
+        // detail page may no longer be visible in the narrower view.
+        if (personal && visitedInstance(window.location.pathname))
+          window.location.replace("/dashboard")
+        else window.location.reload()
+      },
+      () => {
+        setPending(null)
+        showToast({ type: "error", message: "Could not switch views" })
+      }
+    )
+  }
+  return (
+    <>
+      <div className="-mx-1 my-1 h-px bg-border" />
+      <label className={cn(menuRowClassName, "cursor-pointer py-2")}>
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium">Personal view</span>
+          <span className="block text-xs text-muted-foreground">
+            Only what I own or what’s shared with me
+          </span>
+        </span>
+        <Switch
+          aria-label="Personal view"
+          checked={pending ?? Boolean(user.adminView)}
+          disabled={pending !== null}
+          onCheckedChange={(checked) => void changeView(checked)}
+        />
+      </label>
+    </>
+  )
+}
 
 /** Prefetches the account list when the pointer or focus nears a trigger. */
 export function useBrowserAccountsPrefetch(enabled: boolean) {

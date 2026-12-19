@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto"
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect, Option, Predicate, Schema } from "effect"
 
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import { loadResourceGrantsEffect } from "@/lib/resource-permissions"
 import { Database } from "@/effect/database"
 import { databaseTable } from "@/lib/database-config"
 import { developmentBypassUserId } from "@/lib/development-bypass"
@@ -19,6 +21,7 @@ import {
   type KilnNotification,
   type NotificationContent,
   type NotificationKind,
+  type NotificationResource,
 } from "@/lib/notifications"
 import { wakePollingWorker } from "@/lib/polling-worker"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -489,6 +492,48 @@ export function publishNotificationChange(userIds: ReadonlyArray<string>) {
   })
 }
 
+type InboxViewer = Pick<AuthenticatedUser, "id" | "adminView">
+
+// Invitations, removals and transfers are addressed to the person. Other
+// alerts may have arrived solely because they administer the platform.
+const personalInbox = Effect.fnUntraced(function* (
+  userId: string,
+  rows: KilnNotification[]
+) {
+  if (!rows.length) return rows
+  const grants = yield* loadResourceGrantsEffect(userId)
+  const readable = ({ type, relayId, id }: NotificationResource) =>
+    grants.some(
+      (grant) =>
+        grant.relayId === relayId &&
+        (grant.resourceType === "relay" ||
+          (grant.resourceType === type && grant.resourceId === id)) &&
+        grant.permissions.includes(`${type}.read`)
+    )
+  return rows.filter(({ content }) => {
+    switch (content.kind) {
+      case "access.invited":
+      case "access.removed":
+      case "resource.migration":
+        return true
+      case "kiln.release":
+      case "kiln.backup-overdue":
+        return false
+      // Summaries include totals for the whole group. Don't show a mixed
+      // report with numbers that don't match the visible resources.
+      case "security.report":
+        return content.resources.every(readable)
+      case "kiln.updated":
+        return (
+          !content.hearth &&
+          Boolean(content.relays?.length && content.relays.every(readable))
+        )
+      default:
+        return readable(content.resource)
+    }
+  })
+})
+
 /**
  * The user's newest notifications, newest first. History is capped so the
  * whole inbox stays one small sync. Unanswered invitations carry their
@@ -496,7 +541,7 @@ export function publishNotificationChange(userIds: ReadonlyArray<string>) {
  * expired never offers Accept and Decline.
  */
 export const listNotificationsEffect = Effect.fn("notifications.list")(
-  function* (userId: string) {
+  function* ({ id: userId, adminView }: InboxViewer) {
     const database = yield* Database
     const rows = yield* database.queryRows<NotificationRow>(
       "notifications.list",
@@ -507,7 +552,7 @@ export const listNotificationsEffect = Effect.fn("notifications.list")(
         LIMIT ${notificationHistoryLimit}`,
       [userId]
     )
-    const notifications = rows.flatMap((row): Array<KilnNotification> => {
+    const decoded = rows.flatMap((row): Array<KilnNotification> => {
       // Rows outlive Kiln versions; skip kinds this version can't show.
       const content = decodeNotificationContent(row.kind, row.data)
       return Option.isSome(content)
@@ -521,6 +566,8 @@ export const listNotificationsEffect = Effect.fn("notifications.list")(
           ]
         : []
     })
+    const notifications =
+      adminView === "personal" ? yield* personalInbox(userId, decoded) : decoded
     const outcomes = yield* invitationOutcomesEffect(
       userId,
       notifications.flatMap(({ content }) =>
@@ -580,7 +627,14 @@ const invitationOutcomesEffect = Effect.fnUntraced(function* (
  * them. Returns the IDs this call marked.
  */
 export const markNotificationsReadEffect = Effect.fn("notifications.markRead")(
-  function* (userId: string, ids: ReadonlyArray<string> | "all") {
+  function* (user: InboxViewer, requested: ReadonlyArray<string> | "all") {
+    const userId = user.id
+    const ids =
+      user.adminView === "personal"
+        ? (yield* listNotificationsEffect(user)).flatMap(({ id }) =>
+            requested === "all" || requested.includes(id) ? [id] : []
+          )
+        : requested
     if (ids !== "all" && !ids.length) return []
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
@@ -634,15 +688,21 @@ export const dismissNotificationEffect = Effect.fn("notifications.dismiss")(
  * delivered after the user looked stays in the inbox.
  */
 export const clearNotificationsEffect = Effect.fn("notifications.clear")(
-  function* (userId: string, through: number) {
+  function* (user: InboxViewer, through: number) {
+    const userId = user.id
+    const ids =
+      user.adminView === "personal"
+        ? (yield* listNotificationsEffect(user)).map(({ id }) => id)
+        : null
+    if (ids?.length === 0) return 0
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
     const result = yield* database.execute(
       "notifications.clear",
       `UPDATE ${databaseTable("notification")}
           SET dismissed_at = ?, read_at = COALESCE(read_at, ?)
-        WHERE user_id = ? AND dismissed_at IS NULL AND created_at <= ?`,
-      [now, now, userId, through]
+        WHERE user_id = ? AND dismissed_at IS NULL AND created_at <= ?${ids ? ` AND id IN (${ids.map(() => "?").join(", ")})` : ""}`,
+      [now, now, userId, through, ...(ids ?? [])]
     )
     return result.affectedRows
   }

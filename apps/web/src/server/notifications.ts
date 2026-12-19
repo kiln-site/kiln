@@ -54,7 +54,7 @@ const ownNotifications = <Input, A, E, R>(definition: {
 export const getNotifications = createServerFn({ method: "GET" }).handler(
   async () => {
     const user = await requireEligibleResourceUser()
-    return runAppEffect("notifications.list", listNotificationsEffect(user.id))
+    return runAppEffect("notifications.list", listNotificationsEffect(user))
   }
 )
 
@@ -62,7 +62,7 @@ const markRead = ownNotifications({
   name: "notifications.markRead",
   doing: "Marking your notifications read",
   run: (user, input: { readonly ids?: ReadonlyArray<string> | undefined }) =>
-    markNotificationsReadEffect(user.id, input.ids ?? "all"),
+    markNotificationsReadEffect(user, input.ids ?? "all"),
 })
 
 /** Marks the given notifications read, or every unread one without `ids`. */
@@ -98,7 +98,7 @@ const clear = ownNotifications({
   name: "notifications.clear",
   doing: "Clearing your notifications",
   run: (user, input: { readonly through: number }) =>
-    clearNotificationsEffect(user.id, input.through),
+    clearNotificationsEffect(user, input.through),
 })
 
 /** Clears everything created at or before `through`, the newest one seen. */

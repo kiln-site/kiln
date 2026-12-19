@@ -63,7 +63,7 @@ export async function requireKilnAccess(
   queryClient: QueryClient
 ): Promise<void> {
   const capabilities = await routeAccessCapabilities(queryClient)
-  if (capabilities.isPlatformAdmin) return
+  if (capabilities.canAdministerKiln) return
   throw redirect({ href: firstAccessibleAppHref(capabilities), replace: true })
 }
 

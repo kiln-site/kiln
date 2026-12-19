@@ -9,7 +9,8 @@ import {
   setRenderedAccount,
 } from "@/lib/browser-accounts"
 import { isSessionRotating } from "@/lib/session-rotation"
-import { getActiveBrowserAccountId } from "@/server/browser-accounts"
+import { adminViewStorageKey } from "@/lib/admin-view"
+import { getActiveBrowserAccount } from "@/server/browser-accounts"
 
 const resumeCheckIntervalMs = 2_000
 
@@ -20,7 +21,10 @@ const resumeCheckIntervalMs = 2_000
  * since storage can be unavailable or skipped by a frozen tab. Hearth refuses
  * this tab's requests meanwhile, see `rendersOtherAccount`.
  */
-export function useFollowActiveAccount(userId: string | null) {
+export function useFollowActiveAccount(
+  userId: string | null,
+  personal?: boolean
+) {
   // Set during render so requests from this tab's first effects carry it.
   setRenderedAccount(userId)
   useEffect(() => {
@@ -36,6 +40,13 @@ export function useFollowActiveAccount(userId: string | null) {
         window.location.reload()
     }
     const onStorage = (event: StorageEvent) => {
+      if (
+        userId &&
+        event.key === adminViewStorageKey(userId) &&
+        personal !== undefined &&
+        event.newValue === String(!personal)
+      )
+        window.location.reload()
       if (event.key === activeAccountStorageKey) reloadIfChanged(event.newValue)
     }
     const onResume = () => {
@@ -62,8 +73,12 @@ export function useFollowActiveAccount(userId: string | null) {
       void ensuringPromise(
         () =>
           recoverPromise(
-            async () =>
-              reloadIfChanged((await getActiveBrowserAccountId()) ?? ""),
+            async () => {
+              const active = await getActiveBrowserAccount()
+              if (personal !== undefined && active.personal !== personal)
+                window.location.reload()
+              else reloadIfChanged(active.id ?? "")
+            },
             () => undefined
           ),
         () => {
@@ -89,5 +104,5 @@ export function useFollowActiveAccount(userId: string | null) {
       window.removeEventListener("focus", onResume)
       document.removeEventListener("visibilitychange", onResume)
     }
-  }, [userId])
+  }, [userId, personal])
 }

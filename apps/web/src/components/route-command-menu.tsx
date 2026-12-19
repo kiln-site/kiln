@@ -225,7 +225,7 @@ export function RouteCommandMenuProvider({
                 />
               </>
             ) : null}
-            {capabilities.isPlatformAdmin ? (
+            {capabilities.canAdministerKiln ? (
               <>
                 <CommandSeparator />
                 <RouteGroup

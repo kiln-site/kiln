@@ -34,8 +34,8 @@ const publicServerFunctions: Record<string, string> = {
     "Lists only accounts this browser holds signed session cookies for",
   "browser-accounts.ts:switchBrowserAccountSession":
     "Authorized by this browser's signed cookie for the chosen session",
-  "browser-accounts.ts:getActiveBrowserAccountId":
-    "Returns only the id of the account this browser's cookie belongs to",
+  "browser-accounts.ts:getActiveBrowserAccount":
+    "Returns the active account ID and browser view so other tabs can follow",
   "browser-accounts.ts:resumeBrowserAccountSession":
     "Activates a session this browser already holds a signed cookie for",
   "backup-downloads.ts:getBackupDownloadShare":
@@ -109,6 +109,7 @@ const readsOverPost: Record<string, string> = {
 // Server functions that change nothing an operation orders: sessions,
 // keystrokes, and signing what the browser takes to a Relay.
 const notOperations: Record<string, string> = {
+  "browser-accounts.ts:setPersonalView": "Sets only this browser's view cookie",
   "browser-accounts.ts:rememberActiveBrowserAccountSession":
     "Sets this browser's account cookie",
   "github-sync.ts:startGitHubConnection":

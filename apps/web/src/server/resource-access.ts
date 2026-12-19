@@ -26,6 +26,7 @@ import type { DatabaseTransaction } from "@/effect/database"
 import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { isPlatformAdmin } from "@/lib/permissions"
 import type { ResourceScope } from "@/lib/resource-permissions"
 import { accessKey, emailKey, exclusive } from "@/operations/lanes"
 import {
@@ -537,12 +538,7 @@ export const getResourceInvitation = createServerFn({ method: "GET" })
       [data.id ?? createHash("sha256").update(data.token!).digest("hex")]
     )
     const row = rows[0]
-    if (
-      !row ||
-      (row.user_id !== user.id &&
-        user.role !== "admin" &&
-        !user.isDevelopmentBypass)
-    )
+    if (!row || (row.user_id !== user.id && !isPlatformAdmin(user)))
       throw new Error("Invitation not found")
     const [direct] = await databasePool.query<Array<SelectionRow>>(
       `SELECT selection_kind, selection_key FROM ${databaseTable("access_selection")} WHERE access_id = ?`,
@@ -616,7 +612,7 @@ const decideInvitation = operation<z.infer<typeof decideInvitationSchema>>()({
         // Only its invitee may accept or decline it, or an administrator
         // accept it for them; only who manages its resource may cancel it.
         Effect.tap(({ person, scope, snapshot }) => {
-          const admin = person.isDevelopmentBypass || person.role === "admin"
+          const admin = isPlatformAdmin(person)
           if (data.force && (!admin || data.decision !== "accept"))
             return Effect.fail(
               new Error(
@@ -675,7 +671,7 @@ async function decideResourceInvitationHandler(
         const invitation = rows[0]
         if (!invitation)
           return yield* Effect.fail(new Error("Invitation not found"))
-        const admin = actor.isDevelopmentBypass || actor.role === "admin"
+        const admin = isPlatformAdmin(actor)
         if (data.force && (!admin || data.decision !== "accept"))
           return yield* Effect.fail(
             new Error(
@@ -1151,7 +1147,7 @@ export const getResourceAccess = createServerFn({ method: "GET" })
     if (data.resourceType === "relay" && data.resourceId !== data.relayId)
       throw new Error("Resource not found")
     const user = await requireEligibleResourceUser()
-    const admin = user.role === "admin" || user.isDevelopmentBypass
+    const admin = isPlatformAdmin(user)
     const grants = admin
       ? []
       : await runAppEffect(
@@ -1355,7 +1351,7 @@ export const getAccessResources = createServerFn({ method: "GET" })
   )
   .handler(async ({ data }) => {
     const user = await requireEligibleResourceUser(),
-      admin = user.role === "admin" || user.isDevelopmentBypass
+      admin = isPlatformAdmin(user)
     if (data.tagId && !admin)
       throw new Error(
         "Only platform administrators can select a tag for access."

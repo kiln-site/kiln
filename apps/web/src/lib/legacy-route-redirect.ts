@@ -1,6 +1,7 @@
 import { redirect } from "@tanstack/react-router"
 
 import { getRelayConnectionState } from "@/server/relay"
+import { isPlatformAdmin } from "@/lib/permissions"
 import { getAuthState } from "@/server/auth"
 
 export async function redirectLegacyPage(
@@ -16,11 +17,7 @@ export async function redirectLegacyPage(
   }
   const connection = await getRelayConnectionState()
   if (connection.status !== "connected") {
-    if (
-      user.isDevelopmentBypass ||
-      user.role === "admin" ||
-      user.role === "relay_creator"
-    ) {
+    if (isPlatformAdmin(user) || user.role === "relay_creator") {
       throw redirect({ to: "/infra/relays", replace: true })
     }
     throw redirect({

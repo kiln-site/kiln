@@ -11,6 +11,10 @@ import { SqlClient } from "effect/sql"
 import { vi } from "vite-plus/test"
 
 import { auth } from "@/lib/auth"
+import { personalViewCookie } from "@/lib/auth-session"
+import { kilnWorkspaceHeader } from "@/lib/admin-view"
+import { isPlatformAdmin } from "@/lib/permissions"
+import { requireAuthenticatedUser } from "@/server/auth"
 import { databaseTableName } from "@/lib/database-config"
 import {
   publishRealtimeChange,
@@ -31,7 +35,9 @@ const token = "target-session-token"
 // The browser cookie for a session, signed as Better Auth signs its own.
 const sessionCookie = Effect.promise(() => auth.$context).pipe(
   Effect.map(({ authCookies, secret }) => {
-    const signature = createHmac("sha256", secret).update(token).digest("base64")
+    const signature = createHmac("sha256", secret)
+      .update(token)
+      .digest("base64")
     const value = encodeURIComponent(`${token}.${signature}`)
     return {
       header: `${authCookies.sessionToken.name}=${value}`,
@@ -95,6 +101,49 @@ const seedTarget = Effect.gen(function* () {
 
 describeMysql("realtime request isolation", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "only the signed-in admin can use the Kiln exception to personal view",
+      () =>
+        Effect.gen(function* () {
+          yield* seedTarget
+          const session = yield* sessionCookie
+          const adminAccess = (
+            path: string,
+            preference: string,
+            kiln = false
+          ) =>
+            Effect.promise(async () => {
+              const headers = new Headers({
+                cookie:
+                  session.header + "; " + personalViewCookie(preference) + "=1",
+              })
+              if (kiln) headers.set(kilnWorkspaceHeader, "kiln")
+              const response = await createServerEntry({
+                fetch: async () =>
+                  new Response(null, {
+                    status: isPlatformAdmin(await requireAuthenticatedUser())
+                      ? 200
+                      : 403,
+                  }),
+              }).fetch(new Request("http://hearth.test" + path, { headers }))
+              return response.status
+            })
+          assert.strictEqual(
+            yield* adminAccess("/kiln/users", "target", true),
+            403
+          )
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`UPDATE ${sql(databaseTableName("user"))} SET role = 'admin' WHERE id = 'target'`
+          assert.strictEqual(yield* adminAccess("/dashboard", "another"), 200)
+          assert.strictEqual(yield* adminAccess("/dashboard", "target"), 403)
+          assert.strictEqual(yield* adminAccess("/kiln/users", "target"), 200)
+          assert.strictEqual(
+            yield* adminAccess("/_serverFn/listUsers", "target", true),
+            200
+          )
+        })
+    )
+
     it.effect("keeps a refreshed session off the publisher's response", () =>
       Effect.gen(function* () {
         yield* seedTarget
@@ -111,7 +160,11 @@ describeMysql("realtime request isolation", () => {
         `
 
         const cookies = yield* publishFromAnotherRequest(
-          { reauthenticate: false, type: "access.changed", userIds: ["target"] },
+          {
+            reauthenticate: false,
+            type: "access.changed",
+            userIds: ["target"],
+          },
           reader
         )
 

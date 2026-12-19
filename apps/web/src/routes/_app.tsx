@@ -15,6 +15,7 @@ import {
   uiPreferencesQueryOptions,
 } from "@/lib/query-options"
 
+import { isKilnPage, kilnDocument } from "@/lib/admin-view"
 import { RememberPage } from "@/lib/recent-pages"
 
 export const Route = createFileRoute("/_app")({
@@ -34,6 +35,15 @@ export const Route = createFileRoute("/_app")({
         to: "/account-status",
         search: { redirect: location.href },
       })
+    }
+    // Cross the workspace boundary with a fresh cache, before any of
+    // the destination's loaders (including preloads) can run.
+    if (
+      user.adminView &&
+      typeof window !== "undefined" &&
+      isKilnPage(location.pathname) !== kilnDocument
+    ) {
+      throw redirect({ href: location.href, reloadDocument: true })
     }
     await context.queryClient.ensureQueryData(accessCapabilitiesQueryOptions())
     return { user }
