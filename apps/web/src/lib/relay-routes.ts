@@ -46,6 +46,36 @@ export function controlOrder(policy: RelayControlPolicy) {
   return availableRoutes(policy.controlRoutes, routeFilter(policy))
 }
 
+// A standby edit must not interrupt a live transfer, even on a fallback.
+// Try a newly preferred path, and reauthenticate when the Relay needs a
+// different dial target (including clearing it).
+export function needsControlReconnect(
+  before: RelayControlPolicy,
+  next: RelayControlPolicy,
+  activeId: string | undefined
+): boolean {
+  if (
+    !activeId ||
+    allowsControlDial(before, "relay") !== allowsControlDial(next, "relay")
+  )
+    return true
+  const previous = controlOrder(before)
+  const order = controlOrder(next)
+  const active = previous.findIndex((r) => r.id === activeId)
+  const current = order.findIndex((r) => r.id === activeId)
+  if (active < 0 || current < 0) return true
+  // A route ID may be reused with a different TLS endpoint.
+  const sameRoute = (a: ControlRoute, b: ControlRoute) =>
+    a.id === b.id &&
+    (!("hostname" in a) ||
+      ("hostname" in b && a.hostname === b.hostname && a.port === b.port))
+  if (!sameRoute(previous[active]!, order[current]!)) return true
+  const alreadyTried = previous.slice(0, active)
+  return order
+    .slice(0, current)
+    .some((route) => !alreadyTried.some((prior) => sameRoute(prior, route)))
+}
+
 export function allowsControlDial(
   policy: RelayControlPolicy,
   opener: RelayControlDirection

@@ -180,7 +180,8 @@ Latency is the round trip of a WebSocket ping on the live connection.
 
 Drag the handles or use their arrow keys to set priority. Kiln tries enabled
 routes in order when connecting. At the dial-out step, Hearth gives the
-Relay eight seconds to connect before trying the next address. **Add route**
+Relay eight seconds to connect once per outage. The Relay retries
+independently and can still connect after that wait. **Add route**
 adds an alternate TLS address for this same Relay. The address must match
 the certificate presented by the Relay or its proxy. The two built-in
 routes follow the Relay's address and Hearth's dial URL. Disable either
@@ -200,8 +201,10 @@ alone doesn’t identify which firewall or access rule is responsible.
 
 A platform administrator can restrict a Relay to **Dial in only** or
 **Dial out only**. The restriction applies even when a manager changes the
-order. With dial out only, Hearth skips public route checks and uses the
-Relay's tunnel for console, desktop, files and backups sent through Hearth.
+order. This controls what Hearth opens or accepts for the paired connection.
+It leaves the Relay's listeners and firewall unchanged. With dial out only,
+Hearth skips public route checks and uses the Relay's tunnel for console,
+desktop, files and backups sent through Hearth.
 Use a join link to pair it again. Disabling dial out tells the Relay to
 forget its target. To switch from dial in only to dial out only, allow both
 directions and put dial out first. Once dial out is active, restrict

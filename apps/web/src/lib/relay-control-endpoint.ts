@@ -119,7 +119,7 @@ function effectiveWebSocketPort(url: URL): number {
   return url.protocol === "wss:" ? 443 : 80
 }
 
-function formatHost(hostname: string): string {
+export function formatHost(hostname: string): string {
   return hostname.includes(":") && !hostname.startsWith("[")
     ? `[${hostname}]`
     : hostname

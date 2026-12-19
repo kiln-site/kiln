@@ -332,10 +332,10 @@ const dialLoop = (
           `Hearth at ${origin} doesn't know this Relay. Trying again in a while.`
         )
       }
-      // A planned disconnect or a standby reply is a reachable Hearth.
-      // Don't carry earlier outages into a requested change of direction.
+      // Reset for a planned disconnect or an established standby. A 1013
+      // means Hearth is still connecting, so repeated attempts back off.
       if (
-        standingBy ||
+        ended.code === relayDialCloseCodes.duplicate ||
         (ended.reached && ended.code === 1000) ||
         Date.now() - startedAt >= STABLE_SESSION_MS
       )

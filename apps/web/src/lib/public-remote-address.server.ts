@@ -55,7 +55,7 @@ export function isPublicRemoteAddress(address: string): boolean {
   )
 }
 
-function normalizeRemoteAddress(value: string): string {
+export function normalizeRemoteAddress(value: string): string {
   const withoutZone = value.split("%", 1)[0] ?? value
   const mappedIpv4 = withoutZone.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/u)
   if (mappedIpv4?.[1]) return mappedIpv4[1]

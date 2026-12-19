@@ -38,7 +38,7 @@ import {
   RouteIssue,
   type ConnectionRouteRow,
 } from "@/components/relay/relay-connection-routes-table"
-import { InfoSection } from "@/components/info-page"
+import { InfoHint, InfoSection } from "@/components/info-page"
 import { MapViewport } from "@/components/infra-map-canvas"
 import { ConnectionMapNode } from "@/components/overview-map-cards"
 import {
@@ -263,6 +263,23 @@ function RouteEditor() {
             <InfoSection
               className="shrink-0 border-x-0 border-t-0"
               title="Route priority"
+              status={
+                <InfoHint
+                  label="About route priority"
+                  title="How routes connect"
+                >
+                  <p>
+                    Hearth tries enabled dial-in addresses in order. At the
+                    dial-out step, it waits up to eight seconds for the Relay to
+                    connect before trying the next address.
+                  </p>
+                  <p>
+                    Direction rules control which connections Hearth opens or
+                    accepts. They don’t close listening ports or hide Hearth’s
+                    IP.
+                  </p>
+                </InfoHint>
+              }
               icon={<Route />}
               action={
                 <>

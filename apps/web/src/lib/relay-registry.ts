@@ -56,6 +56,7 @@ import {
   type ControlRoute,
   allowsControlDial,
   controlOrder,
+  needsControlReconnect,
   type RelayControlDirection,
   type RelayControlPolicy,
 } from "@/lib/relay-routes"
@@ -1204,18 +1205,7 @@ export async function updatePersistedRelay(input: {
   if (changed) {
     const { activeRelayRoute, closeRelayConnection } =
       await import("@/lib/relay-connection")
-    // Edits to standby addresses need no interruption. A change to dial-out
-    // permission does need a fresh handshake to deliver the new target.
-    const previous = controlOrder(before)[0]
-    if (
-      activeRelayRoute(input.id)?.id !== first.id ||
-      previous?.id !== first.id ||
-      ("hostname" in first &&
-        (!("hostname" in previous) ||
-          previous.hostname !== first.hostname ||
-          previous.port !== first.port)) ||
-      allowsControlDial(next, "relay") !== allowsControlDial(before, "relay")
-    ) {
+    if (needsControlReconnect(before, next, activeRelayRoute(input.id)?.id)) {
       closeRelayConnection(input.id)
     }
   }

@@ -58,12 +58,14 @@ import {
 } from "@workspace/contracts"
 import { scheduledBucketBackupRequestSchema } from "@workspace/contracts/schedules"
 
+import { normalizeRemoteAddress } from "@/lib/public-remote-address.server"
 import {
   allowsControlDial,
   controlOrder,
   type RelayControlDirection,
 } from "@/lib/relay-routes"
 import {
+  formatHost,
   hearthDialUrl,
   relayControlSocketUrl,
   relayControlEndpoint,
@@ -1647,10 +1649,9 @@ class RelayConnection {
       const direct = routes.filter((route) => route.id !== "relay")
       const index = direct.length ? this.#attempt % direct.length : 0
       const outgoing = routes.findIndex((route) => route.id === "relay")
-      if (
-        outgoing === index ||
-        (outgoing === direct.length && index === 0 && this.#attempt > 0)
-      ) {
+      // Give dial out one turn per outage. After reaching its slot we
+      // already accept a Relay-initiated socket throughout subsequent retries.
+      if (outgoing === this.#attempt || direct.length === 0) {
         yield* Effect.sleep(RELAY_DIAL_GRACE_MS)
       }
       if (this.#closed) return
@@ -1714,7 +1715,9 @@ class RelayConnection {
         this.routeChecks.set(route.id, {
           cloudflare: this.#ingress["kiln.relay.control.cf_colo"],
           issue: null,
-          address: response.socket.remoteAddress ?? null,
+          address: response.socket.remoteAddress
+            ? formatHost(normalizeRemoteAddress(response.socket.remoteAddress))
+            : null,
         })
       })
       activeSocket.once("unexpected-response", (_request, response) => {

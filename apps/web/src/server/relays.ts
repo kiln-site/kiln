@@ -640,10 +640,7 @@ const checkRelayRoute = operation<z.infer<typeof relayIdSchema>>()({
   name: "relay.publicRoute.check",
   doing: "Checking this Relay's public route",
   authorize: ({ input, user }) => relayAdministration(user, input.id),
-  locks: ({ input }) => [
-    exclusive(relayPart(input.id, "proxy")),
-    shared(relayPart(input.id, "settings")),
-  ],
+  locks: ({ input }) => [exclusive(relayPart(input.id, "proxy"))],
   run: ({ context: { user }, input }) =>
     Effect.gen(function* () {
       const [relay, { tryRelayPublicRoute }] = yield* promiseEffect(() =>

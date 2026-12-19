@@ -1,9 +1,11 @@
 import { assert, layer } from "@effect/vitest"
 import { Effect, Fiber } from "effect"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { afterAll, beforeEach, vi } from "vite-plus/test"
 
 import { disposeAppRuntime } from "@/effect/runtime"
+import { databaseTableName } from "@/lib/database-config"
 import { loadPersistedRelay } from "@/lib/relay-registry"
 import { tryRelayPublicRoute } from "@/server/relay-public-route.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -19,7 +21,8 @@ const relay = vi.hoisted(() => ({
   steps: [] as Array<string>,
 }))
 const route = vi.hoisted(() => ({
-  read: (_url: URL, _answer: string): string | null => null,
+  read: (_url: URL, _answer: string): string | null | Promise<string | null> =>
+    null,
 }))
 
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
@@ -87,6 +90,30 @@ describeMysql("Looking for a Relay's public route", () => {
           const outcome = yield* tryRelayPublicRoute(saved, {
             automatic: false,
           })
+          assert.strictEqual(outcome.status, "through-hearth")
+        })
+    )
+
+    it.effect(
+      "stops probing when a Relay becomes dial-out-only during a certificate trial",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          let restricted = false
+          route.read = async (url, answer) => {
+            if (restricted) throw new Error("Probed after dial in was disabled")
+            if (url.protocol === "http:") return answer
+            await Effect.runPromise(
+              sql`UPDATE ${sql(databaseTableName("relay"))}
+                    SET control_dial = 'relay', control_fallback = FALSE
+                    WHERE id = ${relayId}`
+            )
+            restricted = true
+            return null
+          }
+
+          const outcome = yield* tryRoute()
+          assert.isTrue(restricted)
           assert.strictEqual(outcome.status, "through-hearth")
         })
     )
