@@ -178,7 +178,19 @@ function scheduleMatchesScope(
   )
 }
 
-export function scheduleTargetMatchesScope(
+export function scheduleRunMatchesScope(
+  run: Schedule["runs"][number],
+  scope: ScheduleScope | null
+) {
+  return (
+    !scope ||
+    run.targetRuns.some(({ target }) =>
+      scheduleTargetMatchesScope(target, scope, run.relayId === target.relayId)
+    )
+  )
+}
+
+function scheduleTargetMatchesScope(
   target: ScheduleTarget,
   scope: ScheduleScope,
   onRelay: boolean

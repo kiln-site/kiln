@@ -141,7 +141,7 @@ import {
   actionDetails,
   HideKilnAutomationsButton,
   scheduleNextRun,
-  scheduleTargetMatchesScope,
+  scheduleRunMatchesScope,
   useScopedSchedules,
   type Schedule,
 } from "@/components/schedule-presentation"
@@ -1328,18 +1328,7 @@ function scheduleHistoryRuns(
   for (const schedule of schedules) {
     if (scheduleId && schedule.id !== scheduleId) continue
     for (const run of schedule.runs) {
-      if (
-        scope &&
-        !run.targetRuns.some((targetRun) =>
-          scheduleTargetMatchesScope(
-            targetRun.target,
-            scope,
-            run.relayId === targetRun.target.relayId
-          )
-        )
-      ) {
-        continue
-      }
+      if (!scheduleRunMatchesScope(run, scope)) continue
       runs.push({
         ...run,
         // A step may keep its ID when its configuration changes.
@@ -4646,18 +4635,7 @@ function scheduleLastRun(
   let latest: ScheduleRun | null = null
   for (const run of schedule.runs) {
     if (run.status === "running") continue
-    if (
-      scope &&
-      !run.targetRuns.some((targetRun) =>
-        scheduleTargetMatchesScope(
-          targetRun.target,
-          scope,
-          run.relayId === targetRun.target.relayId
-        )
-      )
-    ) {
-      continue
-    }
+    if (!scheduleRunMatchesScope(run, scope)) continue
     if (!latest || run.finishedAt > latest.finishedAt) latest = run
   }
   return latest

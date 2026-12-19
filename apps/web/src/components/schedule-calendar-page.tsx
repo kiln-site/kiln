@@ -1,11 +1,15 @@
 import * as React from "react"
 import { useSuspenseQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { ChevronLeft, ChevronRight, ListTodo } from "lucide-react"
-import { Result } from "effect"
+import { CalendarDays, ChevronLeft, ChevronRight, ListTodo } from "lucide-react"
 
-import { nextScheduleOccurrence } from "@workspace/contracts/schedules"
 import { Button } from "@workspace/ui/components/button"
+import { Calendar } from "@workspace/ui/components/calendar"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@workspace/ui/components/popover"
 import {
   Tooltip,
   TooltipContent,
@@ -17,39 +21,53 @@ import {
   ActionIcon,
   HideKilnAutomationsButton,
   scheduleNextRun,
+  scheduleRunMatchesScope,
   useScopedSchedules,
   type Schedule,
 } from "@/components/schedule-presentation"
-import { automationScope } from "@/components/schedule-scope"
+import {
+  automationScope,
+  type ScheduleScope,
+} from "@/components/schedule-scope"
 import { schedulesQueryOptions } from "@/lib/query-options"
 import {
-  timeZoneOffsetMinutes,
-  timeZoneShortName,
-  useBrowserTimeZone,
-} from "@/lib/schedule-timing"
+  calendarEvents,
+  calendarPeriod,
+  calendarStart,
+  playheadPosition,
+  type CalendarEvent,
+  type CalendarPeriod,
+  type CalendarStatus,
+  type CalendarView,
+} from "@/lib/schedule-calendar"
+import { timeZoneShortName, useBrowserTimeZone } from "@/lib/schedule-timing"
 
-const hour = 3_600_000
-const day = 24 * hour
-const hours = Array.from({ length: 24 }, (_, i) => i)
 const columns =
   "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-3 @3xl:grid-cols-[minmax(14rem,26%)_minmax(0,1fr)_5rem] @3xl:px-4"
 const strip =
-  "col-span-full row-start-2 flex gap-0.5 @3xl:col-span-1 @3xl:col-start-2 @3xl:row-start-1"
+  "relative col-span-full row-start-2 flex gap-0.5 @3xl:col-span-1 @3xl:col-start-2 @3xl:row-start-1"
+const views = ["day", "week", "month"] as const
+const statuses = {
+  running: { label: "Running", color: "bg-blue-500" },
+  failed: { label: "Failed", color: "bg-red-500" },
+  upcoming: { label: "Upcoming", color: "bg-orange-500" },
+  succeeded: { label: "Success", color: "bg-emerald-500" },
+  partial: { label: "Partial failure", color: "bg-red-500" },
+  interrupted: { label: "Interrupted", color: "bg-red-500" },
+  missed: { label: "Missed", color: "bg-red-500" },
+  noop: { label: "No action", color: "bg-muted-foreground" },
+} satisfies Record<CalendarStatus, { label: string; color: string }>
 
 function calendarFormat(timeZone: string) {
+  const format = (options: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat("en-US", { timeZone, ...options })
   return {
-    clock: new Intl.DateTimeFormat("en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-      timeZone,
-    }),
-    date: new Intl.DateTimeFormat("en-US", {
-      month: "short",
-      day: "numeric",
-      timeZone,
-    }),
-    timeZone,
+    clock: format({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+    date: format({ month: "short", day: "numeric" }),
+    weekday: format({ weekday: "short" }),
+    day: format({ day: "numeric" }),
+    month: format({ month: "long", year: "numeric" }),
+    full: format({ month: "short", day: "numeric", year: "numeric" }),
   }
 }
 
@@ -58,20 +76,19 @@ type CalendarFormat = ReturnType<typeof calendarFormat>
 export function ScheduleCalendarPage() {
   const { data, dataUpdatedAt } = useSuspenseQuery(schedulesQueryOptions())
   const timeZone = useBrowserTimeZone()
-  // The schedules query refreshes throughout the day. Advance the axis on
-  // the local hour without adding another timer or redrawing on every poll.
-  const offset = timeZoneOffsetMinutes(timeZone, dataUpdatedAt) * 60_000
-  const start = Math.floor((dataUpdatedAt + offset) / hour) * hour - offset
-  return <Calendar schedules={data} start={start} timeZone={timeZone} />
+  // The schedules query refreshes every 15 seconds. Only advance the
+  // playhead once a minute, without another timer or repainting every row.
+  const minute = Math.floor(dataUpdatedAt / 60_000) * 60_000
+  return <ScheduleCalendar schedules={data} now={minute} timeZone={timeZone} />
 }
 
-const Calendar = React.memo(function Calendar({
+const ScheduleCalendar = React.memo(function ScheduleCalendar({
   schedules,
-  start,
+  now,
   timeZone,
 }: {
   schedules: Schedule[]
-  start: number
+  now: number
   timeZone: string
 }) {
   const {
@@ -82,73 +99,86 @@ const Calendar = React.memo(function Calendar({
     hasKilnAutomations,
     kilnHidesScoped,
   } = useScopedSchedules(schedules)
-  const [daysAhead, setDaysAhead] = React.useState(0)
-  const from = start + daysAhead * day
+  const [view, setView] = React.useState<CalendarView>("day")
+  const [selected, setSelected] = React.useState<number | null>(null)
+  const start = calendarStart(selected ?? now, timeZone, view)
+  const period = React.useMemo(
+    () => calendarPeriod(start, timeZone, view),
+    [start, timeZone, view]
+  )
   const format = React.useMemo(() => calendarFormat(timeZone), [timeZone])
-  const { date, clock } = format
-  const startZone = timeZoneShortName(timeZone, from)
-  const endZone = timeZoneShortName(timeZone, from + day)
+  const position = playheadPosition(period, now)
   const rows = React.useMemo(
     () =>
       scopedSchedules
-        .flatMap((schedule) => {
-          const next = scheduleNextRun(schedule, selectedScope)
-          return next ? [{ schedule, at: next.getTime() }] : []
-        })
+        .map((schedule) => ({
+          schedule,
+          at: scheduleNextRun(schedule, selectedScope)?.getTime() ?? null,
+        }))
+        .filter(
+          ({ schedule, at }) =>
+            at !== null ||
+            schedule.runs.some(
+              (run) =>
+                run.scheduledAt >= period.start &&
+                run.scheduledAt < period.end &&
+                scheduleRunMatchesScope(run, selectedScope)
+            )
+        )
         .sort(
           (a, b) =>
-            a.at - b.at || a.schedule.name.localeCompare(b.schedule.name)
+            (a.at ?? Infinity) - (b.at ?? Infinity) ||
+            a.schedule.name.localeCompare(b.schedule.name)
         ),
-    [scopedSchedules, selectedScope]
+    [scopedSchedules, selectedScope, period]
   )
+
   return (
     <div className="@container mx-auto w-full max-w-[90rem] px-3 pb-3 sm:px-5 sm:pb-5">
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-1">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1">
+          <Button variant="outline" onClick={() => setSelected(null)}>
+            Today
+          </Button>
           <Button
             variant="outline"
             size="icon"
-            aria-label="Previous 24 hours"
-            disabled={!daysAhead}
-            onClick={() => setDaysAhead(daysAhead - 1)}
+            aria-label={`Previous ${view}`}
+            onClick={() => setSelected(period.previous)}
           >
             <ChevronLeft />
           </Button>
-          <Button
-            variant="outline"
-            disabled={!daysAhead}
-            onClick={() => setDaysAhead(0)}
-          >
-            Now
-          </Button>
+          <PeriodPicker
+            period={period}
+            format={format}
+            onSelect={setSelected}
+          />
           <Button
             variant="outline"
             size="icon"
-            aria-label="Next 24 hours"
-            onClick={() => setDaysAhead(daysAhead + 1)}
+            aria-label={`Next ${view}`}
+            onClick={() => setSelected(period.end)}
           >
             <ChevronRight />
           </Button>
         </div>
-        <div
-          aria-live="polite"
-          className="order-last w-full text-xs font-medium @lg:order-none @lg:ml-1 @lg:w-auto"
-        >
-          {date.format(from)} {clock.format(from)}
-          {startZone !== endZone && ` ${startZone}`} – {date.format(from + day)}{" "}
-          {clock.format(from + day)}
-          <span className="ml-1.5 text-muted-foreground">{endZone}</span>
-        </div>
-        <div className="ml-auto flex items-center gap-4">
-          <div className="type-meta hidden items-center gap-3 text-muted-foreground @3xl:flex">
-            <span className="flex items-center gap-1.5">
-              <span className="size-2.5 bg-primary" />
-              Next run
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="size-2.5 bg-primary/50" />
-              Later runs
-            </span>
+        <div className="flex items-center gap-2 @max-xl:w-full @max-xl:justify-between">
+          <div
+            role="group"
+            aria-label="Calendar view"
+            className="flex divide-x border"
+          >
+            {views.map((option) => (
+              <Button
+                key={option}
+                variant="ghost"
+                aria-pressed={view === option}
+                className="h-7 px-3 text-muted-foreground capitalize aria-pressed:bg-accent aria-pressed:text-primary-ink"
+                onClick={() => setView(option)}
+              >
+                {option}
+              </Button>
+            ))}
           </div>
           {hasKilnAutomations && (
             <HideKilnAutomationsButton
@@ -158,73 +188,214 @@ const Calendar = React.memo(function Calendar({
           )}
         </div>
       </div>
-      <div className="divide-y divide-border/60 border bg-card/40">
+      <div className="border bg-card/40">
         <div
           className={cn(
             columns,
-            "type-technical-label sticky top-0 z-10 bg-card py-2.5 text-muted-foreground"
+            "type-technical-label sticky top-0 z-10 border-b bg-card py-2.5 text-muted-foreground"
           )}
         >
           <span>Schedule</span>
-          <div
-            className={cn(strip, "font-mono text-[0.6875rem] tracking-normal")}
-          >
-            {hours.map(
-              (i) =>
-                i % 3 === 0 && (
-                  <span
-                    key={i}
-                    className={cn("flex-1", i % 6 !== 0 && "hidden @lg:block")}
-                  >
-                    {clock.format(from + i * hour)}
-                  </span>
-                )
-            )}
-          </div>
+          <TimeAxis period={period} format={format} />
           <span className="text-right">Next run</span>
         </div>
-        {rows.map(({ schedule, at }) => (
-          <CalendarRow
-            key={schedule.id}
-            schedule={schedule}
-            at={at}
-            from={from}
-            format={format}
-          />
-        ))}
-        {!rows.length && (
-          <div className="flex flex-col items-center gap-3 px-4 py-12 text-center text-sm text-muted-foreground">
-            {kilnHidesScoped
-              ? "Kiln automations are hidden. Show them with the Kiln button."
-              : "No upcoming runs for this selection."}
-            <Button variant="outline" asChild>
-              <Link to="/automations/schedules" search={automationScope}>
-                View schedules
-              </Link>
-            </Button>
-          </div>
+        <div
+          className="relative divide-y divide-border/60"
+          style={
+            {
+              "--playhead":
+                position === null ? undefined : `${100 * position}%`,
+            } as React.CSSProperties
+          }
+        >
+          {rows.map(({ schedule, at }) => (
+            <CalendarRow
+              key={schedule.id}
+              schedule={schedule}
+              at={at}
+              current={position !== null}
+              scope={selectedScope}
+              period={period}
+              format={format}
+            />
+          ))}
+          {position !== null && rows.length > 0 && (
+            <div
+              className={cn(
+                columns,
+                "pointer-events-none absolute inset-0 hidden items-stretch border-0 @3xl:grid"
+              )}
+              aria-hidden
+            >
+              <div className="relative col-start-2">
+                <Playhead />
+              </div>
+            </div>
+          )}
+          {!rows.length && (
+            <div className="flex flex-col items-center gap-3 px-4 py-12 text-center text-sm text-muted-foreground">
+              {kilnHidesScoped
+                ? "Kiln automations are hidden. Show them with the Kiln button."
+                : "No runs for this selection."}
+              <Button variant="outline" asChild>
+                <Link to="/automations/schedules" search={automationScope}>
+                  View schedules
+                </Link>
+              </Button>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="type-meta mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-muted-foreground">
+        {(["running", "failed", "upcoming", "succeeded"] as const).map(
+          (status) => (
+            <span key={status} className="flex items-center gap-1.5">
+              <span className={cn("size-2.5", statuses[status].color)} />
+              {statuses[status].label}
+            </span>
+          )
         )}
+        <span className="ml-auto font-mono">
+          {format.clock.format(now)} {timeZoneShortName(timeZone, now)}
+        </span>
       </div>
     </div>
   )
 })
 
+function PeriodPicker({
+  period,
+  format,
+  onSelect,
+}: {
+  period: CalendarPeriod
+  format: CalendarFormat
+  onSelect: (date: number) => void
+}) {
+  const [open, setOpen] = React.useState(false)
+  const { start, end, view } = period
+  const from = new Date(start)
+  const to = new Date(end - 1)
+  const label =
+    view === "month"
+      ? format.month.format(from)
+      : format.full.formatRange(from, to)
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          variant="outline"
+          className="min-w-0 shrink font-normal @max-sm:px-1.5"
+        >
+          <CalendarDays className="text-muted-foreground @max-sm:hidden" />
+          <span className="truncate" aria-live="polite">
+            {label}
+          </span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-fit p-0" sideOffset={6}>
+        <Calendar
+          mode="range"
+          selected={{ from, to }}
+          defaultMonth={from}
+          autoFocus
+          onDayClick={(day) => {
+            onSelect(day.getTime())
+            setOpen(false)
+          }}
+        />
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function TimeAxis({
+  period,
+  format,
+}: {
+  period: CalendarPeriod
+  format: CalendarFormat
+}) {
+  return (
+    <div
+      className={cn(
+        strip,
+        "font-mono text-[0.6875rem] tracking-normal normal-case"
+      )}
+    >
+      {period.slots.map(({ start }, i) => {
+        const { view } = period
+        const step = view === "day" ? 3 : 5
+        return (
+          <span key={start} className="relative h-4 flex-1">
+            {view === "week" ? (
+              <span className="absolute inset-x-0 text-center">
+                {format.weekday.format(start)}
+                <span className="hidden @lg:inline">
+                  {" "}
+                  {format.day.format(start)}
+                </span>
+              </span>
+            ) : i % step === 0 &&
+              (view === "month" || i + 1 < period.slots.length) ? (
+              <span
+                className={cn(
+                  "absolute",
+                  view === "day" && i % 6 !== 0 && "hidden @lg:inline",
+                  view === "month" && "left-1/2 -translate-x-1/2"
+                )}
+              >
+                {view === "day"
+                  ? format.clock.format(start)
+                  : format.day.format(start)}
+              </span>
+            ) : null}
+          </span>
+        )
+      })}
+    </div>
+  )
+}
+
+function Playhead({ mobile = false }: { mobile?: boolean }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        mobile && "@3xl:hidden",
+        "pointer-events-none absolute inset-y-0 left-(--playhead) z-[1] w-px -translate-x-1/2 bg-white shadow-[0_0_2px_#000] before:absolute before:top-0 before:left-1/2 before:-translate-x-1/2 before:border-x-[4px] before:border-t-[5px] before:border-x-transparent before:border-t-white"
+      )}
+    />
+  )
+}
+
 const CalendarRow = React.memo(function CalendarRow({
   schedule,
   at,
-  from,
+  current,
+  scope,
+  period,
   format,
 }: {
   schedule: Schedule
-  at: number
-  from: number
+  at: number | null
+  current: boolean
+  scope: ScheduleScope | null
+  period: CalendarPeriod
   format: CalendarFormat
 }) {
   const action = schedule.actions[0]
-  const times = React.useMemo(
-    () => scheduledHours(schedule.cron, at, from),
-    [schedule.cron, at, from]
+  const tiles = React.useMemo(
+    () =>
+      calendarEvents(
+        period,
+        schedule.runs.filter((run) => scheduleRunMatchesScope(run, scope)),
+        schedule.cron,
+        at
+      ),
+    [period, schedule.runs, scope, schedule.cron, at]
   )
+  const first = tiles.findIndex((tile) => tile.length > 0)
   return (
     <div className={cn(columns, "py-3 hover:bg-muted/30")}>
       <Link
@@ -256,31 +427,41 @@ const CalendarRow = React.memo(function CalendarRow({
       <div
         className={strip}
         role="group"
-        aria-label={`Scheduled hours for ${schedule.name}`}
+        aria-label={`Runs for ${schedule.name}`}
       >
-        {hours.map((i) => {
-          const time = times.get(i)
-          return time === undefined ? (
-            <span key={i} className="h-6 flex-1 bg-muted" />
-          ) : (
+        {tiles.map((events, i) =>
+          events.length ? (
             <RunTile
-              key={time}
-              first={i === times.keys().next().value}
-              next={time === at}
-              label={`${format.date.format(time)} · ${format.clock.format(time)} ${timeZoneShortName(format.timeZone, time)}`}
+              key={period.slots[i]!.start}
+              events={events}
+              first={i === first}
+              format={format}
+              timeZone={period.timeZone}
+            />
+          ) : (
+            <span
+              key={period.slots[i]!.start}
+              className="h-6 flex-1 bg-muted"
             />
           )
-        })}
+        )}
+        {current && <Playhead mobile />}
       </div>
-      <time
-        dateTime={new Date(at).toISOString()}
-        className="text-right font-mono text-xs"
-      >
-        {format.clock.format(at)}
-        <span className="block text-[0.6875rem] text-muted-foreground">
-          {format.date.format(at)}
+      {at === null ? (
+        <span className="text-right text-xs text-muted-foreground">
+          {schedule.enabled ? "—" : "Paused"}
         </span>
-      </time>
+      ) : (
+        <time
+          dateTime={new Date(at).toISOString()}
+          className="text-right font-mono text-xs"
+        >
+          {format.clock.format(at)}
+          <span className="block text-[0.6875rem] text-muted-foreground">
+            {format.date.format(at)}
+          </span>
+        </time>
+      )}
     </div>
   )
 })
@@ -299,46 +480,47 @@ function focusAdjacentRun(event: React.KeyboardEvent<HTMLButtonElement>) {
 
 function RunTile({
   first,
-  next,
-  label,
+  events,
+  format,
+  timeZone,
 }: {
   first: boolean
-  next: boolean
-  label: string
+  events: CalendarEvent[]
+  format: CalendarFormat
+  timeZone: string
 }) {
   const [open, setOpen] = React.useState(false)
-  const description = `${label} · ${next ? "Next run" : "First run this hour"}`
+  const labels = events.map(({ status, at, count }) => {
+    const label =
+      status === "upcoming" ? "First upcoming" : statuses[status].label
+    return `${label}${count > 1 ? ` × ${count}, latest` : ""} · ${format.clock.format(at)} ${timeZoneShortName(timeZone, at)}`
+  })
+  const date = format.date.format(events[0]!.at)
   return (
     <Tooltip open={open} onOpenChange={setOpen}>
       <TooltipTrigger
-        aria-label={description}
+        aria-label={[date, ...labels].join(", ")}
         tabIndex={first ? 0 : -1}
         onKeyDown={focusAdjacentRun}
-        className={cn(
-          "h-6 flex-1 hover:bg-primary focus-visible:outline-2 focus-visible:outline-ring data-[state=instant-open]:bg-primary",
-          next ? "bg-primary" : "bg-primary/50"
-        )}
+        className="flex h-6 flex-1 flex-col gap-px hover:brightness-125 focus-visible:outline-2 focus-visible:outline-ring"
         onClick={() => setOpen(true)}
-      />
-      <TooltipContent sideOffset={5}>{description}</TooltipContent>
+      >
+        {events.map(({ status }) => (
+          <span
+            key={status}
+            className={cn("w-full flex-1", statuses[status].color)}
+          />
+        ))}
+      </TooltipTrigger>
+      <TooltipContent sideOffset={5} className="flex-col items-start">
+        <span className="text-muted-foreground">{date}</span>
+        {events.map(({ status }, i) => (
+          <span key={status} className="flex items-center gap-1.5">
+            <span className={cn("size-2", statuses[status].color)} />
+            {labels[i]}
+          </span>
+        ))}
+      </TooltipContent>
     </Tooltip>
   )
-}
-
-// Start with the scheduler's next run, then skip to the end of each
-// occupied hour. Even per-minute schedules only need one lookup per tile.
-function scheduledHours(cron: string, at: number, from: number) {
-  const times = new Map<number, number>()
-  const nextFrom = (start: number) =>
-    Result.getOrElse(
-      Result.try(() => nextScheduleOccurrence(cron, start - 1).getTime()),
-      () => Infinity
-    )
-  let next = at < from ? nextFrom(from) : at
-  while (next < from + day) {
-    const index = Math.floor((next - from) / hour)
-    times.set(index, next)
-    next = nextFrom(from + (index + 1) * hour)
-  }
-  return times
 }
