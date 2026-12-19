@@ -17,6 +17,7 @@ import {
   RestoreBackupLink,
   SqlImportDropZone,
 } from "@/components/database/database-settings"
+import { usePersonalViewOutsideKiln } from "@/components/use-personal-view"
 import { InfoSection, InfoSectionLink } from "@/components/info-page"
 import { importKilnDatabase } from "@/server/kiln-database"
 import type { KilnPlatformHost } from "@/server/platform"
@@ -30,6 +31,7 @@ import type { KilnPlatformHost } from "@/server/platform"
 const IMPORT_LIMIT_BYTES = 32 * 1024 * 1024
 
 export function KilnDataSection({ host }: { host: KilnPlatformHost }) {
+  const personal = usePersonalViewOutsideKiln()
   const [file, setFile] = React.useState<File | null>(null)
   return (
     <InfoSection
@@ -47,6 +49,11 @@ export function KilnDataSection({ host }: { host: KilnPlatformHost }) {
           </Button>
           <InfoSectionLink to="/kiln/viewer">View Data</InfoSectionLink>
           <RestoreBackupLink
+            disabledReason={
+              personal
+                ? "Turn off Personal view in your account menu to restore Kiln backups"
+                : undefined
+            }
             emptyMessage="No backups of Kiln yet"
             relayId={host.relayId}
             search={{

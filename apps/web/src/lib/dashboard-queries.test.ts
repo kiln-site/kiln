@@ -8,6 +8,7 @@ import {
 
 const access = {
   isPlatformAdmin: true,
+  canAdministerKiln: true,
   isRelayCreator: false,
   canManageAccess: true,
   canManageRelays: true,

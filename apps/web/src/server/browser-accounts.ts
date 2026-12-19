@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start"
-import { getRequestHeaders } from "@tanstack/react-start/server"
+import { getRequestHeaders, setCookie } from "@tanstack/react-start/server"
 import { z } from "zod"
 
 import {
@@ -9,10 +9,17 @@ import {
   switchBrowserAccount,
 } from "@/lib/browser-accounts.server"
 import type { BrowserAccount } from "@/lib/browser-accounts"
-import { getAuthenticatedUserFromHeaders } from "@/lib/auth-session"
+import { kilnPublicUrl } from "@/lib/environment"
+import {
+  getAuthenticatedUserFromHeaders,
+  personalViewCookie,
+} from "@/lib/auth-session"
 import { runOperationPromise } from "@/operations/operation"
 import { signOutBrowserAccountOperation } from "@/server/account-access.server"
-import { requireAuthenticatedUser } from "@/server/auth"
+import {
+  requireAuthenticatedUser,
+  requireEligibleResourceUser,
+} from "@/server/auth"
 
 const browserSessionInput = z.object({
   sessionId: z.string().min(1).max(128),
@@ -50,11 +57,26 @@ export const rememberActiveBrowserAccountSession = createServerFn({
   await rememberActiveBrowserAccount(getRequestHeaders())
 })
 
+export const setPersonalView = createServerFn({ method: "POST" })
+  .validator(z.boolean())
+  .handler(async ({ data }) => {
+    const user = await requireEligibleResourceUser()
+    if (user.role !== "admin")
+      throw new Error("Platform administrator required")
+    setCookie(personalViewCookie(user.id), "1", {
+      path: "/",
+      sameSite: "lax",
+      httpOnly: true,
+      secure: kilnPublicUrl().protocol === "https:",
+      maxAge: data ? 365 * 24 * 60 * 60 : 0,
+    })
+  })
+
 // Tabs that may render a stale account ask this, so it skips the rendered
 // account check that the session helpers apply.
-export const getActiveBrowserAccountId = createServerFn({
+export const getActiveBrowserAccount = createServerFn({
   method: "GET",
-}).handler(
-  async () =>
-    (await getAuthenticatedUserFromHeaders(getRequestHeaders()))?.id ?? null
-)
+}).handler(async () => {
+  const user = await getAuthenticatedUserFromHeaders(getRequestHeaders())
+  return { id: user?.id ?? null, personal: Boolean(user?.adminView) }
+})

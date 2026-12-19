@@ -38,6 +38,7 @@ import { InstanceFavoriteButton } from "@/components/instance-favorite"
 import { InstanceKindCounts } from "@/components/instance-kind-counts"
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
 import { KilnRestartButton } from "@/components/kiln/kiln-actions"
+import { usePersonalViewOutsideKiln } from "@/components/use-personal-view"
 import { KilnDataSection } from "@/components/kiln/kiln-data-section"
 import {
   kilnContainerPresentation,
@@ -315,6 +316,7 @@ function KilnCommandsSection({
   relayId: string
   status: RelayPlatformStatus
 }) {
+  const personal = usePersonalViewOutsideKiln()
   const relay = useRelayEntry(relayId)
   if (status.management !== "relay") {
     const deployer = kilnDeployer(status)
@@ -332,6 +334,9 @@ function KilnCommandsSection({
     <InfoSection icon={<TerminalSquare />} title="Commands" content="flush">
       <p className="border-b px-4 py-3 text-xs leading-relaxed text-muted-foreground">
         On the Relay's host, for when Hearth itself is down.
+        {personal && relay
+          ? " Turn off Personal view to open commands in the Relay terminal."
+          : null}
       </p>
       <dl className="@container px-4">
         {commands.map((command) => {
@@ -339,7 +344,7 @@ function KilnCommandsSection({
           return (
             <InfoFact key={command.label} label={command.label}>
               <InfoCopyValue label="command" value={line} />
-              {relay ? (
+              {relay && !personal ? (
                 <Link
                   aria-label={`Run ${command.label.toLowerCase()} in ${relay.name}'s terminal`}
                   className="type-control-sm ml-1.5 flex h-7 shrink-0 items-center gap-1 border-l border-border/60 pl-3 text-muted-foreground transition-colors outline-none hover:text-primary-ink focus-visible:text-primary-ink"
@@ -387,11 +392,16 @@ const commands = [
 function KilnInfoRail({ host }: { host: KilnPlatformHost }) {
   const status = host.status
   const proxy = status?.proxy
+  const personal = usePersonalViewOutsideKiln()
   const relay = useRelayEntry(host.relayId)
   return (
     <>
       <InfoRailGroup card>
-        <InfoRailRelayLink name={host.relayName} relayId={host.relayId} />
+        <InfoRailRelayLink
+          linked={!personal}
+          name={host.relayName}
+          relayId={host.relayId}
+        />
         <InfoRailLink leading={<ScrollText />} to="/kiln/logs">
           Logs
         </InfoRailLink>
@@ -401,12 +411,19 @@ function KilnInfoRail({ host }: { host: KilnPlatformHost }) {
           </InfoRailLink>
         ) : null}
         <InfoRailBackupsLink
+          linked={!personal}
           resource={{
             id: host.relayId,
             kind: "platform",
             relayId: host.relayId,
           }}
         />
+        {personal ? (
+          <p className="px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+            Turn off Personal view in your account menu to open the host Relay
+            or Kiln backups.
+          </p>
+        ) : null}
       </InfoRailGroup>
       <OwnerCard email={null} name={null} />
       <InfoRailCard

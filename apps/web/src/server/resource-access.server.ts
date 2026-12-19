@@ -12,6 +12,7 @@ import {
 import { ownerDisplayName } from "@/effect/relay-owners"
 import { runAppEffect } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { isPlatformAdmin } from "@/lib/permissions"
 import { databaseTable } from "@/lib/database-config"
 import { databasePool } from "@/lib/database"
 import { resourceOwnerQuery } from "@/lib/resource-owners"
@@ -108,7 +109,7 @@ export async function getResourceUserCountHandler(
 ): Promise<number | null> {
   if (data.resourceType === "relay" && data.resourceId !== data.relayId)
     throw new Error("Resource not found")
-  const admin = user.role === "admin" || user.isDevelopmentBypass
+  const admin = isPlatformAdmin(user)
   if (!admin) {
     const grants = await runAppEffect(
       "access.scope",
@@ -183,7 +184,7 @@ async function readableResourceOwner(
 ): Promise<{ canReadPeople: boolean; row: ResourceOwnerRow } | null> {
   if (data.resourceType === "relay" && data.resourceId !== data.relayId)
     throw new Error("Resource not found")
-  const admin = user.role === "admin" || user.isDevelopmentBypass
+  const admin = isPlatformAdmin(user)
   const permissions = admin
     ? expandPermissionSelections(
         [{ kind: "collection", key: "all" }],

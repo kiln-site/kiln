@@ -82,6 +82,7 @@ export interface NavigationAccessCapabilities {
     resourceType: PermissionScopeType
     permissions: readonly AccessPermission[]
   }>
+  canAdministerKiln: boolean
   isPlatformAdmin: boolean
   isRelayCreator: boolean
 }

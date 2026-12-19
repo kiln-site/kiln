@@ -101,6 +101,14 @@ describe("backup access", () => {
       hasBackupPermission(user, [relayGrant], platformBackup, "backup.delete")
     ).toBe(false)
     expect(
+      hasBackupPermission(
+        { ...admin, adminView: "personal" },
+        [relayGrant],
+        platformBackup,
+        "backup.read"
+      )
+    ).toBe(false)
+    expect(
       hasBackupPermission(admin, [], platformBackup, "backup.download")
     ).toBe(true)
   })

@@ -1,6 +1,7 @@
 import { assert, layer } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 
+import { refreshRelayAuthorizationUserEffect } from "@/lib/access-control"
 import { AppCache } from "@/effect/cache"
 import type { DirectoryInstance } from "@/lib/instance-directory"
 import { registerPreparedInstanceEffect } from "@/lib/instance-registry"
@@ -42,6 +43,55 @@ const disabledCache = Layer.succeed(AppCache)({
 
 describeMysql("Game Server directory", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "personal view keeps owned and shared game servers after a role refresh",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertUser(user.id, {
+            role: "admin",
+            manuallyVerifiedAt: new Date("2026-01-01"),
+          })
+          yield* insertRelay(relayId, { created_by: "someone" })
+          const shared = "b".repeat(12)
+          const other = "c".repeat(12)
+          yield* registerPreparedInstanceEffect(relayId, server(id), user.id)
+          yield* registerPreparedInstanceEffect(
+            relayId,
+            server(shared),
+            "someone"
+          )
+          yield* registerPreparedInstanceEffect(
+            relayId,
+            server(other),
+            "someone"
+          )
+          yield* insertGrant({
+            id: "shared",
+            userId: user.id,
+            relayId,
+            resourceType: "instance",
+            resourceId: shared,
+          })
+          yield* insertRows("access_selection", {
+            access_id: "shared",
+            selection_kind: "permission",
+            selection_key: "instance.read",
+          })
+          const visible = (viewer: AuthenticatedUser) =>
+            readInfraServerDirectory(viewer).pipe(
+              Effect.provide(disabledCache),
+              Effect.map((rows) => rows.map((row) => row.id).sort())
+            )
+          const admin = { ...user, role: "admin" as const }
+          const refreshed = yield* refreshRelayAuthorizationUserEffect({
+            loginSession: null,
+            user: { ...admin, adminView: "personal" },
+          })
+          assert.deepStrictEqual(yield* visible(refreshed.user), [id, shared])
+          assert.deepStrictEqual(yield* visible(admin), [id, shared, other])
+        })
+    )
     it.effect(
       "returns offline metadata only for the granted instance on its Relay",
       () =>

@@ -1,4 +1,5 @@
 import * as React from "react"
+import { PersonalActivityNotice } from "@/components/personal-view-recovery"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
@@ -311,6 +312,7 @@ export const ActivityPage = React.memo(function ActivityPage({
   )
   return (
     <div className="mx-auto flex h-full min-h-[34rem] w-full max-w-[90rem] flex-col px-3 pt-3 pb-3 sm:px-5 sm:pt-5 sm:pb-5">
+      <PersonalActivityNotice />
       <ActivityDataBridge
         dataStore={dataStore}
         filterStore={filterStore}

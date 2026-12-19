@@ -5,6 +5,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query"
 import {
+  isNotFound,
   useMatch,
   useNavigate,
   useRouter,
@@ -46,17 +47,23 @@ export function AppRouteContent({ children }: { children: React.ReactNode }) {
 function AppRouteViewport({ children }: { children: React.ReactNode }) {
   const routeFrame = useRouterState({
     select: (state) => {
+      const missing = state.matches.find(
+        (match) => match.status === "notFound" || match._notFound
+      )
+      // A parent guard can stop the route before a workspace exists.
+      if (missing?.routeId === "/_app") {
+        return isNotFound(missing.error) &&
+          missing.error.data === "personal-view"
+          ? "personal-view"
+          : "not-found"
+      }
       const routeId = state.matches.at(-1)?.routeId
       if (routeId?.startsWith("/_app/db/")) return "database"
       if (routeId?.startsWith("/_app/app/")) return "app"
       if (routeId?.startsWith("/_app/relay/")) return "relay"
       if (routeId?.startsWith("/_app/tunnel/")) return "tunnel"
       if (isKilnRoute(routeId)) return "kiln"
-      return state.matches.some(
-        (match) => match.status === "notFound" || match._notFound
-      )
-        ? "not-found"
-        : globalSectionFromRouteId(routeId)
+      return missing ? "not-found" : globalSectionFromRouteId(routeId)
     },
   })
 
@@ -74,6 +81,13 @@ function AppRouteViewport({ children }: { children: React.ReactNode }) {
   }
   if (routeFrame === "kiln") {
     return <KilnWorkspaceShell>{children}</KilnWorkspaceShell>
+  }
+  if (routeFrame === "personal-view") {
+    return (
+      <WorkspaceFrame header={<GlobalPageToolbar title="Personal view" />}>
+        {children}
+      </WorkspaceFrame>
+    )
   }
   if (routeFrame === "not-found") {
     return <NotFoundRouteFrame>{children}</NotFoundRouteFrame>

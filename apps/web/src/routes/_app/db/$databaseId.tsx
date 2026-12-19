@@ -1,3 +1,4 @@
+import { offerFullView } from "@/lib/route-access"
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
 
 import { managedDatabaseDirectoryQueryOptions } from "@/lib/query-options"
@@ -37,6 +38,7 @@ export const Route = createFileRoute("/_app/db/$databaseId")({
           replace: true,
         })
       }
+      offerFullView(context.queryClient)
       throw redirect({ to: "/infra/databases", replace: true })
     }
     return {

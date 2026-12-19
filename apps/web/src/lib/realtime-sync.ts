@@ -1,3 +1,4 @@
+import { kilnDocument } from "@/lib/admin-view"
 import type { QueryClient } from "@tanstack/react-query"
 import { withRenderedAccount } from "@/lib/browser-accounts"
 
@@ -550,7 +551,11 @@ export function startRealtimeSync(
   }
   const connectSource = () => {
     if (closed) return
-    const nextSource = new EventSource(withRenderedAccount("/api/realtime"))
+    const nextSource = new EventSource(
+      withRenderedAccount(
+        kilnDocument ? "/api/realtime?kilnWorkspace=kiln" : "/api/realtime"
+      )
+    )
     source = nextSource
     lastStreamActivityAt = Date.now()
     nextSource.addEventListener("kiln", handleEvent)

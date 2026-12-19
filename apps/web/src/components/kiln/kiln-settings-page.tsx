@@ -33,6 +33,7 @@ import {
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
 
+import { usePersonalViewOutsideKiln } from "@/components/use-personal-view"
 import { HearthMark } from "@/components/hearth-mark"
 import { CopyMetaRow } from "@/components/info-card"
 import { RelayKindIcon } from "@/components/instance-kind-icon"
@@ -184,6 +185,7 @@ function PendingNotice({
   hearth: boolean
   relays: KilnSettingState["restarting"]
 }) {
+  const personal = usePersonalViewOutsideKiln()
   const link = "font-medium text-foreground underline"
   const waiting = [
     ...(hearth
@@ -193,16 +195,20 @@ function PendingNotice({
           </Link>,
         ]
       : []),
-    ...relays.map((relay) => (
-      <Link
-        key={relay.relayId}
-        className={link}
-        params={{ relayId: relay.relayId }}
-        to="/relay/$relayId"
-      >
-        {relay.relay}
-      </Link>
-    )),
+    ...relays.map((relay) =>
+      personal ? (
+        <span key={relay.relayId}>{relay.relay}</span>
+      ) : (
+        <Link
+          key={relay.relayId}
+          className={link}
+          params={{ relayId: relay.relayId }}
+          to="/relay/$relayId"
+        >
+          {relay.relay}
+        </Link>
+      )
+    ),
   ]
   return (
     <p className="rounded-lg border bg-card/45 px-3 py-2 text-xs leading-5 text-muted-foreground">
@@ -214,6 +220,9 @@ function PendingNotice({
         </React.Fragment>
       ))}{" "}
       {waiting.length === 1 ? "restarts" : "restart"}.
+      {personal && relays.length
+        ? " Turn off Personal view to open Relay settings."
+        : null}
     </p>
   )
 }

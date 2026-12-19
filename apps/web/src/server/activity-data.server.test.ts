@@ -146,6 +146,27 @@ const hearthIds = (entries: ReadonlyArray<{ id: string }>) =>
 
 describeMysql("Activity permission boundary", () => {
   layer(TestDatabase)((it) => {
+    it.effect("personal view excludes unrelated platform activity", () =>
+      Effect.gen(function* () {
+        yield* seed([
+          {
+            permissions: ["instance.read"],
+            resourceType: "instance",
+            resourceId: "server-a",
+          },
+        ])
+        const result = yield* activityFor({
+          ...user,
+          role: "admin",
+          adminView: "personal",
+        })
+        assert.deepEqual(
+          result.entries.map((entry) => entry.id),
+          ["relay-a:server-a-event"]
+        )
+      })
+    )
+
     it.effect("limits records and actors for a child instance reader", () =>
       Effect.gen(function* () {
         yield* seed([

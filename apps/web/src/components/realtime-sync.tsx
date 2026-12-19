@@ -25,8 +25,9 @@ export const RealtimeSync = React.memo(function RealtimeSync() {
           // disappears when the new permissions hide that navigation.
           await router.invalidate({
             sync: true,
-            filter: ({ routeId }) =>
-              routeId !== "__root__" && routeId !== "/_app",
+            filter: ({ routeId, status }) =>
+              routeId !== "__root__" &&
+              (routeId !== "/_app" || status === "notFound"),
           })
         },
       }),

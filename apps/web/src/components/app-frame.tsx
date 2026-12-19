@@ -102,8 +102,10 @@ function MobileSidebarNavigationDismiss() {
   const router = useRouter()
 
   React.useEffect(() => {
-    return router.subscribe("onBeforeNavigate", () => {
-      if (isMobile) setOpenMobile(false)
+    return router.subscribe("onBeforeNavigate", ({ hrefChanged }) => {
+      // Revalidating access also runs the navigation hooks. Keep the
+      // account menu open while the current page updates in place.
+      if (isMobile && hrefChanged) setOpenMobile(false)
     })
   }, [isMobile, router, setOpenMobile])
 

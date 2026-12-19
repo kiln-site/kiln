@@ -5,6 +5,7 @@ import {
   createStart,
 } from "@tanstack/react-start"
 
+import { kilnDocument, kilnWorkspaceHeader } from "./lib/admin-view"
 import { tapPromiseError } from "./effect/promise"
 import {
   getRenderedAccount,
@@ -85,11 +86,12 @@ const renderedAccountMiddleware = createMiddleware({ type: "function" }).client(
     const account = getRenderedAccount()
     return tapPromiseError(
       () =>
-        next(
-          account === null
-            ? undefined
-            : { headers: { [renderedAccountHeader]: account } }
-        ),
+        next({
+          headers: {
+            ...(account === null ? {} : { [renderedAccountHeader]: account }),
+            ...(kilnDocument ? { [kilnWorkspaceHeader]: "kiln" } : {}),
+          },
+        }),
       (cause) => {
         if (isAccountChangedError(cause) && !isSessionRotating())
           window.location.reload()
@@ -114,9 +116,7 @@ function reportRequestError(cause: unknown, operation: string): void {
 
 function isConnectionReset(cause: unknown): boolean {
   return (
-    cause instanceof Error &&
-    "code" in cause &&
-    cause.code === "ECONNRESET"
+    cause instanceof Error && "code" in cause && cause.code === "ECONNRESET"
   )
 }
 

@@ -1,4 +1,7 @@
 import { useEffect } from "react"
+import { useRouter } from "@tanstack/react-router"
+
+import { followAdminView } from "@/components/admin-view-change"
 
 import { ensuringPromise, recoverPromise } from "@/effect/promise"
 import {
@@ -9,7 +12,8 @@ import {
   setRenderedAccount,
 } from "@/lib/browser-accounts"
 import { isSessionRotating } from "@/lib/session-rotation"
-import { getActiveBrowserAccountId } from "@/server/browser-accounts"
+import { adminViewStorageKey } from "@/lib/admin-view"
+import { getActiveBrowserAccount } from "@/server/browser-accounts"
 
 const resumeCheckIntervalMs = 2_000
 
@@ -20,13 +24,18 @@ const resumeCheckIntervalMs = 2_000
  * since storage can be unavailable or skipped by a frozen tab. Hearth refuses
  * this tab's requests meanwhile, see `rendersOtherAccount`.
  */
-export function useFollowActiveAccount(userId: string | null) {
+export function useFollowActiveAccount(
+  userId: string | null,
+  personal?: boolean
+) {
+  const router = useRouter()
   // Set during render so requests from this tab's first effects carry it.
   setRenderedAccount(userId)
   useEffect(() => {
     setRenderedAccount(userId)
     announceActiveAccount(userId)
     const expected = userId ?? ""
+    let disposed = false
     let checking = false
     let recheck = false
     let checkedAt = 0
@@ -36,6 +45,12 @@ export function useFollowActiveAccount(userId: string | null) {
         window.location.reload()
     }
     const onStorage = (event: StorageEvent) => {
+      if (
+        userId &&
+        event.key === adminViewStorageKey(userId) &&
+        personal !== undefined
+      )
+        void followAdminView(router)
       if (event.key === activeAccountStorageKey) reloadIfChanged(event.newValue)
     }
     const onResume = () => {
@@ -62,14 +77,19 @@ export function useFollowActiveAccount(userId: string | null) {
       void ensuringPromise(
         () =>
           recoverPromise(
-            async () =>
-              reloadIfChanged((await getActiveBrowserAccountId()) ?? ""),
+            async () => {
+              const active = await getActiveBrowserAccount()
+              if (disposed) return
+              if (active.id !== userId) reloadIfChanged(active.id ?? "")
+              else if (personal !== undefined && active.personal !== personal)
+                await followAdminView(router)
+            },
             () => undefined
           ),
         () => {
           checking = false
           checkedAt = Date.now()
-          if (recheck) {
+          if (!disposed && recheck) {
             recheck = false
             checkWithHearth()
           }
@@ -81,6 +101,7 @@ export function useFollowActiveAccount(userId: string | null) {
     window.addEventListener("focus", onResume)
     document.addEventListener("visibilitychange", onResume)
     return () => {
+      disposed = true
       // A follower for another account may already have taken over.
       if (getRenderedAccount() === userId) setRenderedAccount(null)
       clearTimeout(trailing)
@@ -89,5 +110,5 @@ export function useFollowActiveAccount(userId: string | null) {
       window.removeEventListener("focus", onResume)
       document.removeEventListener("visibilitychange", onResume)
     }
-  }, [userId])
+  }, [userId, personal, router])
 }

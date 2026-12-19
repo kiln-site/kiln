@@ -365,18 +365,20 @@ export function DatabaseDataSection({
 // Opens a database's backups on the Backups page, where they're restored.
 // With none finished yet, it says so instead.
 export function RestoreBackupLink({
+  disabledReason,
   emptyMessage,
   relayId,
   search,
   target,
 }: {
+  disabledReason?: string
   emptyMessage: string
   relayId: string
   search: { kind: "database" | "relay"; relay: string; server: string }
   target: BackupTarget
 }) {
   const { data } = useQuery(backupUsageQueryOptions(relayId, target))
-  if (data && data.quantityAvailable > 0) {
+  if (!disabledReason && data && data.quantityAvailable > 0) {
     return (
       <InfoSectionLink to="/backups/runs" search={search}>
         Restore Backup
@@ -390,7 +392,7 @@ export function RestoreBackupLink({
     </Button>
   )
   // Still counting: disabled, with nothing to explain yet.
-  if (!data) return disabled
+  if (!data && !disabledReason) return disabled
   return (
     <Tooltip>
       {/* A disabled button gets no hover, so its wrapper takes it. */}
@@ -400,7 +402,7 @@ export function RestoreBackupLink({
         </span>
       </TooltipTrigger>
       <TooltipContent side="bottom" sideOffset={6}>
-        {emptyMessage}
+        {disabledReason ?? emptyMessage}
       </TooltipContent>
     </Tooltip>
   )

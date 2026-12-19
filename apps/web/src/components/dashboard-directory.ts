@@ -195,7 +195,7 @@ export function recentPages(
     "Kiln",
     homeDestinations.filter((page) => page.to !== "/dashboard")
   )
-  if (access.isPlatformAdmin) group("Kiln", kilnDestinations)
+  if (access.canAdministerKiln) group("Kiln", kilnDestinations)
   if (canAccessAutomations(access)) group("Automations", automationDestinations)
   if (canAccessBackups(access)) group("Backups", backupDestinations)
   group("Settings", settingsDestinations)

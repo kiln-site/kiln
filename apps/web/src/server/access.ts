@@ -225,6 +225,7 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
               ] as const
             ).some((permission) => grantHasPermission(grant, permission))
         ),
+      canAdministerKiln: user.role === "admin",
       isPlatformAdmin: platformAdmin,
       isRelayCreator: isRelayCreator(user),
       canManageRelays:

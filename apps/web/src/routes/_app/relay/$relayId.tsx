@@ -1,3 +1,4 @@
+import { offerFullView } from "@/lib/route-access"
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
 
 import {
@@ -22,7 +23,10 @@ export const Route = createFileRoute("/_app/relay/$relayId")({
           staleTime: 0,
         })
       ).find((candidate) => candidate.id === params.relayId)
-    if (!relay) throw redirect({ to: "/infra/relays", replace: true })
+    if (!relay) {
+      offerFullView(context.queryClient)
+      throw redirect({ to: "/infra/relays", replace: true })
+    }
     return { relay: { id: relay.id } }
   },
   loader: ({ context: { queryClient } }) => {

@@ -1,6 +1,7 @@
 import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
 
+import { PersonalViewRecovery } from "@/components/personal-view-recovery"
 import { AppNotFoundPage } from "@/components/app-error-page"
 import { UserDialogHost } from "@/components/user-dialog-host"
 import {
@@ -15,6 +16,7 @@ import {
   uiPreferencesQueryOptions,
 } from "@/lib/query-options"
 
+import { isKilnPage, kilnDocument } from "@/lib/admin-view"
 import { RememberPage } from "@/lib/recent-pages"
 
 export const Route = createFileRoute("/_app")({
@@ -34,6 +36,15 @@ export const Route = createFileRoute("/_app")({
         to: "/account-status",
         search: { redirect: location.href },
       })
+    }
+    // Cross the workspace boundary with a fresh cache, before any of
+    // the destination's loaders (including preloads) can run.
+    if (
+      user.adminView &&
+      typeof window !== "undefined" &&
+      isKilnPage(location.pathname) !== kilnDocument
+    ) {
+      throw redirect({ href: location.href, reloadDocument: true })
     }
     await context.queryClient.ensureQueryData(accessCapabilitiesQueryOptions())
     return { user }
@@ -67,7 +78,8 @@ export const Route = createFileRoute("/_app")({
     ])
   },
   component: AuthenticatedApp,
-  notFoundComponent: AppNotFoundPage,
+  notFoundComponent: ({ data }) =>
+    data === "personal-view" ? <PersonalViewRecovery /> : <AppNotFoundPage />,
 })
 
 function AuthenticatedApp() {

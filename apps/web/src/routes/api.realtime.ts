@@ -2,7 +2,10 @@ import { createFileRoute } from "@tanstack/react-router"
 import { rendersOtherAccount } from "@/lib/browser-accounts"
 
 import { isEligibleAccount } from "@/lib/account-policy"
-import { getAuthenticatedRealtimeIdentityFromHeaders } from "@/lib/auth-session"
+import {
+  getAuthenticatedRealtimeIdentityFromHeaders,
+  requestUser,
+} from "@/lib/auth-session"
 import { openAuthorizedRealtimeStream } from "@/server/realtime"
 
 export const Route = createFileRoute("/api/realtime")({
@@ -39,7 +42,7 @@ export const Route = createFileRoute("/api/realtime")({
         const body = await openAuthorizedRealtimeStream({
           sessionId: identity.sessionId,
           signal: request.signal,
-          user: identity.user,
+          user: requestUser(identity.user, request),
         })
         return new Response(body, {
           headers: {

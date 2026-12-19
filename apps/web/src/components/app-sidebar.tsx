@@ -881,7 +881,7 @@ function SidebarKilnNavigation({
               </SidebarMenuItem>
             ))}
           </SidebarMenu>
-          {capabilities.isPlatformAdmin && (
+          {capabilities.canAdministerKiln && (
             <>
               <SidebarGroupLabel className="type-technical-label mt-2">
                 Platform admin

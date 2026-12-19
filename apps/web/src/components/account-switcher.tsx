@@ -3,11 +3,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import type { QueryClient } from "@tanstack/react-query"
 import { Check, LoaderCircle, UserRoundPlus, Users } from "lucide-react"
 
+import { Switch } from "@workspace/ui/components/switch"
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { AccountAvatar, UserAvatar } from "@/components/account-avatar"
+import { InfoHint } from "@/components/info-page"
 import { recoverPromise } from "@/effect/promise"
+import { useChangeAdminView } from "@/components/admin-view-change"
 import { clearAppearanceCache } from "@/lib/appearance"
 import { authClient } from "@/lib/auth-client"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -193,10 +196,56 @@ export const AccountSwitcherSection = React.memo(
             </a>
           </>
         )}
+        {user.role === "admin" && <PersonalViewSwitch user={user} />}
       </div>
     )
   }
 )
+
+function PersonalViewSwitch({ user }: { user: AuthenticatedUser }) {
+  const switchId = React.useId()
+  const [pending, setPending] = React.useState<boolean | null>(null)
+  const applyView = useChangeAdminView()
+  const changing = pending !== null
+  const changeView = async (personal: boolean) => {
+    setPending(personal)
+    await recoverPromise(
+      async () => {
+        await applyView(user.id, personal)
+        setPending(null)
+      },
+      () => {
+        setPending(null)
+        showToast({ type: "error", message: "Could not switch views" })
+      }
+    )
+  }
+  return (
+    <>
+      <div className="-mx-1 my-1 h-px bg-border" />
+      <div className={cn(menuRowClassName, "h-9 gap-1")}>
+        <label htmlFor={switchId} className="cursor-pointer whitespace-nowrap">
+          Personal view
+        </label>
+        <InfoHint label="About personal view" title="Personal view">
+          Show only what you own or what’s shared with you. Platform admin pages
+          still show everything.
+        </InfoHint>
+        {/* A disabled button loses focus to the mobile sidebar, dismissing
+            its popover. Keep focus here while ignoring repeated clicks. */}
+        <Switch
+          id={switchId}
+          className="ml-auto"
+          checked={pending ?? Boolean(user.adminView)}
+          aria-disabled={changing}
+          onCheckedChange={(checked) => {
+            if (!changing) void changeView(checked)
+          }}
+        />
+      </div>
+    </>
+  )
+}
 
 /** Prefetches the account list when the pointer or focus nears a trigger. */
 export function useBrowserAccountsPrefetch(enabled: boolean) {

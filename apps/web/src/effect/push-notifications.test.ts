@@ -5,6 +5,8 @@ import { TestClock } from "effect/testing"
 import { vi } from "vite-plus/test"
 
 import {
+  clearNotificationsEffect,
+  markNotificationsReadEffect,
   notifyUsersEffect,
   listNotificationsEffect,
   dismissNotificationEffect,
@@ -99,6 +101,36 @@ const subscriptionEndpoints = Effect.map(
 describeMysql("push notifications", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "reading and clearing the personal inbox leaves admin alerts unread",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* TestClock.setTime(1_000_000)
+          const admin = { id: "alice" }
+          const personal = { ...admin, adminView: "personal" as const }
+          yield* insertMember(admin.id, { role: "admin" })
+          yield* notifyUsersEffect([admin.id], "direct", removed)
+          yield* notifyUsersEffect([admin.id], "other", {
+            kind: "instance.image-update",
+            image: "mysql:8",
+            digest: "v1",
+            resource: removed.resource,
+          })
+          const inbox = yield* listNotificationsEffect(personal)
+          assert.deepEqual(
+            inbox.map((row) => row.content.kind),
+            ["access.removed"]
+          )
+          yield* markNotificationsReadEffect(personal, "all")
+          yield* clearNotificationsEffect(personal, 1_000_000)
+          const remaining = yield* listNotificationsEffect(admin)
+          assert.deepEqual(
+            remaining.map((row) => [row.content.kind, row.readAt]),
+            [["instance.image-update", null]]
+          )
+        })
+    )
+    it.effect(
       "announces a release once across sweeps until the last unread member settles",
       () =>
         Effect.gen(function* () {
@@ -128,7 +160,7 @@ describeMysql("push notifications", () => {
           yield* sweep("one", "v1")
           yield* sweep("two", "v1")
           assert.strictEqual(push.sent.length, 1)
-          const rows = yield* listNotificationsEffect("alice")
+          const rows = yield* listNotificationsEffect({ id: "alice" })
           assert.strictEqual(rows.length, 2)
           yield* sweep("three", "v2")
           assert.strictEqual(push.sent.length, 2)
@@ -164,7 +196,7 @@ describeMysql("push notifications", () => {
           yield* TestClock.adjust("1 second")
           yield* notifyUsersEffect(["alice"], "two", offer("private"))
           yield* notifyUsersEffect(["alice"], "seen", offer("seen"))
-          const rows = yield* listNotificationsEffect("alice")
+          const rows = yield* listNotificationsEffect({ id: "alice" })
           const seen = rows.find(
             (row) =>
               row.content.kind === "instance.image-update" &&
@@ -196,7 +228,7 @@ describeMysql("push notifications", () => {
           assert.include(summary.url, "review=instance.image-update")
           assert.include(summary.body ?? "", "2 databases")
           assert.notInclude(single.body ?? "", "private")
-          const bob = yield* listNotificationsEffect("bob")
+          const bob = yield* listNotificationsEffect({ id: "bob" })
           assert.strictEqual(single.url, `/notifications/${bob[0]?.id}`)
           const offers = rows.filter(
             (row) =>
