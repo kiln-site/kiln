@@ -31,6 +31,7 @@ import {
   relayAuthResponseTranscript,
   relayControlProtocol,
   relayDialCloseCodes,
+  relayDialGraceMs,
   relayCreateDatabaseSchema,
   relayInstanceActionSchema,
   relaySnapshotDeltaFeature,
@@ -907,6 +908,29 @@ describe("Relay dialing Hearth", () => {
     })
   })
 
+  it("can dial out during Hearth’s grace window after repeated deferrals", async () => {
+    const relay = await startRelay({ dials: true })
+    const hearth = await relay.pair()
+    const remote = await startFakeHearth()
+    const direct = await relay.connect(hearth, { dial: remote.url })
+    direct.socket.close()
+    await once(direct.socket, "close")
+
+    // Hearth keeps trying higher-priority routes long enough that ordinary
+    // exponential backoff would skip the entire dial-out window.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { socket } = await remote.nextDial()
+      socket.close(relayDialCloseCodes.connecting)
+      await once(socket, "close")
+    }
+
+    const incoming = await remote.nextDial(relayDialGraceMs)
+    incoming.socket.send(
+      JSON.stringify(authResponse(incoming.challenge, hearth))
+    )
+    expect((await incoming.inbox.next()).type).toBe("auth.ready")
+  })
+
   it("can take over from a closed Hearth session while its dial is on standby", async () => {
     const relay = await startRelay({ dials: true })
     const hearth = await relay.pair()
@@ -994,12 +1018,8 @@ async function startFakeHearth() {
       }
       return arrivals.length > 0
     },
-    dialsWithin: async (ms: number) => {
+    nextDial: async (ms = 5 * 60_000) => {
       await passUntilDial(ms)
-      return arrivals.length
-    },
-    nextDial: async () => {
-      await passUntilDial(5 * 60_000)
       const arrival = arrivals.shift()
       if (!arrival) throw new Error("No dial arrived")
       return arrival
