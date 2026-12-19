@@ -933,14 +933,13 @@ export function canAccessAccessManagement(
   )
 }
 
-export function canReadSchedules(capabilities: NavigationAccessCapabilities) {
-  return hasScopedPermission(capabilities, "schedule.read")
-}
-
 export function canAccessAutomations(
   capabilities: NavigationAccessCapabilities
 ): boolean {
-  return canReadSchedules(capabilities) || canUseSyncs(capabilities)
+  return (
+    hasScopedPermission(capabilities, "schedule.read") ||
+    canUseSyncs(capabilities)
+  )
 }
 
 /** Syncs write files, so they're for whoever may edit files somewhere. */

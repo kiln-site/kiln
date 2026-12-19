@@ -1,283 +1,334 @@
 import * as React from "react"
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
-import { getRouteApi, Link } from "@tanstack/react-router"
+import { Link } from "@tanstack/react-router"
 import {
-  TerminalSquare,
-  Bell,
-  BellCheck,
-  ChevronRight,
-  Plus,
-  Variable,
-  Layers,
-} from "lucide-react"
-import { Button } from "@workspace/ui/components/button"
+  useInfiniteQuery,
+  useQuery,
+  useSuspenseQuery,
+} from "@tanstack/react-query"
+import { Bell, ChevronRight, History, Rocket, Star } from "lucide-react"
 import {
   InfoPage,
-  InfoCopyValue,
+  InfoPager,
+  InfoRailCard,
   InfoSection,
   InfoSectionLink,
-  InfoRailCard,
-  InfoFact,
 } from "@/components/info-page"
-import {
-  kilnContainerPresentation,
-  kilnContainers,
-  kilnCopy,
-  useVisibleKilnHost,
-} from "@/components/kiln/kiln-presentation"
-import {
-  NotificationRow,
-  useNotificationClearing,
-} from "@/components/notification-list"
+import { InstanceCard } from "@/components/instance-card"
+import { InstanceFavoriteToggle } from "@/components/instance-favorite"
+import { RelativeTime } from "@/components/relative-time"
 import { StatusIndicator } from "@/components/status-indicator"
-import type { ChangeVariable } from "@/components/variables-page"
-import { library, saved, type Library } from "@/components/value-source"
+import {
+  deploymentInstanceId,
+  instanceName,
+  statusOf,
+  triggerLabel,
+  type Deployment,
+} from "@/components/app/app-deployment-presentation"
+import {
+  recentPages,
+  useDashboardDirectory,
+} from "@/components/dashboard-directory"
 import { notificationsQueryOptions } from "@/lib/collections/notifications"
-import { canReadSchedules } from "@/lib/navigation-destinations"
-import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
-
-const VariableDialog = React.lazy(async () => ({
-  default: (await import("@/components/variables-page")).ChangeVariable,
-}))
-const DashboardSchedules = React.lazy(
-  () => import("@/components/dashboard-schedules")
-)
+import { accessibleInfrastructureDestinations } from "@/lib/navigation-destinations"
+import { useRecentPages, visitedInstance } from "@/lib/recent-pages"
+import {
+  accessCapabilitiesQueryOptions,
+  instanceFavoritesQueryOptions,
+  deploymentsQueryOptions,
+} from "@/lib/query-options"
 
 export function Dashboard() {
   const { data: access } = useSuspenseQuery(accessCapabilitiesQueryOptions())
-  const schedules = canReadSchedules(access)
+  const { data: favorites } = useSuspenseQuery(instanceFavoritesQueryOptions())
+  const visits = useRecentPages(access.user.id)
+  const directory = useDashboardDirectory(access, favorites, visits)
+  const pages = recentPages(access, visits, directory.items)
+  const infra = accessibleInfrastructureDestinations(access)
+  const canViewDeployments = infra.some((d) => d.to === "/infra/deployments")
+  const deployments = useInfiniteQuery({
+    ...deploymentsQueryOptions({}),
+    enabled: canViewDeployments,
+    staleTime: 15_000,
+  })
+  const rows = canViewDeployments
+    ? deployments.data?.pages[0]?.items
+    : undefined
+  const { data: notifications } = useQuery(notificationsQueryOptions())
+
+  // Use the latest activity already visible to this person. Fetching the
+  // full Activity page here would request an audit log from every Relay.
+  const activity = React.useMemo(() => {
+    const latest = new Map<string, number>()
+    function note(id: string, at: number) {
+      if (at > (latest.get(id) ?? 0)) latest.set(id, at)
+    }
+    for (const visit of visits) {
+      const resource = visitedInstance(visit.path)
+      if (resource) note(resource.id, visit.at)
+      else if (visit.path.startsWith("/kiln/")) note("kiln", visit.at)
+    }
+    for (const deployment of rows ?? [])
+      note(
+        deploymentInstanceId(deployment),
+        Date.parse(deployment.finishedAt ?? deployment.startedAt)
+      )
+    for (const { content, createdAt } of notifications ?? []) {
+      if ("resource" in content) note(content.resource.id, createdAt)
+    }
+    return latest
+  }, [visits, rows, notifications])
+  const sorted = [...directory.starred]
+    .reverse()
+    .sort(
+      (a, b) =>
+        (activity.get(b.favorite.id) ?? 0) - (activity.get(a.favorite.id) ?? 0)
+    )
   return (
-    <InfoPage
-      rail={
-        <>
-          {access.isPlatformAdmin && <Services />}
-          {schedules && <DashboardVariables compact />}
-          <KilnCli />
-        </>
-      }
-    >
-      {!schedules && <DashboardVariables compact={false} />}
-      <Inbox unreadOnly={schedules} />
-      {schedules && (
-        <React.Suspense fallback={<InfoSection title="Automations" />}>
-          <DashboardSchedules />
-        </React.Suspense>
+    <InfoPage rail={<DashboardRail pages={pages} />}>
+      <FavoriteGrid
+        rows={sorted}
+        loading={directory.loading}
+        failed={!!directory.error}
+        browse={infra.some((d) => d.to === "/infra/instances")}
+      />
+      {canViewDeployments && (
+        <InfoSection
+          icon={<Rocket />}
+          title="Recent deployments"
+          content="flush"
+          action={
+            <InfoSectionLink to="/infra/deployments">View all</InfoSectionLink>
+          }
+        >
+          {rows?.length ? (
+            <div className="@container divide-y divide-border/60">
+              {rows.slice(0, 6).map((deployment) => (
+                <DeploymentRow key={deployment.id} deployment={deployment} />
+              ))}
+            </div>
+          ) : (
+            <Empty>
+              {deployments.error
+                ? "Couldn’t load deployments."
+                : deployments.isPending
+                  ? "Loading deployments…"
+                  : "No deployments yet."}
+            </Empty>
+          )}
+        </InfoSection>
       )}
     </InfoPage>
   )
 }
 
-function Services() {
-  const host = useVisibleKilnHost(true)
-  if (!host?.status) return null
+function Empty({ children }: { children: React.ReactNode }) {
   return (
-    <InfoRailCard
-      title="Services"
-      icon={<Layers />}
-      action={<InfoSectionLink to="/kiln/system">System</InfoSectionLink>}
-    >
-      {kilnContainers(host.status).map((service) => (
-        <InfoFact key={service.target} label={kilnCopy[service.target].title}>
-          <StatusIndicator status={kilnContainerPresentation(service)} />
-        </InfoFact>
-      ))}
-    </InfoRailCard>
+    <p className="px-4 py-6 text-[0.8125rem] text-muted-foreground">
+      {children}
+    </p>
   )
 }
 
-const root = getRouteApi("__root__")
-function KilnCli() {
-  const url = root.useLoaderData().homeUrl
-  return (
-    <InfoRailCard icon={<TerminalSquare />} title="Kiln CLI">
-      {(
-        [
-          ["Install", "npm install -g kiln-cli"],
-          ["Sign in", `kiln login ${new URL(url).origin}`],
-        ] as const
-      ).map(([label, command]) => (
-        <div
-          key={label}
-          className="space-y-1.5 border-b border-border/60 py-3 last:border-b-0"
-        >
-          <dt className="type-technical-label text-muted-foreground">
-            {label}
-          </dt>
-          <dd className="flex items-start gap-2">
-            <span className="font-mono text-xs text-primary-ink" aria-hidden>
-              $
-            </span>
-            <InfoCopyValue
-              className="flex-1 justify-between text-left text-[0.6875rem] [&_span]:wrap-anywhere [&_span]:whitespace-normal [&_svg]:shrink-0"
-              label="command"
-              value={command}
-            />
-          </dd>
-        </div>
-      ))}
-    </InfoRailCard>
-  )
-}
-
-function DashboardVariables({ compact }: { compact: boolean }) {
-  const [edit, setEdit] =
-    React.useState<React.ComponentProps<typeof ChangeVariable>["edit"]>()
-  const { data, isPending, error } = useQuery(library)
-  const variables = React.useMemo(
-    () => data?.sources.filter(saved).slice(0, 5),
-    [data]
-  )
-  const add = (
-    <Button
-      size="sm"
-      variant={compact ? "outline" : "default"}
-      onClick={() => setEdit({ action: "create" })}
-      disabled={!data}
-    >
-      <Plus />
-      {compact ? "Add" : "Add variable"}
-    </Button>
-  )
-  const rows = variables?.length ? (
-    variables.map((v) => (
-      <div key={v.id} className="border-b border-border/60 last:border-b-0">
-        <dt className="sr-only">Variable</dt>
-        <dd>
-          <button
-            onClick={() => setEdit({ action: "replace", source: v })}
-            className="group flex w-full items-center gap-3 py-3 text-left text-xs"
-          >
-            {!compact && (
-              <span className="grid size-8 shrink-0 place-items-center border bg-muted/40 text-muted-foreground">
-                <Variable className="size-4" />
-              </span>
-            )}
-            <span className="min-w-0">
-              <span className="block truncate font-mono group-hover:text-primary-ink">
-                {v.label}
-              </span>
-              {!compact && (
-                <span className="type-meta block truncate text-muted-foreground">
-                  {v.context}
-                </span>
-              )}
-            </span>
-            <span className="ml-auto max-w-1/2 truncate text-muted-foreground">
-              {compact ? v.context : usage(data?.links ?? [], v.id)}
-            </span>
-            {!compact && (
-              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-            )}
-          </button>
-        </dd>
-      </div>
-    ))
-  ) : (
-    <div>
-      <dt className="sr-only">Variables</dt>
-      <dd className="py-3 text-[0.8125rem] leading-relaxed text-muted-foreground">
-        {error
-          ? "Couldn’t load variables."
-          : isPending
-            ? "Loading variables…"
-            : "Save a setting or secret to reuse across apps."}
-      </dd>
-    </div>
-  )
-  return (
-    <>
-      {compact ? (
-        <InfoRailCard
-          icon={<Variable />}
-          title="Variables"
-          action={add}
-          sections={
-            <Link
-              to="/variables"
-              preload="intent"
-              className="flex items-center justify-between border-t px-3 py-2.5 text-xs font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-            >
-              All variables
-              <ChevronRight className="size-3.5" />
-            </Link>
-          }
-        >
-          {rows}
-        </InfoRailCard>
-      ) : (
-        <InfoSection
-          icon={<Variable />}
-          title="Variables"
-          action={
-            <>
-              {add}
-              <InfoSectionLink to="/variables">View all</InfoSectionLink>
-            </>
-          }
-        >
-          {rows}
-        </InfoSection>
-      )}
-      {edit && data && (
-        <React.Suspense fallback={null}>
-          <VariableDialog
-            edit={edit}
-            scopes={data.scopes}
-            close={() => setEdit(undefined)}
-          />
-        </React.Suspense>
-      )}
-    </>
-  )
-}
-
-function usage(links: Library["links"], id: string) {
-  const apps = new Set(
-    links.filter((link) => link.sourceId === id).map((link) => link.appId)
-  )
-  return apps.size === 0
-    ? "Not linked"
-    : apps.size === 1
-      ? "1 app"
-      : `${apps.size} apps`
-}
-
-function Inbox({ unreadOnly }: { unreadOnly: boolean }) {
-  const { data, isPending, error } = useQuery(notificationsQueryOptions())
-  const { dismiss } = useNotificationClearing()
-  const items = unreadOnly
-    ? data?.filter((n) => n.readAt === null).slice(0, 3)
-    : data?.slice(0, 6)
-  if (unreadOnly && !items?.length && !error) return null
+function FavoriteGrid({
+  rows,
+  loading,
+  failed,
+  browse,
+}: {
+  loading: boolean
+  failed: boolean
+  browse: boolean
+  rows: ReturnType<typeof useDashboardDirectory>["starred"]
+}) {
+  const grid = React.useRef<HTMLDivElement>(null)
+  const [columns, setColumns] = React.useState(2)
+  // Two rows at most. Unmounted cards don't poll for live inventory.
+  React.useEffect(() => {
+    const element = grid.current
+    if (!element) return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry)
+        setColumns(
+          Math.max(
+            1,
+            Math.min(4, Math.floor((entry.contentRect.width - 14) / 230))
+          )
+        )
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  const [page, setPage] = React.useState(0)
+  const size = columns * 2
+  const count = Math.ceil(rows.length / size)
+  const index = page < count ? page : 0
   return (
     <InfoSection
-      title={unreadOnly ? "Unread" : "Notifications"}
-      icon={<Bell />}
+      icon={<Star />}
+      title="Favorites"
       content="flush"
-      action={<InfoSectionLink to="/notifications">Inbox</InfoSectionLink>}
+      action={
+        count > 1 ? (
+          <InfoPager
+            count={count}
+            index={index}
+            noun="page of favorites"
+            onStep={(step) => setPage((index + step + count) % count)}
+          />
+        ) : browse ? (
+          <InfoSectionLink to="/infra/instances">Instances</InfoSectionLink>
+        ) : null
+      }
     >
-      {items?.length ? (
-        <div className="divide-y">
-          {items.map((item) => (
-            <NotificationRow
-              key={item.id}
-              variant="popover"
-              highlighted={item.readAt === null}
-              notification={item}
-              onDismiss={dismiss}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="grid place-items-center gap-2 p-8 text-sm text-muted-foreground">
-          <BellCheck className="size-6" />
-          {error
-            ? "Couldn’t load notifications."
-            : isPending
-              ? "Loading notifications…"
-              : "You’re all caught up."}
-        </div>
-      )}
+      <div ref={grid}>
+        {rows.length ? (
+          <div
+            className="grid gap-2.5 p-3"
+            style={{
+              gridTemplateColumns: "repeat(" + columns + ", minmax(0,1fr))",
+            }}
+          >
+            {rows
+              .slice(index * size, (index + 1) * size)
+              .map(({ item, favorite }) => (
+                <div
+                  key={favorite.id}
+                  className="group relative flex min-w-0 items-center gap-1 border bg-card px-3 py-4 transition-colors hover:border-primary/40 hover:bg-muted/40"
+                >
+                  <Link
+                    className="min-w-0 flex-1 outline-none after:absolute after:inset-0 focus-visible:after:ring-1 focus-visible:after:ring-ring"
+                    to={item.to}
+                    preload="intent"
+                  >
+                    <InstanceCard
+                      instance={item.instance}
+                      status={item.status}
+                      name={item.name}
+                      meta={item.meta}
+                      iconClassName="size-9"
+                      iconSizeClassName="size-5"
+                      nameClassName="text-[0.8125rem] group-hover:text-primary-ink"
+                      showFavorite={false}
+                    />
+                  </Link>
+                  <span className="relative -mr-1">
+                    <InstanceFavoriteToggle {...favorite} name={item.name} />
+                  </span>
+                </div>
+              ))}
+          </div>
+        ) : (
+          <Empty>
+            {failed
+              ? "Couldn’t load favorites."
+              : loading
+                ? "Loading favorites…"
+                : "Star an instance to keep it here."}
+          </Empty>
+        )}
+      </div>
     </InfoSection>
+  )
+}
+
+function DeploymentRow({ deployment }: { deployment: Deployment }) {
+  const id = deploymentInstanceId(deployment)
+  const root = deployment.kind === "database" ? "db" : deployment.kind
+  const path = "/" + root + "/" + id
+  const summary =
+    deployment.kind === "app"
+      ? deployment.commitMessage?.split("\n", 1)[0] || deployment.branch
+      : deployment.kind === "server"
+        ? deployment.brickName
+        : null
+  return (
+    <Link
+      to={deployment.canReadLogs ? path + "/logs" : path}
+      search={deployment.canReadLogs ? { deployment: deployment.id } : {}}
+      className="group flex min-w-0 items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50"
+    >
+      <InstanceCard
+        className="min-w-0 flex-1"
+        instance={{ kind: deployment.kind, id, relayId: deployment.relayId }}
+        showStatus={false}
+        showFavorite={false}
+        name={instanceName(deployment)}
+        nameClassName="text-[0.8125rem] group-hover:text-primary-ink"
+        meta={[triggerLabel(deployment), summary].filter(Boolean).join(" · ")}
+      />
+      <span className="shrink-0 sm:w-24">
+        <StatusIndicator status={statusOf(deployment)} />
+      </span>
+      <RelativeTime
+        timestamp={Date.parse(deployment.startedAt)}
+        className="w-24 shrink-0 text-right text-xs text-muted-foreground"
+      />
+      <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+    </Link>
+  )
+}
+
+function DashboardRail({ pages }: { pages: ReturnType<typeof recentPages> }) {
+  return (
+    <>
+      <InfoRailCard title="Alerts" icon={<Bell />}>
+        <dt className="sr-only">Alerts</dt>
+        <dd className="py-4 text-[0.8125rem] text-muted-foreground">
+          No alerts to show.
+        </dd>
+      </InfoRailCard>
+      <InfoRailCard title="Recents" icon={<History />}>
+        <dt className="sr-only">Recently visited pages</dt>
+        <dd className="-mx-3 divide-y divide-border/60">
+          {pages.length ? (
+            pages.map((entry) => {
+              const to = "page" in entry ? entry.page.to : entry.to
+              return (
+                <Link
+                  to={to}
+                  key={to}
+                  preload="intent"
+                  className="group flex min-h-11 min-w-0 items-center gap-2.5 px-3 py-2 text-[0.8125rem] hover:bg-muted/50 focus-visible:bg-muted/50"
+                >
+                  {"page" in entry ? (
+                    <>
+                      <span className="grid size-6 shrink-0 place-items-center text-muted-foreground">
+                        <entry.page.icon className="size-4" />
+                      </span>
+                      <span className="min-w-0 flex-1 truncate group-hover:text-primary-ink">
+                        {entry.page.section && (
+                          <span className="text-muted-foreground">
+                            {entry.page.section}
+                            <span className="mx-1.5 text-muted-foreground/60">
+                              /
+                            </span>
+                          </span>
+                        )}
+                        {entry.page.label}
+                      </span>
+                    </>
+                  ) : (
+                    <InstanceCard
+                      className="min-w-0 flex-1"
+                      iconClassName="size-6 border-transparent bg-transparent"
+                      name={entry.item.name}
+                      meta={entry.tab}
+                      instance={entry.item.instance}
+                      showFavorite={false}
+                      showStatus={false}
+                    />
+                  )}
+                  <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/60 group-hover:text-foreground" />
+                </Link>
+              )
+            })
+          ) : (
+            <p className="px-3 py-4 text-[0.8125rem] text-muted-foreground">
+              Pages you visit will appear here.
+            </p>
+          )}
+        </dd>
+      </InfoRailCard>
+    </>
   )
 }

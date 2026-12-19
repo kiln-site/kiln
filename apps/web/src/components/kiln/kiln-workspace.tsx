@@ -4,7 +4,6 @@ import { getRouteApi, Link, useRouterState } from "@tanstack/react-router"
 
 import { SectionNavigation } from "@/components/section-navigation"
 import { InfraSyncButton } from "@/components/infra-sync-button"
-import { sharedValuesKey } from "@/components/value-source"
 import { HearthMark } from "@/components/hearth-mark"
 import { InfraUpdatesButton } from "@/components/infra-layout"
 import {
@@ -137,10 +136,15 @@ function DashboardActions({ canUpdate }: { canUpdate: boolean }) {
         sync={() =>
           Promise.all(
             [
-              queryKeys.schedules.all,
+              queryKeys.appDeployments.all({}),
+              queryKeys.instanceFavorites,
               queryKeys.kilnPlatform.all,
               queryKeys.notifications,
-              sharedValuesKey,
+              queryKeys.servers.directory,
+              queryKeys.apps.directory,
+              queryKeys.databases.directory,
+              queryKeys.relays,
+              queryKeys.tunnels,
             ].map((queryKey) =>
               client.refetchQueries({ queryKey, exact: true, type: "active" })
             )

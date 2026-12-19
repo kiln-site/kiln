@@ -1,3 +1,4 @@
+import type { DeploymentView } from "@/server/app-deployments.server"
 import type { IdentityStatusPresentation } from "@/components/identity-name"
 import type {
   AppDeploymentStatus,
@@ -104,4 +105,48 @@ export function formatDuration(milliseconds: number): string {
 
 export function shortCommit(sha: string): string {
   return sha.slice(0, 7)
+}
+
+// A tunnel's deployments are on its own page.
+export type Deployment = Exclude<DeploymentView, { kind: "gateway" }>
+export type RequestDeployment = Exclude<Deployment, { kind: "app" }>
+
+// What a game server's or a database's deployment is of.
+export function requestTarget(deployment: RequestDeployment) {
+  return deployment.kind === "server"
+    ? {
+        id: deployment.instanceId,
+        idLabel: "Game server ID",
+        name: deployment.serverName,
+      }
+    : {
+        id: deployment.databaseId,
+        idLabel: "Database ID",
+        name: deployment.databaseName,
+      }
+}
+export function triggerLabel(deployment: Deployment): string {
+  return deployment.kind === "server"
+    ? serverDeploymentTriggerLabels[deployment.trigger]
+    : deployment.kind === "database"
+      ? databaseDeploymentTriggerLabels[deployment.trigger]
+      : deploymentTriggerLabels[deployment.trigger]
+}
+
+export function instanceName(deployment: Deployment): string {
+  return deployment.kind === "app"
+    ? deployment.appName
+    : requestTarget(deployment).name
+}
+
+export function statusOf(deployment: Deployment) {
+  return deploymentStatusPresentation(
+    deployment.kind === "app" ? deployment : { ...deployment, rolling: null }
+  )
+}
+
+export function deploymentInstanceId(deployment: Deployment) {
+  return deployment.kind === "app"
+    ? deployment.appId
+    : requestTarget(deployment).id
 }

@@ -7,6 +7,7 @@ import {
   accessCapabilitiesQueryOptions,
   authStateQueryOptions,
 } from "@/lib/query-options"
+import { RememberPage } from "@/lib/recent-pages"
 import { loadAppFrame } from "@/lib/load-app-frame"
 
 export const Route = createFileRoute("/_app")({
@@ -36,8 +37,10 @@ export const Route = createFileRoute("/_app")({
 })
 
 function AuthenticatedApp() {
+  const { user } = Route.useRouteContext()
   return (
     <UserDialogHost>
+      <RememberPage userId={user.id} />
       <Outlet />
     </UserDialogHost>
   )
