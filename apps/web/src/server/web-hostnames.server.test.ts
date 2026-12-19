@@ -427,6 +427,18 @@ describeMysql("web route hostnames", () => {
               },
             ],
           })
+          yield* insertConnection({
+            id: "second-platform",
+            ownerId: null,
+            zones: [platformZone],
+            vanity: [
+              {
+                domain: "games.kiln.site",
+                zoneId: platformZone.id,
+                zoneName: platformZone.name,
+              },
+            ],
+          })
           for (const enabled of [true, false]) {
             yield* insertRows("domain", {
               domain: enabled ? "mine.owner.example" : "off.owner.example",
@@ -441,7 +453,7 @@ describeMysql("web route hostnames", () => {
           }
           assert.deepEqual(
             yield* Effect.promise(() => getRouteDomainSuffixesHandler()),
-            ["mine.owner.example", "play.kiln.site"]
+            ["mine.owner.example", "games.kiln.site", "play.kiln.site"]
           )
         })
     )

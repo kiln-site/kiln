@@ -1386,7 +1386,7 @@ export function brickVersionsQueryOptions(type: string, variant: string) {
 export function routeDomainSuffixesQueryOptions() {
   return queryOptions({
     queryKey: [...queryKeys.domains.settings, "route-suffixes"] as const,
-    queryFn: () => getRouteDomainSuffixes(),
+    queryFn: ({ signal }) => getRouteDomainSuffixes({ signal }),
   })
 }
 

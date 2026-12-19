@@ -128,7 +128,9 @@ export const listRouteDomainSuffixesEffect = Effect.fn("domains.routeSuffixes")(
       "domains.routeSuffixes",
       `SELECT zone.domain ${domainZoneFrom}
        WHERE zone.enabled = TRUE AND (connection.owner_id = ? OR connection.owner_id IS NULL)
-       ORDER BY connection.owner_id IS NULL, connection.created_at, connection.id,
+       ORDER BY connection.owner_id IS NULL,
+                IF(connection.owner_id IS NULL, NULL, connection.created_at),
+                IF(connection.owner_id IS NULL, NULL, connection.id),
                 zone.is_default DESC, zone.domain`,
       [userId]
     )
