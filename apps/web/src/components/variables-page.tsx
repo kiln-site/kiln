@@ -71,7 +71,11 @@ import { InstanceTableLink } from "@/components/instance-table-link"
 import { GroupName } from "@/components/instance-groups/group-name"
 import { IdentityName } from "@/components/identity-name"
 import { notALoginField } from "@/lib/not-a-login-field"
-import { queryKeys, valueLibraryQueryOptions } from "@/lib/query-options"
+import {
+  queryKeys,
+  variableTableQueryOptions,
+  variableScopesQueryOptions,
+} from "@/lib/query-options"
 import { saveVariable } from "@/server/shared-values"
 import {
   fail,
@@ -87,7 +91,6 @@ type Edit =
   | { action: "replace" | "delete"; source: ValueSource }
 
 type Row = {
-  app: Scope | undefined
   variable: ValueSource
   scope: Scope
   links: Library["links"]
@@ -104,7 +107,7 @@ const searchFields = [
       ...r.links.map((l) => l.appName + " " + l.name),
     ].join(" "),
 ]
-function rowsOf(data: Library) {
+function rowsOf(data: Pick<Library, "links" | "sources" | "scopes">) {
   const scopes = new Map(data.scopes.map((s) => [s.kind + "/" + s.id, s]))
   const uses = new Map<string, Library["links"]>()
   for (const link of data.links) {
@@ -118,17 +121,20 @@ function rowsOf(data: Library) {
     const scope = scopes.get(variable.scope.kind + "/" + variable.scope.id)
     if (!scope) continue
     const links = uses.get(variable.id) ?? []
-    const app =
-      links.length === 1 ? scopes.get("app/" + links[0]!.appId) : undefined
-    rows.push({ variable, scope, links, app })
+    rows.push({ variable, scope, links })
   }
   return rows
 }
 
 export function VariablesPage() {
+  const queryClient = useQueryClient()
+  const prepareScopes = () =>
+    void queryClient.prefetchQuery(variableScopesQueryOptions)
   const [searchStore] = React.useState(() => createDataTableSearchStore())
   const [edit, setEdit] = React.useState<Edit>()
-  const { data, error, isPending, refetch } = useQuery(valueLibraryQueryOptions)
+  const { data, error, isPending, refetch } = useQuery(
+    variableTableQueryOptions
+  )
   const source = React.useMemo<DataTableSource<Row>>(
     () => ({
       rows: data ? rowsOf(data) : [],
@@ -198,6 +204,8 @@ export function VariablesPage() {
               <Button
                 aria-label="Add Variable"
                 disabled={!data}
+                onPointerEnter={prepareScopes}
+                onFocus={prepareScopes}
                 onClick={() => setEdit({ action: "create" })}
               >
                 <Plus />
@@ -346,11 +354,11 @@ function Uses({ row }: { row: Row }) {
   const [open, setOpen] = React.useState(false)
   if (!row.links.length)
     return <span className="type-meta text-muted-foreground">—</span>
-  if (row.app?.relayId) {
+  if (row.links.length === 1) {
     const link = row.links[0]!
     return (
       <InstanceTableLink
-        instance={{ id: link.appId, kind: "app", relayId: row.app.relayId }}
+        instance={{ id: link.appId, kind: "app", relayId: link.relayId }}
         name={link.appName}
         meta={
           link.name +
@@ -408,13 +416,21 @@ function Uses({ row }: { row: Row }) {
 
 export function ChangeVariable({
   edit,
-  scopes,
+  scopes: initialScopes,
   close,
 }: {
   edit: Edit
   scopes: Library["scopes"]
   close: () => void
 }) {
+  // The table already has the personal default and every scope it shows.
+  // Only creation offers other choices.
+  const choices = useQuery({
+    ...variableScopesQueryOptions,
+    enabled: edit.action === "create",
+  })
+  const scopes =
+    edit.action === "create" && choices.data ? choices.data : initialScopes
   const [name, setName] = React.useState("")
   const [value, setValue] = React.useState("")
   const existingNotes =
@@ -554,8 +570,18 @@ export function ChangeVariable({
                   className="font-mono"
                 />
               </label>
+              {choices.isError ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void choices.refetch()}
+                >
+                  Retry loading scopes
+                </Button>
+              ) : null}
               <InstancePickerField
-                label="Scope"
+                label={choices.isPending ? "Loading scopes…" : "Scope"}
+                disabled={choices.isPending}
                 title="Choose a scope"
                 value={scope ? <ScopeCard scope={scope} /> : null}
               >

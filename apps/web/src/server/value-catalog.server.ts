@@ -51,7 +51,6 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
 import { listInstanceDirectoryEffect } from "@/lib/instance-directory"
-import { listPersistedRelaysEffect } from "@/lib/relay-registry"
 import { relayConnectionSnapshot } from "@/lib/relay-connection"
 import type {
   ValueScope,
@@ -86,14 +85,61 @@ const denied = () =>
   })
 const table = () => databaseTable("shared_variable")
 
-// An inventory contains metadata only. Do not open any
-// encrypted values while browsing or searching for a source.
-export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
-  user: AuthenticatedUser
+// A table needs only the scopes that own saved variables. The creation
+// form and source picker need all available choices. Share their access rules.
+const variableDirectory = Effect.fn("SharedValues.directory")(function* (
+  user: AuthenticatedUser,
+  rows: ReadonlyArray<Pick<VariableRow, "scope_kind" | "scope_id">> | "all"
 ) {
   const db = yield* Database
   const admin = isPlatformAdmin(user)
-  const grants = admin ? [] : yield* listUserGrantsEffect(user.id)
+  const selectedIds = new Map<ValueScope["kind"], Set<string>>()
+  if (rows !== "all") {
+    for (const { scope_kind: kind, scope_id: id } of rows) {
+      const set = selectedIds.get(kind)
+      if (set) set.add(id)
+      else selectedIds.set(kind, new Set([id]))
+    }
+  }
+  const ids = (kind: ValueScope["kind"]) =>
+    rows === "all" ? undefined : [...(selectedIds.get(kind) ?? [])]
+  const labels = <Row extends RowDataPacket>(
+    kind: "app" | "tag" | "relay",
+    columns: string,
+    order: string
+  ) => {
+    const selected = ids(kind)
+    if (selected?.length === 0) return Effect.succeed([])
+    const key = kind === "app" ? "app_id" : "id"
+    return db.queryRows<Row>(
+      "variable_scopes_" + kind,
+      `SELECT ${columns} FROM ${databaseTable(kind)}
+       ${selected ? `WHERE ${key} IN (${selected.map(() => "?").join(",")})` : ""}
+       ORDER BY ${order}`,
+      selected
+    )
+  }
+  const { grants, tags, relays, groups, appRows } = yield* Effect.all(
+    {
+      grants: admin ? Effect.succeed([]) : listUserGrantsEffect(user.id),
+      tags: admin
+        ? labels<RowDataPacket & { id: string; name: string }>(
+            "tag",
+            "id,name",
+            "name"
+          )
+        : Effect.succeed([]),
+      relays: labels<
+        RowDataPacket & { id: string; name: string; hostname: string }
+      >("relay", "id,name,hostname", "name,created_at"),
+      groups: listInstanceGroupsEffect(ids("group")),
+      appRows: labels<
+        RowDataPacket & { app_id: string; relay_id: string; name: string }
+      >("app", "app_id,relay_id,name", "name,created_at"),
+    },
+    { concurrency: 4 }
+  )
+  const memberAccess = yield* memberAccessEffect(user, grants)
   const can = (
     permission: Parameters<typeof grantsAllowPermission>[1],
     target: Parameters<typeof grantsAllowPermission>[2]
@@ -101,16 +147,94 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
   const scopes: Array<ValueScope & { label: string; relayId?: string }> = [
     { id: user.id, kind: "personal", label: "Personal" },
   ]
+  for (const tag of tags)
+    scopes.push({ id: tag.id, kind: "tag", label: tag.name })
+  for (const { id, name } of relays)
+    if (can("relay.configure", { relayId: id }))
+      scopes.push({ id, kind: "relay", label: name })
+  for (const group of groups)
+    if (
+      admin ||
+      (group.createdBy === user.id &&
+        group.members.length > 0 &&
+        group.members.every((m) => memberAccess(m, "group")))
+    )
+      scopes.push({ id: group.id, kind: "group", label: group.name })
+  const apps = new Map<string, string>()
+  for (const { app_id: id, relay_id: relayId, name } of appRows) {
+    if (can("app.manage", { relayId, appId: id })) {
+      apps.set(id, name)
+      scopes.push({ id, kind: "app", relayId, label: name })
+    }
+  }
+  return { admin, apps, appRows, can, groups, memberAccess, relays, scopes }
+})
+
+const variableRows = Effect.fn("SharedValues.saved")(function* (
+  userId: string
+) {
+  const db = yield* Database
+  return yield* db.queryRows<VariableRow>(
+    "shared_variables",
+    `SELECT id,name,scope_kind,scope_id,notes FROM ${table()} WHERE scope_kind<>'personal' OR scope_id=? ORDER BY name`,
+    [userId]
+  )
+})
+
+function savedSources(
+  rows: ReadonlyArray<VariableRow>,
+  scopes: Effect.Success<ReturnType<typeof variableDirectory>>["scopes"],
+  tagMembers?: Map<string, string[]>
+) {
+  const sources: ValueSource[] = []
+  const accessible = new Map(
+    scopes.map((scope) => [scope.kind + "/" + scope.id, scope])
+  )
+  for (const row of rows) {
+    const scope = accessible.get(row.scope_kind + "/" + row.scope_id)
+    if (scope)
+      sources.push({
+        id: row.id,
+        kind: scope.kind,
+        ...(scope.kind === "tag" && tagMembers
+          ? { tagMembers: tagMembers.get(scope.id) ?? [] }
+          : {}),
+        scope: { id: scope.id, kind: scope.kind },
+        relayId: scope.relayId,
+        label: row.name,
+        ...(row.notes ? { notes: row.notes } : {}),
+        context:
+          scope.kind === "personal"
+            ? "Personal"
+            : `${scope.kind === "relay" ? "Relay" : scope.kind === "app" ? "App" : scope.kind === "tag" ? "Tag" : "Group"} · ${scope.label}`,
+        fields: ["value"],
+      })
+  }
+  return sources
+}
+
+export const variableScopes = (user: AuthenticatedUser) =>
+  variableDirectory(user, "all").pipe(Effect.map(({ scopes }) => scopes))
+
+export const savedVariables = Effect.fn("SharedValues.variables")(function* (
+  user: AuthenticatedUser
+) {
+  const rows = yield* variableRows(user.id)
+  const { scopes, can } = yield* variableDirectory(user, rows)
+  return { scopes, sources: savedSources(rows, scopes), can }
+})
+
+// An inventory contains metadata only. Do not open any
+// encrypted values while browsing or searching for a source.
+export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
+  user: AuthenticatedUser
+) {
+  const db = yield* Database
+  const { admin, apps, appRows, can, groups, memberAccess, relays, scopes } =
+    yield* variableDirectory(user, "all")
   const tagMembers = new Map<string, string[]>()
   const instanceTags = new Map<string, string[]>()
   if (admin) {
-    for (const tag of yield* db.queryRows<
-      RowDataPacket & { id: string; name: string }
-    >(
-      "value_tags",
-      `SELECT id,name FROM ${databaseTable("tag")} ORDER BY name`
-    ))
-      scopes.push({ id: tag.id, kind: "tag", label: tag.name })
     for (const row of yield* db.queryRows<
       RowDataPacket & { tag_id: string; subject_id: string }
     >(
@@ -130,11 +254,8 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
     string,
     Partial<Record<ValueReference["field"], string>>
   >()
-  const relays = yield* listPersistedRelaysEffect()
   const relayNames = new Map(relays.map((r) => [r.id, r.name]))
   for (const { id, name, hostname } of relays) {
-    if (can("relay.configure", { relayId: id }))
-      scopes.push({ id, kind: "relay", label: name })
     if (!can("relay.read", { relayId: id })) continue
     const address = relayConnectionSnapshot(id)?.relay?.publicHost
     sources.push({
@@ -157,19 +278,10 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
       ...(address ? { address } : {}),
     })
   }
-  const groups = yield* listInstanceGroupsEffect()
-  const memberAccess = yield* memberAccessEffect(user)
   const groupIds = new Map<string, string>()
   const aliases = yield* instanceAliases()
   const memberGroups = new Map<string, string>()
   for (const group of groups) {
-    if (
-      admin ||
-      (group.createdBy === user.id &&
-        group.members.length > 0 &&
-        group.members.every((m) => memberAccess(m, "group")))
-    )
-      scopes.push({ id: group.id, kind: "group", label: group.name })
     for (const m of group.members)
       if (memberAccess(m, "read")) {
         memberGroups.set(m.instanceId, group.name)
@@ -227,15 +339,15 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
       fields: Object.keys(info) as ValueReference["field"][],
     })
   }
-  const apps = new Map<string, string>()
-  const tunnels = yield* loadPrimaryTunnelNamesEffect("app")
-  for (const { appId: id, relayId, name } of yield* listAppRecordsEffect()) {
-    if (can("app.manage", { relayId, appId: id })) {
-      apps.set(id, name)
-      scopes.push({ id, kind: "app", relayId, label: name })
-    }
+  const tunnels = new Map(
+    (yield* loadPrimaryTunnelNamesEffect("app")).map((t) => [
+      t.instanceId,
+      t.name,
+    ])
+  )
+  for (const { app_id: id, relay_id: relayId, name } of appRows) {
     if (!can("app.read", { relayId, appId: id })) continue
-    const address = tunnels.find((t) => t.instanceId === id)?.name
+    const address = tunnels.get(id)
     output.set(id, {
       id,
       title: name,
@@ -258,34 +370,9 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
       ],
     })
   }
-  const rows = yield* db.queryRows<VariableRow>(
-    "shared_variables",
-    `SELECT id,name,scope_kind,scope_id,notes FROM ${table()} WHERE scope_kind<>'personal' OR scope_id=? ORDER BY name`,
-    [user.id]
+  sources.push(
+    ...savedSources(yield* variableRows(user.id), scopes, tagMembers)
   )
-  const accessible = new Map(
-    scopes.map((scope) => [scope.kind + "/" + scope.id, scope])
-  )
-  for (const row of rows) {
-    const scope = accessible.get(row.scope_kind + "/" + row.scope_id)
-    if (scope)
-      sources.push({
-        id: row.id,
-        kind: scope.kind,
-        ...(scope.kind === "tag"
-          ? { tagMembers: tagMembers.get(scope.id) ?? [] }
-          : {}),
-        scope: { id: scope.id, kind: scope.kind },
-        relayId: scope.relayId,
-        label: row.name,
-        ...(row.notes ? { notes: row.notes } : {}),
-        context:
-          scope.kind === "personal"
-            ? "Personal"
-            : `${scope.kind === "relay" ? "Relay" : scope.kind === "app" ? "App" : scope.kind === "tag" ? "Tag" : "Group"} · ${scope.label}`,
-        fields: ["value"],
-      })
-  }
   for (const s of sources) {
     if (
       s.scope ||
@@ -530,14 +617,21 @@ export const changeVariable = operation<Change>()<
   authorize: ({ input, user }) =>
     Effect.gen(function* () {
       const person = yield* signedIn(user)
-      const catalog = yield* valueCatalog(person)
+      const db = yield* Database
       const target =
         input.action === "create"
-          ? input.scope
-          : (yield* requireSource(catalog, { id: input.id, field: "value" }))
-              .scope
-      const scope = catalog.scopes.find(
-        (s) => s.id === target?.id && s.kind === target.kind
+          ? { scope_kind: input.scope.kind, scope_id: input.scope.id }
+          : (yield* db.queryRows<
+              RowDataPacket & Pick<VariableRow, "scope_kind" | "scope_id">
+            >(
+              "variable_scope",
+              `SELECT scope_kind,scope_id FROM ${table()} WHERE id=?`,
+              [input.id]
+            ))[0]
+      if (!target) return yield* denied()
+      const { scopes } = yield* variableDirectory(person, [target])
+      const scope = scopes.find(
+        (s) => s.id === target.scope_id && s.kind === target.scope_kind
       )
       if (!scope) return yield* denied()
       return { scope, id: input.action === "create" ? null : input.id }

@@ -41,6 +41,7 @@ import {
   changeLink,
   deploymentValues,
   valueLibrary,
+  variableTable,
 } from "@/server/shared-values.server"
 import {
   changeAlias,
@@ -1217,6 +1218,19 @@ describeMysql("Shared values", () => {
             "rotated"
           )
           assert.equal((yield* valueLibrary(alice)).links[0]?.appName, "Stats")
+          const table = yield* variableTable(alice)
+          assert.deepEqual(
+            table.sources.map((s) => s.id),
+            [id]
+          )
+          assert.equal(table.links[0]?.appName, "Stats")
+          assert.isTrue(table.links[0]?.pending)
+          assert.notInclude(JSON.stringify(table), "rotated")
+          // Management of the linked App alone doesn't grant the Relay variable.
+          yield* giveBobAppManagement
+          const hidden = yield* variableTable(bob)
+          assert.isEmpty(hidden.sources)
+          assert.isEmpty(hidden.links)
           const remove = runOperation(
             changeVariable,
             { action: "delete", id },
