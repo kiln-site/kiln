@@ -30,7 +30,11 @@ import {
 } from "@/components/dashboard-directory"
 import { notificationsQueryOptions } from "@/lib/collections/notifications"
 import { accessibleInfrastructureDestinations } from "@/lib/navigation-destinations"
-import { useRecentPages, visitedInstance } from "@/lib/recent-pages"
+import {
+  instanceRoots,
+  useRecentPages,
+  visitedInstance,
+} from "@/lib/recent-pages"
 import {
   accessCapabilitiesQueryOptions,
   instanceFavoritesQueryOptions,
@@ -48,7 +52,6 @@ export function Dashboard() {
   const deployments = useInfiniteQuery({
     ...deploymentsQueryOptions({}),
     enabled: canViewDeployments,
-    staleTime: 15_000,
   })
   const rows = canViewDeployments
     ? deployments.data?.pages[0]?.items
@@ -201,7 +204,7 @@ function FavoriteGrid({
                     preload="intent"
                   >
                     <InstanceCard
-                      instance={item.instance}
+                      instance={item.identity}
                       status={item.status}
                       name={item.name}
                       meta={item.meta}
@@ -233,7 +236,7 @@ function FavoriteGrid({
 
 function DeploymentRow({ deployment }: { deployment: Deployment }) {
   const id = deploymentInstanceId(deployment)
-  const root = deployment.kind === "database" ? "db" : deployment.kind
+  const root = instanceRoots[deployment.kind]
   const path = "/" + root + "/" + id
   const summary =
     deployment.kind === "app"
@@ -274,7 +277,7 @@ function DashboardRail({ pages }: { pages: ReturnType<typeof recentPages> }) {
       <InfoRailCard title="Alerts" icon={<Bell />}>
         <dt className="sr-only">Alerts</dt>
         <dd className="py-4 text-[0.8125rem] text-muted-foreground">
-          No alerts to show.
+          Alerts are coming soon.
         </dd>
       </InfoRailCard>
       <InfoRailCard title="Recents" icon={<History />}>
@@ -313,7 +316,7 @@ function DashboardRail({ pages }: { pages: ReturnType<typeof recentPages> }) {
                       iconClassName="size-6 border-transparent bg-transparent"
                       name={entry.item.name}
                       meta={entry.tab}
-                      instance={entry.item.instance}
+                      instance={entry.item.identity}
                       showFavorite={false}
                       showStatus={false}
                     />

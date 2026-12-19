@@ -28,6 +28,10 @@ import {
   homeDestinations,
   kilnDestinations,
 } from "@/lib/navigation-destinations"
+import {
+  instanceInventoryScope,
+  recheckInstanceObservations,
+} from "@/lib/instance-inventory"
 import { accessCapabilitiesQueryOptions, queryKeys } from "@/lib/query-options"
 
 const root = getRouteApi("__root__")
@@ -41,7 +45,7 @@ export const KilnWorkspaceShell = React.memo(function KilnWorkspaceShell({
 }) {
   const page = useRouterState({
     select: (state) =>
-      pages.find((item) => item.to === state.location.pathname) ??
+      pages.find((item) => item.to === state.matches.at(-1)?.pathname) ??
       systemDestination,
   })
   const system = systemPages.some((item) => item.to === page.to)
@@ -90,7 +94,7 @@ export const KilnWorkspaceShell = React.memo(function KilnWorkspaceShell({
                 {access.canUpdateRelays && <InfraUpdatesButton />}
                 <KilnRefreshButton />
               </div>
-            ) : page.to === "/" ? (
+            ) : page.to === "/dashboard" ? (
               <DashboardActions canUpdate={access.canUpdateRelays} />
             ) : null
           }
@@ -134,8 +138,13 @@ function DashboardActions({ canUpdate }: { canUpdate: boolean }) {
       <InfraSyncButton
         label="Refresh dashboard"
         sync={() =>
-          Promise.all(
-            [
+          Promise.all([
+            recheckInstanceObservations(client, {
+              queryKey: instanceInventoryScope(),
+              type: "active",
+            }),
+            ...[
+              queryKeys.access.capabilities,
               queryKeys.appDeployments.all({}),
               queryKeys.instanceFavorites,
               queryKeys.kilnPlatform.all,
@@ -147,8 +156,8 @@ function DashboardActions({ canUpdate }: { canUpdate: boolean }) {
               queryKeys.tunnels,
             ].map((queryKey) =>
               client.refetchQueries({ queryKey, exact: true, type: "active" })
-            )
-          )
+            ),
+          ])
         }
       />
     </div>

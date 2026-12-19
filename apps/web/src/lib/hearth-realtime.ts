@@ -42,8 +42,17 @@ const groupQueries = [
   prefix(queryKeys.icons.details),
 ]
 
+// These lists are filtered by the viewer’s current grants, even when a
+// change on one Relay leaves the viewer with access to the page.
+const accessFilteredLists = [
+  prefix(queryKeys.appDeployments.all({})),
+  prefix(queryKeys.sharedValues),
+  exact(queryKeys.tunnels),
+]
+
 const hearthRealtimeQueryScopes = {
   access: [
+    ...accessFilteredLists,
     exact(queryKeys.securityPolicies.directory),
     ...groupQueries,
     exact(queryKeys.relay.reachability),
@@ -139,7 +148,7 @@ const hearthRealtimeQueryScopes = {
     prefix(["backups", "usage"]),
     prefix(queryKeys.securityPolicies.instances),
     exact(queryKeys.instanceTags),
-    prefix(["shared-values"]),
+    prefix(queryKeys.sharedValues),
     prefix(["backups", "runs"]),
   ],
   "instance-web-routes": [prefix(["web-routes"]), exact(manualWebHostnamesKey)],
@@ -207,6 +216,7 @@ function queryScopes(
     // One Relay's access edit: refresh that Relay's records and what the
     // viewer can reach, never the platform user or invitation lists.
     return [
+      ...accessFilteredLists,
       ...groupQueries,
       exact(queryKeys.relay.reachability),
       exact(queryKeys.servers.directory),

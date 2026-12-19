@@ -25,7 +25,7 @@ export function globalSectionFromRouteId(
 // Only the routes under /kiln require platform administration.
 export function isKilnRoute(routeId: string | undefined) {
   return (
-    routeId === "/" ||
+    routeId === "/_app/dashboard" ||
     routeId === "/_app/variables" ||
     routeId?.startsWith("/_app/kiln") === true
   )

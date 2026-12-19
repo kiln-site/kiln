@@ -27,13 +27,20 @@ function parse(value: string | null): Visit[] {
   )
 }
 
-const instanceRoots = new Set(["app", "db", "server", "relay", "tunnel"])
+export const instanceRoots = {
+  app: "app",
+  database: "db",
+  server: "server",
+  relay: "relay",
+  tunnel: "tunnel",
+}
+const roots = new Set(Object.values(instanceRoots))
 
 export function visitedInstance(path: string) {
   const [, root, id, tab] = path.split("/")
   if (
     !root ||
-    !instanceRoots.has(root) ||
+    !roots.has(root) ||
     !id ||
     !instanceIdSchema.safeParse(id).success
   )
@@ -47,16 +54,20 @@ export function RememberPage({ userId }: { userId: string }) {
   const path = useRouterState({
     select: (state) => {
       const match = state.matches.at(-1)
-      if (!match?.routeId.startsWith("/_app/") || match.status !== "success")
+      if (
+        !match?.routeId.startsWith("/_app/") ||
+        match.routeId === "/_app/dashboard" ||
+        match.status !== "success"
+      )
         return null
-      const { pathname, search } = state.location
+      const { pathname, search } = match
       const instance = visitedInstance(pathname)
       if (instance)
         return (
           "/" + instance.root + "/" + instance.id + "/" + (instance.tab ?? "")
         )
       const page = pathname.replace(/\/$/u, "")
-      if (page === "/infra/instances") {
+      if (page === "/infra/instances" && "kind" in search) {
         if (search.kind === "app") return "/infra/apps"
         if (search.kind === "database") return "/infra/databases"
         if (search.kind === "server") return "/infra/servers"

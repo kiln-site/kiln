@@ -1,16 +1,18 @@
 import * as React from "react"
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
 import { Activity, Bell, Users } from "lucide-react"
-import type { InstanceIdentity } from "@/components/instance-card"
-import type { IdentityStatusPresentation } from "@/components/identity-name"
+import type { InstancePickerItem } from "@/components/instance-picker"
 import {
-  kilnPresentation,
-  useVisibleKilnHost,
-} from "@/components/kiln/kiln-presentation"
-import {
-  tunnelPermissionsOf,
-  tunnelStatus,
-} from "@/components/tunnel/tunnel-data"
+  kilnPickerKey,
+  kilnPickerItem,
+  serverPickerItem,
+  relayPickerItem,
+  databasePickerItem,
+  appPickerItem,
+  tunnelPickerItem,
+} from "@/components/instance-picker-items"
+import { useVisibleKilnHost } from "@/components/kiln/kiln-presentation"
+import { tunnelPermissionsOf } from "@/components/tunnel/tunnel-data"
 import {
   type InstanceFavorite,
   instanceFavoriteKey,
@@ -40,23 +42,11 @@ import {
   serverDirectoryQueryOptions,
   tunnelsQueryOptions,
 } from "@/lib/query-options"
-import { visitedInstance, type Visit } from "@/lib/recent-pages"
+import { instanceRoots, visitedInstance, type Visit } from "@/lib/recent-pages"
 
-export interface DashboardInstance {
-  instance: InstanceIdentity
-  name: string
+interface DashboardInstance extends InstancePickerItem {
   to: string
-  meta: string
-  status?: IdentityStatusPresentation
   tabs: readonly { id: string; label: string }[]
-}
-
-const roots = {
-  app: "app",
-  server: "server",
-  database: "db",
-  relay: "relay",
-  tunnel: "tunnel",
 }
 
 // Resolve both lists from the same permission-filtered directories. Only
@@ -75,7 +65,9 @@ export function useDashboardDirectory(
   const wanted = React.useMemo(() => {
     const ids = new Set(favorites.map((f) => f.id))
     const kinds = new Set<string>(
-      favorites.map((f) => roots[f.kind === "kiln" ? "relay" : f.kind])
+      favorites.map((f) =>
+        f.kind === "kiln" ? kilnPickerKey : instanceRoots[f.kind]
+      )
     )
     for (const visit of visits) {
       const entry = visitedInstance(visit.path)
@@ -87,103 +79,62 @@ export function useDashboardDirectory(
     return { ids, kinds }
   }, [favorites, visits])
   const infra = accessibleInfrastructureDestinations(access)
+  const showServers =
+    wanted.kinds.has("server") && infra.some((d) => d.to === "/infra/servers")
+  const showTunnels =
+    wanted.kinds.has("tunnel") && infra.some((d) => d.to === "/infra/tunnels")
   const servers = useQuery({
     ...serverDirectoryQueryOptions(),
-    enabled:
-      wanted.kinds.has("server") &&
-      infra.some((d) => d.to === "/infra/servers"),
+    enabled: showServers,
   })
   const tunnels = useQuery({
     ...tunnelsQueryOptions(),
-    enabled:
-      wanted.kinds.has("tunnel") &&
-      infra.some((d) => d.to === "/infra/tunnels"),
+    enabled: showTunnels,
   })
-  const { data: games } = servers
-  const { data: network } = tunnels
+  // Disabling a query leaves its old data in the cache.
+  const games = showServers ? servers.data : undefined
+  const network = showTunnels ? tunnels.data : undefined
   const items = React.useMemo(() => {
     const entries = new Map<string, DashboardInstance>()
-    function add(
-      instance: InstanceIdentity,
-      name: string,
-      meta: string,
-      tabs: DashboardInstance["tabs"],
-      status?: IdentityStatusPresentation
-    ) {
+    function add(item: InstancePickerItem, tabs: DashboardInstance["tabs"]) {
       if (!tabs.length) return
-      entries.set(instance.id, {
-        instance,
-        name,
-        meta,
+      const { id, kind } = item.identity
+      entries.set(id, {
+        ...item,
         tabs,
-        status,
-        to: "/" + roots[instance.kind] + "/" + instance.id,
+        to: "/" + instanceRoots[kind] + "/" + id,
       })
     }
     for (const app of apps)
-      if (wanted.ids.has(app.id)) {
-        add(
-          { kind: "app", id: app.id, relayId: app.relayId },
-          app.name,
-          "App · " + app.relayName,
-          accessibleDestinationsForApp(app, access)
-        )
-      }
+      if (wanted.ids.has(app.id))
+        add(appPickerItem(app), accessibleDestinationsForApp(app, access))
     for (const db of databases)
-      if (wanted.ids.has(db.id)) {
+      if (wanted.ids.has(db.id))
         add(
-          { kind: "database", id: db.id, relayId: db.relayId },
-          db.name,
-          "Database · " + db.relayName,
+          databasePickerItem(db),
           accessibleDestinationsForDatabase(db, access)
         )
-      }
     for (const game of games ?? [])
-      if (wanted.ids.has(game.id)) {
+      if (wanted.ids.has(game.id))
         add(
-          {
-            kind: "server",
-            id: game.id,
-            relayId: game.relayId,
-            brickId: game.brickId,
-            implementation: game.implementation,
-          },
-          game.name,
-          "Game server · " + game.relayName,
+          serverPickerItem(game),
           accessibleDestinationsForServer(game, access)
         )
-      }
     for (const relay of relays)
-      if (wanted.ids.has(relay.id)) {
+      if (wanted.ids.has(relay.id))
         add(
-          { kind: "relay", id: relay.id, relayId: relay.id },
-          relay.name,
-          "Relay",
+          relayPickerItem(relay),
           accessibleDestinationsForRelay(relay, access)
         )
-      }
     for (const tunnel of network?.tunnels ?? [])
-      if (wanted.ids.has(tunnel.id)) {
+      if (wanted.ids.has(tunnel.id))
         add(
-          { kind: "tunnel", id: tunnel.id, relayId: tunnel.id },
-          tunnel.name,
-          "Tunnel",
-          accessibleDestinationsForTunnel(tunnelPermissionsOf(tunnel)),
-          tunnelStatus(tunnel)
+          tunnelPickerItem(tunnel),
+          accessibleDestinationsForTunnel(tunnelPermissionsOf(tunnel))
         )
-      }
-    if (access.isPlatformAdmin && wanted.ids.has("kiln")) {
-      const instance = {
-        kind: "relay" as const,
-        id: host?.relayId ?? "",
-        relayId: host?.relayId ?? "",
-        platform: true,
-      }
-      entries.set("kiln", {
-        instance,
-        name: "Kiln",
-        meta: host ? "Hearth · " + host.relayName : "Hearth",
-        status: kilnPresentation(host),
+    if (access.isPlatformAdmin && wanted.ids.has(kilnPickerKey)) {
+      entries.set(kilnPickerKey, {
+        ...kilnPickerItem(host),
         tabs: [],
         to: "/kiln/system",
       })
@@ -194,7 +145,7 @@ export function useDashboardDirectory(
     const item = items.get(favorite.id)
     return item &&
       (favorite.kind === "kiln" ||
-        instanceFavoriteKey(item.instance) === instanceFavoriteKey(favorite))
+        instanceFavoriteKey(item.identity) === instanceFavoriteKey(favorite))
       ? [{ favorite, item }]
       : []
   })
@@ -202,7 +153,9 @@ export function useDashboardDirectory(
     starred,
     items,
     loading: servers.isLoading || tunnels.isLoading,
-    error: servers.error ?? tunnels.error,
+    error:
+      (showServers ? servers.error : null) ??
+      (showTunnels ? tunnels.error : null),
   }
 }
 
@@ -219,7 +172,7 @@ export function recentPages(
   group("Infra", accessibleInfrastructureDestinations(access))
   group(
     "Kiln",
-    homeDestinations.filter((page) => page.to !== "/")
+    homeDestinations.filter((page) => page.to !== "/dashboard")
   )
   if (access.isPlatformAdmin) group("Kiln", kilnDestinations)
   if (canAccessAutomations(access)) group("Automations", automationDestinations)
@@ -244,10 +197,9 @@ export function recentPages(
         const route = visitedInstance(visit.path)
         if (!route) return []
         const item = items.get(route.id)
-        const tab = item?.tabs.find((t) => t.id === route.tab)
-        return item && tab
-          ? [{ item, tab: tab.label, to: item.to + "/" + tab.id }]
-          : []
+        if (!item || instanceRoots[item.identity.kind] !== route.root) return []
+        const tab = item.tabs.find((t) => t.id === route.tab)
+        return tab ? [{ item, tab: tab.label, to: item.to + "/" + tab.id }] : []
       }
     )
     .slice(0, 7)

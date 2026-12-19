@@ -31,6 +31,7 @@ import { Route as AppAccessRouteImport } from './routes/_app.access'
 import { Route as AppActivityRouteImport } from './routes/_app.activity'
 import { Route as AppAutomationsRouteImport } from './routes/_app.automations'
 import { Route as AppBackupsRouteImport } from './routes/_app.backups'
+import { Route as AppDashboardRouteImport } from './routes/_app/dashboard'
 import { Route as AppInfraRouteImport } from './routes/_app.infra'
 import { Route as AppKilnRouteImport } from './routes/_app/kiln'
 import { Route as AppNotificationsRouteImport } from './routes/_app.notifications'
@@ -262,6 +263,11 @@ const AppAutomationsRoute = AppAutomationsRouteImport.update({
 const AppBackupsRoute = AppBackupsRouteImport.update({
   id: '/backups',
   path: '/backups',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppDashboardRoute = AppDashboardRouteImport.update({
+  id: '/dashboard',
+  path: '/dashboard',
   getParentRoute: () => AppRoute,
 } as any)
 const AppInfraRoute = AppInfraRouteImport.update({
@@ -916,6 +922,7 @@ export interface FileRoutesByFullPath {
   '/activity': typeof AppActivityRoute
   '/automations': typeof AppAutomationsRouteWithChildren
   '/backups': typeof AppBackupsRouteWithChildren
+  '/dashboard': typeof AppDashboardRoute
   '/infra': typeof AppInfraRouteWithChildren
   '/kiln': typeof AppKilnRouteWithChildren
   '/notifications': typeof AppNotificationsRoute
@@ -1060,6 +1067,7 @@ export interface FileRoutesByTo {
   '/$': typeof AppSplatRoute
   '/access': typeof AppAccessRoute
   '/activity': typeof AppActivityRoute
+  '/dashboard': typeof AppDashboardRoute
   '/notifications': typeof AppNotificationsRoute
   '/operations': typeof AppOperationsRoute
   '/servers': typeof AppServersRoute
@@ -1200,6 +1208,7 @@ export interface FileRoutesById {
   '/_app/activity': typeof AppActivityRoute
   '/_app/automations': typeof AppAutomationsRouteWithChildren
   '/_app/backups': typeof AppBackupsRouteWithChildren
+  '/_app/dashboard': typeof AppDashboardRoute
   '/_app/infra': typeof AppInfraRouteWithChildren
   '/_app/kiln': typeof AppKilnRouteWithChildren
   '/_app/notifications': typeof AppNotificationsRoute
@@ -1348,6 +1357,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/automations'
     | '/backups'
+    | '/dashboard'
     | '/infra'
     | '/kiln'
     | '/notifications'
@@ -1492,6 +1502,7 @@ export interface FileRouteTypes {
     | '/$'
     | '/access'
     | '/activity'
+    | '/dashboard'
     | '/notifications'
     | '/operations'
     | '/servers'
@@ -1631,6 +1642,7 @@ export interface FileRouteTypes {
     | '/_app/activity'
     | '/_app/automations'
     | '/_app/backups'
+    | '/_app/dashboard'
     | '/_app/infra'
     | '/_app/kiln'
     | '/_app/notifications'
@@ -1954,6 +1966,13 @@ declare module '@tanstack/react-router' {
       path: '/backups'
       fullPath: '/backups'
       preLoaderRoute: typeof AppBackupsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/dashboard': {
+      id: '/_app/dashboard'
+      path: '/dashboard'
+      fullPath: '/dashboard'
+      preLoaderRoute: typeof AppDashboardRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/infra': {
@@ -3145,6 +3164,7 @@ interface AppRouteChildren {
   AppActivityRoute: typeof AppActivityRoute
   AppAutomationsRoute: typeof AppAutomationsRouteWithChildren
   AppBackupsRoute: typeof AppBackupsRouteWithChildren
+  AppDashboardRoute: typeof AppDashboardRoute
   AppInfraRoute: typeof AppInfraRouteWithChildren
   AppKilnRoute: typeof AppKilnRouteWithChildren
   AppNotificationsRoute: typeof AppNotificationsRoute
@@ -3166,6 +3186,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppActivityRoute: AppActivityRoute,
   AppAutomationsRoute: AppAutomationsRouteWithChildren,
   AppBackupsRoute: AppBackupsRouteWithChildren,
+  AppDashboardRoute: AppDashboardRoute,
   AppInfraRoute: AppInfraRouteWithChildren,
   AppKilnRoute: AppKilnRouteWithChildren,
   AppNotificationsRoute: AppNotificationsRoute,

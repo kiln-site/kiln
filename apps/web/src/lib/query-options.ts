@@ -376,6 +376,7 @@ export const queryKeys = {
   releaseHistory: ["updates", "release-history"] as const,
   relayRelease: (relayId: string, version: string) =>
     ["updates", "relay", relayId, version] as const,
+  sharedValues: ["shared-values"] as const,
   instanceFavorites: ["instance-favorites"] as const,
   instanceTags: ["instance-tags"] as const,
   instanceTagEffects: ["instance-tags", "effects"] as const,

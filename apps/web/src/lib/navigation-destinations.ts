@@ -715,7 +715,7 @@ export const homeDestinations = [
   {
     icon: LayoutDashboard,
     label: "Dashboard",
-    to: "/",
+    to: "/dashboard",
     keywords: ["home", "kiln", "dashboard"],
   },
   {
