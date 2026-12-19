@@ -20,10 +20,9 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { AccessPermission } from "@/lib/permissions"
 import { withVisibleDatabaseMembers } from "@/lib/database-member-visibility"
 import { effectiveScopePermissions } from "@/lib/resource-permissions"
-import {
-  listPersistedRelaysEffect,
-  type PersistedRelay,
-} from "@/lib/relay-registry"
+import { readRelayEndpoints } from "@/lib/relay-registry"
+import type { RelayEndpoint } from "@/lib/relay-control-endpoint"
+import { selectRelayIds } from "@/lib/relay-selection"
 import {
   isRelayUpdating,
   relayConnectionInstances,
@@ -33,6 +32,8 @@ import {
   relayRpc,
 } from "@/lib/relay-connection"
 
+type InventoryRelay = RelayEndpoint & { enabled: boolean }
+
 type Kind = InstanceInventoryRequest["reference"]["kind"]
 
 /** Reads one Relay's share of a batch. Tests replace the Relay here. */
@@ -40,7 +41,7 @@ export class InstanceInventorySource extends Context.Service<
   InstanceInventorySource,
   {
     readonly read: (
-      relay: PersistedRelay,
+      relay: InventoryRelay,
       requests: ReadonlyArray<InstanceInventoryRequest>
     ) => Effect.Effect<Array<InstanceInventoryResult>, ExternalServiceError>
   }
@@ -70,11 +71,16 @@ export const readInstanceInventory = Effect.fnUntraced(function* (
   requests: ReadonlyArray<InstanceInventoryRequest>
 ) {
   yield* Effect.annotateCurrentSpan("instance.count", requests.length)
+  const selection = selectRelayIds(
+    requests.map(({ reference }) => reference.relayId)
+  )
   const admin = isPlatformAdmin(user)
   const { relays, grants } = yield* Effect.all(
     {
-      relays: listPersistedRelaysEffect(),
-      grants: admin ? Effect.succeed([]) : listUserGrantsEffect(user.id),
+      relays: readRelayEndpoints(selection),
+      grants: admin
+        ? Effect.succeed([])
+        : listUserGrantsEffect(user.id, selection),
     },
     { concurrency: 2 }
   )
@@ -82,7 +88,7 @@ export const readInstanceInventory = Effect.fnUntraced(function* (
   const relaysById = new Map(relays.map((relay) => [relay.id, relay]))
   const groups = new Map<
     string,
-    { relay: PersistedRelay; requests: Array<InstanceInventoryRequest> }
+    { relay: InventoryRelay; requests: Array<InstanceInventoryRequest> }
   >()
   const denied: Array<InstanceInventoryResult> = []
   const unique = new Map(
@@ -208,7 +214,7 @@ function inventoryValue(
 }
 
 const readRelayInventory = Effect.fn("Instances.inventory.relay")(function* (
-  relay: PersistedRelay,
+  relay: InventoryRelay,
   requests: ReadonlyArray<InstanceInventoryRequest>
 ) {
   const kind = requests[0]!.reference.kind
@@ -244,7 +250,10 @@ const readRelayInventory = Effect.fn("Instances.inventory.relay")(function* (
 
   // Hearth holds game server and Relay state from the Relay's own stream.
   if (kind === "server" || kind === "relay" || reachability !== "connected") {
-    const instances = relayConnectionInstances(relay.id)
+    const instances =
+      kind === "server" && reachability === "connected"
+        ? relayConnectionInstances(relay.id)
+        : null
     const byId = new Map(instances?.map((instance) => [instance.id, instance]))
     return requests.map((request): InstanceInventoryResult => {
       const instance = byId.get(request.reference.id)

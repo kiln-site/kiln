@@ -15,6 +15,7 @@ import {
 } from "@workspace/contracts"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
+import { selectRelayIds, type RelaySelection } from "@/lib/relay-selection"
 import { databaseTable } from "@/lib/database-config"
 
 export interface ResourceScope {
@@ -63,7 +64,7 @@ const appOwnerSelections: ReadonlyArray<PermissionSelection> = [
 export const loadResourceGrantsEffect = Effect.fn("access.resolveGrants")(
   function* (
     userId: string,
-    relayId?: string,
+    relayId?: string | RelaySelection,
     transaction?: DatabaseTransaction,
     scope?: ResourceScope
   ) {
@@ -72,14 +73,17 @@ export const loadResourceGrantsEffect = Effect.fn("access.resolveGrants")(
       transaction?.queryRows ??
       (<T extends RowDataPacket>(sql: string, values?: Array<string>) =>
         database.queryRows<T>("access.resolveGrants", sql, values))
+    const selection =
+      typeof relayId === "string" ? selectRelayIds([relayId]) : relayId
+    const ids = selection?.values ?? []
     const values = [
       userId,
-      ...(relayId ? [relayId] : []),
+      ...ids,
       ...(scope && scope.resourceType !== "relay"
         ? [scope.resourceType, scope.resourceId]
         : []),
     ]
-    const filter = `g.user_id = ? AND g.state = 'active'${relayId ? " AND g.relay_id = ?" : ""}${scope ? (scope.resourceType === "relay" ? " AND g.resource_type = 'relay'" : " AND (g.resource_type = 'relay' OR (g.resource_type = ? AND g.resource_id = ?))") : ""}`
+    const filter = `g.user_id = ? AND g.state = 'active'${selection ? ` AND ${selection.where("g.relay_id")}` : ""}${scope ? (scope.resourceType === "relay" ? " AND g.resource_type = 'relay'" : " AND (g.resource_type = 'relay' OR (g.resource_type = ? AND g.resource_id = ?))") : ""}`
     const rows = yield* query<GrantRow>(
       `SELECT g.id, g.relay_id, g.resource_type, g.resource_id, d.engine
          FROM ${databaseTable("access_grant")} g
@@ -139,17 +143,17 @@ export const loadResourceGrantsEffect = Effect.fn("access.resolveGrants")(
     // Ownership is authority in its own right, independent of invitations and
     // presets. Relays are owned by their creator; game servers, databases and
     // apps by owner_id.
-    const relayFilter = relayId ? " AND relay_id = ?" : ""
+    const relayFilter = selection ? ` AND ${selection.where("relay_id")}` : ""
     const owned = (resourceType: PermissionScopeType) => [
       userId,
-      ...(relayId ? [relayId] : []),
+      ...ids,
       ...(scope
         ? [scope.resourceType === resourceType ? scope.resourceId : ""]
         : []),
     ]
     const ownerRows = yield* query<GrantRow>(
       `SELECT id, id AS relay_id, 'relay' AS resource_type, id AS resource_id, NULL AS engine
-         FROM ${databaseTable("relay")} WHERE created_by = ?${relayId ? " AND id = ?" : ""}
+         FROM ${databaseTable("relay")} WHERE created_by = ?${selection ? ` AND ${selection.where("id")}` : ""}
        UNION ALL
        SELECT instance_id AS id, relay_id, 'instance', instance_id, NULL
          FROM ${databaseTable("instance")} WHERE owner_id = ?${relayFilter}${scope ? " AND instance_id = ?" : ""}
@@ -161,7 +165,7 @@ export const loadResourceGrantsEffect = Effect.fn("access.resolveGrants")(
          FROM ${databaseTable("app")} WHERE owner_id = ?${relayFilter}${scope ? " AND app_id = ?" : ""}`,
       [
         userId,
-        ...(relayId ? [relayId] : []),
+        ...ids,
         ...owned("instance"),
         ...owned("database"),
         ...owned("app"),

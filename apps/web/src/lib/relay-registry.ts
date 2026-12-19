@@ -72,6 +72,7 @@ import { systemOwner } from "@/lib/system-schedules"
 import { CredentialError, ResourceNotFoundError } from "@/effect/errors"
 import { runAppEffect } from "@/effect/runtime"
 import { databasePool } from "@/lib/database"
+import type { RelaySelection } from "@/lib/relay-selection"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets, kilnPublicUrl } from "@/lib/environment"
 import {
@@ -337,6 +338,41 @@ export async function findPersistedRelayRowByFingerprint(
   )
   return rows[0] ?? null
 }
+
+// Inventory needs only enough to reach each Relay. It must not parse access
+// rules or load credentials for every status poll.
+interface EndpointRow extends RowDataPacket {
+  id: string
+  enabled: number
+  hostname: string
+  port: number
+  use_tls: number
+  managed_tls: number
+}
+
+export const readRelayEndpoints = Effect.fn("relays.endpoints")(function* (
+  selection: RelaySelection
+) {
+  if (selection.values.length === 0) return []
+  const database = yield* Database
+  yield* Effect.annotateCurrentSpan("relay.count", selection.values.length)
+  const rows = yield* database.queryRows<EndpointRow>(
+    "relay_endpoints",
+    `SELECT id, enabled, hostname, port, use_tls, relay_ca_certificate IS NOT NULL AS managed_tls
+       FROM ${databaseTable("relay")} WHERE ${selection.where("id")}`,
+    selection.values
+  )
+  return rows
+    .filter((row) => selection.includes(row.id))
+    .map((row) => ({
+      id: row.id,
+      enabled: Boolean(row.enabled),
+      hostname: row.hostname,
+      port: Number(row.port),
+      useTls: Boolean(row.use_tls),
+      managedTls: Boolean(row.managed_tls),
+    }))
+})
 
 export const listPersistedRelaysEffect = Effect.fn("relays.list")(function* () {
   const database = yield* Database
