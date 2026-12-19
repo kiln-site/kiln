@@ -42,6 +42,7 @@ const sessionCookie = Effect.promise(() => auth.$context).pipe(
     return {
       header: `${authCookies.sessionToken.name}=${value}`,
       name: authCookies.sessionToken.name,
+      secure: authCookies.sessionToken.attributes.secure,
     }
   })
 )
@@ -190,7 +191,11 @@ describeMysql("realtime request isolation", () => {
         const cookies = yield* publishFromAnotherRequest(
           { sessionIds: ["target-session"], type: "session.revoked" },
           reader,
-          () => setCookie(cookie.name, "rotated-session", { path: "/" })
+          () =>
+            setCookie(cookie.name, "rotated-session", {
+              path: "/",
+              secure: cookie.secure,
+            })
         )
 
         assert.strictEqual(cookies.length, 1)
