@@ -2,6 +2,7 @@ import { isInstanceId } from "@workspace/contracts"
 import { createFileRoute, notFound, redirect } from "@tanstack/react-router"
 
 import { recoverPromise } from "@/effect/promise"
+import { offerFullView } from "@/lib/route-access"
 import { findInstancePage } from "@/server/instances"
 
 // A URL Hearth has no page for, unless it names an instance by its ID, as
@@ -10,7 +11,7 @@ import { findInstancePage } from "@/server/instances"
 // instance's own pages, with whatever followed the ID and the same query and
 // hash; anything else, or an ID the person may not see, is not found.
 export const Route = createFileRoute("/_app/$")({
-  beforeLoad: async ({ location, params }) => {
+  beforeLoad: async ({ context, location, params }) => {
     const named = namedInstance(params._splat ?? "")
     const page = named
       ? await recoverPromise(
@@ -25,6 +26,7 @@ export const Route = createFileRoute("/_app/$")({
         replace: true,
       })
     }
+    if (named) offerFullView(context.queryClient)
     throw notFound({ routeId: "/_app" })
   },
 })

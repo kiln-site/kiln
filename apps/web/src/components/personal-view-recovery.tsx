@@ -1,6 +1,5 @@
 import { useState } from "react"
-import { Link } from "@tanstack/react-router"
-import { useSuspenseQuery } from "@tanstack/react-query"
+import { getRouteApi, Link } from "@tanstack/react-router"
 
 import { Button } from "@workspace/ui/components/button"
 import { showToast } from "@workspace/ui/components/sonner"
@@ -8,11 +7,11 @@ import { showToast } from "@workspace/ui/components/sonner"
 import { useChangeAdminView } from "@/components/admin-view-change"
 import { usePersonalView } from "@/components/use-personal-view"
 import { recoverPromise } from "@/effect/promise"
-import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
+
+const app = getRouteApi("/_app")
 
 function ShowEverything() {
-  const { data: userId } = useSuspenseQuery({
-    ...accessCapabilitiesQueryOptions(),
+  const userId = app.useRouteContext({
     select: ({ user }) => user.id,
   })
   const applyView = useChangeAdminView()
