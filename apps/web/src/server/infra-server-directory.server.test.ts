@@ -79,6 +79,15 @@ describeMysql("Game Server directory", () => {
           assert.strictEqual(rows.length, 1)
           assert.strictEqual(rows[0]?.id, id)
           assert.strictEqual(rows[0]?.relayId, relayId)
+          // A list of recent IDs is supplied by the browser. It may narrow
+          // what this user sees, never grant access to another instance.
+          const other = "b".repeat(12)
+          const selected = (ids: string[]) =>
+            readInfraServerDirectory(user, ids).pipe(
+              Effect.provide(disabledCache)
+            )
+          assert.deepStrictEqual(yield* selected([id, other]), rows)
+          assert.deepStrictEqual(yield* selected([other]), [])
           assert.strictEqual(rows[0]?.game, "Minecraft")
           assert.strictEqual(rows[0]?.connectAddress, "play.example.test:25565")
         })

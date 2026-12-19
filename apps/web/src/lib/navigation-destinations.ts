@@ -442,6 +442,13 @@ export function accessibleDestinationsForTunnel(
   )
 }
 
+export function tunnelDestinationHref(
+  destination: TunnelDestination,
+  instanceId: string
+): string {
+  return destination.to.replace("$tunnelId", encodeURIComponent(instanceId))
+}
+
 export type DatabaseDestinationId =
   | "info"
   | "logs"

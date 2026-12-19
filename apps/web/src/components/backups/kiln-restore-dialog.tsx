@@ -44,7 +44,7 @@ export function KilnRestoreDialog({
         <p className="type-meta text-muted-foreground">
           {restoring
             ? "Restoring. This page opens Kiln again once it's back."
-            : "What's here now is saved first, so you can undo this from Kiln's Info page."}
+            : "What's here now is saved first, so you can undo this from Kiln's System page."}
         </p>
         {error ? <p className="text-xs text-destructive">{error}</p> : null}
         <DialogFooter>

@@ -1,11 +1,17 @@
 import * as React from "react"
-import { Link } from "@tanstack/react-router"
+import { instancePagePath } from "@workspace/contracts"
+import { Skeleton } from "@workspace/ui/components/skeleton"
+import {
+  AddFirstRelayButton,
+  useAwaitingFirstRelay,
+} from "@/components/relay/pair-first-relay"
+import { Link, linkOptions, useHydrated } from "@tanstack/react-router"
 import {
   useInfiniteQuery,
   useQuery,
   useSuspenseQuery,
 } from "@tanstack/react-query"
-import { Bell, ChevronRight, History, Rocket, Star } from "lucide-react"
+import { Cable, Bell, ChevronRight, History, Rocket, Star } from "lucide-react"
 import {
   InfoPage,
   InfoPager,
@@ -30,11 +36,7 @@ import {
 } from "@/components/dashboard-directory"
 import { notificationsQueryOptions } from "@/lib/collections/notifications"
 import { accessibleInfrastructureDestinations } from "@/lib/navigation-destinations"
-import {
-  instanceRoots,
-  useRecentPages,
-  visitedInstance,
-} from "@/lib/recent-pages"
+import { useRecentPages, visitedInstance } from "@/lib/recent-pages"
 import {
   accessCapabilitiesQueryOptions,
   instanceFavoritesQueryOptions,
@@ -44,6 +46,8 @@ import {
 export function Dashboard() {
   const { data: access } = useSuspenseQuery(accessCapabilitiesQueryOptions())
   const { data: favorites } = useSuspenseQuery(instanceFavoritesQueryOptions())
+  const hydrated = useHydrated()
+  const awaitingFirstRelay = useAwaitingFirstRelay()
   const visits = useRecentPages(access.user.id)
   const directory = useDashboardDirectory(access, favorites, visits)
   const pages = recentPages(access, visits, directory.items)
@@ -56,7 +60,8 @@ export function Dashboard() {
   const rows = canViewDeployments
     ? deployments.data?.pages[0]?.items
     : undefined
-  const { data: notifications } = useQuery(notificationsQueryOptions())
+  const notificationsQuery = useQuery(notificationsQueryOptions())
+  const notifications = notificationsQuery.data
 
   // Use the latest activity already visible to this person. Fetching the
   // full Activity page here would request an audit log from every Relay.
@@ -87,10 +92,28 @@ export function Dashboard() {
         (activity.get(b.favorite.id) ?? 0) - (activity.get(a.favorite.id) ?? 0)
     )
   return (
-    <InfoPage rail={<DashboardRail pages={pages} />}>
+    <InfoPage
+      rail={
+        <DashboardRail pages={pages} loading={!hydrated || directory.loading} />
+      }
+    >
+      {awaitingFirstRelay && (
+        <InfoSection
+          title="Connect your first Relay"
+          icon={<Cable />}
+          action={<AddFirstRelayButton />}
+        />
+      )}
       <FavoriteGrid
         rows={sorted}
-        loading={directory.loading}
+        loading={
+          favorites.length > 0 &&
+          (!hydrated ||
+            directory.loadingFavorites ||
+            (canViewDeployments && deployments.isLoading) ||
+            notificationsQuery.isLoading)
+        }
+        total={favorites.length}
         failed={!!directory.error}
         browse={infra.some((d) => d.to === "/infra/instances")}
       />
@@ -137,7 +160,9 @@ function FavoriteGrid({
   loading,
   failed,
   browse,
+  total,
 }: {
+  total: number
   loading: boolean
   failed: boolean
   browse: boolean
@@ -146,18 +171,15 @@ function FavoriteGrid({
   const grid = React.useRef<HTMLDivElement>(null)
   const [columns, setColumns] = React.useState(2)
   // Two rows at most. Unmounted cards don't poll for live inventory.
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const element = grid.current
     if (!element) return
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry)
-        setColumns(
-          Math.max(
-            1,
-            Math.min(4, Math.floor((entry.contentRect.width - 14) / 230))
-          )
-        )
-    })
+    const measure = () =>
+      setColumns(
+        Math.max(1, Math.min(4, Math.floor((element.clientWidth - 14) / 230)))
+      )
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
@@ -171,7 +193,7 @@ function FavoriteGrid({
       title="Favorites"
       content="flush"
       action={
-        count > 1 ? (
+        !loading && count > 1 ? (
           <InfoPager
             count={count}
             index={index}
@@ -184,49 +206,54 @@ function FavoriteGrid({
       }
     >
       <div ref={grid}>
-        {rows.length ? (
+        {loading || rows.length ? (
           <div
             className="grid gap-2.5 p-3"
             style={{
               gridTemplateColumns: "repeat(" + columns + ", minmax(0,1fr))",
             }}
           >
-            {rows
-              .slice(index * size, (index + 1) * size)
-              .map(({ item, favorite }) => (
-                <div
-                  key={favorite.id}
-                  className="group relative flex min-w-0 items-center gap-1 border bg-card px-3 py-4 transition-colors hover:border-primary/40 hover:bg-muted/40"
-                >
-                  <Link
-                    className="min-w-0 flex-1 outline-none after:absolute after:inset-0 focus-visible:after:ring-1 focus-visible:after:ring-ring"
-                    to={item.to}
-                    preload="intent"
-                  >
-                    <InstanceCard
-                      instance={item.identity}
-                      status={item.status}
-                      name={item.name}
-                      meta={item.meta}
-                      iconClassName="size-9"
-                      iconSizeClassName="size-5"
-                      nameClassName="text-[0.8125rem] group-hover:text-primary-ink"
-                      showFavorite={false}
-                    />
-                  </Link>
-                  <span className="relative -mr-1">
-                    <InstanceFavoriteToggle {...favorite} name={item.name} />
-                  </span>
-                </div>
-              ))}
+            {loading
+              ? Array.from({ length: Math.min(size, total) }, (_, index) => (
+                  <Skeleton className="h-[70px]" key={index} />
+                ))
+              : rows
+                  .slice(index * size, (index + 1) * size)
+                  .map(({ item, favorite }) => (
+                    <div
+                      key={favorite.id}
+                      className="group relative flex min-w-0 items-center gap-1 border bg-card px-3 py-4 transition-colors hover:border-primary/40 hover:bg-muted/40"
+                    >
+                      <Link
+                        className="min-w-0 flex-1 outline-none after:absolute after:inset-0 focus-visible:after:ring-1 focus-visible:after:ring-ring"
+                        to={item.to}
+                        preload="intent"
+                      >
+                        <InstanceCard
+                          instance={item.identity}
+                          status={item.status}
+                          name={item.name}
+                          meta={item.meta}
+                          iconClassName="size-9"
+                          iconSizeClassName="size-5"
+                          nameClassName="text-[0.8125rem] group-hover:text-primary-ink"
+                          showFavorite={false}
+                        />
+                      </Link>
+                      <span className="relative -mr-1">
+                        <InstanceFavoriteToggle
+                          {...favorite}
+                          name={item.name}
+                        />
+                      </span>
+                    </div>
+                  ))}
           </div>
         ) : (
           <Empty>
             {failed
               ? "Couldn’t load favorites."
-              : loading
-                ? "Loading favorites…"
-                : "Star an instance to keep it here."}
+              : "Star an instance to keep it here."}
           </Empty>
         )}
       </div>
@@ -236,8 +263,22 @@ function FavoriteGrid({
 
 function DeploymentRow({ deployment }: { deployment: Deployment }) {
   const id = deploymentInstanceId(deployment)
-  const root = instanceRoots[deployment.kind]
-  const path = "/" + root + "/" + id
+  const search = { deployment: deployment.id }
+  const destination = !deployment.canReadLogs
+    ? { to: instancePagePath(deployment.kind, id) }
+    : deployment.kind === "app"
+      ? linkOptions({ to: "/app/$appId/logs", params: { appId: id }, search })
+      : deployment.kind === "database"
+        ? linkOptions({
+            to: "/db/$databaseId/logs",
+            params: { databaseId: id },
+            search,
+          })
+        : linkOptions({
+            to: "/server/$serverId/logs",
+            params: { serverId: id },
+            search,
+          })
   const summary =
     deployment.kind === "app"
       ? deployment.commitMessage?.split("\n", 1)[0] || deployment.branch
@@ -246,8 +287,7 @@ function DeploymentRow({ deployment }: { deployment: Deployment }) {
         : null
   return (
     <Link
-      to={deployment.canReadLogs ? path + "/logs" : path}
-      search={deployment.canReadLogs ? { deployment: deployment.id } : {}}
+      {...destination}
       className="group flex min-w-0 items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50"
     >
       <InstanceCard
@@ -271,7 +311,13 @@ function DeploymentRow({ deployment }: { deployment: Deployment }) {
   )
 }
 
-function DashboardRail({ pages }: { pages: ReturnType<typeof recentPages> }) {
+function DashboardRail({
+  pages,
+  loading,
+}: {
+  loading: boolean
+  pages: ReturnType<typeof recentPages>
+}) {
   return (
     <>
       <InfoRailCard title="Alerts" icon={<Bell />}>
@@ -283,7 +329,9 @@ function DashboardRail({ pages }: { pages: ReturnType<typeof recentPages> }) {
       <InfoRailCard title="Recents" icon={<History />}>
         <dt className="sr-only">Recently visited pages</dt>
         <dd className="-mx-3 divide-y divide-border/60">
-          {pages.length ? (
+          {loading ? (
+            <Skeleton className="mx-3 my-3 h-5" />
+          ) : pages.length ? (
             pages.map((entry) => {
               const to = "page" in entry ? entry.page.to : entry.to
               return (

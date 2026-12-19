@@ -50,7 +50,7 @@ export const KilnWorkspaceShell = React.memo(function KilnWorkspaceShell({
   })
   const system = systemPages.some((item) => item.to === page.to)
   const { data: access } = useSuspenseQuery(accessCapabilitiesQueryOptions())
-  const host = useVisibleKilnHost(access.isPlatformAdmin, true)
+  const host = useVisibleKilnHost(access.isPlatformAdmin, system)
   const status = host?.status ?? null
   const version = kilnVersion(status)
   const presentation = kilnPresentation(host)
@@ -143,13 +143,17 @@ function DashboardActions({ canUpdate }: { canUpdate: boolean }) {
               queryKey: instanceInventoryScope(),
               type: "active",
             }),
+            client.refetchQueries({
+              queryKey: queryKeys.servers.directory,
+              type: "active",
+            }),
             ...[
               queryKeys.access.capabilities,
               queryKeys.appDeployments.all({}),
               queryKeys.instanceFavorites,
               queryKeys.kilnPlatform.all,
               queryKeys.notifications,
-              queryKeys.servers.directory,
+
               queryKeys.apps.directory,
               queryKeys.databases.directory,
               queryKeys.relays,

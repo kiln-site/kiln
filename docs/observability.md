@@ -57,7 +57,7 @@ outage affects both ingestion and queries. Monitor the node separately.
   it in Grafana. PostgreSQL stores accounts and changes to Grafana state.
   Back it up. Save custom dashboard edits as copies because file provisioning
   owns the originals.
-- Read `INGEST_TOKEN` from the collector App's environment. In **Kiln → Info
+- Read `INGEST_TOKEN` from the collector App's environment. In **Kiln → Platform admin
   → Settings** set `OTEL_EXPORTER_OTLP_ENDPOINT` to the collector's HTTPS
   origin, without a signal path. Set `OTEL_EXPORTER_OTLP_HEADERS` to
   `Authorization=Bearer%20<TOKEN>`, replacing the placeholder. Enable

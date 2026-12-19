@@ -2,7 +2,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import { expect, test } from "vite-plus/test"
 
 import { refreshHearthRealtimeTopics } from "./hearth-realtime"
-import { queryKeys } from "./query-options"
+import { queryKeys, serverDirectoryQueryOptions } from "./query-options"
 
 test.each([undefined, { relayId: "relay-a" }])(
   "open lists stop showing revoked resources after an access change (%o)",
@@ -13,6 +13,7 @@ test.each([undefined, { relayId: "relay-a" }])(
       queryKeys.appDeployments.all({}),
       queryKeys.sharedValues,
       queryKeys.tunnels,
+      serverDirectoryQueryOptions(["a".repeat(12)]).queryKey,
     ].map(
       (queryKey) =>
         new QueryObserver(client, {

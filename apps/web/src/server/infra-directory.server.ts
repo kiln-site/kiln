@@ -16,14 +16,14 @@ import {
 } from "@/server/instance-owners.server"
 
 export const readInfraServerDirectory = Effect.fn("Infra.directory.servers")(
-  function* (user: AuthenticatedUser) {
+  function* (user: AuthenticatedUser, ids?: readonly string[]) {
     const { relays, grants, records, addresses } = yield* Effect.all(
       {
         relays: listPersistedRelaysEffect(),
         grants: isPlatformAdmin(user)
           ? Effect.succeed([])
           : listUserGrantsEffect(user.id),
-        records: listInstanceDirectoryEffect(),
+        records: listInstanceDirectoryEffect(ids),
         addresses: loadManagedDomainAddressesEffect(),
       },
       { concurrency: 4 }

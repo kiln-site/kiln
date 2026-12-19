@@ -29,7 +29,7 @@ export function refreshInfraTable(
   return Promise.all([
     queryClient.invalidateQueries({
       queryKey: directoryKeys[kind],
-      exact: true,
+      exact: kind !== "server",
     }),
     queryClient.invalidateQueries({
       queryKey: instanceInventoryScope({ kind }),

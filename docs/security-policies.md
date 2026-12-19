@@ -1,6 +1,6 @@
 # Security policies
 
-Platform administrators manage policies in **Kiln → Info → Policies**.
+Platform administrators manage policies in **Kiln → Platform admin → Policies**.
 On a game server, App or database, **Info → Effective policies** shows the
 rules that apply to the signed-in person and the policies they came from.
 

@@ -1,4 +1,5 @@
 import * as React from "react"
+import { instancePagePath, instancePageSegments } from "@workspace/contracts"
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
 import { Activity, Bell, Users } from "lucide-react"
 import type { InstancePickerItem } from "@/components/instance-picker"
@@ -18,6 +19,11 @@ import {
   instanceFavoriteKey,
 } from "@/lib/instance-favorites"
 import {
+  appDestinationHref,
+  databaseDestinationHref,
+  serverDestinationHref,
+  relayDestinationHref,
+  tunnelDestinationHref,
   accessibleDestinationsForApp,
   accessibleDestinationsForDatabase,
   accessibleDestinationsForServer,
@@ -42,11 +48,13 @@ import {
   serverDirectoryQueryOptions,
   tunnelsQueryOptions,
 } from "@/lib/query-options"
-import { instanceRoots, visitedInstance, type Visit } from "@/lib/recent-pages"
+import { serverSelectionLimit } from "@/lib/server-navigation"
+import { dashboardSources } from "@/lib/dashboard-queries"
+import { visitedInstance, type Visit } from "@/lib/recent-pages"
 
 interface DashboardInstance extends InstancePickerItem {
   to: string
-  tabs: readonly { id: string; label: string }[]
+  tabs: readonly { to: string; label: string }[]
 }
 
 // Resolve both lists from the same permission-filtered directories. Only
@@ -63,29 +71,49 @@ export function useDashboardDirectory(
   const { data: relays } = useSuspenseQuery(relaysQueryOptions())
   const host = useVisibleKilnHost(access.isPlatformAdmin)
   const wanted = React.useMemo(() => {
+    const sources = dashboardSources(access, favorites)
     const ids = new Set(favorites.map((f) => f.id))
-    const kinds = new Set<string>(
-      favorites.map((f) =>
-        f.kind === "kiln" ? kilnPickerKey : instanceRoots[f.kind]
-      )
-    )
+    const servers = new Set<string>()
+    let tunnel = false
     for (const visit of visits) {
       const entry = visitedInstance(visit.path)
-      if (entry) {
-        ids.add(entry.id)
-        kinds.add(entry.root)
-      }
+      if (!entry) continue
+      ids.add(entry.id)
+      if (
+        entry.root === instancePageSegments.server &&
+        !sources.favoriteServers.includes(entry.id)
+      )
+        servers.add(entry.id)
+      if (entry.root === instancePageSegments.tunnel) tunnel = true
     }
-    return { ids, kinds }
-  }, [favorites, visits])
-  const infra = accessibleInfrastructureDestinations(access)
+    return {
+      ...sources,
+      ids,
+      recentServers: [...servers],
+      recentTunnel: tunnel,
+    }
+  }, [access, favorites, visits])
   const showServers =
-    wanted.kinds.has("server") && infra.some((d) => d.to === "/infra/servers")
+    wanted.servers &&
+    (wanted.favoriteServers.length > 0 || wanted.recentServers.length > 0)
   const showTunnels =
-    wanted.kinds.has("tunnel") && infra.some((d) => d.to === "/infra/tunnels")
+    wanted.tunnels && (wanted.favoriteTunnels || wanted.recentTunnel)
+  // Reuse the picker's full directory when available. Otherwise keep the
+  // loader's favorites separate from the browser's additional recent IDs.
+  const large = wanted.favoriteServers.length > serverSelectionLimit
   const servers = useQuery({
     ...serverDirectoryQueryOptions(),
-    enabled: showServers,
+    enabled: (query) =>
+      showServers && (large || query.state.data !== undefined),
+  })
+  const narrow = showServers && !large && !servers.data
+  const favoriteServers = useQuery({
+    ...serverDirectoryQueryOptions(wanted.favoriteServers),
+    enabled: narrow && wanted.favoriteServers.length > 0,
+  })
+  const recentServers = useQuery({
+    ...serverDirectoryQueryOptions(wanted.recentServers),
+    enabled: narrow && wanted.recentServers.length > 0,
   })
   const tunnels = useQuery({
     ...tunnelsQueryOptions(),
@@ -93,44 +121,61 @@ export function useDashboardDirectory(
   })
   // Disabling a query leaves its old data in the cache.
   const games = showServers ? servers.data : undefined
+  const starredGames = narrow ? favoriteServers.data : undefined
+  const recentGames = narrow ? recentServers.data : undefined
   const network = showTunnels ? tunnels.data : undefined
   const items = React.useMemo(() => {
     const entries = new Map<string, DashboardInstance>()
-    function add(item: InstancePickerItem, tabs: DashboardInstance["tabs"]) {
+    function add<T extends { label: string }>(
+      item: InstancePickerItem,
+      tabs: readonly T[],
+      href: (tab: T, id: string) => string
+    ) {
       if (!tabs.length) return
       const { id, kind } = item.identity
       entries.set(id, {
         ...item,
-        tabs,
-        to: "/" + instanceRoots[kind] + "/" + id,
+        tabs: tabs.map((tab) => ({ label: tab.label, to: href(tab, id) })),
+        to: instancePagePath(kind, id),
       })
     }
     for (const app of apps)
       if (wanted.ids.has(app.id))
-        add(appPickerItem(app), accessibleDestinationsForApp(app, access))
+        add(
+          appPickerItem(app),
+          accessibleDestinationsForApp(app, access),
+          appDestinationHref
+        )
     for (const db of databases)
       if (wanted.ids.has(db.id))
         add(
           databasePickerItem(db),
-          accessibleDestinationsForDatabase(db, access)
+          accessibleDestinationsForDatabase(db, access),
+          databaseDestinationHref
         )
-    for (const game of games ?? [])
+    for (const game of games ?? [
+      ...(starredGames ?? []),
+      ...(recentGames ?? []),
+    ])
       if (wanted.ids.has(game.id))
         add(
           serverPickerItem(game),
-          accessibleDestinationsForServer(game, access)
+          accessibleDestinationsForServer(game, access),
+          serverDestinationHref
         )
     for (const relay of relays)
       if (wanted.ids.has(relay.id))
         add(
           relayPickerItem(relay),
-          accessibleDestinationsForRelay(relay, access)
+          accessibleDestinationsForRelay(relay, access),
+          relayDestinationHref
         )
     for (const tunnel of network?.tunnels ?? [])
       if (wanted.ids.has(tunnel.id))
         add(
           tunnelPickerItem(tunnel),
-          accessibleDestinationsForTunnel(tunnelPermissionsOf(tunnel))
+          accessibleDestinationsForTunnel(tunnelPermissionsOf(tunnel)),
+          tunnelDestinationHref
         )
     if (access.isPlatformAdmin && wanted.ids.has(kilnPickerKey)) {
       entries.set(kilnPickerKey, {
@@ -140,7 +185,18 @@ export function useDashboardDirectory(
       })
     }
     return entries
-  }, [apps, databases, relays, host, games, network, access, wanted])
+  }, [
+    apps,
+    databases,
+    relays,
+    host,
+    games,
+    starredGames,
+    recentGames,
+    network,
+    access,
+    wanted,
+  ])
   const starred = favorites.flatMap((favorite) => {
     const item = items.get(favorite.id)
     return item &&
@@ -152,10 +208,18 @@ export function useDashboardDirectory(
   return {
     starred,
     items,
-    loading: servers.isLoading || tunnels.isLoading,
+    loading:
+      servers.isLoading ||
+      favoriteServers.isLoading ||
+      recentServers.isLoading ||
+      tunnels.isLoading,
+    loadingFavorites:
+      servers.isLoading ||
+      favoriteServers.isLoading ||
+      (wanted.favoriteTunnels && tunnels.isLoading),
     error:
-      (showServers ? servers.error : null) ??
-      (showTunnels ? tunnels.error : null),
+      (narrow ? favoriteServers.error : servers.error) ??
+      (wanted.favoriteTunnels ? tunnels.error : null),
   }
 }
 
@@ -197,9 +261,10 @@ export function recentPages(
         const route = visitedInstance(visit.path)
         if (!route) return []
         const item = items.get(route.id)
-        if (!item || instanceRoots[item.identity.kind] !== route.root) return []
-        const tab = item.tabs.find((t) => t.id === route.tab)
-        return tab ? [{ item, tab: tab.label, to: item.to + "/" + tab.id }] : []
+        const tab = item?.tabs.find(
+          (t) => t.to.replace(/\/$/u, "") === visit.path
+        )
+        return item && tab ? [{ item, tab: tab.label, to: tab.to }] : []
       }
     )
     .slice(0, 7)

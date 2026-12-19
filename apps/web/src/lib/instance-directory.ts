@@ -67,7 +67,8 @@ const decodeMetadata = Schema.decodeUnknownOption(MetadataJson)
  */
 export const listInstanceDirectoryEffect = Effect.fn(
   "instances.directory.list"
-)(function* () {
+)(function* (ids?: readonly string[]) {
+  if (ids?.length === 0) return []
   const database = yield* Database
   const rows = yield* database.queryRows<DirectoryRow>(
     "instances.directory.list",
@@ -75,7 +76,9 @@ export const listInstanceDirectoryEffect = Effect.fn(
             CAST(directory_metadata AS CHAR) AS metadata
        FROM ${databaseTable("instance")}
       WHERE directory_metadata IS NOT NULL
-      ORDER BY created_at, instance_id`
+        ${ids ? `AND instance_id IN (${ids.map(() => "?").join(", ")})` : ""}
+      ORDER BY created_at, instance_id`,
+    ids ? [...ids] : []
   )
   return rows.flatMap((row) => {
     // One unreadable record must not hide every other game server.

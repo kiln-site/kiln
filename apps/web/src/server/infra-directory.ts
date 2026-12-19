@@ -1,9 +1,14 @@
+import { instanceIdSchema } from "@workspace/contracts"
+import { z } from "zod"
 import { createServerFn } from "@tanstack/react-start"
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server"
 import { Schema } from "effect"
 
 import { runAppEffect } from "@/effect/runtime"
-import { resolveServerNavigation } from "@/lib/server-navigation"
+import {
+  resolveServerNavigation,
+  serverSelectionLimit,
+} from "@/lib/server-navigation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import {
   readInfraRelayOptions,
@@ -12,15 +17,17 @@ import {
 
 export const getInfraServerDirectory = createServerFn({
   method: "GET",
-}).handler(async () => {
-  const user = await requireEligibleResourceUser()
-  setResponseHeader("Cache-Control", "no-store")
-  return runAppEffect(
-    "Infra.directory.servers",
-    readInfraServerDirectory(user),
-    { signal: getRequest().signal }
-  )
 })
+  .validator(z.array(instanceIdSchema).max(serverSelectionLimit).optional())
+  .handler(async ({ data }) => {
+    const user = await requireEligibleResourceUser()
+    setResponseHeader("Cache-Control", "no-store")
+    return runAppEffect(
+      "Infra.directory.servers",
+      readInfraServerDirectory(user, data),
+      { signal: getRequest().signal }
+    )
+  })
 
 const serverNavigationInput = Schema.decodeUnknownSync(
   Schema.Union([

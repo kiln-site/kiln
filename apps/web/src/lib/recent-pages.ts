@@ -2,7 +2,7 @@ import * as React from "react"
 import { useRouterState } from "@tanstack/react-router"
 import { Result } from "effect"
 import { z } from "zod"
-import { instanceIdSchema } from "@workspace/contracts"
+import { instanceIdSchema, instancePageSegments } from "@workspace/contracts"
 
 const storageKey = (userId: string) => "kiln:recent-pages:v1:" + userId
 const visits = z
@@ -27,14 +27,7 @@ function parse(value: string | null): Visit[] {
   )
 }
 
-export const instanceRoots = {
-  app: "app",
-  database: "db",
-  server: "server",
-  relay: "relay",
-  tunnel: "tunnel",
-}
-const roots = new Set(Object.values(instanceRoots))
+const roots = new Set<string>(Object.values(instancePageSegments))
 
 export function visitedInstance(path: string) {
   const [, root, id, tab] = path.split("/")

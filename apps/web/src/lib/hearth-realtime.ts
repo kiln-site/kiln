@@ -56,7 +56,7 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.securityPolicies.directory),
     ...groupQueries,
     exact(queryKeys.relay.reachability),
-    exact(queryKeys.servers.directory),
+    prefix(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
     exact(queryKeys.apps.directory),
     exact(queryKeys.databases.directory),
@@ -114,7 +114,7 @@ const hearthRealtimeQueryScopes = {
   ],
   databases: [prefix(["instance-inventory", "database"])],
   domains: [
-    exact(queryKeys.servers.directory),
+    prefix(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
     prefix(["domains"]),
   ],
@@ -125,7 +125,7 @@ const hearthRealtimeQueryScopes = {
   "github-sync": [prefix(["github-sync"])],
   "instance-directory": [
     exact(queryKeys.securityPolicies.directory),
-    exact(queryKeys.servers.directory),
+    prefix(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
     exact(queryKeys.schedules.options),
     exact(queryKeys.icons.index),
@@ -180,7 +180,7 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.relay.reachability),
     exact(queryKeys.relays),
     exact(queryKeys.databases.directory),
-    exact(queryKeys.servers.directory),
+    prefix(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
     exact(queryKeys.apps.directory),
     exact(queryKeys.domains.settings),
@@ -219,7 +219,7 @@ function queryScopes(
       ...accessFilteredLists,
       ...groupQueries,
       exact(queryKeys.relay.reachability),
-      exact(queryKeys.servers.directory),
+      prefix(queryKeys.servers.directory),
       prefix(queryKeys.servers.navigation),
       exact(queryKeys.apps.directory),
       exact(queryKeys.databases.directory),
@@ -247,7 +247,7 @@ function queryScopes(
   }
   if (topic === "domains" && scope?.instanceId) {
     return [
-      exact(queryKeys.servers.directory),
+      prefix(queryKeys.servers.directory),
       prefix(queryKeys.servers.navigation),
       exact(queryKeys.domains.settings),
       exact(queryKeys.domains.instance(scope.relayId, scope.instanceId)),
