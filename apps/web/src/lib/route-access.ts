@@ -43,7 +43,7 @@ export async function routeAccessCapabilities(
 export async function requireGlobalDestinationAccess(
   queryClient: QueryClient,
   destination: GlobalProtectedDestination
-): Promise<void> {
+): Promise<NavigationAccessCapabilities> {
   const capabilities = await routeAccessCapabilities(queryClient)
   const allowed =
     destination === "access"
@@ -53,7 +53,7 @@ export async function requireGlobalDestinationAccess(
         : destination === "automations"
           ? canAccessAutomations(capabilities)
           : canAccessBackups(capabilities)
-  if (allowed) return
+  if (allowed) return capabilities
   throw redirect({ href: firstAccessibleAppHref(capabilities), replace: true })
 }
 
