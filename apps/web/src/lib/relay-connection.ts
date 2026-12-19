@@ -34,6 +34,7 @@ import {
   relayDialIssue,
   type RelayDialIssue,
   relayDialCloseCodes,
+  relayDialGraceMs,
   relaySnapshotControlDelta,
   relaySnapshotDeltaFeature,
   relaySnapshotDeltaSchema,
@@ -950,7 +951,10 @@ class RelayConnection {
     // Preferring its own connection, Hearth tries that first; the Relay
     // tries again shortly, and is taken once Hearth's try failed.
     if (!connected && this.#attempt < outgoing) {
-      socket.close(1013, "Hearth is connecting to this Relay")
+      socket.close(
+        relayDialCloseCodes.connecting,
+        "Hearth is connecting to this Relay"
+      )
       if (!this.#connecting) {
         forkAppEffect(
           "relay.connection.preferred",
@@ -1652,7 +1656,7 @@ class RelayConnection {
       // Give dial out one turn per outage. After reaching its slot we
       // already accept a Relay-initiated socket throughout subsequent retries.
       if (outgoing === this.#attempt || direct.length === 0) {
-        yield* Effect.sleep(RELAY_DIAL_GRACE_MS)
+        yield* Effect.sleep(relayDialGraceMs)
       }
       if (this.#closed) return
       const route = direct[index]
@@ -3131,9 +3135,6 @@ const AUDIT_RECONCILE_PASSES = 6
 const PAUSE_RECHECK_MS = 30_000
 const AUDIT_START_WAIT_MS = 2_000
 // Hearth pings each Relay this often, and the Relay pings Hearth as often.
-// How long Hearth waits for a Relay that dials it before opening its own
-// connection instead.
-const RELAY_DIAL_GRACE_MS = 8_000
 const LIVENESS_INTERVAL_MS = 15_000
 // Intervals without a frame from the Relay before its socket is dropped, so a
 // stalled Relay reads as unreachable within 30-45 seconds.

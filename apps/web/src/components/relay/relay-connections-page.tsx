@@ -270,8 +270,8 @@ function RouteEditor() {
                 >
                   <p>
                     Hearth tries enabled dial-in addresses in order. At the
-                    dial-out step, it waits up to eight seconds for the Relay to
-                    connect before trying the next address.
+                    dial-out step, Hearth waits up to eight seconds once per
+                    outage. The Relay can still connect after that wait.
                   </p>
                   <p>
                     Direction rules control which connections Hearth opens or

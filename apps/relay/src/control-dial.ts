@@ -6,6 +6,7 @@ import {
   relayControlMaxFrameBytes,
   relayControlProtocol,
   relayDialCloseCodes,
+  relayDialGraceMs,
 } from "@workspace/contracts"
 import type { RelayDialBinding } from "@workspace/contracts"
 import { Deferred, Effect, Fiber, Option, Schema } from "effect"
@@ -37,9 +38,6 @@ const DUPLICATE_RETRY_MS = 2 * 60_000
 // saved it.
 const REFUSED_RETRY_MS = 30 * 60_000
 const REFUSALS_BEFORE_WAITING = 5
-// Hearth is opening its own connection to this Relay, and takes a dial once
-// that fails.
-const HEARTH_CONNECTING_CODE = 1013
 
 const decodeHello = Schema.decodeUnknownOption(
   Schema.fromJsonString(RelayDialHelloSchema)
@@ -313,7 +311,7 @@ const dialLoop = (
       // one holds: the dial stands by, which isn't Hearth being unreachable.
       const standingBy =
         ended.code === relayDialCloseCodes.duplicate ||
-        ended.code === HEARTH_CONNECTING_CODE
+        ended.code === relayDialCloseCodes.connecting
       dial.issue =
         standingBy || ended.reached ? null : (ended.issue ?? "unreachable")
       if (standingBy && dial.unreachable) {
@@ -356,12 +354,18 @@ function retryDelay(
   failures: number,
   refusals: number
 ): number {
+  // Leave time for jitter and the handshake when Hearth is still trying
+  // higher-priority routes. Other failures keep their normal backoff.
+  const limit =
+    code === relayDialCloseCodes.connecting
+      ? relayDialGraceMs / 2
+      : MAX_RETRY_MS
   const base =
     code === relayDialCloseCodes.duplicate
       ? DUPLICATE_RETRY_MS
       : refusals >= REFUSALS_BEFORE_WAITING
         ? REFUSED_RETRY_MS
-        : Math.min(MIN_RETRY_MS * 2 ** (failures - 1), MAX_RETRY_MS)
+        : Math.min(MIN_RETRY_MS * 2 ** (failures - 1), limit)
   return Math.round(base * (0.75 + Math.random() * 0.5))
 }
 
