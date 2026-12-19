@@ -71,10 +71,9 @@ import { InstanceTableLink } from "@/components/instance-table-link"
 import { GroupName } from "@/components/instance-groups/group-name"
 import { IdentityName } from "@/components/identity-name"
 import { notALoginField } from "@/lib/not-a-login-field"
-import { queryKeys } from "@/lib/query-options"
+import { queryKeys, valueLibraryQueryOptions } from "@/lib/query-options"
 import { saveVariable } from "@/server/shared-values"
 import {
-  library,
   fail,
   sharedValuesKey,
   SourceCard,
@@ -129,7 +128,7 @@ function rowsOf(data: Library) {
 export function VariablesPage() {
   const [searchStore] = React.useState(() => createDataTableSearchStore())
   const [edit, setEdit] = React.useState<Edit>()
-  const { data, error, isPending, refetch } = useQuery(library)
+  const { data, error, isPending, refetch } = useQuery(valueLibraryQueryOptions)
   const source = React.useMemo<DataTableSource<Row>>(
     () => ({
       rows: data ? rowsOf(data) : [],

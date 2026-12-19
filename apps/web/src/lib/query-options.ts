@@ -1,5 +1,6 @@
 import {
   infiniteQueryOptions,
+  keepPreviousData,
   mutationOptions,
   queryOptions,
 } from "@tanstack/react-query"
@@ -16,6 +17,8 @@ import type { BackupTarget } from "@workspace/contracts"
 import { getAccessCapabilities, getInvitationPreview } from "@/server/access"
 import type { InvitationReference } from "@/lib/invitation-auth"
 import { getAppDestinations } from "@/server/app-destinations"
+import { getValueLibrary } from "@/server/shared-values"
+import { listUsers } from "@/server/users"
 import { getActivity } from "@/server/activity"
 import {
   getAppBackups,
@@ -452,6 +455,37 @@ function mergeRelaySnapshotInstance(
     relayName: current.relayName,
     relayStatus: current.relayStatus,
   }
+}
+
+export const valueLibraryQueryOptions = queryOptions({
+  queryKey: queryKeys.sharedValues,
+  queryFn: ({ signal }) => getValueLibrary({ signal }),
+})
+
+export function adminUsersQueryOptions(search: string) {
+  return infiniteQueryOptions({
+    queryKey: ["users", "list", search],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      listUsers({ data: { search, offset: pageParam, limit: 50 } }),
+    getNextPageParam: (last) => last.nextCursor,
+    // The realtime access topic invalidates the users prefix, so this list
+    // stays fresh without a poll.
+    placeholderData: keepPreviousData,
+  })
+}
+
+// Both Access and Kiln Users open on this list. Wait for the first page
+// alongside the frame on SSR. On client navigation let the page open while
+// it loads, and leave already paginated lists to their mounted observer.
+export function preloadAdminUsers(queryClient: QueryClient) {
+  const options = adminUsersQueryOptions("")
+  if (queryClient.getQueryData(options.queryKey)) return
+  const loading = queryClient.prefetchInfiniteQuery({
+    ...options,
+    retry: false,
+  })
+  if (import.meta.env.SSR) return loading
 }
 
 export function authStateQueryOptions() {
