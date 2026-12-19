@@ -1,3 +1,4 @@
+import { offerFullView } from "@/lib/route-access"
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
 
 import {
@@ -23,7 +24,10 @@ export const Route = createFileRoute("/_app/tunnel/$tunnelId")({
         }),
         params.tunnelId
       )
-    if (!tunnel) throw redirect({ to: "/infra/tunnels", replace: true })
+    if (!tunnel) {
+      offerFullView(context.queryClient)
+      throw redirect({ to: "/infra/tunnels", replace: true })
+    }
     return {
       tunnel: { id: tunnel.id, permissions: tunnelPermissionsOf(tunnel) },
     }

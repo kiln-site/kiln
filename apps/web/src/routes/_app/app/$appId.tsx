@@ -1,3 +1,4 @@
+import { offerFullView } from "@/lib/route-access"
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
 
 import { instanceInventoryQueryOptions } from "@/lib/instance-inventory"
@@ -20,7 +21,10 @@ export const Route = createFileRoute("/_app/app/$appId")({
           staleTime: 0,
         })
       ).find((candidate) => candidate.id === params.appId)
-    if (!app) throw redirect({ to: "/infra/apps", replace: true })
+    if (!app) {
+      offerFullView(context.queryClient)
+      throw redirect({ to: "/infra/apps", replace: true })
+    }
     return { app: { id: app.id, relayId: app.relayId } }
   },
   loader: ({ context }) => {

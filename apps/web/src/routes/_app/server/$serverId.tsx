@@ -1,3 +1,4 @@
+import { offerFullView } from "@/lib/route-access"
 import {
   myInvitationsQueryOptions,
   invitationInfrastructureHref,
@@ -71,6 +72,7 @@ export const Route = createFileRoute("/_app/server/$serverId")({
           replace: true,
         })
 
+      offerFullView(context.queryClient)
       throw redirect({ to: "/infra/servers", replace: true })
     }
     const [instance] = workspace.snapshot.instances

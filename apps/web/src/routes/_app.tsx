@@ -1,6 +1,7 @@
 import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
 
+import { PersonalViewRecovery } from "@/components/personal-view-recovery"
 import { AppNotFoundPage } from "@/components/app-error-page"
 import { UserDialogHost } from "@/components/user-dialog-host"
 import {
@@ -77,7 +78,8 @@ export const Route = createFileRoute("/_app")({
     ])
   },
   component: AuthenticatedApp,
-  notFoundComponent: AppNotFoundPage,
+  notFoundComponent: ({ data }) =>
+    data === "personal-view" ? <PersonalViewRecovery /> : <AppNotFoundPage />,
 })
 
 function AuthenticatedApp() {

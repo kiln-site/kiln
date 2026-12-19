@@ -334,7 +334,7 @@ function KilnCommandsSection({
     <InfoSection icon={<TerminalSquare />} title="Commands" content="flush">
       <p className="border-b px-4 py-3 text-xs leading-relaxed text-muted-foreground">
         On the Relay's host, for when Hearth itself is down.
-        {personal
+        {personal && relay
           ? " Turn off Personal view to open commands in the Relay terminal."
           : null}
       </p>
