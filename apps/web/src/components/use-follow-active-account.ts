@@ -31,6 +31,7 @@ export function useFollowActiveAccount(
     setRenderedAccount(userId)
     announceActiveAccount(userId)
     const expected = userId ?? ""
+    let disposed = false
     let checking = false
     let recheck = false
     let checkedAt = 0
@@ -75,6 +76,7 @@ export function useFollowActiveAccount(
           recoverPromise(
             async () => {
               const active = await getActiveBrowserAccount()
+              if (disposed) return
               if (personal !== undefined && active.personal !== personal)
                 window.location.reload()
               else reloadIfChanged(active.id ?? "")
@@ -84,7 +86,7 @@ export function useFollowActiveAccount(
         () => {
           checking = false
           checkedAt = Date.now()
-          if (recheck) {
+          if (!disposed && recheck) {
             recheck = false
             checkWithHearth()
           }
@@ -96,6 +98,7 @@ export function useFollowActiveAccount(
     window.addEventListener("focus", onResume)
     document.addEventListener("visibilitychange", onResume)
     return () => {
+      disposed = true
       // A follower for another account may already have taken over.
       if (getRenderedAccount() === userId) setRenderedAccount(null)
       clearTimeout(trailing)

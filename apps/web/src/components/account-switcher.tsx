@@ -3,18 +3,17 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import type { QueryClient } from "@tanstack/react-query"
 import { Check, LoaderCircle, UserRoundPlus, Users } from "lucide-react"
 
-import { Result } from "effect"
-import { useSidebar } from "@workspace/ui/components/sidebar"
 import { Switch } from "@workspace/ui/components/switch"
 import { showToast } from "@workspace/ui/components/sonner"
-import { mobileBreakpoint } from "@workspace/ui/hooks/use-mobile"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { AccountAvatar, UserAvatar } from "@/components/account-avatar"
 import { InfoHint } from "@/components/info-page"
 import { recoverPromise } from "@/effect/promise"
-import { adminViewStorageKey } from "@/lib/admin-view"
-import { visitedInstance } from "@/lib/recent-pages"
+import {
+  useChangeAdminView,
+  useChangingAdminView,
+} from "@/components/admin-view-change"
 import { clearAppearanceCache } from "@/lib/appearance"
 import { authClient } from "@/lib/auth-client"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -26,7 +25,6 @@ import {
 } from "@/lib/browser-accounts"
 import {
   getBrowserAccounts,
-  setPersonalView,
   switchBrowserAccountSession,
 } from "@/server/browser-accounts"
 
@@ -207,48 +205,17 @@ export const AccountSwitcherSection = React.memo(
   }
 )
 
-// Only the tab that changed views should reopen its menu after the reload.
-const reopenMenuKey = "kiln:reopen-account-menu"
-
-export function useAccountMenuOpen(userId: string) {
-  const [open, setOpen] = React.useState(false)
-  const { isMobile, setOpenMobile } = useSidebar()
-  React.useEffect(() => {
-    Result.try(() => {
-      if (sessionStorage.getItem(reopenMenuKey) !== userId) return
-      // Hydration starts with the desktop sidebar. Let the mobile sheet
-      // mount its own menu before consuming the request.
-      if (!isMobile && window.innerWidth < mobileBreakpoint) {
-        setOpenMobile(true)
-        return
-      }
-      sessionStorage.removeItem(reopenMenuKey)
-      setOpen(true)
-    })
-  }, [isMobile, setOpenMobile, userId])
-  return [open, setOpen] as const
-}
-
 function PersonalViewSwitch({ user }: { user: AuthenticatedUser }) {
   const switchId = React.useId()
   const [pending, setPending] = React.useState<boolean | null>(null)
+  const applyView = useChangeAdminView()
+  const changing = useChangingAdminView() || pending !== null
   const changeView = async (personal: boolean) => {
     setPending(personal)
     await recoverPromise(
       async () => {
-        await setPersonalView({ data: personal })
-        Result.try(() => sessionStorage.setItem(reopenMenuKey, user.id))
-        Result.try(() =>
-          window.localStorage.setItem(
-            adminViewStorageKey(user.id),
-            String(personal)
-          )
-        )
-        // Discard this view's queries, collections and connections. A resource
-        // detail page may no longer be visible in the narrower view.
-        if (personal && visitedInstance(window.location.pathname))
-          window.location.replace("/dashboard")
-        else window.location.reload()
+        await applyView(user.id, personal)
+        setPending(null)
       },
       () => {
         setPending(null)
@@ -267,12 +234,16 @@ function PersonalViewSwitch({ user }: { user: AuthenticatedUser }) {
           Show only what you own or what’s shared with you. Platform admin pages
           still show everything.
         </InfoHint>
+        {/* A disabled button loses focus to the mobile sidebar, dismissing
+            its popover. Keep focus here while ignoring repeated clicks. */}
         <Switch
           id={switchId}
           className="ml-auto"
           checked={pending ?? Boolean(user.adminView)}
-          disabled={pending !== null}
-          onCheckedChange={(checked) => void changeView(checked)}
+          aria-disabled={changing}
+          onCheckedChange={(checked) => {
+            if (!changing) void changeView(checked)
+          }}
         />
       </div>
     </>

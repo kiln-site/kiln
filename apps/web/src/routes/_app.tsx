@@ -1,3 +1,5 @@
+import { LoaderCircle } from "lucide-react"
+import { useChangingAdminView } from "@/components/admin-view-change"
 import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
 
@@ -82,6 +84,14 @@ export const Route = createFileRoute("/_app")({
 
 function AuthenticatedApp() {
   const { user } = Route.useRouteContext()
+  if (useChangingAdminView()) {
+    return (
+      <div className="grid flex-1 place-items-center" role="status">
+        <LoaderCircle className="size-5 animate-spin text-muted-foreground" />
+        <span className="sr-only">Switching views</span>
+      </div>
+    )
+  }
   return (
     <UserDialogHost>
       <RememberPage userId={user.id} />

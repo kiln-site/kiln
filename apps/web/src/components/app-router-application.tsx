@@ -1,7 +1,9 @@
+import { useState } from "react"
 import { Matches, useRouterState } from "@tanstack/react-router"
 import type { RouterState } from "@tanstack/react-router"
 
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { AdminViewChange } from "@/components/admin-view-change"
 import { AppDocument } from "@/components/app-document"
 import { AppRouterErrorBoundary } from "@/components/app-error-page"
 import { AppFrame } from "@/components/app-frame"
@@ -14,18 +16,21 @@ export function AppRouterApplication() {
     select: (state) => state.matches.some((match) => match.routeId === "/_app"),
   })
 
+  const change = useState(false)
   const user = useRouterState({ select: selectSignedInUser })
 
   return (
     <AppDocument>
-      {user ? <ActiveAccountFollower user={user} /> : null}
+      {user ? <ActiveAccountFollower user={user} changing={change[0]} /> : null}
       <PageTimingMonitor />
       <ServiceWorker />
       <AppRouterErrorBoundary>
         {usesAppFrame ? (
-          <AppFrame>
-            <Matches />
-          </AppFrame>
+          <AdminViewChange.Provider value={change}>
+            <AppFrame>
+              <Matches />
+            </AppFrame>
+          </AdminViewChange.Provider>
         ) : (
           <Matches />
         )}
@@ -47,7 +52,16 @@ function selectSignedInUser(state: RouterState) {
 }
 
 /** Keeps this tab acting only as the account it renders. */
-function ActiveAccountFollower({ user }: { user: AccountView }) {
-  useFollowActiveAccount(user.id, Boolean(user.adminView))
+function ActiveAccountFollower({
+  user,
+  changing,
+}: {
+  user: AccountView
+  changing: boolean
+}) {
+  useFollowActiveAccount(
+    user.id,
+    changing ? undefined : Boolean(user.adminView)
+  )
   return null
 }
