@@ -153,7 +153,6 @@ function DashboardActions({ canUpdate }: { canUpdate: boolean }) {
               queryKeys.instanceFavorites,
               queryKeys.kilnPlatform.all,
               queryKeys.notifications,
-
               queryKeys.apps.directory,
               queryKeys.databases.directory,
               queryKeys.relays,

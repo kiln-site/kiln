@@ -205,6 +205,12 @@ export function useDashboardDirectory(
       ? [{ favorite, item }]
       : []
   })
+  const favoriteDirectory =
+    wanted.favoriteServers.length === 0
+      ? null
+      : narrow
+        ? favoriteServers
+        : servers
   return {
     starred,
     items,
@@ -214,11 +220,10 @@ export function useDashboardDirectory(
       recentServers.isLoading ||
       tunnels.isLoading,
     loadingFavorites:
-      servers.isLoading ||
-      favoriteServers.isLoading ||
+      favoriteDirectory?.isLoading ||
       (wanted.favoriteTunnels && tunnels.isLoading),
     error:
-      (narrow ? favoriteServers.error : servers.error) ??
+      favoriteDirectory?.error ??
       (wanted.favoriteTunnels ? tunnels.error : null),
   }
 }

@@ -94,7 +94,10 @@ export function Dashboard() {
   return (
     <InfoPage
       rail={
-        <DashboardRail pages={pages} loading={!hydrated || directory.loading} />
+        <DashboardRail
+          pages={pages}
+          loading={!hydrated || (!pages.length && directory.loading)}
+        />
       }
     >
       {awaitingFirstRelay && (
