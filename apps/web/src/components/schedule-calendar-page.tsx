@@ -134,8 +134,8 @@ const ScheduleCalendar = React.memo(function ScheduleCalendar({
   )
 
   return (
-    <div className="@container mx-auto w-full max-w-[90rem] px-3 pb-3 sm:px-5 sm:pb-5">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div className="@container mx-auto flex h-full w-full max-w-[90rem] flex-col px-3 pb-2 sm:px-5 sm:pb-5">
+      <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 sm:mb-3">
         <div className="flex min-w-0 items-center gap-1">
           <Button variant="outline" onClick={() => setSelected(null)}>
             Today
@@ -188,26 +188,30 @@ const ScheduleCalendar = React.memo(function ScheduleCalendar({
           )}
         </div>
       </div>
-      <div className="border bg-card/40">
+      <section
+        aria-label="Schedule timeline"
+        className="flex min-h-40 flex-1 scroll-pt-16 flex-col overflow-y-auto border bg-card/40 @3xl:scroll-pt-10"
+        style={
+          {
+            "--playhead": position === null ? undefined : `${100 * position}%`,
+          } as React.CSSProperties
+        }
+      >
         <div
           className={cn(
             columns,
-            "type-technical-label sticky top-0 z-10 border-b bg-card py-2.5 text-muted-foreground"
+            "type-technical-label sticky top-0 z-10 shrink-0 border-b bg-card py-2.5 text-muted-foreground"
           )}
         >
           <span>Schedule</span>
-          <TimeAxis period={period} format={format} />
+          <TimeAxis
+            period={period}
+            format={format}
+            current={position !== null && rows.length > 0}
+          />
           <span className="text-right">Next run</span>
         </div>
-        <div
-          className="relative divide-y divide-border/60"
-          style={
-            {
-              "--playhead":
-                position === null ? undefined : `${100 * position}%`,
-            } as React.CSSProperties
-          }
-        >
+        <div className="relative flex shrink-0 grow flex-col divide-y divide-border/60">
           {rows.map(({ schedule, at }) => (
             <CalendarRow
               key={schedule.id}
@@ -233,7 +237,7 @@ const ScheduleCalendar = React.memo(function ScheduleCalendar({
             </div>
           )}
           {!rows.length && (
-            <div className="flex flex-col items-center gap-3 px-4 py-12 text-center text-sm text-muted-foreground">
+            <div className="flex grow flex-col items-center justify-center gap-3 px-4 py-4 text-center text-sm text-muted-foreground">
               {kilnHidesScoped
                 ? "Kiln automations are hidden. Show them with the Kiln button."
                 : "No runs for this selection."}
@@ -245,8 +249,8 @@ const ScheduleCalendar = React.memo(function ScheduleCalendar({
             </div>
           )}
         </div>
-      </div>
-      <div className="type-meta mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-muted-foreground">
+      </section>
+      <div className="type-meta mt-2 flex shrink-0 flex-wrap items-center gap-x-2 gap-y-2 text-muted-foreground sm:mt-3 sm:gap-x-4">
         {(["running", "failed", "upcoming", "succeeded"] as const).map(
           (status) => (
             <span key={status} className="flex items-center gap-1.5">
@@ -255,7 +259,7 @@ const ScheduleCalendar = React.memo(function ScheduleCalendar({
             </span>
           )
         )}
-        <span className="ml-auto font-mono">
+        <span className="ml-auto font-mono @max-[22rem]:hidden">
           {format.clock.format(now)} {timeZoneShortName(timeZone, now)}
         </span>
       </div>
@@ -312,7 +316,9 @@ function PeriodPicker({
 function TimeAxis({
   period,
   format,
+  current,
 }: {
+  current: boolean
   period: CalendarPeriod
   format: CalendarFormat
 }) {
@@ -323,6 +329,12 @@ function TimeAxis({
         "font-mono text-[0.6875rem] tracking-normal normal-case"
       )}
     >
+      {current && (
+        <span
+          aria-hidden
+          className={cn(playheadTip, "top-full mt-2.5 hidden @3xl:block")}
+        />
+      )}
       {period.slots.map(({ start }, i) => {
         const { view } = period
         const step = view === "day" ? 3 : 5
@@ -357,15 +369,20 @@ function TimeAxis({
   )
 }
 
+const playheadTip =
+  "pointer-events-none absolute left-(--playhead) -translate-x-1/2 border-x-4 border-t-[5px] border-x-transparent border-t-white"
+
 function Playhead({ mobile = false }: { mobile?: boolean }) {
   return (
     <span
       aria-hidden
       className={cn(
         mobile && "@3xl:hidden",
-        "pointer-events-none absolute inset-y-0 left-(--playhead) z-[1] w-px -translate-x-1/2 bg-white shadow-[0_0_2px_#000] before:absolute before:top-0 before:left-1/2 before:-translate-x-1/2 before:border-x-[4px] before:border-t-[5px] before:border-x-transparent before:border-t-white"
+        "pointer-events-none absolute inset-y-0 left-(--playhead) z-[1] w-px -translate-x-1/2 bg-white shadow-[0_0_2px_#000]"
       )}
-    />
+    >
+      {mobile && <span className={cn(playheadTip, "top-0 left-1/2")} />}
+    </span>
   )
 }
 
