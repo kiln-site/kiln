@@ -107,11 +107,14 @@ export function ActionIcon({
 
 export function scheduleNextRun(
   schedule: Schedule,
-  scope: ScheduleScope | null
+  scope: ScheduleScope | null,
+  notBefore = 0
 ) {
   if (!schedule.enabled) return null
   if (schedule.hearthNextRunAt != null)
-    return schedule.hearthNextRunAt ? new Date(schedule.hearthNextRunAt) : null
+    return schedule.hearthNextRunAt && schedule.hearthNextRunAt >= notBefore
+      ? new Date(schedule.hearthNextRunAt)
+      : null
 
   // A schedule can span several Relays, each with its own reported clock.
   const relays = scope
@@ -122,9 +125,12 @@ export function scheduleNextRun(
       )
     : null
   let earliest: Date | null = null
-  for (const { nextRunAt, relayId } of schedule.deployments) {
-    if (!nextRunAt || (relays && !relays.has(relayId))) continue
+  // An offline Relay can retain a past time, or one for a previous revision.
+  for (const { nextRunAt, relayId, status } of schedule.deployments) {
+    if (status !== "applied" || !nextRunAt || (relays && !relays.has(relayId)))
+      continue
     const next = new Date(nextRunAt)
+    if (next.getTime() < notBefore) continue
     if (!earliest || next < earliest) earliest = next
   }
   return earliest

@@ -41,7 +41,10 @@ import {
   type CalendarView,
 } from "@/lib/schedule-calendar"
 import { timeZoneShortName, useBrowserTimeZone } from "@/lib/schedule-timing"
+import { kilnAutomation, systemHistoryLimit } from "@/lib/system-schedules"
 
+const limitedHistory =
+  "bg-muted bg-[repeating-linear-gradient(135deg,transparent_0_3px,currentColor_3px_4px)] text-muted-foreground/40"
 const columns =
   "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-3 @3xl:grid-cols-[minmax(14rem,26%)_minmax(0,1fr)_5rem] @3xl:px-4"
 const strip =
@@ -72,6 +75,13 @@ function calendarFormat(timeZone: string) {
 }
 
 type CalendarFormat = ReturnType<typeof calendarFormat>
+
+function oldestRun(schedule: Schedule) {
+  return schedule.runs.reduce(
+    (oldest, run) => Math.min(oldest, run.scheduledAt),
+    Infinity
+  )
+}
 
 export function ScheduleCalendarPage() {
   const { data, dataUpdatedAt } = useSuspenseQuery(schedulesQueryOptions())
@@ -108,16 +118,41 @@ const ScheduleCalendar = React.memo(function ScheduleCalendar({
   )
   const format = React.useMemo(() => calendarFormat(timeZone), [timeZone])
   const position = playheadPosition(period, now)
+  // User schedules share a bounded history, filtered by permissions before
+  // it reaches the browser. Only claim coverage back to the oldest visible
+  // run, even when the selected instance has no runs in that window.
+  const oldest = React.useMemo(
+    () =>
+      schedules.reduce(
+        (start, schedule) =>
+          kilnAutomation(schedule)
+            ? start
+            : Math.min(start, oldestRun(schedule)),
+        Infinity
+      ),
+    [schedules]
+  )
   const rows = React.useMemo(
     () =>
       scopedSchedules
-        .map((schedule) => ({
-          schedule,
-          at: scheduleNextRun(schedule, selectedScope)?.getTime() ?? null,
-        }))
+        .map((schedule) => {
+          const historyStart = kilnAutomation(schedule)
+            ? schedule.runs.length >= systemHistoryLimit
+              ? oldestRun(schedule)
+              : 0
+            : Math.min(oldest, now)
+          const created = Date.parse(schedule.createdAt)
+          return {
+            schedule,
+            at:
+              scheduleNextRun(schedule, selectedScope, now)?.getTime() ?? null,
+            limitedUntil:
+              historyStart > created && period.end > created ? historyStart : 0,
+          }
+        })
         .filter(
-          ({ schedule, at }) =>
-            at !== null ||
+          ({ schedule }) =>
+            schedule.enabled ||
             schedule.runs.some(
               (run) =>
                 run.scheduledAt >= period.start &&
@@ -130,7 +165,7 @@ const ScheduleCalendar = React.memo(function ScheduleCalendar({
             (a.at ?? Infinity) - (b.at ?? Infinity) ||
             a.schedule.name.localeCompare(b.schedule.name)
         ),
-    [scopedSchedules, selectedScope, period]
+    [scopedSchedules, selectedScope, period, oldest, now]
   )
 
   return (
@@ -212,11 +247,12 @@ const ScheduleCalendar = React.memo(function ScheduleCalendar({
           <span className="text-right">Next run</span>
         </div>
         <div className="relative flex shrink-0 grow flex-col divide-y divide-border/60">
-          {rows.map(({ schedule, at }) => (
+          {rows.map(({ schedule, at, limitedUntil }) => (
             <CalendarRow
               key={schedule.id}
               schedule={schedule}
               at={at}
+              limitedUntil={limitedUntil}
               current={position !== null}
               scope={selectedScope}
               period={period}
@@ -240,7 +276,7 @@ const ScheduleCalendar = React.memo(function ScheduleCalendar({
             <div className="flex grow flex-col items-center justify-center gap-3 px-4 py-4 text-center text-sm text-muted-foreground">
               {kilnHidesScoped
                 ? "Kiln automations are hidden. Show them with the Kiln button."
-                : "No runs for this selection."}
+                : "No runs available for this selection."}
               <Button variant="outline" asChild>
                 <Link to="/automations/schedules" search={automationScope}>
                   View schedules
@@ -258,6 +294,12 @@ const ScheduleCalendar = React.memo(function ScheduleCalendar({
               {statuses[status].label}
             </span>
           )
+        )}
+        {rows.some(({ limitedUntil }) => limitedUntil > period.start) && (
+          <span className="flex items-center gap-1.5">
+            <span className={cn("size-2.5", limitedHistory)} />
+            History may be incomplete
+          </span>
         )}
         <span className="ml-auto font-mono @max-[22rem]:hidden">
           {format.clock.format(now)} {timeZoneShortName(timeZone, now)}
@@ -389,6 +431,7 @@ function Playhead({ mobile = false }: { mobile?: boolean }) {
 const CalendarRow = React.memo(function CalendarRow({
   schedule,
   at,
+  limitedUntil,
   current,
   scope,
   period,
@@ -396,12 +439,14 @@ const CalendarRow = React.memo(function CalendarRow({
 }: {
   schedule: Schedule
   at: number | null
+  limitedUntil: number
   current: boolean
   scope: ScheduleScope | null
   period: CalendarPeriod
   format: CalendarFormat
 }) {
   const action = schedule.actions[0]
+  const created = Date.parse(schedule.createdAt)
   const tiles = React.useMemo(
     () =>
       calendarEvents(
@@ -458,7 +503,12 @@ const CalendarRow = React.memo(function CalendarRow({
           ) : (
             <span
               key={period.slots[i]!.start}
-              className="h-6 flex-1 bg-muted"
+              className={cn(
+                "h-6 flex-1 bg-muted",
+                period.slots[i]!.start < limitedUntil &&
+                  period.slots[i]!.end > created &&
+                  limitedHistory
+              )}
             />
           )
         )}

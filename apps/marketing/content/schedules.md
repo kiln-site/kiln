@@ -19,9 +19,9 @@ Custom cron uses UTC. Presets convert local time to UTC when saved. Hover over *
 
 Open **Automations → Calendar**. **Day** shows one tile per hour in your browser’s time zone. **Week** and **Month** show one tile per day. Select the date to jump to another period, use the arrows to step through periods, or choose **Today** to return. The white line shows the current time.
 
-Blue means running, red means a failure or missed run, orange means upcoming, and green means success. A tile can show several colors. Hover over it or tap it to see the latest result of each kind and the first upcoming time. The calendar shows only retained history for past dates.
+Blue means running, red means a failure or missed run, orange means upcoming, and green means success. A tile can show several colors. Hover over it or tap it to see the latest result of each kind and the first upcoming time. Stripes mark gaps before the available history. Older runs may be missing. The calendar groups runs by scheduled time and doesn’t show how long they took.
 
-**Next run** shows the next time reported by Hearth or the Relay, even outside the visible period. Select a schedule name to open its **History**. Manage or pause schedules under **Schedules**.
+**Next run** shows the next upcoming time reported by Hearth or an up-to-date Relay, even outside the visible period. Select a schedule name to open its **History**. Manage or pause schedules under **Schedules**.
 
 ## Limit the targets
 
