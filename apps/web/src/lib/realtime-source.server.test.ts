@@ -34,6 +34,21 @@ describe("realtime source", () => {
     expect(await seen).toBe("subscriber")
   })
 
+  it("keeps a grant edit's collection refresh for viewers who did not receive an access reset", () => {
+    const edit = {
+      epoch,
+      sequence: 2,
+      type: "hearth.invalidate",
+      topics: ["access"],
+      accessChangedUsers: new Set([identity.userId]),
+      audience: { kind: "relays", relayIds: ["relay-one"] },
+    } satisfies RealtimeSourceEvent
+    expect(classifyRealtimeEvent(edit, identity)).toBe("ignore")
+    expect(classifyRealtimeEvent(edit, { ...identity, userId: "other" })).toBe(
+      "normal"
+    )
+  })
+
   it("closes immediately for access and session revocation", () => {
     const access = {
       epoch,

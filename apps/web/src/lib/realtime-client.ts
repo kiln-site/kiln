@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query"
+import type { QueryClient, QueryKey } from "@tanstack/react-query"
 import { Result } from "effect"
 import type { RelayInstance } from "@workspace/contracts"
 
@@ -516,6 +516,30 @@ export function recheckRelayProxyState(queryClient: QueryClient): void {
     predicate: ({ queryKey }) =>
       queryKey.length === 2 && queryKey[0] === "web-routes",
   })
+}
+
+/**
+ * Whether stream recovery rereads this query itself: the fleet, from one
+ * authoritative read that later events replay over, game server pages, and
+ * the pushed state and proxy reads it rechecks.
+ */
+export function rereadByStreamRecovery(queryKey: QueryKey): boolean {
+  const startsWith = (prefix: QueryKey, exact = false) =>
+    (exact
+      ? queryKey.length === prefix.length
+      : queryKey.length >= prefix.length) &&
+    prefix.every((part, index) => queryKey[index] === part)
+  return (
+    startsWith(queryKeys.relay.connection, true) ||
+    startsWith(queryKeys.relay.snapshot, true) ||
+    startsWith(queryKeys.relay.instances, true) ||
+    startsWith(queryKeys.relay.reachability, true) ||
+    startsWith(queryKeys.relay.servers) ||
+    startsWith(instanceInventoryScope({ kind: "server" })) ||
+    startsWith(instanceInventoryScope({ kind: "relay" })) ||
+    startsWith(queryKeys.relayProxyModes, true) ||
+    (queryKey.length === 2 && queryKey[0] === "web-routes")
+  )
 }
 
 function applyRealtimeRelayStatus(

@@ -817,7 +817,7 @@ function publishAccessPolicyChange(
     type: "access.changed",
     userIds: uniqueUserIds,
   })
-  publishAccessCollectionChange(relayId)
+  publishAccessCollectionChange(relayId, new Set(uniqueUserIds))
   forkPromise(async () => {
     const { wakePendingAuthorizationDelivery } =
       await import("@/lib/authorization-delivery")
@@ -825,8 +825,12 @@ function publishAccessPolicyChange(
   })
 }
 
-function publishAccessCollectionChange(relayId?: string): void {
+function publishAccessCollectionChange(
+  relayId?: string,
+  accessChangedUsers?: ReadonlySet<string>
+): void {
   publishRealtimeChange({
+    accessChangedUsers,
     audience: relayId
       ? { kind: "relays", relayIds: [relayId] }
       : { kind: "platform-admins" },

@@ -21,6 +21,9 @@ export type RealtimeSourceChange =
       type: "session.revoked"
     }
   | {
+      // These viewers already received access.changed for this mutation.
+      // A second invalidation would cancel their in-flight directory reads.
+      accessChangedUsers?: ReadonlySet<string>
       audience: HearthRealtimeAudience
       scope?: HearthRealtimeScope
       topics: Array<HearthRealtimeTopic>
@@ -124,6 +127,11 @@ export function classifyRealtimeEvent(
       ? "close"
       : "ignore"
   }
+  if (
+    event.type === "hearth.invalidate" &&
+    event.accessChangedUsers?.has(identity.userId)
+  )
+    return "ignore"
   if (event.type === "relay.metadata") return "ordered"
   if (event.type !== "access.changed") return "normal"
   if (!event.userIds.includes(identity.userId)) return "ignore"
