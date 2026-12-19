@@ -1,4 +1,9 @@
-import type { InfiniteData, QueryClient, QueryKey } from "@tanstack/react-query"
+import type {
+  InfiniteData,
+  Query,
+  QueryClient,
+  QueryKey,
+} from "@tanstack/react-query"
 
 import type {
   HearthRealtimeScope,
@@ -365,12 +370,19 @@ export function invalidateNameDependentBackupRuns(
   })
 }
 
-async function refreshBackupRuns(
+/**
+ * Rereads cached backup run lists: with a run, patches that run into each
+ * shown list; without one, restarts shown lists at their first page. Lists
+ * not shown are marked stale.
+ */
+export async function refreshBackupRuns(
   queryClient: QueryClient,
-  backupId: string | undefined
+  backupId: string | undefined,
+  predicate?: (query: Query) => boolean
 ): Promise<void> {
   const queries = queryClient.getQueryCache().findAll({
     queryKey: ["backups", "runs"],
+    ...(predicate ? { predicate } : {}),
   })
   await Promise.all(
     queries.map(async (query) => {
