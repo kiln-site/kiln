@@ -66,6 +66,7 @@ import { tags } from "@lezer/highlight"
 import { minimalSetup } from "codemirror"
 
 import { forkPromise } from "@/effect/promise"
+import { reportBrowserError } from "@/lib/browser-telemetry"
 import { findSensitiveTextRedactions } from "@/lib/redaction"
 import { fileLanguageForPath } from "@/lib/file-language"
 import {
@@ -765,7 +766,7 @@ export const SyntaxCodeEditor = React.forwardRef<
   },
   ref
 ) {
-  // Event-driven transactions and plugin callbacks run outside React.
+  // Event-driven transactions run outside React.
   // Surface their failures to the same boundary as a failed mount.
   const [failure, setFailure] = React.useState<{ cause: unknown } | null>(null)
   const host = React.useRef<HTMLDivElement>(null)
@@ -860,7 +861,10 @@ export const SyntaxCodeEditor = React.forwardRef<
         doc: initialValue.current,
         extensions: [
           minimalSetup,
-          EditorView.exceptionSink.of((cause) => setFailure({ cause })),
+          // CodeMirror has already isolated these errors, e.g. a failed plugin.
+          EditorView.exceptionSink.of((cause) =>
+            reportBrowserError(cause, { operation: "ui.code_editor.extension" })
+          ),
           completion.of([]),
           search({ top: true, createPanel: createSearchBridgePanel }),
           Prec.highest(

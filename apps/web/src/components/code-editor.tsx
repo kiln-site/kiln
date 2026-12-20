@@ -1,10 +1,11 @@
-import type * as React from "react"
-import { CatchBoundary } from "@tanstack/react-router"
+import * as React from "react"
 import { FileWarning, LoaderCircle, RefreshCw } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
+import { Textarea } from "@workspace/ui/components/textarea"
 import type { SyntaxCodeEditor } from "@/components/syntax-code-editor"
 import { reportBrowserError } from "@/lib/browser-telemetry"
+import { redactSensitiveText } from "@/lib/redaction"
 import {
   loadSyntaxCodeEditorModule,
   loadedSyntaxCodeEditorModule,
@@ -18,17 +19,30 @@ type CodeEditorProps = React.ComponentProps<typeof SyntaxCodeEditor> & {
 // Keep both the module request and CodeMirror inside the boundary. Retrying
 // remounts just these, with the draft still owned by the caller.
 export function CodeEditor(props: CodeEditorProps) {
-  return (
-    <CatchBoundary
-      getResetKey={() => props.path}
-      onCatch={(cause) =>
-        reportBrowserError(cause, { operation: "ui.code_editor" })
-      }
-      errorComponent={EditorError}
-    >
-      <EditorContent {...props} />
-    </CatchBoundary>
-  )
+  return <EditorBoundary key={props.path} editor={props} />
+}
+
+class EditorBoundary extends React.Component<{ editor: CodeEditorProps }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  componentDidCatch(cause: unknown) {
+    reportBrowserError(cause, { operation: "ui.code_editor" })
+  }
+
+  render() {
+    return this.state.failed ? (
+      <PlainTextEditor
+        editor={this.props.editor}
+        retry={() => this.setState({ failed: false })}
+      />
+    ) : (
+      <EditorContent {...this.props.editor} />
+    )
+  }
 }
 
 function EditorContent({ loadingFallback, ...props }: CodeEditorProps) {
@@ -48,23 +62,52 @@ function EditorContent({ loadingFallback, ...props }: CodeEditorProps) {
   return <module.SyntaxCodeEditor {...props} />
 }
 
-function EditorError({ reset }: { reset: () => void }) {
+function PlainTextEditor({
+  editor,
+  retry,
+}: {
+  editor: CodeEditorProps
+  retry: () => void
+}) {
+  // A textarea cannot mask ranges like CodeMirror. Never let the censored
+  // representation become the draft that gets written to disk.
+  const text = editor.redactSensitive
+    ? redactSensitiveText(editor.value)
+    : editor.value
+  const masked = text !== editor.value
+  const readOnly = editor.readOnly || masked
   return (
-    <div className="grid h-full place-items-center overflow-auto bg-card p-4">
-      <div className="flex flex-col items-center gap-2 text-center">
-        <div role="alert" className="space-y-1">
-          <div className="flex items-center justify-center gap-2 text-sm font-medium">
-            <FileWarning className="size-4 text-primary-ink" />
-            Editor unavailable
-          </div>
-          <p className="text-xs text-muted-foreground">
-            You can retry the editor without reloading the page.
-          </p>
+    <div className="flex h-full min-w-0 flex-col bg-card">
+      <div className="flex items-center gap-2 border-b px-3 py-2">
+        <FileWarning className="size-4 shrink-0 text-primary-ink" />
+        <div role="alert" className="flex-1 text-xs">
+          The code editor couldn’t load. Showing plain text.
+          {masked && !editor.readOnly
+            ? " Choose Show IPs in the file menu to edit."
+            : null}
         </div>
-        <Button type="button" size="sm" variant="outline" onClick={reset}>
+        <Button type="button" size="sm" variant="outline" onClick={retry}>
           <RefreshCw /> Retry editor
         </Button>
       </div>
+      <Textarea
+        aria-label={editor.ariaLabel}
+        className="field-sizing-fixed min-h-0 flex-1 resize-none rounded-none border-0 font-mono focus-visible:ring-inset"
+        style={{ fontSize: editor.fontSize }}
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        disabled={editor.disabled}
+        readOnly={readOnly}
+        placeholder={editor.placeholder}
+        wrap={editor.wrapLines ? "soft" : "off"}
+        value={text}
+        onChange={
+          readOnly || editor.disabled
+            ? undefined
+            : (event) => editor.onChange(event.currentTarget.value)
+        }
+      />
     </div>
   )
 }
