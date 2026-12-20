@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks"
 
 import { Effect, Metric, type Tracer } from "effect"
 
+import { traceAppPromise } from "@/effect/runtime"
 import { ensuringPromise } from "@/effect/promise"
 
 import { serverFunctionName } from "./request-span"
@@ -56,7 +57,16 @@ export function measureServerFunction<A>(
     request.span.attribute("kiln.server_function", name)
   }
   const startedAt = performance.now()
-  return ensuringPromise(call, () => {
+  // Browser calls already have a named request span. During SSR the
+  // document is the request, so give each parallel read its own child.
+  const run =
+    caller === "browser"
+      ? call
+      : () =>
+          traceAppPromise("Hearth.serverFunction", call, {
+            "kiln.server_function": name,
+          })
+  return ensuringPromise(run, () => {
     const attributes = {
       "kiln.server_function": name,
       "server_function.caller": caller,
