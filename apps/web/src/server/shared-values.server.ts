@@ -19,6 +19,7 @@ import { Database } from "@/effect/database"
 import { InvalidRequestError, StateConflictError } from "@/effect/errors"
 import { appValueLinks, type LinkMetadata } from "@/effect/value-links"
 import { runAppEffect } from "@/effect/runtime"
+import { isPlatformAdmin } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { renderAppValues } from "@/lib/render-app-values.server"
@@ -34,26 +35,86 @@ import {
   linkedValue,
   requireSource,
   valueCatalog,
+  savedVariables,
 } from "@/server/value-catalog.server"
+
+// The table starts from visible variables. The source picker starts from
+// manageable Apps and also needs links to databases and other sources.
+const valueLinks = Effect.fn("SharedValues.linksForView")(function* (
+  selection: "all" | { column: "app_id" | "source_id"; ids: string[] },
+  canManage: (appId: string, relayId: string) => boolean
+) {
+  if (selection !== "all" && !selection.ids.length) return []
+  const db = yield* Database
+  const links = yield* db.queryRows<
+    LinkMetadata & {
+      app_name: string
+      relay_id: string
+      live: number
+      changed: number
+    }
+  >(
+    "value_library",
+    `SELECT l.app_id,a.name AS app_name,a.relay_id,l.name,l.source_id,l.reference_alias,l.field,l.installed,
+       l.fixed_value IS NULL AS live,
+       IF(l.fixed_value IS NULL, GREATEST(l.updated_at, COALESCE(v.updated_at,d.updated_at,0)), l.updated_at) AS changed
+     FROM ${databaseTable("value_link")} l
+     JOIN ${databaseTable("app")} a ON a.app_id=l.app_id
+     LEFT JOIN ${databaseTable("shared_variable")} v ON v.id=l.source_id
+     LEFT JOIN ${databaseTable("database")} d ON d.database_id=l.source_id
+     ${selection === "all" ? "" : `WHERE l.${selection.column} IN (${selection.ids.map(() => "?").join(",")})`}
+     ORDER BY l.name`,
+    selection === "all" ? [] : selection.ids
+  )
+  const visible = links.filter((l) => canManage(l.app_id, l.relay_id))
+  const apps = [...new Set(visible.map((l) => l.app_id))]
+  if (!apps.length) return []
+  const deployments = yield* db.queryRows<
+    RowDataPacket & { instance_id: string; deployed: number }
+  >(
+    "value_link_deployments",
+    `SELECT instance_id,MAX(started_at) AS deployed FROM ${databaseTable("deployment")}
+       WHERE instance_kind='app' AND status='succeeded'
+         AND instance_id IN (${apps.map(() => "?").join(",")})
+       GROUP BY instance_id`,
+    apps
+  )
+  const latest = new Map(
+    deployments.map((d) => [d.instance_id, Number(d.deployed)])
+  )
+  return visible.map((l) => {
+    const deployed = latest.get(l.app_id)
+    return {
+      appId: l.app_id,
+      appName: l.app_name,
+      relayId: l.relay_id,
+      name: l.name,
+      sourceId: l.source_id,
+      alias: l.reference_alias,
+      field: l.field,
+      installed: Boolean(l.installed),
+      updateOnDeploy: Boolean(l.live),
+      pending: !deployed || Number(l.changed) > deployed,
+    }
+  })
+})
+
+export const variableTable = Effect.fn("SharedValues.table")(function* (
+  user: AuthenticatedUser
+) {
+  const { sources, scopes, can } = yield* savedVariables(user)
+  const links = yield* valueLinks(
+    { column: "source_id", ids: sources.map((source) => source.id) },
+    (appId, relayId) => can("app.manage", { appId, relayId })
+  )
+  return { sources, scopes, links }
+})
 
 export const valueLibrary = Effect.fn("SharedValues.library")(function* (
   user: AuthenticatedUser
 ) {
   const { sources, scopes, apps } = yield* valueCatalog(user)
   const db = yield* Database
-  const links = yield* db.queryRows<
-    LinkMetadata & { live: number; changed: number; deployed: number | null }
-  >(
-    "value_library",
-    `SELECT l.app_id,l.name,l.source_id,l.reference_alias,l.field,l.installed,
- l.fixed_value IS NULL AS live,
- IF(l.fixed_value IS NULL, GREATEST(l.updated_at, COALESCE(v.updated_at,d.updated_at,0)), l.updated_at) AS changed,
- (SELECT MAX(started_at) FROM ${databaseTable("deployment")} dep WHERE dep.instance_kind='app' AND dep.instance_id=l.app_id AND dep.status='succeeded') AS deployed
- FROM ${databaseTable("value_link")} l
- LEFT JOIN ${databaseTable("shared_variable")} v ON v.id=l.source_id
- LEFT JOIN ${databaseTable("database")} d ON d.database_id=l.source_id
- ORDER BY l.name`
-  )
   // Use the current owner for the picker, even when the viewer can
   // manage other people's Apps. Saving still checks both catalogs.
   const personalApps = sources.some((s) => s.kind === "personal")
@@ -69,24 +130,12 @@ export const valueLibrary = Effect.fn("SharedValues.library")(function* (
     personalAppIds: personalApps
       .map((row) => row.app_id)
       .filter((id) => apps.has(id)),
-    links: links.flatMap((l) => {
-      const appName = apps.get(l.app_id)
-      return appName === undefined
-        ? []
-        : [
-            {
-              appId: l.app_id,
-              appName,
-              name: l.name,
-              sourceId: l.source_id,
-              alias: l.reference_alias,
-              field: l.field,
-              installed: Boolean(l.installed),
-              updateOnDeploy: Boolean(l.live),
-              pending: !l.deployed || Number(l.changed) > Number(l.deployed),
-            },
-          ]
-    }),
+    links: yield* valueLinks(
+      isPlatformAdmin(user)
+        ? "all"
+        : { column: "app_id", ids: [...apps.keys()] },
+      (id) => apps.has(id)
+    ),
   }
 })
 

@@ -4,14 +4,34 @@ import {
   changeAlias,
   readAlias,
   visibleAliases,
+  variableScopes,
 } from "@/server/value-catalog.server"
 import { createServerFn } from "@tanstack/react-start"
 import { linkChange, pasteSchema, variableChange } from "@/lib/shared-values"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { runAppEffect } from "@/effect/runtime"
 import { runOperationPromise } from "@/operations/operation"
-import { valueLibrary, changeLink } from "@/server/shared-values.server"
+import {
+  valueLibrary,
+  changeLink,
+  variableTable,
+} from "@/server/shared-values.server"
 import { changeVariable, revealValue } from "@/server/value-catalog.server"
+
+export const getVariableTable = createServerFn({ method: "GET" }).handler(
+  async () =>
+    runAppEffect(
+      "variables.table",
+      variableTable(await requireEligibleResourceUser())
+    )
+)
+export const getVariableScopes = createServerFn({ method: "GET" }).handler(
+  async () =>
+    runAppEffect(
+      "variables.scopes",
+      variableScopes(await requireEligibleResourceUser())
+    )
+)
 
 export const getValueLibrary = createServerFn({ method: "GET" }).handler(
   async () =>

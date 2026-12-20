@@ -282,27 +282,36 @@ const membersOf = Effect.fn("instanceGroups.members")(function* (
   return rows.map(named)
 })
 
-/** Every group, each with its members, by name. */
+/** Groups with their members, by name. An empty selection reads nothing. */
 export const listInstanceGroupsEffect = Effect.fn("instanceGroups.list")(
-  function* () {
+  function* (ids?: string[]) {
+    if (ids?.length === 0) return []
     const database = yield* Database
-    const [groups, members] = yield* Effect.all([
-      database.queryRows<GroupRow>(
-        "instance_group_list",
-        `SELECT ${groupColumns} FROM ${databaseTable("instance_group")}
-          ORDER BY name ASC, id ASC`
-      ),
-      database.queryRows<MemberRow>(
-        "instance_group_list_members",
-        memberRows("")
-      ),
-    ])
-    return groups.map((group) =>
-      groupOf(
-        group,
-        members.filter((member) => member.group_id === group.id).map(named)
-      )
+    const where = (column: "id" | "member.group_id") =>
+      ids ? `WHERE ${column} IN (${ids.map(() => "?").join(",")})` : ""
+    const [groups, members] = yield* Effect.all(
+      [
+        database.queryRows<GroupRow>(
+          "instance_group_list",
+          `SELECT ${groupColumns} FROM ${databaseTable("instance_group")}
+          ${where("id")} ORDER BY name ASC, id ASC`,
+          ids
+        ),
+        database.queryRows<MemberRow>(
+          "instance_group_list_members",
+          memberRows(where("member.group_id")),
+          ids
+        ),
+      ],
+      { concurrency: 2 }
     )
+    const byGroup = new Map<string, NamedInstanceGroupMember[]>()
+    for (const member of members) {
+      const group = byGroup.get(member.group_id)
+      if (group) group.push(named(member))
+      else byGroup.set(member.group_id, [named(member)])
+    }
+    return groups.map((group) => groupOf(group, byGroup.get(group.id) ?? []))
   }
 )
 

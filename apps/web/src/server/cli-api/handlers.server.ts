@@ -6,7 +6,7 @@ import {
 import { changeTags, listTags } from "@/server/tags.server"
 import { invalidTag } from "@/server/tag-membership.server"
 import { tagChange } from "@/lib/tags"
-import { aliasNotice, valueCatalog } from "@/server/value-catalog.server"
+import { aliasNotice, savedVariables } from "@/server/value-catalog.server"
 import { createHash, randomUUID } from "node:crypto"
 
 import {
@@ -3744,7 +3744,7 @@ const groups = HttpApiBuilder.group(CliApi, "groups", (handlers) =>
 const variables = HttpApiBuilder.group(CliApi, "variables", (handlers) =>
   handlers.handle("list", () =>
     person.pipe(
-      Effect.flatMap(valueCatalog),
+      Effect.flatMap(savedVariables),
       Effect.map(({ sources }) => ({
         variables: sources.flatMap((source) =>
           source.scope
