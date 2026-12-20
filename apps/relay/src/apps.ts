@@ -497,8 +497,8 @@ export class AppDriver {
         const ids = [...new Set(requests.map((request) => request.id))]
         const detail = requests.some((request) => request.view === "detail")
         const [containers, networks, host] = await Promise.all([
-          this.#containers(undefined, ids, signal),
-          this.#networks(signal),
+          this.#containers(ids, signal),
+          this.#networks(signal, ids.length === 1 ? ids[0] : undefined),
           detail ? this.#hostDataDirectory() : "",
           Promise.all(ids.map((id) => this.#restoreDeployment(id))),
         ])
@@ -557,27 +557,12 @@ export class AppDriver {
   // Route checks need only labels and network membership, both returned by
   // Docker's container list, including for stopped services.
   async routeContainers(appId: string) {
-    const listed = await docker(
-      this.#engine.listContainers({
-        all: true,
-        filters: appFilters(appId),
-      })
-    )
-    const containers = listed.flatMap(({ Labels: labels, NetworkSettings }) => {
-      if (
-        !labels ||
-        !relayOwnsLabels(this.#config, labels) ||
-        instanceIdFrom(labels[ID_LABEL]) !== appId
-      )
-        return []
-      return [
-        {
-          labels,
-          networks: Object.keys(NetworkSettings?.Networks ?? {}),
-          service: containerService(labels),
-        },
-      ]
-    })
+    const listed = await docker(this.#containerSummaries([appId]))
+    const containers = listed.map(({ Labels, NetworkSettings }) => ({
+      labels: Labels!,
+      networks: Object.keys(NetworkSettings?.Networks ?? {}),
+      service: containerService(Labels!),
+    }))
     if (!containers.length && !(await this.#hasNetwork(appId)))
       throw new Error("App not found")
     return containers
@@ -1500,7 +1485,6 @@ export class AppDriver {
     signal: AbortSignal
   ): Promise<Array<RelayInstanceImageCheckResult>> {
     const containers = await this.#containers(
-      undefined,
       apps.map((app) => app.appId),
       signal
     )
@@ -3247,42 +3231,45 @@ export class AppDriver {
     })
   }
 
+  #containerSummaries(ids?: ReadonlyArray<string>) {
+    const appId = ids?.length === 1 ? ids[0] : undefined
+    return this.#engine
+      .listContainers({
+        all: true,
+        filters: appId
+          ? appFilters(appId)
+          : { label: [`${KIND_LABEL}=${APP_KIND}`] },
+      })
+      .pipe(
+        Effect.map((listed) =>
+          listed.filter(
+            ({ Labels }) =>
+              Labels &&
+              relayOwnsLabels(this.#config, Labels) &&
+              (!ids || ids.includes(instanceIdFrom(Labels[ID_LABEL]) ?? ""))
+          )
+        )
+      )
+  }
+
   async #appContainers(appId: string): Promise<Array<AppContainer>> {
-    return (await this.#containers(appId)).filter(
+    return (await this.#containers([appId])).filter(
       (container) => container.appId === appId
     )
   }
 
   async #containers(
-    appId?: string,
     ids?: ReadonlyArray<string>,
     signal?: AbortSignal
   ): Promise<Array<AppContainer>> {
-    const engine = this.#engine
     const inspected = await docker(
-      engine
-        .listContainers({
-          all: true,
-          filters: appId
-            ? appFilters(appId)
-            : { label: [`${KIND_LABEL}=${APP_KIND}`] },
-        })
-        .pipe(
-          Effect.flatMap((containers) =>
-            engine.inspectContainers<ContainerInspect>(
-              containers
-                .filter(
-                  (container) =>
-                    relayOwnsLabels(this.#config, container.Labels) &&
-                    (!ids ||
-                      ids.includes(
-                        instanceIdFrom(container.Labels?.[ID_LABEL]) ?? ""
-                      ))
-                )
-                .map((container) => container.Id)
-            )
+      this.#containerSummaries(ids).pipe(
+        Effect.flatMap((containers) =>
+          this.#engine.inspectContainers<ContainerInspect>(
+            containers.map((container) => container.Id)
           )
-        ),
+        )
+      ),
       signal
     )
     return inspected.flatMap((container) => this.#appContainer(container))
@@ -3354,23 +3341,19 @@ export class AppDriver {
   }
 
   async #hasNetwork(appId: string) {
-    const networks = await docker(
-      this.#engine.listNetworks({
-        filters: appFilters(appId),
-      })
-    )
-    return networks.some(
-      ({ Labels }) =>
-        relayOwnsLabels(this.#config, Labels) &&
-        instanceIdFrom(Labels?.[ID_LABEL]) === appId
-    )
+    return (await this.#networks(undefined, appId)).includes(appId)
   }
 
   // App IDs with a network on this Relay: every app has one from creation.
-  async #networks(signal?: AbortSignal): Promise<Array<string>> {
+  async #networks(
+    signal?: AbortSignal,
+    appId?: string
+  ): Promise<Array<string>> {
     const networks = await docker(
       this.#engine.listNetworks({
-        filters: { label: [`${KIND_LABEL}=${APP_KIND}`] },
+        filters: appId
+          ? appFilters(appId)
+          : { label: [`${KIND_LABEL}=${APP_KIND}`] },
       }),
       signal
     )
