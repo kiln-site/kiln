@@ -64,6 +64,17 @@ export class SnbtParseError extends Error {
   }
 }
 
+// Only these paths may require encoding editor text as binary NBT.
+// Mod configs ending in .snbt are text, with their own syntax rules.
+export function isBinaryNbtPath(path: string) {
+  const lowerPath = path.toLowerCase()
+  return (
+    lowerPath.endsWith(".dat") ||
+    lowerPath.endsWith(".dat_old") ||
+    lowerPath.endsWith(".nbt")
+  )
+}
+
 export function parseSnbt(
   source: string,
   options: { binaryCompatible?: boolean } = {}

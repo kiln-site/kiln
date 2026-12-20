@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Effect } from "effect"
-import type { RelayFileContent } from "@workspace/contracts"
+import { isBinaryNbtPath, type RelayFileContent } from "@workspace/contracts"
 
 import type { EditorSessionStore } from "@/components/files/file-workspace-stores"
 import { directoryPath } from "@/components/files/file-tree-utils"
@@ -76,10 +76,10 @@ export async function saveEditorChanges(
 
   const { file, saveFile, sessionStore } = options
   const content = sessionStore.getValue()
-  if (!saveOptions.force) {
-    const validationError = validateEditorContent(file, content)
-    if (validationError) {
-      sessionStore.setSaveError(validationError)
+  if (!saveOptions.force && requiresNbtEncoding(file)) {
+    const diagnostic = snbtDiagnosticForEditor(content)
+    if (diagnostic) {
+      sessionStore.setSaveError(diagnostic.message)
       return
     }
   }
@@ -167,19 +167,12 @@ export function useFileSaveAction(
   )
 }
 
-export function isSnbtFile(file: RelayFileContent) {
+export function requiresNbtEncoding(file: RelayFileContent) {
   return (
-    file.encoding === "snbt" ||
-    file.encoding === "snbt-gzip" ||
-    file.encoding === "nbt" ||
-    file.encoding === "nbt-gzip"
+    isBinaryNbtPath(file.path) &&
+    (file.encoding === "snbt" ||
+      file.encoding === "snbt-gzip" ||
+      file.encoding === "nbt" ||
+      file.encoding === "nbt-gzip")
   )
-}
-
-function validateEditorContent(file: RelayFileContent, content: string) {
-  if (!isSnbtFile(file)) return null
-  const diagnostic = snbtDiagnosticForEditor(content, {
-    binaryCompatible: !file.path.toLowerCase().endsWith(".snbt"),
-  })
-  return diagnostic?.message ?? null
 }

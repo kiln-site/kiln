@@ -15,6 +15,7 @@ import {
 } from "@/lib/environment-suggestions"
 import * as React from "react"
 import { Result } from "effect"
+import { isBinaryNbtPath } from "@workspace/contracts"
 import { indentLess, indentMore } from "@codemirror/commands"
 import {
   HighlightStyle,
@@ -461,6 +462,10 @@ const valveKeyValuesLanguage = StreamLanguage.define<ValveKeyValuesState>({
 const snbtLanguage = StreamLanguage.define({
   token(stream) {
     if (stream.eatSpace()) return null
+    if (stream.match("#")) {
+      stream.skipToEnd()
+      return "comment"
+    }
     if (stream.match(/^[{}[\],:;]/u)) return "punctuation"
     if (stream.peek() === '"' || stream.peek() === "'") {
       const quote = stream.next()
@@ -492,7 +497,7 @@ const snbtLanguage = StreamLanguage.define({
 })
 
 function snbtExtensions(path: string): Extension {
-  const binaryCompatible = !path.toLowerCase().endsWith(".snbt")
+  if (!isBinaryNbtPath(path)) return snbtLanguage
   return [
     snbtLanguage,
     linter(
@@ -501,9 +506,7 @@ function snbtExtensions(path: string): Extension {
           return []
         }
         const source = view.state.doc.toString()
-        const diagnostic = snbtDiagnosticForEditor(source, {
-          binaryCompatible,
-        })
+        const diagnostic = snbtDiagnosticForEditor(source)
         if (!diagnostic) return []
         return [
           {
