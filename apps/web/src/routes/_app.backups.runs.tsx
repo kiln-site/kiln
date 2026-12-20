@@ -9,6 +9,7 @@ import {
 import {
   appDirectoryQueryOptions,
   backupStorageQueryOptions,
+  backupRunsInfiniteQueryOptions,
   accessCapabilitiesQueryOptions,
   managedDatabaseDirectoryQueryOptions,
   relaySnapshotQueryOptions,
@@ -16,8 +17,28 @@ import {
 import { pageTitle } from "@/lib/page-title"
 
 export const Route = createFileRoute("/_app/backups/runs")({
-  loader: async ({ context }) => {
+  // A resource selection needs the directories to resolve it. The default
+  // list can start alongside those reads, including search and status links.
+  loaderDeps: ({ search }) => ({
+    kind: search.kind,
+    server: search.server,
+    search: search.search,
+    status: search.status,
+  }),
+  loader: async ({ context, deps }) => {
     await Promise.all([
+      import.meta.env.SSR &&
+        !deps.kind &&
+        !deps.server &&
+        context.queryClient.prefetchInfiniteQuery({
+          ...backupRunsInfiniteQueryOptions({
+            direction: "desc",
+            sort: "createdAt",
+            search: deps.search ?? "",
+            status: deps.status ?? null,
+          }),
+          retry: false,
+        }),
       context.queryClient.ensureQueryData(backupStorageQueryOptions()),
       context.queryClient.ensureQueryData(accessCapabilitiesQueryOptions()),
       context.queryClient.ensureQueryData(relaySnapshotQueryOptions()),

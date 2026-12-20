@@ -19,13 +19,12 @@ import type { AnyPickerItem } from "@/lib/instance-picker-filters"
 import { HearthMark } from "@/components/hearth-mark"
 import { contextLabels, type ContextKey } from "@/lib/environment-suggestions"
 import { fieldLabels, type ValueSource } from "@/lib/shared-values"
-import { queryKeys } from "@/lib/query-options"
-import { getValueLibrary } from "@/server/shared-values"
+import { queryKeys, valueLibraryQueryOptions } from "@/lib/query-options"
+import type { getValueLibrary } from "@/server/shared-values"
 
 export const sharedValuesKey = queryKeys.sharedValues
 export const library = {
-  queryKey: sharedValuesKey,
-  queryFn: ({ signal }: { signal: AbortSignal }) => getValueLibrary({ signal }),
+  ...valueLibraryQueryOptions,
   staleTime: 0,
 }
 export type Library = Awaited<ReturnType<typeof getValueLibrary>>

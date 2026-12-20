@@ -6,11 +6,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react"
-import {
-  keepPreviousData,
-  useInfiniteQuery,
-  useQuery,
-} from "@tanstack/react-query"
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
   Activity,
@@ -71,10 +67,12 @@ import {
 } from "@/lib/data-table-search"
 import { useCursorDataTableSource } from "@/lib/data-table-source"
 import { roleLabel, stateLabel } from "@/lib/managed-user"
-import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
-import { listUsers, type ManagedUser } from "@/server/users"
+import {
+  accessCapabilitiesQueryOptions,
+  adminUsersQueryOptions,
+} from "@/lib/query-options"
+import type { ManagedUser } from "@/server/users"
 
-const pageSize = 50
 const helper = createDataTableColumnHelper<ManagedUser>()
 const userKey = (user: ManagedUser) => user.id
 const initialTableState = { sorting: [{ id: "role", desc: false }] }
@@ -171,16 +169,7 @@ const UserTable = memo(function UserTable({
       searchStore.getNormalizedServerSnapshot
     )
   )
-  const query = useInfiniteQuery({
-    queryKey: ["users", "list", search],
-    initialPageParam: 0,
-    queryFn: ({ pageParam }) =>
-      listUsers({ data: { search, offset: pageParam, limit: pageSize } }),
-    getNextPageParam: (last) => last.nextCursor,
-    // The realtime access topic invalidates the users prefix, so this list
-    // stays fresh without a poll.
-    placeholderData: keepPreviousData,
-  })
+  const query = useInfiniteQuery(adminUsersQueryOptions(search))
   const source = useCursorDataTableSource({
     query,
     resetKey: search,

@@ -6,6 +6,7 @@ import {
   canAccessInstancePermission,
   canAccessRelayPermission,
 } from "@/lib/navigation-destinations"
+import { preloadAdminUsers } from "@/lib/query-options"
 import { pageTitle } from "@/lib/page-title"
 import { requireGlobalDestinationAccess } from "@/lib/route-access"
 
@@ -25,7 +26,8 @@ export const Route = createFileRoute("/_app/access")({
     // A grant can disappear while the user still manages other resources.
     // Drop the selection before the panel reads the old scope again.
     const { relayId, resourceType, resourceId: id, tab } = search
-    if (!relayId || !resourceType || !id) return
+    if (!relayId || !resourceType || !id)
+      return { platformUsers: access.isPlatformAdmin && tab !== "presets" }
     const visible =
       resourceType === "relay"
         ? canAccessRelayPermission(access, relayId, "relay.read")
@@ -42,6 +44,10 @@ export const Route = createFileRoute("/_app/access")({
             )
     if (!visible)
       throw redirect({ to: "/access", search: { tab }, replace: true })
+    return { platformUsers: false }
+  },
+  loader: ({ context }) => {
+    if (context.platformUsers) return preloadAdminUsers(context.queryClient)
   },
   head: () => ({ meta: [{ title: pageTitle("Access") }] }),
   component: AccessPage,
