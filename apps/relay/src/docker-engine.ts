@@ -57,6 +57,9 @@ export interface DockerContainerSummary {
   readonly Image: string
   readonly ImageID?: string
   readonly Labels: Readonly<Record<string, string>> | null
+  readonly NetworkSettings?: {
+    readonly Networks?: Readonly<Record<string, unknown>> | null
+  } | null
   readonly Names: ReadonlyArray<string>
   readonly Ports: ReadonlyArray<{
     readonly IP?: string

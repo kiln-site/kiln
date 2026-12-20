@@ -400,7 +400,7 @@ export class AppDriver {
     // its name on the app's own.
     connections.useMembers("app", async (appId) => {
       const containers = await this.#appContainers(appId)
-      if (containers.length === 0 && !(await this.#networks()).includes(appId))
+      if (containers.length === 0 && !(await this.#hasNetwork(appId)))
         return null
       return containers.filter(joinsNetworks).map((container) => ({
         aliases: this.#serviceAliases(appId, container.service),
@@ -497,8 +497,8 @@ export class AppDriver {
         const ids = [...new Set(requests.map((request) => request.id))]
         const detail = requests.some((request) => request.view === "detail")
         const [containers, networks, host] = await Promise.all([
-          this.#containers(undefined, ids, signal),
-          this.#networks(signal),
+          this.#containers(ids, signal),
+          this.#networks(signal, ids.length === 1 ? ids[0] : undefined),
           detail ? this.#hostDataDirectory() : "",
           Promise.all(ids.map((id) => this.#restoreDeployment(id))),
         ])
@@ -544,15 +544,28 @@ export class AppDriver {
   async get(appId: string): Promise<RelayApp> {
     // An App exists from the moment its network is created, even before
     // its first deploy. Only inspect containers belonging to this App.
-    const [containers, networks, host] = await Promise.all([
+    const [containers, host] = await Promise.all([
       this.#appContainers(appId),
-      this.#networks(),
       this.#hostDataDirectory(),
     ])
-    if (!containers.length && !networks.includes(appId))
+    if (!containers.length && !(await this.#hasNetwork(appId)))
       throw new Error("App not found")
     await this.#restoreDeployment(appId)
     return this.#toApp(appId, containers, host)
+  }
+
+  // Route checks need only labels and network membership, both returned by
+  // Docker's container list, including for stopped services.
+  async routeContainers(appId: string) {
+    const listed = await docker(this.#containerSummaries([appId]))
+    const containers = listed.map(({ Labels, NetworkSettings }) => ({
+      labels: Labels!,
+      networks: Object.keys(NetworkSettings?.Networks ?? {}),
+      service: containerService(Labels!),
+    }))
+    if (!containers.length && !(await this.#hasNetwork(appId)))
+      throw new Error("App not found")
+    return containers
   }
 
   /** Creates an app's network and data directory, calling `onPhase` first. */
@@ -561,7 +574,7 @@ export class AppDriver {
     onPhase: (phase: ProvisioningWorkPhase) => Promise<void> = async () => {}
   ): Promise<RelayApp> {
     await onPhase("preparing")
-    if ((await this.#networks()).includes(input.id)) {
+    if (await this.#hasNetwork(input.id)) {
       throw new Error("App already exists")
     }
     await this.#ensureResources(input.id)
@@ -803,10 +816,7 @@ export class AppDriver {
    */
   async setLimits(input: RelayAppLimits): Promise<RelayApp> {
     const containers = await this.#appContainers(input.appId)
-    if (
-      containers.length === 0 &&
-      !(await this.#networks()).includes(input.appId)
-    ) {
+    if (containers.length === 0 && !(await this.#hasNetwork(input.appId))) {
       throw new Error("App not found")
     }
     const engine = this.#engine
@@ -993,7 +1003,7 @@ export class AppDriver {
   async discard(appId: string): Promise<void> {
     const exists =
       (await this.#appContainers(appId)).length > 0 ||
-      (await this.#networks()).includes(appId)
+      (await this.#hasNetwork(appId))
     if (exists) {
       await this.delete({ appId, deleteData: true })
       return
@@ -1475,7 +1485,6 @@ export class AppDriver {
     signal: AbortSignal
   ): Promise<Array<RelayInstanceImageCheckResult>> {
     const containers = await this.#containers(
-      undefined,
       apps.map((app) => app.appId),
       signal
     )
@@ -3115,7 +3124,7 @@ export class AppDriver {
 
   async #ensureResources(appId: string) {
     await mkdir(this.#appDirectory(appId), { recursive: true })
-    if ((await this.#networks()).includes(appId)) return
+    if (await this.#hasNetwork(appId)) return
     await docker(
       createPrivateNetwork(this.#engine, this.#config, {
         labels: this.#resourceLabels(appId),
@@ -3222,46 +3231,45 @@ export class AppDriver {
     })
   }
 
+  #containerSummaries(ids?: ReadonlyArray<string>) {
+    const appId = ids?.length === 1 ? ids[0] : undefined
+    return this.#engine
+      .listContainers({
+        all: true,
+        filters: appId
+          ? appFilters(appId)
+          : { label: [`${KIND_LABEL}=${APP_KIND}`] },
+      })
+      .pipe(
+        Effect.map((listed) =>
+          listed.filter(
+            ({ Labels }) =>
+              Labels &&
+              relayOwnsLabels(this.#config, Labels) &&
+              (!ids || ids.includes(instanceIdFrom(Labels[ID_LABEL]) ?? ""))
+          )
+        )
+      )
+  }
+
   async #appContainers(appId: string): Promise<Array<AppContainer>> {
-    return (await this.#containers(appId)).filter(
+    return (await this.#containers([appId])).filter(
       (container) => container.appId === appId
     )
   }
 
   async #containers(
-    appId?: string,
     ids?: ReadonlyArray<string>,
     signal?: AbortSignal
   ): Promise<Array<AppContainer>> {
-    const engine = this.#engine
     const inspected = await docker(
-      engine
-        .listContainers({
-          all: true,
-          filters: {
-            label: [
-              appId
-                ? `${ID_LABEL}=${physicalKey(appId)}`
-                : `${KIND_LABEL}=${APP_KIND}`,
-            ],
-          },
-        })
-        .pipe(
-          Effect.flatMap((containers) =>
-            engine.inspectContainers<ContainerInspect>(
-              containers
-                .filter(
-                  (container) =>
-                    relayOwnsLabels(this.#config, container.Labels) &&
-                    (!ids ||
-                      ids.includes(
-                        instanceIdFrom(container.Labels?.[ID_LABEL]) ?? ""
-                      ))
-                )
-                .map((container) => container.Id)
-            )
+      this.#containerSummaries(ids).pipe(
+        Effect.flatMap((containers) =>
+          this.#engine.inspectContainers<ContainerInspect>(
+            containers.map((container) => container.Id)
           )
-        ),
+        )
+      ),
       signal
     )
     return inspected.flatMap((container) => this.#appContainer(container))
@@ -3277,7 +3285,6 @@ export class AppDriver {
     ) {
       return []
     }
-    const service = appServiceNameSchema.safeParse(labels[SERVICE_LABEL])
     const { State: state } = container
     return [
       {
@@ -3320,7 +3327,7 @@ export class AppDriver {
         restarted:
           (state.Restarting ?? false) || (container.RestartCount ?? 0) > 0,
         running: state.Running,
-        service: service.success ? service.data : APP_SERVICE,
+        service: containerService(labels),
         startedAt: state.Running ? isoTime(state.StartedAt) : null,
         state: state.Status,
         status: state.Running
@@ -3333,11 +3340,20 @@ export class AppDriver {
     ]
   }
 
+  async #hasNetwork(appId: string) {
+    return (await this.#networks(undefined, appId)).includes(appId)
+  }
+
   // App IDs with a network on this Relay: every app has one from creation.
-  async #networks(signal?: AbortSignal): Promise<Array<string>> {
+  async #networks(
+    signal?: AbortSignal,
+    appId?: string
+  ): Promise<Array<string>> {
     const networks = await docker(
       this.#engine.listNetworks({
-        filters: { label: [`${KIND_LABEL}=${APP_KIND}`] },
+        filters: appId
+          ? appFilters(appId)
+          : { label: [`${KIND_LABEL}=${APP_KIND}`] },
       }),
       signal
     )
@@ -4043,6 +4059,19 @@ function labelArguments(labels: Readonly<Record<string, string>>) {
     "--label",
     `${key}=${value}`,
   ])
+}
+
+function appFilters(appId: string) {
+  return {
+    label: [`${KIND_LABEL}=${APP_KIND}`, `${ID_LABEL}=${physicalKey(appId)}`],
+  }
+}
+
+function containerService(
+  labels: Readonly<Record<string, string | undefined>>
+) {
+  const service = appServiceNameSchema.safeParse(labels[SERVICE_LABEL])
+  return service.success ? service.data : APP_SERVICE
 }
 
 function docker<A>(
