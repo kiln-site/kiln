@@ -2,6 +2,7 @@ import * as React from "react"
 import { useRouter } from "@tanstack/react-router"
 
 import {
+  markPageCommit,
   markPageMilestone,
   resolveClientNavigation,
   startClientNavigation,
@@ -27,7 +28,13 @@ export function PageTimingMonitor() {
     startPageOpen(leaf.routeId, "hard", 0, hardLoadAttributes())
   })
 
+  React.useLayoutEffect(() => {
+    markPageCommit("shell_commit")
+  }, [])
+
   React.useEffect(() => {
+    // Preserve the historical frame measurement. React can still be
+    // hydrating the route inside the shell when this fires.
     markPageMilestone("hydrated")
     const unsubscribeNavigate = router.subscribe(
       "onBeforeNavigate",

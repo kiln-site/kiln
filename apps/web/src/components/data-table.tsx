@@ -998,8 +998,15 @@ function VirtualDataTableBody<TData extends RowData>({
   const rowHeight =
     virtualizationOptions.rowHeight ??
     `${virtualizationOptions.estimateRowHeight ?? defaultDataTableVirtualization.estimateRowHeight}px`
+  // Variable-height rows can wrap. Let the browser stack the initial
+  // window in normal flow until the virtualizer measures its actual heights.
+  const naturalLayout = !hydrated && rowHeight === "auto"
   const rowStart = (index: number, start: number) =>
-    hydrated ? `${start}px` : `calc(${index} * (${rowHeight}))`
+    naturalLayout
+      ? undefined
+      : hydrated
+        ? `${start}px`
+        : `calc(${index} * (${rowHeight}))`
   const rowVirtualizer = useVirtualizer({
     count: rows.length + (showLoadMoreRow ? 1 : 0),
     estimateSize: () =>
@@ -1041,9 +1048,11 @@ function VirtualDataTableBody<TData extends RowData>({
         className="pointer-events-none block w-full"
         role="presentation"
         style={{
-          height: hydrated
-            ? rowVirtualizer.getTotalSize()
-            : `calc(${rows.length + (showLoadMoreRow ? 1 : 0)} * (${rowHeight}))`,
+          height: naturalLayout
+            ? 0
+            : hydrated
+              ? rowVirtualizer.getTotalSize()
+              : `calc(${rows.length + (showLoadMoreRow ? 1 : 0)} * (${rowHeight}))`,
         }}
       >
         <td className="block p-0" role="presentation" />
@@ -1097,7 +1106,7 @@ function DataTableLoadMoreRow({
   dataIndex?: number
   loadMoreSource: DataTableLoadMoreSource
   /** A CSS length from the top of the body. */
-  virtualStart?: string
+  virtualStart?: string | undefined
   ref?: React.Ref<HTMLTableRowElement>
 }) {
   const triggerRef =
@@ -1146,7 +1155,7 @@ interface DataTableRowProps<TData extends RowData> {
   row: Row<typeof dataTableFeatures, TData>
   rowClassName?: string
   /** A CSS length from the top of the body. */
-  virtualStart?: string
+  virtualStart?: string | undefined
   ref?: React.Ref<HTMLTableRowElement>
 }
 

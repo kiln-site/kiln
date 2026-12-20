@@ -15,7 +15,9 @@ import {
   trackBrowserRoute,
 } from "@/lib/browser-telemetry"
 import { createRenderAudit } from "@/lib/render-audit"
+import { markPageStartup } from "@/lib/page-timing"
 
+markPageStartup("client_entry")
 startBrowserTelemetry()
 
 if (
@@ -35,10 +37,14 @@ if (
 let hydrationPromise: Promise<AnyRouter> | undefined
 
 function HearthStartClient() {
-  hydrationPromise ??= hydrateStart().then((router) => {
-    trackBrowserRoute(router)
-    return router
-  })
+  if (!hydrationPromise) {
+    markPageStartup("router_start")
+    hydrationPromise = hydrateStart().then((router) => {
+      markPageStartup("router_ready")
+      trackBrowserRoute(router)
+      return router
+    })
+  }
 
   return (
     <Await promise={hydrationPromise}>

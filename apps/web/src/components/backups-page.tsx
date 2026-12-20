@@ -26,6 +26,7 @@ import {
   backupStorageProviderName,
   type BackupTargetKind,
   type InstanceKind,
+  scopeType,
 } from "@workspace/contracts"
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -119,6 +120,8 @@ import {
   backupPolicyQueryOptions,
   tagRetentionQueryOptions,
   managedDatabaseDirectoryQueryOptions,
+  relaysQueryOptions,
+  serverDirectoryQueryOptions,
   relaySnapshotQueryOptions,
   relayVolumesQueryOptions,
 } from "@/lib/query-options"
@@ -147,8 +150,13 @@ import {
   replaceDataTableRows,
   useCursorDataTableSource,
 } from "@/lib/data-table-source"
+import {
+  backupRunsSelection,
+  enabledBackupRelays,
+  initialBackupOrder,
+} from "@/lib/backup-runs-selection"
 import type {
-  BackupRunScope,
+  BackupRunsQuery,
   BackupRunSort,
   BackupRunSortDirection,
 } from "@/lib/backup-runs"
@@ -179,33 +187,20 @@ function selectBackupScope(
   }
 }
 
-function selectBackupTopology(
-  snapshot: Awaited<ReturnType<typeof getRelaySnapshot>>
-) {
-  return {
-    nodes: snapshot.nodes.map(({ relayId }) => ({ relayId })),
-    servers: snapshot.instances.map(
-      ({ brickId, brickSource, id, implementation, name, relayId }) => ({
-        brickId,
-        brickSource,
-        id,
-        implementation,
-        name,
-        relayId,
-      })
-    ),
-  }
-}
-
-function selectBackupDatabaseTopology(
-  databases: Awaited<ReturnType<typeof getManagedDatabaseDirectory>>
-) {
-  return databases.map(({ id, name, relayId, supportsImportExport }) => ({
-    id,
-    name,
-    relayId,
-    supportsImportExport,
-  }))
+function useBackupDirectory() {
+  const { data: servers } = useSuspenseQuery(serverDirectoryQueryOptions())
+  const { data: relays } = useSuspenseQuery({
+    ...relaysQueryOptions(),
+    select: enabledBackupRelays,
+  })
+  const { data: databases } = useSuspenseQuery(
+    managedDatabaseDirectoryQueryOptions()
+  )
+  const { data: apps } = useSuspenseQuery(appDirectoryQueryOptions())
+  return React.useMemo(
+    () => ({ apps, databases, servers, relays }),
+    [apps, databases, servers, relays]
+  )
 }
 
 function completedDeleteFeedback(backup: Backup): Backup {
@@ -358,19 +353,11 @@ export const BackupsPage = React.memo(function BackupsPage({
   searchStore: BackupSearchStore
 }) {
   const { data: storage } = useSuspenseQuery(backupStorageQueryOptions())
-  const { data: topology } = useSuspenseQuery({
-    ...relaySnapshotQueryOptions(),
-    notifyOnChangeProps: ["data"],
-    select: selectBackupTopology,
-  })
-  const { data: databases } = useSuspenseQuery({
-    ...managedDatabaseDirectoryQueryOptions(),
-    select: selectBackupDatabaseTopology,
-  })
+  const directory = useBackupDirectory()
+  const { apps, databases, servers, relays } = directory
   const { data: capabilities } = useSuspenseQuery(
     accessCapabilitiesQueryOptions()
   )
-  const { data: apps } = useSuspenseQuery(appDirectoryQueryOptions())
   const [dialogStore] = React.useState(createBackupDialogStore)
   const [deleteFeedbackStore] = React.useState(createBackupDeleteFeedbackStore)
   const [selectionStore] = React.useState(createBackupSelectionStore)
@@ -378,40 +365,19 @@ export const BackupsPage = React.memo(function BackupsPage({
   const [statusFilterStore] = React.useState(() =>
     createBackupStatusFilterStore(filters.status)
   )
-  const selectedServer = React.useMemo((): BackupScopeOption | null => {
-    if (!filters.relay || !filters.server) return null
-    const kind = filters.kind ?? "server"
-    const exists =
-      kind === "database"
-        ? databases.some(
-            (item) =>
-              item.id === filters.server && item.relayId === filters.relay
-          )
-        : kind === "app"
-          ? apps.some(
-              (item) =>
-                item.id === filters.server && item.relayId === filters.relay
-            )
-          : kind === "relay"
-            ? topology.nodes.some((item) => item.relayId === filters.relay)
-            : topology.servers.some(
-                (item) =>
-                  item.id === filters.server && item.relayId === filters.relay
-              )
-    return exists
-      ? {
-          id: filters.server,
-          kind,
-          name: filters.server,
-          relayId: filters.relay,
-          relayName: filters.relay,
-        }
-      : null
-  }, [apps, databases, filters.kind, filters.relay, filters.server, topology])
-  const selectedKind = filters.kind && !filters.server ? filters.kind : null
+  const resources = {
+    app: apps,
+    database: databases,
+    relay: relays,
+    server: servers,
+  }[filters.kind ?? "server"]
+  const selection = React.useMemo(
+    () => backupRunsSelection(filters, resources),
+    [filters, resources]
+  )
   const availableTargetKeys = React.useMemo(() => {
     const keys = new Set<string>()
-    for (const server of topology.servers) {
+    for (const server of servers) {
       keys.add(targetKey("instance", server.relayId, server.id))
     }
     for (const database of databases) {
@@ -419,17 +385,16 @@ export const BackupsPage = React.memo(function BackupsPage({
     }
     for (const app of apps) keys.add(targetKey("app", app.relayId, app.id))
     return keys
-  }, [apps, databases, topology.servers])
-  const volumeNames = useVolumeNames(topology.nodes, capabilities)
+  }, [apps, databases, servers])
   const targetInstances = React.useMemo(() => {
     const instances = new Map<string, BackupTargetIdentity>()
-    // A volume is shown by its name, as everything else is.
-    for (const [key, volume] of volumeNames) {
-      instances.set(key, { ...volume, kind: "server" })
-    }
-    for (const server of topology.servers) {
+    for (const server of servers) {
       instances.set(targetKey("instance", server.relayId, server.id), {
-        ...server,
+        id: server.id,
+        name: server.name,
+        relayId: server.relayId,
+        brickId: server.brickId,
+        implementation: server.implementation,
         kind: "server",
       })
     }
@@ -449,7 +414,7 @@ export const BackupsPage = React.memo(function BackupsPage({
         relayId: app.relayId,
       })
     }
-    for (const relay of topology.nodes) {
+    for (const relay of relays) {
       instances.set(targetKey("platform", relay.relayId, "kiln"), {
         id: relay.relayId,
         kind: "relay",
@@ -459,15 +424,13 @@ export const BackupsPage = React.memo(function BackupsPage({
       })
     }
     return instances
-  }, [apps, databases, topology.nodes, topology.servers, volumeNames])
+  }, [apps, databases, relays, servers])
   const availableRelayIds = React.useMemo(
     () =>
       new Set(
-        [...topology.nodes, ...topology.servers, ...databases].map(
-          (item) => item.relayId
-        )
+        [...relays, ...servers, ...databases].map((item) => item.relayId)
       ),
-    [databases, topology.nodes, topology.servers]
+    [databases, relays, servers]
   )
   const availabilityDestinations = React.useMemo(
     (): Array<BackupAvailabilityDestination> => [
@@ -493,8 +456,8 @@ export const BackupsPage = React.memo(function BackupsPage({
   }, [filters.status, statusFilterStore])
   const canCreateAny = React.useMemo(
     () =>
-      (capabilities.isPlatformAdmin && topology.nodes.length > 0) ||
-      topology.servers.some((server) =>
+      (capabilities.isPlatformAdmin && relays.length > 0) ||
+      servers.some((server) =>
         hasBackupResourcePermission(
           capabilities,
           server.relayId,
@@ -534,8 +497,8 @@ export const BackupsPage = React.memo(function BackupsPage({
       filters.kind,
       filters.relay,
       filters.volume,
-      topology.nodes.length,
-      topology.servers,
+      relays.length,
+      servers,
     ]
   )
   const canCreateBackup = React.useCallback(
@@ -564,9 +527,17 @@ export const BackupsPage = React.memo(function BackupsPage({
     [capabilities]
   )
 
+  const toolbar = {
+    canCreate: canCreateAny,
+    dialogStore,
+    searchStore,
+    statusFilterStore,
+  }
   return (
     <div className="mx-auto flex h-full min-h-[34rem] w-full max-w-[90rem] flex-col px-3 pb-3 sm:px-5 sm:pb-5">
       <BackupScopeControls
+        directory={directory}
+        capabilities={capabilities}
         deleteFeedbackStore={deleteFeedbackStore}
         dialogStore={dialogStore}
         filters={filters}
@@ -578,19 +549,15 @@ export const BackupsPage = React.memo(function BackupsPage({
       <DataTableWorkspace
         before={<BackupRunsSyncKick />}
         toolbar={
-          <ScopedBackupToolbar
-            filters={filters}
-            volumeControl={
-              <BackupVolumeFilter
-                filters={filters}
-                onFiltersChange={onFiltersChange}
-              />
-            }
-            canCreate={canCreateAny}
-            dialogStore={dialogStore}
-            searchStore={searchStore}
-            statusFilterStore={statusFilterStore}
-          />
+          filters.kind === "app" && filters.server && filters.relay ? (
+            <ScopedBackupToolbar
+              {...toolbar}
+              filters={filters}
+              onFiltersChange={onFiltersChange}
+            />
+          ) : (
+            <BackupToolbar {...toolbar} />
+          )
         }
       >
         <BackupDataSurface
@@ -605,9 +572,8 @@ export const BackupsPage = React.memo(function BackupsPage({
           targetInstances={targetInstances}
           nameStore={nameStore}
           searchStore={searchStore}
-          volume={filters.kind === "app" ? filters.volume : undefined}
-          selectedKind={selectedKind}
-          selectedServer={selectedServer}
+          relays={relays}
+          selection={selection}
           selectionStore={selectionStore}
           statusFilterStore={statusFilterStore}
         />
@@ -622,19 +588,49 @@ export const BackupsPage = React.memo(function BackupsPage({
 // volume lookup, so its data doesn't rerender the page.
 const ScopedBackupToolbar = React.memo(function ScopedBackupToolbar({
   filters,
+  onFiltersChange,
   ...props
-}: Omit<React.ComponentProps<typeof BackupToolbar>, "createDisabledReason"> & {
+}: Omit<
+  React.ComponentProps<typeof BackupToolbar>,
+  "createDisabledReason" | "volumeControl"
+> & {
   filters: BackupFilters
+  onFiltersChange: (change: Partial<BackupFilters>) => void
 }) {
   const { deleted, loading, volume } = useBackupScopeVolumes(filters)
-  const scoped = filters.kind === "app" && Boolean(filters.volume)
+  const id = filters.volume
   const reason =
-    !scoped || volume || deleted
+    !id || volume || deleted
       ? null
       : loading
         ? "Finding the volume…"
         : "The volume can’t be found right now."
-  return <BackupToolbar {...props} createDisabledReason={reason} />
+  return (
+    <BackupToolbar
+      {...props}
+      createDisabledReason={reason}
+      volumeControl={
+        id ? (
+          <Button
+            variant="secondary"
+            type="button"
+            aria-label="Clear volume filter"
+            onClick={() => onFiltersChange({ volume: undefined })}
+          >
+            Volume {volume?.name ?? id.slice(0, 8)}
+            {deleted
+              ? " (deleted)"
+              : !volume
+                ? loading
+                  ? " (loading…)"
+                  : " (unavailable)"
+                : ""}
+            <X />
+          </Button>
+        ) : null
+      }
+    />
+  )
 })
 
 const selectVolumeNames = (data: {
@@ -644,45 +640,43 @@ const selectVolumeNames = (data: {
     volume.id === null ? [] : [{ id: volume.id, name: volume.name }]
   )
 
-// A volume is named on its Relay, so a backup of one shows that name while
-// its Relay can be asked, and the volume's ID otherwise. Asked once for each
-// Relay a person may read, and kept a while: names seldom change.
+// Only ask Relays represented by volume backups in the loaded pages.
+// Keep these updates inside the table, away from the scope picker and toolbar.
 function useVolumeNames(
-  relays: ReadonlyArray<{ relayId: string }>,
-  capabilities: Awaited<ReturnType<typeof getAccessCapabilities>>
+  rows: ReadonlyArray<Backup>,
+  instances: ReadonlyMap<string, BackupTargetIdentity>,
+  relays: ReturnType<typeof useBackupDirectory>["relays"]
 ) {
+  const wanted = React.useMemo(() => {
+    const ids = new Set(
+      rows.flatMap((row) => (row.targetKind === "volume" ? [row.relayId] : []))
+    )
+    return relays.filter((relay) => ids.has(relay.relayId))
+  }, [relays, rows])
   const named = useQueries({
     combine: (results) =>
       Object.fromEntries(
         results.flatMap((result, index) =>
           (result.data ?? []).map(({ id, name }) => [
-            targetKey("volume", relays[index]!.relayId, id),
-            { id, name, relayId: relays[index]!.relayId },
+            targetKey("volume", wanted[index]!.relayId, id),
+            { id, name, relayId: wanted[index]!.relayId },
           ])
         )
       ),
-    queries: relays.map(({ relayId }) => ({
+    queries: wanted.map(({ relayId }) => ({
       ...relayVolumesQueryOptions(relayId),
-      enabled:
-        capabilities.isPlatformAdmin ||
-        capabilities.grants.some(
-          (grant) =>
-            grant.relayId === relayId &&
-            grant.resourceType === "relay" &&
-            grantHasPermission(grant, "relay.read")
-        ),
       refetchInterval: false as const,
       select: selectVolumeNames,
       staleTime: 5 * 60_000,
     })),
   })
-  return React.useMemo(
-    () =>
-      new Map<string, { id: string; name: string; relayId: string }>(
-        Object.entries(named)
-      ),
-    [named]
-  )
+  return React.useMemo(() => {
+    if (!wanted.length) return instances
+    const targets = new Map(instances)
+    for (const [key, volume] of Object.entries(named))
+      targets.set(key, { ...volume, kind: "server" })
+    return targets
+  }, [instances, named, wanted.length])
 }
 
 type VolumeListings = Readonly<Record<string, BackupVolumeListing>>
@@ -692,14 +686,16 @@ type VolumeListings = Readonly<Record<string, BackupVolumeListing>>
 function useVolumeListings(
   relays: ReadonlyArray<{ relayId: string }>,
   capabilities: Awaited<ReturnType<typeof getAccessCapabilities>>
-): VolumeListings {
+) {
   return useQueries({
-    combine: (results) =>
-      Object.fromEntries(
+    combine: (results): { volumes: VolumeListings; loading: boolean } => ({
+      loading: results.some((result) => result.isLoading),
+      volumes: Object.fromEntries(
         results.flatMap((result, index) =>
           result.data ? [[relays[index]!.relayId, result.data]] : []
         )
       ),
+    }),
     queries: relays.map(({ relayId }) => ({
       ...relayVolumesQueryOptions(relayId),
       enabled:
@@ -790,65 +786,24 @@ function useBackupScopeVolumes(filters: BackupFilters) {
   }
 }
 
-const BackupVolumeFilter = React.memo(function BackupVolumeFilter({
-  filters,
-  onFiltersChange,
-}: {
-  filters: BackupFilters
-  onFiltersChange: (change: Partial<BackupFilters>) => void
-}) {
-  const volume =
-    filters.kind === "app" && filters.server && filters.relay
-      ? filters.volume
-      : undefined
-  const resolved = useBackupScopeVolumes(filters)
-  if (!volume) return null
-  const found = resolved.volume
-  return (
-    <Button
-      variant="secondary"
-      type="button"
-      aria-label="Clear volume filter"
-      onClick={() => onFiltersChange({ volume: undefined })}
-    >
-      Volume {found?.name ?? volume.slice(0, 8)}
-      {resolved.deleted
-        ? " (deleted)"
-        : !found
-          ? resolved.loading
-            ? " (loading…)"
-            : " (unavailable)"
-          : ""}
-      <X />
-    </Button>
-  )
-})
-
 const BackupScopeControls = React.memo(function BackupScopeControls({
+  directory,
+  capabilities,
   deleteFeedbackStore,
   dialogStore,
   filters,
   onFiltersChange,
   storage,
 }: {
+  directory: ReturnType<typeof useBackupDirectory>
+  capabilities: Awaited<ReturnType<typeof getAccessCapabilities>>
   deleteFeedbackStore: BackupDeleteFeedbackStore
   dialogStore: BackupDialogStore
   filters: BackupFilters
   onFiltersChange: (change: Partial<BackupFilters>) => void
   storage: Array<BackupStorage>
 }) {
-  const { data: backupScope } = useSuspenseQuery({
-    ...relaySnapshotQueryOptions(),
-    notifyOnChangeProps: ["data"],
-    select: selectBackupScope,
-  })
-  const { data: databases } = useSuspenseQuery(
-    managedDatabaseDirectoryQueryOptions()
-  )
-  const { data: capabilities } = useSuspenseQuery(
-    accessCapabilitiesQueryOptions()
-  )
-  const { data: apps } = useSuspenseQuery(appDirectoryQueryOptions())
+  const { apps, databases, servers } = directory
   const kiln = useKilnBackupHost(capabilities.isPlatformAdmin)
   const scopeOptions = React.useMemo(
     () =>
@@ -856,9 +811,9 @@ const BackupScopeControls = React.memo(function BackupScopeControls({
         apps,
         databases,
         kiln: capabilities.isPlatformAdmin ? kiln : null,
-        servers: backupScope.servers,
+        servers,
       }),
-    [apps, backupScope.servers, capabilities.isPlatformAdmin, databases, kiln]
+    [apps, servers, capabilities.isPlatformAdmin, databases, kiln]
   )
   const selectedServer = React.useMemo(
     () =>
@@ -870,172 +825,25 @@ const BackupScopeControls = React.memo(function BackupScopeControls({
       ) ?? null,
     [filters.kind, filters.relay, filters.server, scopeOptions]
   )
-  const { appVolumes, volume: scopedVolume } = useBackupScopeVolumes(filters)
-  // What the page is scoped to: the volume it's filtered to, or each volume
-  // of its App.
-  const scopedVolumes = React.useMemo(
-    () =>
-      scopedVolume?.id
-        ? [{ id: scopedVolume.id, name: scopedVolume.name }]
-        : appVolumes,
-    [appVolumes, scopedVolume]
-  )
-  const { data: relays } = useSuspenseQuery({
-    ...relaySnapshotQueryOptions(),
-    notifyOnChangeProps: ["data"],
-    select: selectBackupRelays,
-  })
-  const volumes = useVolumeListings(relays, capabilities)
-  const createTargets = React.useMemo(
-    () =>
-      availableCreateTargets({
-        apps,
-        scopedRelayId: filters.relay,
-        scopedVolumes,
-        volumes,
-        capabilities,
-        databases,
-        kiln,
-        relays,
-        servers: backupScope.servers,
-      }),
-    [
-      apps,
-      backupScope.servers,
-      capabilities,
-      databases,
-      kiln,
-      filters.relay,
-      relays,
-      scopedVolumes,
-      volumes,
-    ]
-  )
-  // The game servers and databases a person may restore into, which a
-  // backup whose own is gone can go to; creating one there isn't needed
-  // unless the restore takes a safety backup, which Hearth checks.
-  const restoreTargets = React.useMemo(
-    (): Array<RestoreTarget> => [
-      ...backupScope.servers.flatMap((server) =>
-        hasBackupResourcePermission(
-          capabilities,
-          server.relayId,
-          "instance",
-          server.id,
-          "backup.restore"
-        )
-          ? [{ ...server, kind: "instance" as const }]
-          : []
-      ),
-      ...databases.flatMap((database) =>
-        database.supportsImportExport &&
-        hasBackupResourcePermission(
-          capabilities,
-          database.relayId,
-          "database",
-          database.id,
-          "backup.restore"
-        )
-          ? [
-              {
-                id: database.id,
-                kind: "database" as const,
-                name: database.name,
-                relayId: database.relayId,
-                relayName: database.relayName,
-              },
-            ]
-          : []
-      ),
-    ],
-    [backupScope.servers, capabilities, databases]
-  )
-  const targetNames = React.useMemo(() => {
-    const names = new Map<string, string>()
-    for (const server of backupScope.servers) {
-      names.set(targetKey("instance", server.relayId, server.id), server.name)
-    }
-    for (const database of databases) {
-      names.set(
-        targetKey("database", database.relayId, database.id),
-        database.name
-      )
-    }
-    for (const app of apps) {
-      names.set(targetKey("app", app.relayId, app.id), app.name)
-    }
-    return names
-  }, [apps, backupScope.servers, databases])
-  const storageNames = React.useMemo(
-    () =>
-      new Map(storage.map((destination) => [destination.id, destination.name])),
-    [storage]
-  )
-  // Apps, and groups of instances, as rows that stand for what they keep.
-  const { data: instanceGroups } = useQuery(instanceGroupsQueryOptions())
-  const { tags } = useTags()
-  const createGroups = React.useMemo(
-    () =>
-      targetPickerGroups({
-        // A backup keeps what an App keeps: each volume it uses.
-        app: "volumes",
-        apps,
-        groups: [
-          ...tags.map((t) => ({
-            id: t.id,
-            hidden: t.hidden,
-            members: resourceMembers(t),
-            name: t.name,
-            kind: "tag" as const,
-          })),
-          ...(instanceGroups ?? noInstanceGroups),
-        ],
-        keyOf: targetKey,
-        targets: createTargets,
-        volumes,
-      }),
-    [apps, createTargets, instanceGroups, volumes, tags]
-  )
-  // What a new backup starts on: what the page is looking at. An App isn't
-  // backed up, its volumes are: the one the page is filtered to, or each of
-  // them.
-  const createSelection = React.useMemo(():
-    | ReadonlyArray<string>
-    | undefined => {
-    // Looking at nothing in particular, nothing is asked for.
-    if (!selectedServer) return undefined
-    if (selectedServer.kind !== "app") {
-      return [selectedBackupCreateTargetKey(selectedServer)]
-    }
-    // The one volume the page is filtered to was asked for by name.
-    if (scopedVolume?.id) {
-      return [targetKey("volume", selectedServer.relayId, scopedVolume.id)]
-    }
-    // An App starts as its row would tick: all its volumes, or none while
-    // its row can't be chosen, as with one missing or its Relay's volumes
-    // not listed yet. Some of them, ticked already, would pass for all.
-    return createGroups.flatMap((row) =>
-      row.kind === "app" &&
-      row.id === selectedServer.id &&
-      row.relayId === selectedServer.relayId
-        ? row.members
-        : []
-    )
-  }, [createGroups, scopedVolume, selectedServer])
-  const canManageSelectedTarget = Boolean(
+  const canManageSelectedTarget =
     selectedServer &&
-    (selectedServer.kind === "app"
-      ? hasBackupResourcePermission(
+    (selectedServer.kind === "relay"
+      ? capabilities.isPlatformAdmin
+      : (selectedServer.kind !== "database" ||
+          databases.some(
+            (db) =>
+              db.id === selectedServer.id &&
+              db.relayId === selectedServer.relayId &&
+              db.supportsImportExport
+          )) &&
+        hasBackupResourcePermission(
           capabilities,
           selectedServer.relayId,
-          "volume",
+          selectedServer.kind === "app"
+            ? "volume"
+            : scopeType(selectedServer.kind ?? "server"),
           selectedServer.id
-        )
-      : createTargets.some(
-          (target) =>
-            target.key === selectedBackupCreateTargetKey(selectedServer)
         ))
-  )
   const selectServer = React.useCallback(
     (server: BackupScopeOption | null) => {
       onFiltersChange({
@@ -1108,14 +916,12 @@ const BackupScopeControls = React.memo(function BackupScopeControls({
       <BackupDialogHost
         deleteFeedbackStore={deleteFeedbackStore}
         dialogStore={dialogStore}
-        groups={createGroups}
-        createSelection={createSelection}
+        directory={directory}
+        capabilities={capabilities}
+        filters={filters}
+        selectedServer={selectedServer}
+        kiln={kiln}
         storage={storage}
-        storageNames={storageNames}
-        relays={relays}
-        restoreTargets={restoreTargets}
-        targetNames={targetNames}
-        targets={createTargets}
       />
     </>
   )
@@ -1163,9 +969,8 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
   targetInstances,
   nameStore,
   searchStore,
-  selectedKind,
-  volume,
-  selectedServer,
+  relays,
+  selection,
   selectionStore,
   statusFilterStore,
 }: {
@@ -1180,9 +985,8 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
   targetInstances: ReadonlyMap<string, BackupTargetIdentity>
   nameStore: BackupNameStore
   searchStore: BackupSearchStore
-  volume?: string
-  selectedKind: BackupFilters["kind"] | null
-  selectedServer: BackupScopeOption | null
+  relays: ReturnType<typeof useBackupDirectory>["relays"]
+  selection: Pick<BackupRunsQuery, "app" | "scope">
   selectionStore: BackupSelectionStore
   statusFilterStore: BackupStatusFilterStore
 }) {
@@ -1200,44 +1004,19 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
   const [sorting, setSorting] = React.useState<{
     direction: BackupRunSortDirection
     sort: BackupRunSort
-  }>({ direction: "desc", sort: "createdAt" })
+  }>(initialBackupOrder)
   React.useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search), 250)
     return () => window.clearTimeout(timer)
   }, [search])
-  const app = React.useMemo(
-    () =>
-      selectedServer?.kind === "app" && !volume
-        ? { appId: selectedServer.id, relayId: selectedServer.relayId }
-        : null,
-    [selectedServer, volume]
-  )
-  const scope = React.useMemo((): BackupRunScope | null => {
-    // An App's backups are those of what it owns or uses (`app`).
-    if (selectedServer?.kind === "app")
-      return volume
-        ? { kind: "volume", relayId: selectedServer.relayId, targetId: volume }
-        : null
-    if (selectedServer) {
-      return {
-        kind: backupRunTargetKind(selectedServer.kind),
-        relayId: selectedServer.relayId,
-        targetId: selectedServer.id,
-      }
-    }
-    return selectedKind ? { kind: backupRunTargetKind(selectedKind) } : null
-  }, [selectedKind, selectedServer, volume])
   const queryInput = React.useMemo(
     () => ({
-      app,
-      cursor: null,
-      direction: sorting.direction,
-      scope,
+      ...selection,
+      ...sorting,
       search: debouncedSearch,
-      sort: sorting.sort,
       status: status ?? null,
     }),
-    [app, debouncedSearch, scope, sorting.direction, sorting.sort, status]
+    [selection, debouncedSearch, sorting, status]
   )
   const queryClient = useQueryClient()
   const queryOptions = React.useMemo(
@@ -1247,10 +1026,11 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
   const refreshStaleCacheOnMount =
     queryClient.getQueryState(queryOptions.queryKey)?.isInvalidated ?? false
   const query = useInfiniteQuery(queryOptions)
+  const resetKey = JSON.stringify(queryInput)
   const source = useCursorDataTableSource({
     getRowKey: backupDataTableRowKey,
     query,
-    resetKey: JSON.stringify(queryInput),
+    resetKey,
   })
   React.useEffect(() => {
     if (!refreshStaleCacheOnMount) return
@@ -1271,6 +1051,7 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
     source.rows,
     deleteFeedbackStore
   )
+  const namedTargets = useVolumeNames(visibleBackups, targetInstances, relays)
   const visibleSource = React.useMemo(
     () => replaceDataTableRows(source, visibleBackups),
     [source, visibleBackups]
@@ -1300,7 +1081,7 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
 
   React.useLayoutEffect(() => {
     selectionStore.clear()
-  }, [queryInput, selectionStore])
+  }, [resetKey, selectionStore])
 
   return (
     <>
@@ -1312,10 +1093,10 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
         currentUserId={currentUserId}
         destinations={destinations}
         dialogStore={dialogStore}
-        targetInstances={targetInstances}
+        targetInstances={namedTargets}
         nameStore={nameStore}
         onSortChange={changeSort}
-        scopeFiltered={scope !== null}
+        scopeFiltered={Boolean(selection.scope || selection.app)}
         searchStore={searchStore}
         selectionStore={selectionStore}
         sort={sorting.sort}
@@ -1342,29 +1123,22 @@ function captureBackupRunsBackgroundError(
   reportBrowserError(cause, { operation: `backups.${operation}` })
 }
 
+type BackupDialogProps = {
+  directory: ReturnType<typeof useBackupDirectory>
+  capabilities: Awaited<ReturnType<typeof getAccessCapabilities>>
+  filters: BackupFilters
+  selectedServer: BackupScopeOption | null
+  kiln: KilnBackupHost | null
+  storage: Array<BackupStorage>
+}
+
 const BackupDialogHost = React.memo(function BackupDialogHost({
-  createSelection,
   deleteFeedbackStore,
   dialogStore,
-  groups,
-  relays,
-  restoreTargets,
-  storage,
-  storageNames,
-  targetNames,
-  targets,
-}: {
+  ...props
+}: BackupDialogProps & {
   deleteFeedbackStore: BackupDeleteFeedbackStore
   dialogStore: BackupDialogStore
-  /** What a new backup starts on; nothing in particular when undefined. */
-  createSelection: ReadonlyArray<string> | undefined
-  groups: ReadonlyArray<PickerGroup>
-  relays: ReadonlyArray<{ relayId: string; relayName: string }>
-  restoreTargets: ReadonlyArray<RestoreTarget>
-  storage: Array<BackupStorage>
-  storageNames: ReadonlyMap<string, string>
-  targetNames: ReadonlyMap<string, string>
-  targets: Array<CreateTarget>
 }) {
   const dialog = React.useSyncExternalStore(
     dialogStore.subscribe,
@@ -1380,43 +1154,19 @@ const BackupDialogHost = React.memo(function BackupDialogHost({
 
   if (dialog.kind === "closed") return null
   if (dialog.kind === "create") {
-    return (
-      <CreateBackupDialog
-        groups={groups}
-        initialTargetKeys={createSelection}
-        open
-        storage={storage}
-        targets={targets}
-        onOpenChange={close}
-      />
-    )
+    return <BackupCreation {...props} onOpenChange={close} />
   }
   if (dialog.kind === "restore" && dialog.backup.targetKind === "platform") {
     return (
       <KilnRestoreDialog backup={dialog.backup} open onOpenChange={close} />
     )
   }
-  if (dialog.kind === "restore" && dialog.backup.targetKind === "volume") {
-    return (
-      <ResourceRestoreDialog
-        backup={dialog.backup}
-        open
-        relays={relays}
-        targetName={backupTargetName(dialog.backup, targetNames)}
-        onOpenChange={close}
-      />
-    )
-  }
   if (dialog.kind === "restore") {
     return (
-      <RestoreBackupDialog
+      <BackupRestore
         backup={dialog.backup}
-        destinations={restoreDestinations(
-          dialog.backup,
-          restoreTargets,
-          targetNames
-        )}
-        open
+        directory={props.directory}
+        capabilities={props.capabilities}
         onOpenChange={close}
       />
     )
@@ -1426,7 +1176,14 @@ const BackupDialogHost = React.memo(function BackupDialogHost({
       <DownloadBackupDialog
         backup={dialog.backup}
         open
-        storageNames={storageNames}
+        storageNames={
+          new Map(
+            props.storage.map((destination) => [
+              destination.id,
+              destination.name,
+            ])
+          )
+        }
         onOpenChange={close}
       />
     )
@@ -1737,6 +1494,205 @@ function DownloadBackupDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+// Group membership, target permissions and fleet-wide volume inventories
+// are only needed while someone is choosing what to back up.
+function BackupCreation({
+  directory,
+  capabilities,
+  selectedServer,
+  filters,
+  kiln,
+  storage,
+  onOpenChange,
+}: BackupDialogProps & {
+  onOpenChange: (open: boolean) => void
+}) {
+  const { apps, databases, servers, relays } = directory
+  const { appVolumes, volume: scopedVolume } = useBackupScopeVolumes(filters)
+  // What the page is scoped to: the volume it's filtered to, or each volume
+  // of its App.
+  const scopedVolumes = React.useMemo(
+    () =>
+      scopedVolume?.id
+        ? [{ id: scopedVolume.id, name: scopedVolume.name }]
+        : appVolumes,
+    [appVolumes, scopedVolume]
+  )
+  const { volumes, loading } = useVolumeListings(relays, capabilities)
+  const createTargets = React.useMemo(
+    () =>
+      availableCreateTargets({
+        apps,
+        scopedRelayId: filters.relay,
+        scopedVolumes,
+        volumes,
+        capabilities,
+        databases,
+        kiln,
+        relays,
+        servers,
+      }),
+    [
+      apps,
+      servers,
+      capabilities,
+      databases,
+      kiln,
+      filters.relay,
+      relays,
+      scopedVolumes,
+      volumes,
+    ]
+  )
+  // Apps, and groups of instances, as rows that stand for what they keep.
+  const { data: instanceGroups } = useQuery(instanceGroupsQueryOptions())
+  const { tags } = useTags()
+  const createGroups = React.useMemo(
+    () =>
+      targetPickerGroups({
+        // A backup keeps what an App keeps: each volume it uses.
+        app: "volumes",
+        apps,
+        groups: [
+          ...tags.map((t) => ({
+            id: t.id,
+            hidden: t.hidden,
+            members: resourceMembers(t),
+            name: t.name,
+            kind: "tag" as const,
+          })),
+          ...(instanceGroups ?? noInstanceGroups),
+        ],
+        keyOf: targetKey,
+        targets: createTargets,
+        volumes,
+      }),
+    [apps, createTargets, instanceGroups, volumes, tags]
+  )
+  // What a new backup starts on: what the page is looking at. An App isn't
+  // backed up, its volumes are: the one the page is filtered to, or each of
+  // them.
+  const createSelection = React.useMemo(():
+    | ReadonlyArray<string>
+    | undefined => {
+    // The form auto-selects a sole target. Until the inventories arrive,
+    // a single choice may just be the first one to load.
+    if (!selectedServer) return loading ? [] : undefined
+    if (selectedServer.kind !== "app") {
+      return [selectedBackupCreateTargetKey(selectedServer)]
+    }
+    // The one volume the page is filtered to was asked for by name.
+    if (scopedVolume?.id) {
+      return [targetKey("volume", selectedServer.relayId, scopedVolume.id)]
+    }
+    // An App starts as its row would tick: all its volumes, or none while
+    // its row can't be chosen, as with one missing or its Relay's volumes
+    // not listed yet. Some of them, ticked already, would pass for all.
+    return createGroups.flatMap((row) =>
+      row.kind === "app" &&
+      row.id === selectedServer.id &&
+      row.relayId === selectedServer.relayId
+        ? row.members
+        : []
+    )
+  }, [createGroups, loading, scopedVolume, selectedServer])
+
+  return (
+    <CreateBackupDialog
+      groups={createGroups}
+      initialTargetKeys={createSelection}
+      open
+      storage={storage}
+      targets={createTargets}
+      onOpenChange={onOpenChange}
+    />
+  )
+}
+
+function BackupRestore({
+  backup,
+  directory,
+  capabilities,
+  onOpenChange,
+}: Pick<BackupDialogProps, "directory" | "capabilities"> & {
+  backup: Backup
+  onOpenChange: (open: boolean) => void
+}) {
+  const { apps, databases, servers, relays } = directory
+  // The game servers and databases a person may restore into, which a
+  // backup whose own is gone can go to; creating one there isn't needed
+  // unless the restore takes a safety backup, which Hearth checks.
+  const restoreTargets = React.useMemo(
+    (): Array<RestoreTarget> => [
+      ...servers.flatMap((server) =>
+        hasBackupResourcePermission(
+          capabilities,
+          server.relayId,
+          "instance",
+          server.id,
+          "backup.restore"
+        )
+          ? [{ ...server, kind: "instance" as const }]
+          : []
+      ),
+      ...databases.flatMap((database) =>
+        database.supportsImportExport &&
+        hasBackupResourcePermission(
+          capabilities,
+          database.relayId,
+          "database",
+          database.id,
+          "backup.restore"
+        )
+          ? [
+              {
+                id: database.id,
+                kind: "database" as const,
+                name: database.name,
+                relayId: database.relayId,
+                relayName: database.relayName,
+              },
+            ]
+          : []
+      ),
+    ],
+    [servers, capabilities, databases]
+  )
+  const targetNames = React.useMemo(() => {
+    const names = new Map<string, string>()
+    for (const server of servers) {
+      names.set(targetKey("instance", server.relayId, server.id), server.name)
+    }
+    for (const database of databases) {
+      names.set(
+        targetKey("database", database.relayId, database.id),
+        database.name
+      )
+    }
+    for (const app of apps) {
+      names.set(targetKey("app", app.relayId, app.id), app.name)
+    }
+    return names
+  }, [apps, servers, databases])
+
+  return backup.targetKind === "volume" ? (
+    <ResourceRestoreDialog
+      backup={backup}
+      open
+      relays={relays}
+      targetName={backupTargetName(backup, targetNames)}
+      onOpenChange={onOpenChange}
+    />
+  ) : (
+    <RestoreBackupDialog
+      backup={backup}
+      destinations={restoreDestinations(backup, restoreTargets, targetNames)}
+      open
+      onOpenChange={onOpenChange}
+    />
   )
 }
 
@@ -2704,14 +2660,4 @@ function hasBackupResourcePermission(
     { id: resourceId, kind: resourceType, relayId },
     permission
   )
-}
-
-function backupRunTargetKind(
-  kind: BackupScopeOption["kind"]
-): BackupRunScope["kind"] {
-  if (kind === "database") return "database"
-  // Apps are backed up as their volumes.
-  if (kind === "app") return "volume"
-  if (kind === "relay") return "platform"
-  return "instance"
 }

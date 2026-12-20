@@ -34,7 +34,8 @@ export interface DataTableVirtualizationOptions {
   overscan?: number
   /**
    * The rows' CSS height, used to place server-rendered rows before they can
-   * be measured. Defaults to `estimateRowHeight` in pixels.
+   * be measured. Use `auto` for rows that wrap to their content.
+   * Defaults to `estimateRowHeight` in pixels.
    */
   rowHeight?: string
 }

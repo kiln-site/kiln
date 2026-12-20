@@ -34,6 +34,47 @@ Development stacks don't ask you to save their recovery code, which is still on
 Kiln → Platform admin → Security. To work on the reminder itself, start with
 `VITE_RECOVERY_CODE_REMINDER=true pnpm dev:docker`.
 
+## Measuring a Hearth page load
+
+Open the page directly and reload it with React Scan off. In the browser
+console, inspect the milestones for this document.
+
+```js
+performance
+  .getEntriesByType("measure")
+  .filter(
+    (entry) =>
+      entry.name.startsWith("kiln:page:") && entry.detail.navigation === "hard"
+  )
+```
+
+Each duration starts at navigation. On Backup Runs, compare the following
+`kiln:page:` milestones on a production build. Vite serves modules individually
+in development, which can dominate the time to reach the client entry.
+
+| Milestone                      | What happened                                                                                                                 |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `client_entry`                 | The client entry started running after its static imports.                                                                    |
+| `router_start`, `router_ready` | TanStack Start began and finished restoring the router and loading the matched route code. Subtract the two for elapsed time. |
+| `shell_commit`                 | The page monitor's layout effect ran in the app shell.                                                                        |
+| `hydrated`                     | The first frame callback after the monitor's passive effect ran. The route may still be hydrating.                            |
+| `table`                        | The first backup name, empty result or error painted. This can precede client startup.                                        |
+| `table_commit`                 | React ran the first layout effect for a settled table, including an empty result or error.                                    |
+
+Check the table measure's `detail` before comparing runs.
+
+- `kiln.page.table_source` is `element` for a browser-recorded text paint,
+  `frame` for a frame estimate when no paint was available, or `fcp-estimate`
+  for a table without a marked element. Compare like sources.
+- `kiln.page.table_ssr` says the HTML contained a settled table.
+  `kiln.page.table_loading` says a loading state was observed first.
+  `kiln.page.table_result` distinguishes rows, empty results and errors.
+
+The document's Server-Timing header shows loader time and individual
+reads. Parallel reads overlap. A whole App's volumes can arrive after the
+headers are sent, so that read can be missing. Background reconciliation
+and later pages do not delay the first table milestone.
+
 ## Access and worktrees
 
 Every engine uses loopback ports by default: Hearth at `http://localhost:3000`,
