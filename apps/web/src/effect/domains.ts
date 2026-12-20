@@ -113,11 +113,30 @@ interface DomainZoneRow extends RowDataPacket {
 
 const connectionColumns = `id, provider, owner_id, name, api_token_ciphertext,
        blacklist_patterns, zones, last_verified_at, last_error`
-const domainZoneSelect = `SELECT zone.domain, zone.integration_id, zone.zone_id,
-       zone.zone_name, zone.is_default, zone.enabled, connection.owner_id
-  FROM ${databaseTable("domain")} zone
+const domainZoneFrom = `FROM ${databaseTable("domain")} zone
   JOIN ${databaseTable("domain_integration")} connection
     ON connection.id = zone.integration_id`
+const domainZoneSelect = `SELECT zone.domain, zone.integration_id, zone.zone_id,
+       zone.zone_name, zone.is_default, zone.enabled, connection.owner_id
+  ${domainZoneFrom}`
+
+/** Personal connections in picker order, then the shared domains. */
+export const listRouteDomainSuffixesEffect = Effect.fn("domains.routeSuffixes")(
+  function* (userId: string) {
+    const database = yield* Database
+    const rows = yield* database.queryRows<RowDataPacket & { domain: string }>(
+      "domains.routeSuffixes",
+      `SELECT zone.domain ${domainZoneFrom}
+       WHERE zone.enabled = TRUE AND (connection.owner_id = ? OR connection.owner_id IS NULL)
+       ORDER BY connection.owner_id IS NULL,
+                IF(connection.owner_id IS NULL, NULL, connection.created_at),
+                IF(connection.owner_id IS NULL, NULL, connection.id),
+                zone.is_default DESC, zone.domain`,
+      [userId]
+    )
+    return rows.map(({ domain }) => domain)
+  }
+)
 
 /**
  * Connections, each with its vanity domains: the platform's (`null`) and
