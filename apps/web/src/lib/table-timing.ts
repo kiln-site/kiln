@@ -2,16 +2,24 @@
 // Keep this dependency light for empty states outside the table component.
 export const tableTimingAttributes = { elementtiming: "kiln-table" }
 
-export function serverTableMarker(table: HTMLElement) {
-  return table.querySelector(
+// Capture a buffered paint before hydration can replace the desktop table
+// with a compact list. A detached block loses its Element Timing reference.
+// If the browser hasn't presented the text yet, try again on the next frame.
+export function captureServerTablePaint(table: HTMLElement) {
+  if (
+    typeof PerformanceObserver === "undefined" ||
+    !PerformanceObserver.supportedEntryTypes?.includes("element")
+  )
+    return
+  const marker = table.querySelector(
     `[elementtiming="${tableTimingAttributes.elementtiming}"]`
   )
+  if (!marker) return
+  const paint = serverTablePaint(marker)
+  return () => paint ?? serverTablePaint(marker)
 }
 
-// A paint can reach the performance timeline after the frame that displayed
-// the text. Read the buffered entry for this exact block, even if React has
-// since replaced it with the compact list.
-export function serverTablePaint(marker: Element) {
+function serverTablePaint(marker: Element) {
   const observer = new PerformanceObserver(() => {})
   observer.observe({ type: "element", buffered: true })
   const entries = observer.takeRecords()

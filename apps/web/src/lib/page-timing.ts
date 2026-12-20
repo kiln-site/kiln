@@ -1,6 +1,6 @@
 import * as React from "react"
 
-import { serverTableMarker, serverTablePaint } from "@/lib/table-timing"
+import { captureServerTablePaint } from "@/lib/table-timing"
 import { startBrowserSpan, type BrowserSpan } from "@/lib/browser-telemetry"
 
 /**
@@ -40,7 +40,7 @@ interface PageOpen {
   contentSkipped: boolean
   tablePending: boolean
   tableServerRendered: boolean
-  tableMarker?: Element | null
+  tablePaint?: ReturnType<typeof captureServerTablePaint>
   // When the navigations that led here began, if one was still pending.
   chainStartedAt: number
   // Requested, and painted: a page can request several in one frame.
@@ -162,7 +162,7 @@ export function startPageOpen(
     if (state === "loading" || state === "ready" || state === "error") {
       open.tableServerRendered = state !== "loading"
       if (table && open.tableServerRendered) {
-        open.tableMarker = serverTableMarker(table)
+        open.tablePaint = captureServerTablePaint(table)
       }
       reportTable(state, Number(table?.dataset.pageRows))
     }
@@ -379,17 +379,12 @@ function recordServerTable(
   frame: number,
   details: Record<string, unknown> | undefined
 ) {
-  const marker = open.tableMarker
-  const canObserve =
-    marker &&
-    typeof PerformanceObserver !== "undefined" &&
-    PerformanceObserver.supportedEntryTypes?.includes("element")
   const read = (retry: boolean) => {
     if (current !== open) return
-    const paint = canObserve ? serverTablePaint(marker) : undefined
+    const paint = open.tablePaint?.()
     // A warm load may reach this frame before the browser presents the
     // server HTML. Allow one more frame, keeping the original fallback.
-    if (canObserve && !paint && retry) {
+    if (open.tablePaint && !paint && retry) {
       requestAnimationFrame(() => read(false))
       return
     }
