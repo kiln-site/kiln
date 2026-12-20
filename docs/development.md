@@ -64,8 +64,8 @@ in development, which can dominate the time to reach the client entry.
 Check the table measure's `detail` before comparing runs.
 
 - `kiln.page.table_source` is `element` for a browser-recorded text paint,
-  `frame` for a frame estimate when no paint was available, or `fcp-estimate`
-  for a table without a marked element. Compare like sources.
+  `fcp-estimate` for an earlier first contentful paint when the server table's
+  own paint was unavailable, or `frame` for a frame estimate. Compare like sources.
 - `kiln.page.table_ssr` says the HTML contained a settled table.
   `kiln.page.table_loading` says a loading state was observed first.
   `kiln.page.table_result` distinguishes rows, empty results and errors.

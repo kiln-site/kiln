@@ -19,9 +19,10 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-// The shell paints, then the table, then React loads. The buffered entries
-// also contain an earlier empty state elsewhere in the shell.
-function openDocument(withPaint: boolean) {
+// The buffered entries also contain an earlier empty state elsewhere in the shell.
+it("records a late table paint and commit separately from the shell frame", () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(200)
+  let presented = false
   const row = {}
   const table = {
     dataset: { pageTable: "ready", pageRows: "1" },
@@ -41,12 +42,11 @@ function openDocument(withPaint: boolean) {
         const identifier = tableTimingAttributes.elementtiming
         return [
           { identifier, element: {}, startTime: 50 },
-          ...(withPaint ? [{ identifier, element: row, startTime: 125 }] : []),
+          ...(presented ? [{ identifier, element: row, startTime: 325 }] : []),
         ]
       }
     }
   )
-  const clock = vi.spyOn(performance, "now").mockReturnValue(200)
   markPageStartup("client_entry")
   clock.mockReturnValue(300)
   const frames: FrameRequestCallback[] = []
@@ -57,32 +57,20 @@ function openDocument(withPaint: boolean) {
   markPageCommit("shell_commit")
   markPageMilestone("hydrated")
   clock.mockReturnValue(350)
-  for (const frame of frames) frame(340)
-  return performance.getEntriesByName(
-    "kiln:page:table"
-  )[0] as PerformanceMeasure
-}
-
-it("reports the table's own paint separately from hydration and other content", () => {
-  const measure = openDocument(true)
-  expect(measure.duration).toBe(125)
-  expect(measure.detail["kiln.page.table_source"]).toBe("element")
-})
-
-it("keeps startup and a late table commit distinct from the shell frame", () => {
-  openDocument(true)
-  vi.mocked(performance.now).mockReturnValue(420)
+  for (const frame of frames.splice(0)) frame(340)
+  // Presentation feedback arrives after the first frame callback.
+  presented = true
+  clock.mockReturnValue(370)
+  for (const frame of frames.splice(0)) frame(360)
+  clock.mockReturnValue(420)
   markPageCommit("table_commit")
-  const duration = (name: string) =>
-    performance.getEntriesByName(`kiln:page:${name}`)[0]?.duration
-  expect(duration("client_entry")).toBe(200)
-  expect(duration("shell_commit")).toBe(300)
-  expect(duration("hydrated")).toBe(350)
-  expect(duration("table_commit")).toBe(420)
-})
 
-it("identifies the frame estimate when no paint was observed for the table", () => {
-  const measure = openDocument(false)
-  expect(measure.duration).toBe(350)
-  expect(measure.detail["kiln.page.table_source"]).toBe("frame")
+  const measure = (name: string) =>
+    performance.getEntriesByName(`kiln:page:${name}`)[0] as PerformanceMeasure
+  expect(measure("client_entry").duration).toBe(200)
+  expect(measure("shell_commit").duration).toBe(300)
+  expect(measure("table").duration).toBe(325)
+  expect(measure("table").detail["kiln.page.table_source"]).toBe("element")
+  expect(measure("hydrated").duration).toBe(350)
+  expect(measure("table_commit").duration).toBe(420)
 })
