@@ -14,6 +14,7 @@ import { usePreloadedModule } from "@/lib/use-preloaded-module"
 
 type CodeEditorProps = React.ComponentProps<typeof SyntaxCodeEditor> & {
   loadingFallback?: React.ReactNode
+  plainTextRef?: React.Ref<HTMLTextAreaElement>
 }
 
 // Keep both the module request and CodeMirror inside the boundary. Retrying
@@ -34,13 +35,15 @@ class EditorBoundary extends React.Component<{ editor: CodeEditorProps }> {
   }
 
   render() {
+    const { plainTextRef, ...editor } = this.props.editor
     return this.state.failed ? (
       <PlainTextEditor
-        editor={this.props.editor}
+        editor={editor}
+        plainTextRef={plainTextRef}
         retry={() => this.setState({ failed: false })}
       />
     ) : (
-      <EditorContent {...this.props.editor} />
+      <EditorContent {...editor} />
     )
   }
 }
@@ -64,9 +67,11 @@ function EditorContent({ loadingFallback, ...props }: CodeEditorProps) {
 
 function PlainTextEditor({
   editor,
+  plainTextRef,
   retry,
 }: {
   editor: CodeEditorProps
+  plainTextRef: CodeEditorProps["plainTextRef"]
   retry: () => void
 }) {
   // A textarea cannot mask ranges like CodeMirror. Never let the censored
@@ -91,6 +96,7 @@ function PlainTextEditor({
         </Button>
       </div>
       <Textarea
+        ref={plainTextRef}
         aria-label={editor.ariaLabel}
         className="field-sizing-fixed min-h-0 flex-1 resize-none rounded-none border-0 font-mono focus-visible:ring-inset"
         style={{ fontSize: editor.fontSize }}

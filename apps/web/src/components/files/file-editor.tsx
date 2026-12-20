@@ -95,11 +95,20 @@ function Editor({
   const [viewStore] = React.useState(createFileTextViewStore)
   const textMode = useFileTextViewMode(viewStore)
   const editorRef = React.useRef<SyntaxCodeEditorHandle>(null)
-  const [editorReady, setEditorReady] = React.useState(false)
+  const [editorMode, setEditorMode] = React.useState<"code" | "plain" | null>(
+    null
+  )
+  const editorReady = editorMode === "code"
+  const attachPlainText = React.useCallback(
+    (input: HTMLTextAreaElement | null) => {
+      setEditorMode(input ? "plain" : null)
+    },
+    []
+  )
   const attachEditor = React.useCallback(
     (editor: SyntaxCodeEditorHandle | null) => {
       editorRef.current = editor
-      setEditorReady(editor !== null)
+      setEditorMode(editor ? "code" : null)
     },
     []
   )
@@ -170,6 +179,7 @@ function Editor({
     <div className="editor-grid relative min-h-[360px] min-w-0 flex-1 overflow-hidden">
       <StableEditorDocument
         editorRef={attachEditor}
+        plainTextRef={attachPlainText}
         ariaLabel={`Edit ${formatName(file.path)}`}
         path={file.path}
         disabled={loading}
@@ -178,7 +188,11 @@ function Editor({
         searchStore={searchStore}
         sessionStore={sessionStore}
       />
-      <FilePageContent path={displayPath} reached={editorReady} view="file" />
+      <FilePageContent
+        path={displayPath}
+        reached={editorMode !== null}
+        view="file"
+      />
       {loading ? (
         <div className="absolute inset-y-0 right-0 left-[var(--file-editor-gutter-width,3rem)] z-20 grid place-items-center bg-card/75 backdrop-blur-[2px]">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
