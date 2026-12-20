@@ -95,7 +95,11 @@ import { startTunnelDeletion } from "@/lib/tunnel-deletion.server"
 import { writeTunnelDns } from "@/lib/tunnel-dns.server"
 import { tailscaleMemberProblem } from "@/lib/tailscale-members"
 import type { PersistedRelay } from "@/lib/relay-registry"
-import { listPersistedRelays } from "@/lib/relay-registry"
+import {
+  listPersistedRelays,
+  loadPersistedRelay,
+  listEnabledRelays,
+} from "@/lib/relay-registry"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { domainCatalogKey } from "@/lib/dns-operations"
 import { dnsKey } from "@/lib/dns-operations"
@@ -693,10 +697,8 @@ async function renameTunnelMemberHandler(
   if (!definition) throw new Error("Tunnel not found")
   // The permission was held on the Relay named, so that Relay's gateway is
   // asked whether it's the one connecting this member.
-  const relay = (await listPersistedRelays()).find(
-    ({ enabled, id }) => enabled && id === input.relayId
-  )
-  if (!relay) throw new Error("Its Relay is unavailable")
+  const relay = await loadPersistedRelay(input.relayId)
+  if (!relay?.enabled) throw new Error("Its Relay is unavailable")
   const read = await loadGateways([relay])
   requireCompleteGatewayList(read.unavailableRelays)
   if (
@@ -1487,7 +1489,7 @@ async function removeTunnelHandler(
   user: AuthenticatedUser,
   data: z.infer<typeof removeTunnelSchema>
 ) {
-  const relays = (await listPersistedRelays()).filter((relay) => relay.enabled)
+  const relays = await listEnabledRelays()
   const [current, definitions] = await Promise.all([
     loadGateways(relays),
     loadTunnelDefinitions(),
@@ -1533,7 +1535,7 @@ export async function requireTailscaleAdministrator() {
 }
 
 export async function loadTunnels(): Promise<TunnelsResult> {
-  const relays = (await listPersistedRelays()).filter((relay) => relay.enabled)
+  const relays = await listEnabledRelays()
   return loadTunnelsOn(relays)
 }
 
@@ -1617,13 +1619,11 @@ export async function readTunnels(
   user: AuthenticatedUser
 ): Promise<TunnelsResult> {
   if (isPlatformAdmin(user)) {
-    return listTunnelsOn(
-      (await listPersistedRelays()).filter((relay) => relay.enabled)
-    )
+    return listTunnelsOn(await listEnabledRelays())
   }
   const [grants, relays, gateways] = await Promise.all([
     listUserGrants(user.id),
-    listPersistedRelays(),
+    listEnabledRelays(),
     runAppEffect("gateways.list", listGatewayRecordsEffect()),
   ])
   const relayPermissions = (relayId: string) => {
@@ -1644,9 +1644,7 @@ export async function readTunnels(
       .map(({ relayId }) => relayId)
   )
   const result = await listTunnelsOn(
-    relays.filter(
-      ({ enabled, id }) => enabled && (owned.has(id) || relayPermissions(id))
-    )
+    relays.filter(({ id }) => owned.has(id) || relayPermissions(id))
   )
   const tunnels = result.tunnels.flatMap((tunnel): Array<TunnelOverview> => {
     if (tunnel.ownerId === user.id) {

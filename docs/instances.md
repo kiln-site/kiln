@@ -67,6 +67,21 @@ deployments are its updates, and its files and its shell are the host's.
 Sharing a console, logs or a file is planned as a foundation feature of
 Kiln's own, replacing the mclo.gs upload game servers have now.
 
+## Reading instance data
+
+- Resolve a single ID in the instance directory. Use `activeRelay(id)` if
+  it must be enabled, otherwise `loadPersistedRelayEffect(id)`.
+- Use `readInstanceInventory` for status, table or detail reads across the
+  web and CLI. Apply the same `selectRelayIds` to metadata and grants.
+  An empty selection returns nothing.
+- For fleet views, use `readRelayDirectory("enabled")` or include paused
+  Relays with `"all"`. Check access before contacting Relays.
+- Scope SQL and Docker reads at the source. Reuse `relayRpc` and the
+  existing [Relay operation plan](relay-operations.md).
+- Start independent reads together after route guards. Stream slow reads
+  with `renderRead` and defer picker data until needed. Measure time to
+  usable rows and CLI completion on populated hosts.
+
 ## What a kind adds
 
 - **Game server**: a console for its output. Its Logs page lists its

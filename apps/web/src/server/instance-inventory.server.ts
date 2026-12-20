@@ -20,10 +20,8 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { AccessPermission } from "@/lib/permissions"
 import { withVisibleDatabaseMembers } from "@/lib/database-member-visibility"
 import { effectiveScopePermissions } from "@/lib/resource-permissions"
-import {
-  listPersistedRelaysEffect,
-  type PersistedRelay,
-} from "@/lib/relay-registry"
+import { readRelayDirectory, type PersistedRelay } from "@/lib/relay-registry"
+import { selectRelayIds } from "@/lib/relay-selection"
 import {
   isRelayUpdating,
   relayConnectionInstances,
@@ -70,11 +68,16 @@ export const readInstanceInventory = Effect.fnUntraced(function* (
   requests: ReadonlyArray<InstanceInventoryRequest>
 ) {
   yield* Effect.annotateCurrentSpan("instance.count", requests.length)
+  const selection = selectRelayIds(
+    requests.map(({ reference }) => reference.relayId)
+  )
   const admin = isPlatformAdmin(user)
   const { relays, grants } = yield* Effect.all(
     {
-      relays: listPersistedRelaysEffect(),
-      grants: admin ? Effect.succeed([]) : listUserGrantsEffect(user.id),
+      relays: readRelayDirectory(selection),
+      grants: admin
+        ? Effect.succeed([])
+        : listUserGrantsEffect(user.id, selection),
     },
     { concurrency: 2 }
   )
@@ -244,7 +247,10 @@ const readRelayInventory = Effect.fn("Instances.inventory.relay")(function* (
 
   // Hearth holds game server and Relay state from the Relay's own stream.
   if (kind === "server" || kind === "relay" || reachability !== "connected") {
-    const instances = relayConnectionInstances(relay.id)
+    const instances =
+      kind === "server" && reachability === "connected"
+        ? relayConnectionInstances(relay.id)
+        : null
     const byId = new Map(instances?.map((instance) => [instance.id, instance]))
     return requests.map((request): InstanceInventoryResult => {
       const instance = byId.get(request.reference.id)

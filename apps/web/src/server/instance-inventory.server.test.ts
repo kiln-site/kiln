@@ -9,6 +9,8 @@ import {
   InstanceInventorySource,
   readInstanceInventory,
 } from "@/server/instance-inventory.server"
+import { readRelayDirectory } from "@/lib/relay-registry"
+import { selectRelayIds } from "@/lib/relay-selection"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
 
@@ -46,6 +48,26 @@ const values = (
 
 describeMysql("scoped instance inventory", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "only returns exact selected Relay IDs, including an empty selection",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          const other = "b".repeat(12)
+          yield* insertRelay(relayId)
+          yield* insertRelay(other)
+          yield* insertRelay("c".repeat(12))
+          const selected = yield* readRelayDirectory(
+            selectRelayIds([relayId, relayId, other.toUpperCase()])
+          )
+          assert.deepEqual(
+            selected.map((relay) => relay.id),
+            [relayId]
+          )
+          assert.deepEqual(yield* readRelayDirectory(selectRelayIds([])), [])
+        })
+    )
+
     it.effect(
       "answers only the instances a grant covers, by kind, ID, and Relay",
       () =>
