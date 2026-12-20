@@ -519,7 +519,11 @@ export function backupRunsInfiniteQueryOptions(input: BackupRunsQuery) {
       const previousInput = previousQuery
         ? backupRunsInputFromQueryKey(previousQuery.queryKey)
         : null
-      return backupRunScopesEqual(previousInput?.scope, query.scope)
+      // Whole Apps have no target scope. Keep previous rows only within
+      // the same App, never when crossing into or out of its results.
+      return previousInput?.app?.appId === query.app?.appId &&
+        previousInput?.app?.relayId === query.app?.relayId &&
+        backupRunScopesEqual(previousInput?.scope, query.scope)
         ? previousData
         : undefined
     },

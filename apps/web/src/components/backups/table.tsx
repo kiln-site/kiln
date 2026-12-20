@@ -319,6 +319,7 @@ const BackupDesktopTable = React.memo(function BackupDesktopTable({
             return (
               <div className="min-w-0">
                 <BackupNameEditor
+                  firstRow={row.index === 0}
                   backupId={backup.id}
                   editable={canCreateBackup}
                   nameStore={nameStore}
@@ -404,7 +405,7 @@ const BackupDesktopTable = React.memo(function BackupDesktopTable({
             )
           },
           meta: dataTableColumnMeta(
-            { width: "12rem" },
+            { hideBelow: "md", width: "12rem" },
             {
               cellClassName: "h-auto py-2.5 text-sm text-muted-foreground",
             }
@@ -460,7 +461,7 @@ const BackupDesktopTable = React.memo(function BackupDesktopTable({
           )
         },
         meta: dataTableColumnMeta(
-          { width: "11.25rem" },
+          { hideBelow: "md", width: "11.25rem" },
           { cellClassName: "h-auto py-2.5" }
         ),
       }),
@@ -478,7 +479,7 @@ const BackupDesktopTable = React.memo(function BackupDesktopTable({
         initialState: initialTableState,
         manualSorting: true,
       },
-      virtualization: { estimateRowHeight: 76, overscan: 8 },
+      virtualization: { estimateRowHeight: 76, overscan: 8, rowHeight: "auto" },
     })
   }, [
     canCreate,

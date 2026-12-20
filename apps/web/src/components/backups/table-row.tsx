@@ -61,6 +61,7 @@ import type {
   BackupTargetIdentity,
 } from "@/components/backups/state"
 import { formatBytes } from "@/lib/format-bytes"
+import { tableTimingAttributes } from "@/lib/table-timing"
 
 type BackupAvailabilityTagView = {
   error: string | null
@@ -523,11 +524,13 @@ const CancelBackupButton = React.memo(function CancelBackupButton({
 })
 
 export const BackupNameEditor = React.memo(function BackupNameEditor({
+  firstRow,
   backupId,
   editable,
   nameStore,
   name,
 }: {
+  firstRow?: boolean
   backupId: string
   editable: boolean
   nameStore: BackupNameStore
@@ -645,6 +648,7 @@ export const BackupNameEditor = React.memo(function BackupNameEditor({
         <>
           <p
             className="min-w-0 truncate text-sm leading-6 font-semibold"
+            {...(firstRow && tableTimingAttributes)}
             title={currentName}
           >
             {currentName}

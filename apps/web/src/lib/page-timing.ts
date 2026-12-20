@@ -1,5 +1,6 @@
 import * as React from "react"
 
+import { captureServerTablePaint } from "@/lib/table-timing"
 import { startBrowserSpan, type BrowserSpan } from "@/lib/browser-telemetry"
 
 /**
@@ -7,7 +8,8 @@ import { startBrowserSpan, type BrowserSpan } from "@/lib/browser-telemetry"
  * the start of a fresh tab: when its route resolved, its name painted, its
  * status was confirmed, and its main content was ready. Each milestone is a
  * `performance.measure` entry named `kiln:page:<milestone>`, readable in
- * devtools and by measurement scripts, and a child span of "Page open".
+ * devtools and by measurement scripts. The page span carries all timings,
+ * with child spans for paint milestones only.
  *
  * Every open has an ID. Milestones are marked against the open they belong
  * to, so a page that is leaving cannot mark the one replacing it.
@@ -21,6 +23,9 @@ export type PageMilestone =
   | "table"
 
 type Navigation = "hard" | "client"
+type Startup = "client_entry" | "router_start" | "router_ready"
+type Commit = "shell_commit" | "table_commit"
+type Milestone = PageMilestone | Startup | Commit
 
 interface PageOpen {
   id: number
@@ -35,13 +40,12 @@ interface PageOpen {
   contentSkipped: boolean
   tablePending: boolean
   tableServerRendered: boolean
+  tablePaint?: ReturnType<typeof captureServerTablePaint>
   // When the navigations that led here began, if one was still pending.
   chainStartedAt: number
   // Requested, and painted: a page can request several in one frame.
-  marked: Set<PageMilestone>
-  // What a milestone found, such as which view the content was.
-  details: Map<PageMilestone, Record<string, unknown>>
-  recorded: Set<PageMilestone>
+  marked: Set<Milestone>
+  recorded: Set<Milestone>
   span: BrowserSpan
   timeout: ReturnType<typeof setTimeout> | undefined
 }
@@ -73,6 +77,22 @@ let pendingClientStart: number | undefined
 // Where the pending navigation is going; it may resolve somewhere else.
 let pendingClientPath: string | undefined
 const listeners = new Set<() => void>()
+
+// The router only knows which page to attribute startup to after hydration
+// resolves. Preserve the original timestamps until the monitor mounts.
+const startup = new Map<Startup, number>()
+
+export function markPageStartup(milestone: Startup) {
+  startup.set(milestone, performance.now())
+}
+
+/** Layout effects run during React's commit, before the next frame. */
+export function markPageCommit(milestone: Commit) {
+  const open = current
+  if (open?.navigation !== "hard" || open.recorded.has(milestone)) return
+  record(open, milestone, performance.now())
+  finishIfReady(open)
+}
 
 export function isInstanceRoute(routeId: string): boolean {
   return instanceRoute.test(routeId)
@@ -113,7 +133,6 @@ export function startPageOpen(
     tableServerRendered: false,
     chainStartedAt: startedAt,
     marked: new Set(),
-    details: new Map(),
     recorded: new Set(),
     span: startBrowserSpan("Page open", {
       startedAt,
@@ -133,11 +152,18 @@ export function startPageOpen(
     if (current === open) finishPageOpen("timeout")
   }, maximumOpenMs)
   current = open
+  if (navigation === "hard") {
+    for (const [milestone, at] of startup) record(open, milestone, at)
+    startup.clear()
+  }
   if (navigation === "hard" && typeof document !== "undefined") {
     const table = document.querySelector<HTMLElement>("[data-page-table]")
     const state = table?.dataset.pageTable
     if (state === "loading" || state === "ready" || state === "error") {
       open.tableServerRendered = state !== "loading"
+      if (table && open.tableServerRendered) {
+        open.tablePaint = captureServerTablePaint(table)
+      }
       reportTable(state, Number(table?.dataset.pageRows))
     }
   }
@@ -198,13 +224,20 @@ export function markPageMilestone(
   const open = current
   if (!open || open.id !== openId || open.marked.has(milestone)) return
   open.marked.add(milestone)
-  if (details) open.details.set(milestone, details)
   requestAnimationFrame(() => {
     if (current !== open) return
     // The frame's own timestamp can precede the request in a busy frame;
     // the time the callback runs, just before the paint, cannot.
-    record(open, milestone, paintedTime(open, milestone, performance.now()))
-    open.recorded.add(milestone)
+    const frame = performance.now()
+    if (milestone === "table" && open.tableServerRendered) {
+      recordServerTable(open, frame, details)
+      return
+    }
+    const at =
+      milestone === "identity" && open.identityServerRendered
+        ? firstContentfulPaint(frame)
+        : frame
+    record(open, milestone, at, details)
     finishIfReady(open)
   })
 }
@@ -277,6 +310,7 @@ export function usePageTable(
   React.useLayoutEffect(() => {
     const report = () => reportTable(state, rows)
     report()
+    if (state !== "loading") markPageCommit("table_commit")
     return subscribe(report)
   }, [rows, state])
 }
@@ -292,6 +326,7 @@ function reportTable(state: "loading" | "error" | "ready", rows: number) {
   markPageMilestone("table", open.id, {
     "kiln.page.table_loading": open.tablePending,
     "kiln.page.table_ssr": open.tableServerRendered,
+    "kiln.page.table_source": "frame",
     "kiln.page.table_result":
       state === "error" ? "error" : rows ? "rows" : "empty",
     "kiln.page.table_rows": rows,
@@ -323,36 +358,66 @@ function notify() {
 
 function finishIfReady(open: PageOpen) {
   if (current !== open) return
-  const required: Array<PageMilestone> = [
+  const required: Array<Milestone> = [
     open.navigation === "client" ? "route" : "hydrated",
   ]
   if (isInstanceRoute(open.routeId)) required.push("identity", "status")
-  if (open.tablePending || open.marked.has("table")) required.push("table")
+  // The server's HTML may already have painted before React reaches the
+  // table. Keep the open alive through both sides of that handoff.
+  if (open.tablePending || open.marked.has("table")) {
+    required.push("table")
+    if (open.navigation === "hard") required.push("table_commit")
+  }
   if (contentRoutes.has(open.routeId) && !open.contentSkipped)
     required.push("content")
   if (required.every((milestone) => open.recorded.has(milestone)))
     finishPageOpen("ready")
 }
 
-function paintedTime(
+function recordServerTable(
   open: PageOpen,
-  milestone: PageMilestone,
-  frame: number
-): number {
-  if (
-    !(milestone === "identity" && open.identityServerRendered) &&
-    !(milestone === "table" && open.tableServerRendered)
-  )
-    return frame
-  const firstPaint = performance
-    .getEntriesByType("paint")
-    .find((entry) => entry.name === "first-contentful-paint")
-  return firstPaint ? Math.min(firstPaint.startTime, frame) : frame
+  frame: number,
+  details: Record<string, unknown> | undefined
+) {
+  const read = (retry: boolean) => {
+    if (current !== open) return
+    const paint = open.tablePaint?.()
+    // A warm load may reach this frame before the browser presents the
+    // server HTML. Allow one more frame, keeping the original fallback.
+    if (open.tablePaint && !paint && retry) {
+      requestAnimationFrame(() => read(false))
+      return
+    }
+    const at = paint ?? firstContentfulPaint(frame)
+    record(open, "table", at, {
+      ...details,
+      "kiln.page.table_source": paint
+        ? "element"
+        : at < frame
+          ? "fcp-estimate"
+          : "frame",
+    })
+    finishIfReady(open)
+  }
+  read(true)
 }
 
-function record(open: PageOpen, milestone: PageMilestone, at: number) {
+function firstContentfulPaint(frame: number) {
+  const paint = performance.getEntriesByName(
+    "first-contentful-paint",
+    "paint"
+  )[0]
+  return paint ? Math.min(paint.startTime, frame) : frame
+}
+
+function record(
+  open: PageOpen,
+  milestone: Milestone,
+  at: number,
+  details?: Record<string, unknown>
+) {
+  open.recorded.add(milestone)
   const end = Math.max(open.startedAt, at)
-  const details = open.details.get(milestone)
   performance.measure(`kiln:page:${milestone}`, {
     start: open.startedAt,
     end,
@@ -370,6 +435,7 @@ function record(open: PageOpen, milestone: PageMilestone, at: number) {
   for (const [key, value] of Object.entries(details ?? {})) {
     open.span.setAttribute(key, value)
   }
+  if (!open.marked.has(milestone)) return
   startBrowserSpan(`Page ${milestone}`, {
     parent: open.span,
     startedAt: open.startedAt,
