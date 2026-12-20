@@ -46,10 +46,8 @@ import { databaseTable } from "@/lib/database-config"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { relayRpc } from "@/lib/relay-connection"
 import { listPersistedRelays, type PersistedRelay } from "@/lib/relay-registry"
-import {
-  readRelayVolumes,
-  scheduledAppTargets,
-} from "@/server/app-backups.server"
+import { readRelayVolumes } from "@/lib/volume-reads.server"
+import { scheduledAppTargets } from "@/server/app-backups.server"
 import {
   backupTargetSupportsIncremental,
   type BackupTargetKind,

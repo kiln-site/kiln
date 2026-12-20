@@ -945,10 +945,9 @@ export class RelayStateStore extends Context.Service<
       ReadonlyArray<RelayStoredInstanceName>,
       RelayStateError
     >
-    readonly listVolumeNames: () => Effect.Effect<
-      ReadonlyArray<RelayStoredVolumeName>,
-      RelayStateError
-    >
+    readonly listVolumeNames: (
+      volumeIds?: ReadonlyArray<string>
+    ) => Effect.Effect<ReadonlyArray<RelayStoredVolumeName>, RelayStateError>
     /** Disk limits by instance ID; one without a row has no limit. */
     readonly listDiskLimits: (
       kind: RelayDiskLimitKind
@@ -1078,8 +1077,11 @@ export class RelayStateStore extends Context.Service<
     readonly deleteVolumeName: (
       volumeId: string
     ) => Effect.Effect<void, RelayStateError>
-    readonly listAppVolumeReferences: () => Effect.Effect<
-      ReadonlyArray<RelayAppVolumeReference>,
+    readonly listAppVolumeReferences: (
+      appId?: string
+    ) => Effect.Effect<ReadonlyArray<RelayAppVolumeReference>, RelayStateError>
+    readonly listVolumeClients: () => Effect.Effect<
+      ReadonlyArray<{ id: string; name: string }>,
       RelayStateError
     >
     readonly listVolumeReferenceImports: () => Effect.Effect<
@@ -4783,15 +4785,17 @@ const makeRelayStateStore = Effect.gen(function* () {
           ORDER BY instance_id ASC
         `
       ),
-    listVolumeNames: () =>
-      run(
-        "list_volume_names",
-        sql<RelayStoredVolumeName>`
-          SELECT volume_id AS volumeId, name
-          FROM relay_volume_names
-          ORDER BY volume_id ASC
-        `
-      ),
+    listVolumeNames: (ids) =>
+      ids?.length === 0
+        ? Effect.succeed([])
+        : run(
+            "list_volume_names",
+            sql<RelayStoredVolumeName>`
+              SELECT volume_id AS volumeId, name
+              FROM relay_volume_names
+              ${ids ? sql`WHERE volume_id IN ${sql.in(ids)}` : sql``}
+            `
+          ),
     listRuntimeRecoveries: () =>
       run("list_runtime_recoveries", runtimeRecoveries()),
     listDiskLimits: (kind) =>
@@ -5266,13 +5270,21 @@ const makeRelayStateStore = Effect.gen(function* () {
           DELETE FROM relay_volume_names WHERE volume_id = ${volumeId}
         `.pipe(Effect.asVoid)
       ),
-    listAppVolumeReferences: () =>
+    listAppVolumeReferences: (appId) =>
       run(
         "list_app_volume_references",
         sql<RelayAppVolumeReference>`
           SELECT client_id AS clientId, app_id AS appId, volume_id AS volumeId
           FROM relay_app_volume_references
+          ${appId === undefined ? sql`` : sql`WHERE app_id = ${appId}`}
           ORDER BY client_id ASC, app_id ASC, volume_id ASC
+        `
+      ),
+    listVolumeClients: () =>
+      run(
+        "list_volume_clients",
+        sql<{ id: string; name: string }>`
+          SELECT id, name FROM relay_clients WHERE revoked_at IS NULL ORDER BY created_at ASC
         `
       ),
     listVolumeReferenceImports: () =>

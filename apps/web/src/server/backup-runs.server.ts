@@ -32,7 +32,7 @@ import { dispatchBackupTask } from "@/lib/backup-reconciliation"
 import type { BackupAction } from "@/lib/backup-target-permissions"
 import { relayRpc } from "@/lib/relay-connection"
 import { activeRelay, type PersistedRelay } from "@/lib/relay-registry"
-import { readRelayVolumes } from "@/server/app-backups.server"
+import { readRelayVolumes } from "@/lib/volume-reads.server"
 import {
   requireAppsPermission,
   requireBackupTargetPermission,

@@ -1,7 +1,6 @@
 import {
   appBackupVolumes,
   backupUnfinishedRestoresSchema,
-  relayVolumesSchema,
   type BackupTarget,
   type BackupUnfinishedRestore,
   type RelayVolumes,
@@ -12,6 +11,7 @@ import {
   listTargetBackupsEffect,
   type BackupCatalogRecord,
 } from "@/effect/backups"
+import { readAppVolumes, readRelayVolumes } from "@/lib/volume-reads.server"
 import { InvalidRequestError, StateConflictError } from "@/effect/errors"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { recoverPromise } from "@/effect/promise"
@@ -30,7 +30,7 @@ import { grantsAllowBackup } from "@/lib/backup-target-permissions"
 import { relayRpc } from "@/lib/relay-connection"
 import {
   activeRelay,
-  listPersistedRelays,
+  listEnabledRelays,
   type PersistedRelay,
 } from "@/lib/relay-registry"
 import { requireBackupTargetRestore } from "@/server/backup-target-access.server"
@@ -53,13 +53,25 @@ export async function getAppBackupsHandler(
     relayId: relay.id,
     user,
   })
+  const planRead = appBackupPlan(relay.id, data.appId)
   const [listing, unfinished, plan] = await Promise.all([
-    recoverPromise(
-      () => readRelayVolumes(relay, user.id),
-      () => null
+    planRead.then((plan) =>
+      recoverPromise(
+        () =>
+          readAppVolumes(
+            relay,
+            {
+              view: "app-backups",
+              appId: data.appId,
+              configured: plan?.configured ?? [],
+            },
+            { subject: user.id }
+          ),
+        () => null
+      )
     ),
     unfinishedRestores(relay, user.id),
-    appBackupPlan(relay.id, data.appId),
+    planRead,
   ])
   const targets = appTargets(data.appId, listing, plan?.configured)
   // A volume's backups are its own to see, whichever App's backup made
@@ -213,7 +225,7 @@ export function missingAppVolumes(
  * their targets, on every Relay the user can see backups of them on.
  */
 export async function listUnfinishedRestoresHandler(user: AuthenticatedUser) {
-  const relays = (await listPersistedRelays()).filter((relay) => relay.enabled)
+  const relays = await listEnabledRelays()
   const admin = isPlatformAdmin(user)
   const grants = admin ? [] : await listUserGrants(user.id)
   const found = await Promise.all(
@@ -294,17 +306,6 @@ export async function resolveUnfinishedRestoreHandler(
   )
   if (backup) publishBackupChange(relay.id, backup.id)
   return { resolved: true as const }
-}
-
-export async function readRelayVolumes(
-  relay: PersistedRelay,
-  // Who asks, for the Relay's audit; none when Hearth asks for itself.
-  userId?: string,
-  timeoutMs = 30_000
-): Promise<RelayVolumes> {
-  return relayVolumesSchema.parse(
-    await relayRpc(relay, "relay.volumes.read", {}, timeoutMs, userId)
-  )
 }
 
 // A Relay that can't be asked, or doesn't know the request, has none to

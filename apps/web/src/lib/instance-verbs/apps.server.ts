@@ -47,7 +47,7 @@ import {
   publishAppChange,
   updateAppConfigHandler,
 } from "@/server/app-access"
-import { readRelayVolumes } from "@/server/app-backups.server"
+import { readRelayVolumes } from "@/lib/volume-reads.server"
 import type { AppPortChange } from "@/server/app-ports.server"
 
 import {

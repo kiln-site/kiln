@@ -17,7 +17,7 @@ import {
   warns,
   type MigratedKind,
 } from "@/lib/resource-migration-kinds/kind.server"
-import { readRelayVolumes } from "@/server/app-backups.server"
+import { readRelayVolumes, readVolumeTable } from "@/lib/volume-reads.server"
 
 // A Kiln volume is its Relay's: Hearth keeps no record of one, it has no
 // owner or access of its own, and nothing about it is stopped or started.
@@ -41,7 +41,10 @@ export const volumes: MigratedKind = {
       createHash("sha1").update(`kiln.volume.copy\n${createKey}`).digest("hex")
     ),
   describe: async (source, id, subject) => {
-    const volume = await relayVolume(source, id, subject)
+    const volume =
+      (await readVolumeTable(source, subject)).volumes.find(
+        (entry) => entry.id === id
+      ) ?? null
     return (
       volume && {
         limits: null,

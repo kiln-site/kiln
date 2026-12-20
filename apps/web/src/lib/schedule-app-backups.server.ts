@@ -9,7 +9,8 @@ import type { RelayVolumes } from "@workspace/contracts"
 import { recoverPromise } from "@/effect/promise"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { listPersistedRelays } from "@/lib/relay-registry"
-import { appTargets, readRelayVolumes } from "@/server/app-backups.server"
+import { readRelayVolumes } from "@/lib/volume-reads.server"
+import { appTargets } from "@/server/app-backups.server"
 import { requireAppsPermission } from "@/server/backup-target-access.server"
 
 /**

@@ -128,6 +128,7 @@ import {
   APP_SERVICE,
   relayOwnerLabel,
   relayOwnerLabels,
+  appFilters,
   relayOwnsLabels,
   relayResourceNames,
   type RelayResourceNames,
@@ -4059,12 +4060,6 @@ function labelArguments(labels: Readonly<Record<string, string>>) {
     "--label",
     `${key}=${value}`,
   ])
-}
-
-function appFilters(appId: string) {
-  return {
-    label: [`${KIND_LABEL}=${APP_KIND}`, `${ID_LABEL}=${physicalKey(appId)}`],
-  }
 }
 
 function containerService(

@@ -5,9 +5,9 @@ import {
   ResourceNotFoundError,
   StateConflictError,
 } from "@/effect/errors"
+import { readAppVolumes } from "@/lib/volume-reads.server"
 import {
   relaySnapshotSchema,
-  relayVolumesSchema,
   type AccessGrantScopeType,
   type BackupArtifactKind,
   type BackupDownloadFormat,
@@ -54,9 +54,7 @@ import {
   type AccessGrant,
 } from "@/lib/access-control"
 import { hasBackupPermission } from "@/lib/backup-access"
-import {
-  appBackupPermission,
-} from "@/lib/backup-target-permissions"
+import { appBackupPermission } from "@/lib/backup-target-permissions"
 import {
   requireBackupTargetPermission,
   requireBackupTargetRestore,
@@ -321,9 +319,8 @@ export async function cancelBackupHandler(
   // Finished before it could be stopped: a bucket copy it uploaded waits for
   // Hearth to see it, as after any report of a create that succeeded.
   if (changed && task.status === "succeeded") {
-    const { requestBucketCopyChecks } = await import(
-      "@/lib/bucket-copy-checks.server"
-    )
+    const { requestBucketCopyChecks } =
+      await import("@/lib/bucket-copy-checks.server")
     requestBucketCopyChecks()
   }
   if (task.status !== "cancelled") {
@@ -1139,16 +1136,13 @@ async function appBackupFilter(
       loadAppConfigEffect(app.relayId, app.appId)
     ),
     recoverPromise(
-      async () => {
-        const relay = (await listPersistedRelays()).find(
-          (candidate) => candidate.id === app.relayId && candidate.enabled
-        )
-        return relay
-          ? relayVolumesSchema.parse(
-              await relayRpc(relay, "relay.volumes.read", {}, 10_000, userId)
-            )
-          : null
-      },
+      // Saved IDs are unioned in below, including ones the Relay hasn't imported.
+      async () =>
+        readAppVolumes(
+          await activeRelay(app.relayId),
+          { view: "app-backups", appId: app.appId, configured: [] },
+          { subject: userId, timeoutMs: 10_000 }
+        ),
       () => null
     ),
   ])

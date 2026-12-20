@@ -9,6 +9,7 @@ import {
   type RelayUncoveredMount,
   type RelayVolume,
   type RelayVolumeMount,
+  type RelayVolumeRead,
   type RelayVolumeUser,
 } from "@workspace/contracts"
 
@@ -23,6 +24,7 @@ import type { RelayStateStore } from "./effect/state.js"
 import { traceRelayEffect } from "./effect/runtime.js"
 import { instanceIdFrom, physicalKey } from "./instance-keys.js"
 import {
+  appFilters,
   relayOwnerLabels,
   relayOwnsLabels,
   relayResourceNames,
@@ -225,43 +227,53 @@ export class RelayVolumes {
   }
 
   /**
-   * Every volume, the Relay's own first, with what mounts each, the Apps
-   * that use each, and what Apps' containers mount that no volume Kiln
-   * manages holds.
+   * Only the table and App page display sizes. Docker can measure only the
+   * whole daemon, so coverage and safety reads never start a measurement.
    */
-  list() {
+  list(
+    read: Exclude<RelayVolumeRead, { view: "names" }> = { view: "inventory" }
+  ) {
     return Effect.gen({ self: this }, function* () {
+      const appId = "appId" in read ? read.appId : undefined
+      yield* Effect.annotateCurrentSpan("volume.view", read.view)
       const [inventory, own, protection, host] = yield* Effect.all(
         [
-          this.#inventory(),
-          this.#ownVolume(),
+          this.#inventory(
+            appId,
+            read.view === "app-backups" ? read.configured : []
+          ),
+          appId ? Effect.succeed(null) : this.#ownVolume(),
           this.protection(),
-          Effect.promise(() => this.#hostDataDirectory()),
+          read.view === "table"
+            ? Effect.succeed(null)
+            : Effect.promise(() => this.#hostDataDirectory()),
         ],
         { concurrency: "unbounded" }
       )
-      const measuring = this.#measureSizes([
-        ...(own ? [own.Name] : []),
-        ...inventory.volumes.map((volume) => volume.dockerName),
-      ])
+      const measuring =
+        (read.view === "table" || read.view === "app") &&
+        this.#measureSizes([
+          ...(own ? [own.Name] : []),
+          ...inventory.volumes.map((volume) => volume.dockerName),
+        ])
       const sizes = this.#sizes.values
       const sized = (volume: Omit<RelayVolume, "sizeBytes">): RelayVolume => ({
         ...volume,
         sizeBytes: sizes.get(volume.dockerName) ?? null,
       })
-      const managed = new Set(
-        inventory.volumes.map((volume) => volume.dockerName)
-      )
       return {
         measuring,
         missing: inventory.missing,
         protection,
-        uncovered: uncoveredMounts(
-          this.#config,
-          inventory.containers,
-          managed,
-          host
-        ),
+        uncovered:
+          host === null
+            ? []
+            : uncoveredMounts(
+                this.#config,
+                inventory.containers,
+                new Set(inventory.volumes.map((volume) => volume.dockerName)),
+                host
+              ),
         volumes: [
           ...(own
             ? [
@@ -305,7 +317,7 @@ export class RelayVolumes {
    */
   size(id: string) {
     return Effect.gen({ self: this }, function* () {
-      const listed = yield* this.list()
+      const listed = yield* this.list({ view: "table" })
       const volume = listed.volumes.find((candidate) => candidate.id === id)
       if (!volume) return null
       if (volume.sizeBytes !== null) return volume.sizeBytes
@@ -319,21 +331,30 @@ export class RelayVolumes {
     )
   }
 
-  // Every managed volume without its size, with the containers on the
-  // daemon and what each mounts.
-  #inventory() {
+  // A configured volume can be unmounted and its Docker name can predate
+  // a rename. Match the managed labels in one list, before building rows.
+  #inventory(appId?: string, saved: ReadonlyArray<string> = []) {
     return Effect.gen({ self: this }, function* () {
-      const [kiln, containers, names, uses] = yield* Effect.all(
+      const [kiln, listed, names, uses] = yield* Effect.all(
         [
           this.#volumes(),
-          this.#engine.listContainers({ all: true }),
-          this.#state.listVolumeNames(),
-          this.#configuredUses(),
+          this.#engine.listContainers({
+            all: true,
+            ...(appId && { filters: appFilters(appId) }),
+          }),
+          appId ? Effect.succeed(null) : this.#state.listVolumeNames(),
+          this.#configuredUses(appId),
         ],
         { concurrency: "unbounded" }
       )
+      const containers = appId
+        ? listed.filter(
+            ({ Labels }) =>
+              relayOwnsLabels(this.#config, Labels) &&
+              instanceIdFrom(Labels?.[APP_ID_LABEL]) === appId
+          )
+        : listed
       const mounts = volumeMounts(containers, relayContainerId())
-      const named = new Map(names.map((entry) => [entry.volumeId, entry.name]))
       const configured = new Map<string, Array<string>>()
       for (const use of uses) {
         configured.set(use.volumeId, [
@@ -341,20 +362,30 @@ export class RelayVolumes {
           use.appId,
         ])
       }
-      const volumes = kiln.map((volume) => {
-        const id = volume.Labels?.[ID_LABEL] ?? null
+      const savedIds = new Set(saved)
+      const relevant = appId
+        ? kiln.filter(
+            (volume) =>
+              mounts.has(volume.Name) ||
+              configured.has(volume.Labels?.[ID_LABEL] ?? "") ||
+              savedIds.has(volume.Labels?.[ID_LABEL] ?? "")
+          )
+        : kiln
+      const overrides =
+        names ??
+        (yield* this.#state.listVolumeNames(
+          relevant.map((volume) => volume.Labels![ID_LABEL]!)
+        ))
+      const named = new Map(
+        overrides.map((entry) => [entry.volumeId, entry.name])
+      )
+      const volumes = relevant.map((volume) => {
+        const { id, name } = volumeIdentity(volume, named)
         return volumeView(
           volume,
           mounts,
-          {
-            id,
-            kind: "kiln",
-            name:
-              (id ? named.get(id) : undefined) ??
-              volume.Labels?.[NAME_LABEL] ??
-              volume.Name,
-          },
-          id ? configured.get(id) : []
+          { id, kind: "kiln", name },
+          configured.get(id)
         )
       })
       // A volume an App names that isn't here: removed behind Kiln's back,
@@ -468,7 +499,7 @@ export class RelayVolumes {
       yield* Effect.annotateCurrentSpan({ "relay.app_id": appId })
       const existing = yield* this.#volumes()
       const named = new Set(
-        (yield* this.#state.listAppVolumeReferences()).flatMap((use) =>
+        (yield* this.#state.listAppVolumeReferences(appId)).flatMap((use) =>
           use.clientId === COMPOSE_REFERENCES && use.appId === appId
             ? [use.volumeId]
             : []
@@ -586,7 +617,7 @@ export class RelayVolumes {
    * deleting it reads.
    */
   appVolumeIds(appId: string) {
-    return this.#inventory().pipe(
+    return this.#inventory(appId).pipe(
       Effect.map(({ volumes }) =>
         volumes.flatMap((volume) =>
           volume.id !== null &&
@@ -614,7 +645,7 @@ export class RelayVolumes {
         return Effect.succeed(known.mountpoint)
       }
       const epoch = this.#appMountpointsEpoch
-      return this.#inventory().pipe(
+      return this.#inventory(appId).pipe(
         Effect.flatMap(({ volumes }) => {
           const volume = volumes.find((candidate) => candidate.id === id)
           if (
@@ -689,10 +720,10 @@ export class RelayVolumes {
   /** The managed volumes with these Docker names, by ID. */
   idsByDockerName(dockerNames: ReadonlyArray<string>) {
     const names = new Set(dockerNames)
-    return this.#inventory().pipe(
-      Effect.map(({ volumes }) =>
+    return this.#volumes().pipe(
+      Effect.map((volumes) =>
         volumes.flatMap((volume) =>
-          volume.id !== null && names.has(volume.dockerName) ? [volume.id] : []
+          names.has(volume.Name) ? [volume.Labels![ID_LABEL]!] : []
         )
       ),
       Effect.withSpan("RelayVolumes.idsByDockerName")
@@ -715,7 +746,10 @@ export class RelayVolumes {
    */
   protection() {
     return Effect.all(
-      [this.#state.listClients(), this.#state.listVolumeReferenceImports()],
+      [
+        this.#state.listVolumeClients(),
+        this.#state.listVolumeReferenceImports(),
+      ],
       { concurrency: "unbounded" }
     ).pipe(
       Effect.map(([clients, imports]) => {
@@ -762,7 +796,7 @@ export class RelayVolumes {
     return Effect.gen({ self: this }, function* () {
       yield* Effect.annotateCurrentSpan({ "relay.app_id": appId })
       const before = new Set(
-        (yield* this.#state.listAppVolumeReferences()).flatMap((use) =>
+        (yield* this.#state.listAppVolumeReferences(appId)).flatMap((use) =>
           use.clientId === clientId && use.appId === appId ? [use.volumeId] : []
         )
       )
@@ -867,6 +901,7 @@ export class RelayVolumes {
    * waits as long before the next try. Whether a measure is running.
    */
   #measureSizes(names: ReadonlyArray<string>): boolean {
+    if (!names.length) return false
     if (this.#measuring) return true
     const now = Date.now()
     if (now - this.#measureFailedAt < SIZE_REFRESH_MS) return false
@@ -922,15 +957,49 @@ export class RelayVolumes {
     return `${prefix}kiln-${id.slice(0, 8)}-${relayVolumeSlug(name)}`
   }
 
+  // Resolve names without asking about mounts, coverage or sizes. An ID
+  // always names a managed volume. A name can also name the Relay's own.
+  names(id: string | null) {
+    return Effect.gen({ self: this }, function* () {
+      const [kiln, own, overrides] = yield* Effect.all(
+        [
+          this.#volumes(id),
+          id ? Effect.succeed(null) : this.#ownVolume(),
+          this.#state.listVolumeNames(id ? [id] : undefined),
+        ],
+        { concurrency: "unbounded" }
+      )
+      const named = new Map(
+        overrides.map((entry) => [entry.volumeId, entry.name])
+      )
+      return {
+        volumes: [
+          ...(own
+            ? [{ id: null, name: "Relay data", dockerName: own.Name }]
+            : []),
+          ...kiln.map((volume) => volumeIdentity(volume, named)),
+        ],
+      }
+    }).pipe(Effect.withSpan("RelayVolumes.names"))
+  }
+
   // The volumes Kiln made on this Relay, not another's sharing the daemon.
-  #volumes() {
+  #volumes(id: string | null = null) {
     return this.#engine
-      .listVolumes({ filters: { label: [`${KIND_LABEL}=${VOLUME_KIND}`] } })
+      .listVolumes({
+        filters: {
+          label: [
+            `${KIND_LABEL}=${VOLUME_KIND}`,
+            ...(id ? [`${ID_LABEL}=${id}`] : []),
+          ],
+        },
+      })
       .pipe(
         Effect.map((volumes) =>
           volumes.filter(
             (volume) =>
               relayOwnsLabels(this.#config, volume.Labels) &&
+              (!id || volume.Labels?.[ID_LABEL] === id) &&
               /^[a-f0-9]{40}$/u.test(volume.Labels?.[ID_LABEL] ?? "")
           )
         )
@@ -941,13 +1010,13 @@ export class RelayVolumes {
   // them, of Apps still on the Relay: every App has its network from when
   // it's made until it's deleted, so a deleted App's leftover record
   // protects nothing, nor does what a revoked Hearth sent.
-  #configuredUses() {
+  #configuredUses(appId?: string) {
     return Effect.all(
       [
-        this.#state.listAppVolumeReferences(),
-        this.#state.listClients(),
+        this.#state.listAppVolumeReferences(appId),
+        this.#state.listVolumeClients(),
         this.#engine.listNetworks({
-          filters: { label: [`${KIND_LABEL}=app`] },
+          filters: appId ? appFilters(appId) : { label: [`${KIND_LABEL}=app`] },
         }),
       ],
       { concurrency: "unbounded" }
@@ -973,7 +1042,7 @@ export class RelayVolumes {
   }
 
   #required(id: string) {
-    return this.#volumes().pipe(
+    return this.#volumes(id).pipe(
       Effect.flatMap((volumes) => {
         const volume = volumes.find((entry) => entry.Labels?.[ID_LABEL] === id)
         return volume
@@ -1023,6 +1092,18 @@ export function relayVolumeDockerName(
             ?.Name ?? null
       )
     )
+}
+
+function volumeIdentity(
+  volume: DockerVolume,
+  names: ReadonlyMap<string, string>
+) {
+  const id = volume.Labels![ID_LABEL]!
+  return {
+    id,
+    dockerName: volume.Name,
+    name: names.get(id) ?? volume.Labels?.[NAME_LABEL] ?? volume.Name,
+  }
 }
 
 function volumeView(

@@ -54,7 +54,7 @@ import {
   type MigrationSide,
 } from "@/lib/resource-migration-kinds/kind.server"
 import { resolveScopeAuthorization } from "@/lib/scope-authorization.server"
-import { readRelayVolumes } from "@/server/app-backups.server"
+import { readRelayVolumes } from "@/lib/volume-reads.server"
 
 // An App is its configuration, which Hearth keeps, the folder its Relay
 // keeps for it, and the volumes it writes to. Its copy is made with the

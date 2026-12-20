@@ -1,8 +1,9 @@
 import { verifyAction } from "./policy-verification.server"
 import { deletionRules } from "@/effect/security-policies"
+import { readVolumeNames } from "@/lib/volume-reads.server"
 import { instanceKind } from "@workspace/contracts"
 import { getRequest } from "@tanstack/react-start/server"
-import { relayVolumesSchema, type AccessPermission } from "@workspace/contracts"
+import type { AccessPermission } from "@workspace/contracts"
 
 import { listAppRecordsEffect } from "@/effect/managed-apps"
 import { listManagedDatabaseRecordsEffect } from "@/effect/managed-databases"
@@ -18,7 +19,6 @@ import {
   instanceDeletionName,
   requireDeleteConfirmation,
 } from "@/lib/delete-confirmation.server"
-import { relayRpc } from "@/lib/relay-connection"
 import { activeRelay } from "@/lib/relay-registry"
 import {
   cancelResourceDeletion,
@@ -245,13 +245,9 @@ async function resourceName(target: ResourceDeletionTarget): Promise<string> {
     )
   }
   if (target.kind === "volume") {
-    const { volumes } = relayVolumesSchema.parse(
-      await relayRpc(
-        await activeRelay(target.relayId),
-        "relay.volumes.read",
-        {},
-        30_000
-      )
+    const { volumes } = await readVolumeNames(
+      await activeRelay(target.relayId),
+      target.resourceId
     )
     return (
       volumes.find((volume) => volume.id === target.resourceId)?.name ??
