@@ -570,23 +570,17 @@ export function ChangeVariable({
                   className="font-mono"
                 />
               </label>
-              {choices.isError ? (
+              {choices.isLoadingError ? (
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => void choices.refetch()}
                 >
-                  Retry loading scopes
+                  Some scopes couldn’t load. Retry
                 </Button>
               ) : null}
               <InstancePickerField
-                label={
-                  choices.isPending
-                    ? "Loading scopes…"
-                    : choices.isError && !choices.data
-                      ? "Scope (limited choices)"
-                      : "Scope"
-                }
+                label={choices.isPending ? "Loading scopes…" : "Scope"}
                 disabled={choices.isPending}
                 title="Choose a scope"
                 value={scope ? <ScopeCard scope={scope} /> : null}

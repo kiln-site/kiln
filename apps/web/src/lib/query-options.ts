@@ -17,11 +17,7 @@ import type { BackupTarget } from "@workspace/contracts"
 import { getAccessCapabilities, getInvitationPreview } from "@/server/access"
 import type { InvitationReference } from "@/lib/invitation-auth"
 import { getAppDestinations } from "@/server/app-destinations"
-import {
-  getValueLibrary,
-  getVariableScopes,
-  getVariableTable,
-} from "@/server/shared-values"
+import { getVariableScopes, getVariableTable } from "@/server/shared-values"
 import { listUsers } from "@/server/users"
 import { getActivity } from "@/server/activity"
 import {
@@ -471,11 +467,6 @@ export const variableScopesQueryOptions = queryOptions({
   queryKey: [...queryKeys.sharedValues, "scopes"] as const,
   queryFn: ({ signal }) => getVariableScopes({ signal }),
   staleTime: 30_000,
-})
-
-export const valueLibraryQueryOptions = queryOptions({
-  queryKey: queryKeys.sharedValues,
-  queryFn: ({ signal }) => getValueLibrary({ signal }),
 })
 
 export function adminUsersQueryOptions(search: string) {

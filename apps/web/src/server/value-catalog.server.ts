@@ -71,6 +71,8 @@ import { operation, signedIn } from "@/operations/operation"
 import { groupDatabaseConnection } from "@/server/group-bricks.server"
 import { memberAccessEffect } from "@/server/instance-group-access.server"
 
+type LabeledScope = ValueScope & { label: string; relayId?: string }
+
 interface VariableRow extends RowDataPacket {
   id: string
   name: string
@@ -144,7 +146,7 @@ const variableDirectory = Effect.fn("SharedValues.directory")(function* (
     permission: Parameters<typeof grantsAllowPermission>[1],
     target: Parameters<typeof grantsAllowPermission>[2]
   ) => admin || grantsAllowPermission(grants, permission, target)
-  const scopes: Array<ValueScope & { label: string; relayId?: string }> = [
+  const scopes: LabeledScope[] = [
     { id: user.id, kind: "personal", label: "Personal" },
   ]
   for (const tag of tags)
@@ -183,7 +185,7 @@ const variableRows = Effect.fn("SharedValues.saved")(function* (
 
 function savedSources(
   rows: ReadonlyArray<VariableRow>,
-  scopes: Effect.Success<ReturnType<typeof variableDirectory>>["scopes"],
+  scopes: LabeledScope[],
   tagMembers?: Map<string, string[]>
 ) {
   const sources: ValueSource[] = []
