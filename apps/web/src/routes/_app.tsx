@@ -1,4 +1,6 @@
 import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
+import { createServerOnlyFn } from "@tanstack/react-start"
+import { currentRealtimeCursor } from "@/lib/realtime-source.server"
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
 
 import { PersonalViewRecovery } from "@/components/personal-view-recovery"
@@ -19,9 +21,12 @@ import {
 import { isKilnPage, kilnDocument } from "@/lib/admin-view"
 import { RememberPage } from "@/lib/recent-pages"
 
+const renderCursor = createServerOnlyFn(() => currentRealtimeCursor())
+
 export const Route = createFileRoute("/_app")({
   staleTime: Infinity,
   beforeLoad: async ({ context, location }) => {
+    const cursor = import.meta.env.SSR ? renderCursor() : null
     const { user } = await context.queryClient.ensureQueryData(
       authStateQueryOptions()
     )
@@ -47,7 +52,7 @@ export const Route = createFileRoute("/_app")({
       throw redirect({ href: location.href, reloadDocument: true })
     }
     await context.queryClient.ensureQueryData(accessCapabilitiesQueryOptions())
-    return { user }
+    return { user, cursor }
   },
   // The sidebar and command menu list and count what the user can reach
   // from Hearth's own records. Load them with the frame so it renders
@@ -76,6 +81,7 @@ export const Route = createFileRoute("/_app")({
       // only decoration, so failing to load them never fails the page.
       context.queryClient.prefetchQuery(iconIndexQueryOptions()),
     ])
+    return context.cursor
   },
   component: AuthenticatedApp,
   notFoundComponent: ({ data }) =>

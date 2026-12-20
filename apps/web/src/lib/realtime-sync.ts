@@ -50,6 +50,7 @@ const maximumRememberedEvents = 512
 const maximumRecoveryRetryDelayMs = 30_000
 
 export interface RealtimeSyncOptions {
+  renderCursor?: { epoch: string; sequence: number } | null
   /**
    * Runs during each access refresh, once the viewer's session and
    * capabilities are reread and before shown reads refetch: revalidate
@@ -469,9 +470,20 @@ export function startRealtimeSync(
         reconnectAccess(event.sequence)
         return
       }
+      // The opening reset consumes one sequence number. If it immediately
+      // follows the server render, no change was published during the gap.
+      // Still recover Relay state. Every reconnect, gap or restart takes
+      // the usual refresh path, as does a page opened without SSR.
+      const cursor = options.renderCursor
+      const uninterrupted =
+        initialEpoch &&
+        !reauthorize &&
+        !event.clear &&
+        cursor?.epoch === event.epoch &&
+        cursor.sequence + 1 === event.sequence
       requestReset(
         event.sequence,
-        event.hearth || (epochChanged && !initialEpoch),
+        (event.hearth && !uninterrupted) || (epochChanged && !initialEpoch),
         reauthorize
       )
       return

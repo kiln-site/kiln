@@ -443,9 +443,8 @@ export async function openAuthorizedRealtimeStream(input: {
         controller = nextController
         // A page built for another Hearth reloads (see `hearth-build.ts`).
         tryEnqueue(hearthBuildFrame, true)
-        // The stream is intentionally not replayed. Refresh active Hearth
-        // collections on every connection so a mutation that happened while
-        // this tab was disconnected cannot leave an Infinity-stale domain.
+        // The stream is not replayed. Request a refresh on every connection.
+        // Only a document that can account for the entire gap can skip it.
         enqueueReset(undefined, false, true)
         heartbeat = setInterval(() => {
           if (!closed) tryEnqueue(heartbeatFrame)

@@ -1,13 +1,17 @@
 import * as React from "react"
 import { useDbClient } from "@tanstack/react-db"
 import { useQueryClient } from "@tanstack/react-query"
-import { useRouter } from "@tanstack/react-router"
+import { useLoaderData, useRouter } from "@tanstack/react-router"
 
 import { getRelayInstancesCollection } from "@/lib/collections/relay-instances"
 import { startRealtimeSync } from "@/lib/realtime-sync"
 
 export const RealtimeSync = React.memo(function RealtimeSync() {
   const router = useRouter()
+  const cursor = useLoaderData({ from: "/_app" })
+  // Only the initial render can bridge the gap to the first stream.
+  // Client-side loader invalidations must not reconnect that stream.
+  const [renderCursor] = React.useState(cursor)
   const dbClient = useDbClient()
   const queryClient = useQueryClient()
 
@@ -16,6 +20,7 @@ export const RealtimeSync = React.memo(function RealtimeSync() {
   React.useEffect(
     () =>
       startRealtimeSync(queryClient, getRelayInstancesCollection(dbClient), {
+        renderCursor,
         onAccessChange: async () => {
           // A preloaded match can still hold a resource the user lost.
           // Reuse each route's normal guards and fallback destinations.
@@ -31,7 +36,7 @@ export const RealtimeSync = React.memo(function RealtimeSync() {
           })
         },
       }),
-    [dbClient, queryClient, router]
+    [dbClient, queryClient, renderCursor, router]
   )
 
   return null
