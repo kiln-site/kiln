@@ -20,12 +20,7 @@ import {
 } from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 import type { SyntaxCodeEditorHandle } from "@/components/syntax-code-editor"
-import { loadSyntaxCodeEditorModule } from "@/lib/syntax-editor-module-preload"
-
-const SyntaxCodeEditor = React.lazy(async () => {
-  const module = await loadSyntaxCodeEditorModule()
-  return { default: module.SyntaxCodeEditor }
-})
+import { CodeEditor } from "@/components/code-editor"
 
 const ignoreEditorChange = () => undefined
 const ignoreSearchOpenChange = () => undefined
@@ -281,28 +276,27 @@ export function CodeDocumentPanel({
 
       <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
         {alternateView ?? (
-          <React.Suspense fallback={<CodeViewerLoadingState />}>
-            <SyntaxCodeEditor
-              ref={editorRef}
-              ariaLabel={edit ? `Edit ${title}` : `View ${title}`}
-              disabled={false}
-              fontSize={edit ? 13 : 12}
-              cursorAt={cursorAt}
-              onChange={edit?.onChange ?? ignoreEditorChange}
-              onSearchOpenChange={ignoreSearchOpenChange}
-              originalValue={edit?.original ?? content}
-              path={languagePath}
-              placeholder={edit?.placeholder}
-              suggestions={edit?.suggestions}
-              redactSensitive={false}
-              readOnly={!edit}
-              searchOpen={false}
-              searchQuery=""
-              showChanges={false}
-              value={content}
-              wrapLines={wrapLines}
-            />
-          </React.Suspense>
+          <CodeEditor
+            loadingFallback={<CodeViewerLoadingState />}
+            ref={editorRef}
+            ariaLabel={edit ? `Edit ${title}` : `View ${title}`}
+            disabled={false}
+            fontSize={edit ? 13 : 12}
+            cursorAt={cursorAt}
+            onChange={edit?.onChange ?? ignoreEditorChange}
+            onSearchOpenChange={ignoreSearchOpenChange}
+            originalValue={edit?.original ?? content}
+            path={languagePath}
+            placeholder={edit?.placeholder}
+            suggestions={edit?.suggestions}
+            redactSensitive={false}
+            readOnly={!edit}
+            searchOpen={false}
+            searchQuery=""
+            showChanges={false}
+            value={content}
+            wrapLines={wrapLines}
+          />
         )}
       </div>
 

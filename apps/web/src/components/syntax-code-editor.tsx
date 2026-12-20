@@ -14,6 +14,7 @@ import {
   type EnvironmentSuggestion,
 } from "@/lib/environment-suggestions"
 import * as React from "react"
+import { Result } from "effect"
 import { indentLess, indentMore } from "@codemirror/commands"
 import {
   HighlightStyle,
@@ -761,6 +762,9 @@ export const SyntaxCodeEditor = React.forwardRef<
   },
   ref
 ) {
+  // Event-driven transactions and plugin callbacks run outside React.
+  // Surface their failures to the same boundary as a failed mount.
+  const [failure, setFailure] = React.useState<{ cause: unknown } | null>(null)
   const host = React.useRef<HTMLDivElement>(null)
   const view = React.useRef<EditorView | null>(null)
   const onChangeRef = React.useRef(onChange)
@@ -845,10 +849,15 @@ export const SyntaxCodeEditor = React.forwardRef<
 
     const nextView = new EditorView({
       parent: host.current,
+      dispatchTransactions(transactions, editor) {
+        const result = Result.try(() => editor.update(transactions))
+        if (Result.isFailure(result)) setFailure({ cause: result.failure })
+      },
       state: EditorState.create({
         doc: initialValue.current,
         extensions: [
           minimalSetup,
+          EditorView.exceptionSink.of((cause) => setFailure({ cause })),
           completion.of([]),
           search({ top: true, createPanel: createSearchBridgePanel }),
           Prec.highest(
@@ -1035,6 +1044,8 @@ export const SyntaxCodeEditor = React.forwardRef<
       effects: setSearchQuery.of(new SearchQuery({ search: searchQuery })),
     })
   }, [searchQuery])
+
+  if (failure) throw failure.cause
 
   return (
     <div

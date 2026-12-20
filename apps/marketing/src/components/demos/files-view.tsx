@@ -43,7 +43,7 @@ import {
   fileEditorHeaderClassName,
   fileEditorHeaderContentClassName,
 } from "@/components/files/file-viewer-toolbar"
-import { SyntaxCodeEditor } from "@/components/syntax-code-editor"
+import { CodeEditor } from "@/components/code-editor"
 import { fileViewerKind } from "@/lib/file-viewers"
 import { fileLanguageForPath } from "@/lib/file-language"
 import {
@@ -594,7 +594,7 @@ function DemoEditor({
   return (
     <>
       <div className="editor-grid relative min-h-0 min-w-0 flex-1 overflow-hidden">
-        <SyntaxCodeEditor
+        <CodeEditor
           ariaLabel={`Edit ${path}`}
           disabled={false}
           fontSize={fontSize}

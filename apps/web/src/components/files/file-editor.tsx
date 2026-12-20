@@ -6,10 +6,8 @@ import { LoaderCircle, RefreshCw, Save, TriangleAlert } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { PopoverAnchor } from "@workspace/ui/components/popover"
 
-import type {
-  SyntaxCodeEditor as SyntaxCodeEditorComponent,
-  SyntaxCodeEditorHandle,
-} from "@/components/syntax-code-editor"
+import { CodeEditor } from "@/components/code-editor"
+import type { SyntaxCodeEditorHandle } from "@/components/syntax-code-editor"
 import { FileWorkspaceLoadingState } from "@/components/file-tree-loading-panel"
 import {
   type SaveFileRevision,
@@ -54,11 +52,6 @@ import {
   type TextViewerKind,
 } from "@/lib/file-viewers"
 import type { FileWorkspaceInstance } from "@/lib/relay-selectors"
-import {
-  loadSyntaxCodeEditorModule,
-  loadedSyntaxCodeEditorModule,
-} from "@/lib/syntax-editor-module-preload"
-import { usePreloadedModule } from "@/lib/use-preloaded-module"
 
 function formatName(path: string) {
   return path.split("/").filter(Boolean).at(-1) ?? path
@@ -94,10 +87,6 @@ function Editor({
   onTreeExpand: () => void
   onUploadFiles: UploadFiles
 }) {
-  const editorModule = usePreloadedModule(
-    loadSyntaxCodeEditorModule,
-    loadedSyntaxCodeEditorModule
-  )
   const [sessionStore] = React.useState(() =>
     createEditorSessionStore(file.content, file.modifiedAt)
   )
@@ -106,6 +95,14 @@ function Editor({
   const [viewStore] = React.useState(createFileTextViewStore)
   const textMode = useFileTextViewMode(viewStore)
   const editorRef = React.useRef<SyntaxCodeEditorHandle>(null)
+  const [editorReady, setEditorReady] = React.useState(false)
+  const attachEditor = React.useCallback(
+    (editor: SyntaxCodeEditorHandle | null) => {
+      editorRef.current = editor
+      setEditorReady(editor !== null)
+    },
+    []
+  )
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   const sectionRef = React.useRef<HTMLElement>(null)
   const saveFile = useFileSaveAction(file, instance, sessionStore)
@@ -149,74 +146,39 @@ function Editor({
 
   React.useLayoutEffect(() => {
     const section = sectionRef.current
-    if (!section) return
-    const sectionElement = section
-    let gutterElement: HTMLElement | null = null
-    let resizeObserver: ResizeObserver | null = null
+    const gutter = section?.querySelector<HTMLElement>(".cm-gutters")
+    if (!editorReady || !section || !gutter) return
 
-    function syncGutterWidth() {
-      if (!gutterElement) return false
-      const gutterWidth = gutterElement.getBoundingClientRect().width
-      if (gutterWidth <= 0) return false
-      const nextWidth = `${gutterWidth}px`
+    const syncGutterWidth = () => {
+      const width = gutter.getBoundingClientRect().width
+      if (width <= 0) return
+      const nextWidth = `${width}px`
       if (
-        sectionElement.style.getPropertyValue("--file-editor-gutter-width") ===
+        section.style.getPropertyValue("--file-editor-gutter-width") !==
         nextWidth
       ) {
-        return true
+        section.style.setProperty("--file-editor-gutter-width", nextWidth)
       }
-      sectionElement.style.setProperty("--file-editor-gutter-width", nextWidth)
-      return true
     }
-
-    function observeGutter() {
-      gutterElement = sectionElement.querySelector<HTMLElement>(".cm-gutters")
-      if (!gutterElement) return false
-      resizeObserver = new ResizeObserver(() => {
-        if (syncGutterWidth()) resizeObserver?.unobserve(sectionElement)
-      })
-      resizeObserver.observe(gutterElement)
-      if (!syncGutterWidth()) resizeObserver.observe(sectionElement)
-      return true
-    }
-
-    const mutationObserver = new MutationObserver(() => {
-      if (observeGutter()) mutationObserver.disconnect()
-    })
-
-    if (!observeGutter()) {
-      mutationObserver.observe(sectionElement, {
-        childList: true,
-        subtree: true,
-      })
-    }
-
-    return () => {
-      mutationObserver.disconnect()
-      resizeObserver?.disconnect()
-    }
-  }, [file.path, treeCollapsed])
+    const observer = new ResizeObserver(syncGutterWidth)
+    observer.observe(gutter)
+    syncGutterWidth()
+    return () => observer.disconnect()
+  }, [editorReady, file.path, treeCollapsed])
 
   const editorBody = (
     <div className="editor-grid relative min-h-[360px] min-w-0 flex-1 overflow-hidden">
-      {editorModule ? (
-        <>
-          <StableEditorDocument
-            EditorComponent={editorModule.SyntaxCodeEditor}
-            editorRef={editorRef}
-            ariaLabel={`Edit ${formatName(file.path)}`}
-            path={file.path}
-            disabled={loading}
-            readOnly={file.readOnly || !canWrite}
-            preferencesStore={preferencesStore}
-            searchStore={searchStore}
-            sessionStore={sessionStore}
-          />
-          <FilePageContent path={displayPath} view="file" />
-        </>
-      ) : (
-        <SyntaxEditorLoadingState />
-      )}
+      <StableEditorDocument
+        editorRef={attachEditor}
+        ariaLabel={`Edit ${formatName(file.path)}`}
+        path={file.path}
+        disabled={loading}
+        readOnly={file.readOnly || !canWrite}
+        preferencesStore={preferencesStore}
+        searchStore={searchStore}
+        sessionStore={sessionStore}
+      />
+      <FilePageContent path={displayPath} reached={editorReady} view="file" />
       {loading ? (
         <div className="absolute inset-y-0 right-0 left-[var(--file-editor-gutter-width,3rem)] z-20 grid place-items-center bg-card/75 backdrop-blur-[2px]">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -267,7 +229,7 @@ function Editor({
                   editorRef={editorRef}
                   disabled={
                     loading ||
-                    !editorModule ||
+                    !editorReady ||
                     (renderedKind !== null && textMode === "rendered")
                   }
                 />
@@ -545,14 +507,13 @@ function fileEncodingSummary(file: RelayFileContent) {
 }
 
 function EditorDocument({
-  EditorComponent,
   editorRef,
   preferencesStore,
   searchStore,
   sessionStore,
   ...props
 }: Omit<
-  React.ComponentProps<typeof SyntaxCodeEditorComponent>,
+  React.ComponentProps<typeof CodeEditor>,
   | "fontSize"
   | "onChange"
   | "onSearchOpenChange"
@@ -565,8 +526,7 @@ function EditorDocument({
   | "value"
   | "wrapLines"
 > & {
-  EditorComponent: typeof SyntaxCodeEditorComponent
-  editorRef: React.RefObject<SyntaxCodeEditorHandle | null>
+  editorRef: React.Ref<SyntaxCodeEditorHandle>
   preferencesStore: FileEditorPreferencesStore
   searchStore: EditorSearchStore
   sessionStore: EditorSessionStore
@@ -620,7 +580,8 @@ function EditorDocument({
   )
 
   return (
-    <EditorComponent
+    <CodeEditor
+      loadingFallback={<SyntaxEditorLoadingState />}
       ref={editorRef}
       {...props}
       fontSize={fontSize}

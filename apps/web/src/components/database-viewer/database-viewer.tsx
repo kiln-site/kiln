@@ -89,12 +89,7 @@ import {
   type DatabaseSaveConflict,
 } from "@/components/database-viewer/database-conflict-dialog"
 import { formatByteSize } from "@/components/database-viewer/database-values"
-import { loadSyntaxCodeEditorModule } from "@/lib/syntax-editor-module-preload"
-
-const SyntaxCodeEditor = React.lazy(async () => {
-  const module = await loadSyntaxCodeEditorModule()
-  return { default: module.SyntaxCodeEditor }
-})
+import { CodeEditor } from "@/components/code-editor"
 
 export interface DatabaseEditWarning {
   detail: string
@@ -1540,31 +1535,23 @@ function SqlConsole({
         }}
       >
         <div className="size-full overflow-hidden">
-          <React.Suspense
-            fallback={
-              <div className="grid h-full place-items-center">
-                <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
-              </div>
-            }
-          >
-            <SyntaxCodeEditor
-              ariaLabel="SQL query"
-              disabled={false}
-              fontSize={13}
-              onChange={onSqlChange}
-              onSearchOpenChange={ignoreSearchOpenChange}
-              originalValue=""
-              path="query.sql"
-              placeholder={placeholder}
-              redactSensitive={false}
-              readOnly={false}
-              searchOpen={false}
-              searchQuery=""
-              showChanges={false}
-              value={sql}
-              wrapLines
-            />
-          </React.Suspense>
+          <CodeEditor
+            ariaLabel="SQL query"
+            disabled={false}
+            fontSize={13}
+            onChange={onSqlChange}
+            onSearchOpenChange={ignoreSearchOpenChange}
+            originalValue=""
+            path="query.sql"
+            placeholder={placeholder}
+            redactSensitive={false}
+            readOnly={false}
+            searchOpen={false}
+            searchQuery=""
+            showChanges={false}
+            value={sql}
+            wrapLines
+          />
         </div>
         <SizedPanelHandle
           orientation="horizontal"
