@@ -49,6 +49,7 @@ const fake = vi.hoisted(() => ({
   reconnecting: new Set<string>(),
   devices: new Set<string>(),
   failDns: false,
+  failSnapshot: false,
   // A new gateway logs in, then its Relay gives up and removes the rest.
   failNewApply: false,
   gateways: new Map<string, Map<string, Record<string, unknown>>>(),
@@ -74,6 +75,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
     const gateways = gatewaysOn(relay.id)
     switch (operation) {
       case "relay.snapshot":
+        if (fake.failSnapshot) throw new Error("Snapshot unavailable")
         return {
           instances: (fake.instances.get(relay.id) ?? []).map((id) => ({
             brickPrimaryPortProtocol: "tcp",
@@ -292,6 +294,7 @@ const seed = Effect.gen(function* () {
   fake.reconnecting.clear()
   fake.devices.clear()
   fake.failDns = false
+  fake.failSnapshot = false
   fake.failNewApply = false
   fake.gateways.clear()
   fake.instances = new Map([
@@ -838,6 +841,19 @@ describeMysql("a tunnel's gateways", () => {
           const refused = yield* connect(creative)
           assert.include(refused ?? "", "already assigned")
           assert.strictEqual(gatewaysOn(relayOne).size, 0)
+        })
+    )
+
+    it.effect(
+      "keeps gateways visible when the game server snapshot fails",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          assert.isNull(yield* connect(survival))
+          fake.failSnapshot = true
+          const result = yield* Effect.promise(() => readTunnels(admin))
+          assert.deepEqual(result.unavailableRelays, [])
+          assert.lengthOf(result.tunnels[0]!.gateways, 1)
         })
     )
 
