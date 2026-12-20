@@ -5249,14 +5249,20 @@ async function webRouteState(of: { id: string; kind: "app" | "instance" }) {
 
 async function appWebRouteState(appId: string) {
   const [app, routes] = await Promise.all([
-    apps.get(appId),
+    traceRelayPromise("relay.apps.routes.app", () => apps.get(appId), {
+      "relay.app_id": appId,
+    }),
     runRelayEffect(
       "relay.apps.routes.read",
       startup.state.listInstanceRoutes(appRouteOwner(appId))
     ),
   ])
   return relayInstanceWebRouteStateSchema.parse({
-    ...(await lifecycle.appWebRouteState(routes, app.containers)),
+    ...(await traceRelayPromise(
+      "relay.apps.routes.proxy",
+      () => lifecycle.appWebRouteState(routes, app.containers),
+      { "relay.app_id": appId, "relay.app.containers": app.containers.length }
+    )),
     routes: routes.map((route) => ({
       ...route,
       service: webRouteService(route),
