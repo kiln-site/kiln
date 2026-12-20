@@ -35,8 +35,6 @@ interface PageOpen {
   contentSkipped: boolean
   tablePending: boolean
   tableServerRendered: boolean
-  requests?: PerformanceObserver
-  completedRequests: number
   // When the navigations that led here began, if one was still pending.
   chainStartedAt: number
   // Requested, and painted: a page can request several in one frame.
@@ -113,7 +111,6 @@ export function startPageOpen(
     contentSkipped: false,
     tablePending: false,
     tableServerRendered: false,
-    completedRequests: 0,
     chainStartedAt: startedAt,
     marked: new Set(),
     details: new Map(),
@@ -143,15 +140,6 @@ export function startPageOpen(
       open.tableServerRendered = state !== "loading"
       reportTable(state, Number(table?.dataset.pageRows))
     }
-  }
-  if (
-    typeof PerformanceObserver !== "undefined" &&
-    PerformanceObserver.supportedEntryTypes.includes("resource")
-  ) {
-    open.requests = new PerformanceObserver((list) =>
-      recordRequests(open, list.getEntries())
-    )
-    open.requests.observe({ type: "resource" })
   }
   notify()
 }
@@ -236,14 +224,6 @@ export function finishPageOpen(
   if (!open) return
   current = null
   clearTimeout(open.timeout)
-  if (open.requests) {
-    recordRequests(open, open.requests.takeRecords())
-    open.requests.disconnect()
-    open.span.setAttribute(
-      "kiln.page.requests_completed",
-      open.completedRequests
-    )
-  }
   open.span.setAttribute("kiln.page.result", result)
   open.span.end()
   notify()
@@ -316,33 +296,6 @@ function reportTable(state: "loading" | "error" | "ready", rows: number) {
       state === "error" ? "error" : rows ? "rows" : "empty",
     "kiln.page.table_rows": rows,
   })
-}
-
-// Only the function name emitted by Hearth. Resource URLs and query keys
-// include request data. Keep the span count bounded even on a slow open.
-function recordRequests(open: PageOpen, entries: PerformanceEntry[]) {
-  for (const entry of entries) {
-    const request = entry as PerformanceResourceTiming
-    if (
-      request.startTime < open.startedAt ||
-      !request.name.startsWith(window.location.origin + "/_serverFn/")
-    )
-      continue
-    const timing = request.serverTiming?.find((t) => t.name === "kiln-fn")
-    if (!timing) continue
-    open.completedRequests += 1
-    if (open.completedRequests > 20) continue
-    startBrowserSpan("Page request", {
-      parent: open.span,
-      startedAt: request.startTime,
-      attributes: {
-        "kiln.operation": "ui.page.request",
-        "kiln.server_function": timing.description,
-        "kiln.page.handler_ms": timing.duration,
-        "kiln.page.response_bytes": request.encodedBodySize,
-      },
-    }).end(undefined, request.responseEnd)
-  }
 }
 
 function usePageOpenId(): number {

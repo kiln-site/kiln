@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 
-import { setResponseHeader } from "@tanstack/react-start/server"
 import { Effect, Metric, type Tracer } from "effect"
 
 import { traceAppPromise } from "@/effect/runtime"
@@ -68,13 +67,6 @@ export function measureServerFunction<A>(
             "kiln.server_function": name,
           })
   return ensuringPromise(run, () => {
-    const elapsedMs = performance.now() - startedAt
-    if (caller === "browser") {
-      setResponseHeader(
-        "Server-Timing",
-        `kiln-fn;dur=${elapsedMs.toFixed(1)};desc="${name}"`
-      )
-    }
     const attributes = {
       "kiln.server_function": name,
       "server_function.caller": caller,
@@ -84,7 +76,7 @@ export function measureServerFunction<A>(
         Metric.update(Metric.withAttributes(requests, attributes), 1),
         Metric.update(
           Metric.withAttributes(duration, attributes),
-          elapsedMs / 1000
+          (performance.now() - startedAt) / 1000
         )
       )
     )
