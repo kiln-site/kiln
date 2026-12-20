@@ -19,6 +19,7 @@ import { Effect } from "effect"
 import { pack as createTarPack, type Header as TarHeaders } from "tar-stream"
 import ZipStream from "zip-stream"
 
+import { encodeNbt } from "./nbt.js"
 import { FilesystemDriver } from "./files.js"
 import { RelayFilesystemError } from "./effect/errors.js"
 import type { RelayInstanceConfig } from "./config.js"
@@ -27,6 +28,48 @@ import { testInstance, testRelayConfig } from "./test/fixtures.js"
 const describeLinux = process.platform === "linux" ? describe : describe.skip
 
 describeLinux("Relay direct file transfers", () => {
+  it.effect(
+    "saves modded SNBT as text without relaxing binary NBT writes",
+    () =>
+      withSetup(({ driver, instance, root }) =>
+        Effect.gen(function* () {
+          const path = "world/ftbchunks-world.snbt"
+          const source = `{
+  # Default: "default"
+  ally_mode: "default"
+  blocked_dimensions: ["minecraft:the_end"]
+}
+`
+          const created = yield* driver.write(instance, path, {
+            content: source,
+          })
+          const edited = source.replace(
+            'ally_mode: "default"',
+            'ally_mode: "forced_all"'
+          )
+          yield* driver.write(instance, path, {
+            content: edited,
+            expectedModifiedAt: created.modifiedAt,
+          })
+          assert.strictEqual(
+            yield* fromPromise(() => readFile(resolve(root, path), "utf8")),
+            edited
+          )
+
+          const binary = gzipSync(
+            encodeNbt({ name: "", tag: { type: "compound", value: [] } })
+          )
+          const level = resolve(root, "world/level.dat")
+          yield* fromPromise(() => writeFile(level, binary))
+          const failure = yield* Effect.flip(
+            driver.write(instance, "world/level.dat", { content: edited })
+          )
+          assert.strictEqual(failure.code, "invalid_snbt")
+          assert.deepEqual(yield* fromPromise(() => readFile(level)), binary)
+        })
+      )
+  )
+
   // A GitHub sync that keeps existing files commits only if the file is
   // still absent, or unchanged since it last wrote it. The checks happen at
   // commit, so a file the instance writes meanwhile survives.

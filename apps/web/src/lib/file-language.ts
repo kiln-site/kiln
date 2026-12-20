@@ -1,3 +1,5 @@
+import { isBinaryNbtPath } from "@workspace/contracts"
+
 export type FileLanguage = {
   id:
     | "dockerfile"
@@ -19,12 +21,7 @@ export type FileLanguage = {
 export function fileLanguageForPath(path: string): FileLanguage {
   const lowerPath = path.toLowerCase()
   const filename = lowerPath.split("/").at(-1) ?? lowerPath
-  if (
-    lowerPath.endsWith(".snbt") ||
-    lowerPath.endsWith(".nbt") ||
-    lowerPath.endsWith(".dat") ||
-    lowerPath.endsWith(".dat_old")
-  ) {
+  if (lowerPath.endsWith(".snbt") || isBinaryNbtPath(lowerPath)) {
     return { id: "snbt", label: "SNBT" }
   }
   if (

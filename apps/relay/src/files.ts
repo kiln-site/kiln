@@ -69,6 +69,7 @@ import type {
 } from "@workspace/contracts"
 import {
   formatSnbt,
+  isBinaryNbtPath,
   parseSnbt,
   relayFileTransferMaxBytes,
   relayFileUnarchiveSuffix,
@@ -3036,11 +3037,6 @@ function prepareFileWrite(
 ) {
   return Effect.tryPromise({
     try: async () => {
-      if (lowerPath.endsWith(".snbt")) {
-        if (!force) parseSnbt(content)
-        return Buffer.from(content, "utf8")
-      }
-
       if (!isBinaryNbtPath(lowerPath)) return Buffer.from(content, "utf8")
 
       const compressed = isGzip(current)
@@ -3076,14 +3072,6 @@ function prepareFileWrite(
       // The encoder's diagnostic, not words written for whoever asked.
       systemFilesystemFailure("invalid_snbt", "write.nbt", cause),
   })
-}
-
-function isBinaryNbtPath(lowerPath: string) {
-  return (
-    lowerPath.endsWith(".dat") ||
-    lowerPath.endsWith(".dat_old") ||
-    lowerPath.endsWith(".nbt")
-  )
 }
 
 function isGzip(source: Uint8Array) {

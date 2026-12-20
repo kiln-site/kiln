@@ -40,7 +40,7 @@ import { FileDownloadDialog } from "@/components/files/file-download-dialog"
 import { useFilePin } from "@/components/files/file-pin"
 import {
   type SaveFileRevision,
-  isSnbtFile,
+  requiresNbtEncoding,
   saveEditorChanges,
 } from "@/components/files/file-editor-save"
 import { EditorTooltip } from "@/components/files/editor-tooltip"
@@ -283,16 +283,15 @@ function ForceSaveDialog({
     )
   }
 
-  const binary = !file.path.toLowerCase().endsWith(".snbt")
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Force save invalid SNBT?</DialogTitle>
           <DialogDescription>
-            {binary
-              ? "If this cannot be encoded as NBT, Kiln will replace the binary file with your SNBT text. Minecraft may not load it until you repair and save it again."
-              : "Kiln will write your changes even if the SNBT is invalid. Minecraft may not load this file until it is repaired."}
+            If this cannot be encoded as NBT, Kiln will replace the binary file
+            with your SNBT text. Minecraft may not load it until you repair and
+            save it again.
           </DialogDescription>
         </DialogHeader>
         <div className="rounded-lg border border-destructive/25 bg-destructive/8 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground light:bg-destructive/16">
@@ -379,7 +378,7 @@ function EditorOverflowMenu({
             loading={loading}
             sessionStore={sessionStore}
           />
-          {isSnbtFile(file) ? (
+          {requiresNbtEncoding(file) ? (
             <EditorForceSaveMenuItem
               canWrite={canWrite}
               file={file}
@@ -730,7 +729,7 @@ function EditorMobileOverflowMenu({
             loading={loading}
             sessionStore={sessionStore}
           />
-          {isSnbtFile(file) ? (
+          {requiresNbtEncoding(file) ? (
             <EditorForceSaveMenuItem
               canWrite={canWrite}
               file={file}

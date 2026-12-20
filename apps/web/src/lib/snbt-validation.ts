@@ -3,10 +3,7 @@ import { snbtDiagnostic } from "@workspace/contracts"
 
 export const maxInlineSnbtValidationCharacters = 128 * 1024
 
-export function snbtDiagnosticForEditor(
-  source: string,
-  options: { binaryCompatible?: boolean } = {}
-): SnbtDiagnostic | null {
+export function snbtDiagnosticForEditor(source: string): SnbtDiagnostic | null {
   if (source.length > maxInlineSnbtValidationCharacters) return null
-  return snbtDiagnostic(source, options)
+  return snbtDiagnostic(source, { binaryCompatible: true })
 }

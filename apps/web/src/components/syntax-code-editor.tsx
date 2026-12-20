@@ -14,6 +14,8 @@ import {
   type EnvironmentSuggestion,
 } from "@/lib/environment-suggestions"
 import * as React from "react"
+import { Result } from "effect"
+import { isBinaryNbtPath } from "@workspace/contracts"
 import { indentLess, indentMore } from "@codemirror/commands"
 import {
   HighlightStyle,
@@ -64,6 +66,7 @@ import { tags } from "@lezer/highlight"
 import { minimalSetup } from "codemirror"
 
 import { forkPromise } from "@/effect/promise"
+import { reportBrowserError } from "@/lib/browser-telemetry"
 import { findSensitiveTextRedactions } from "@/lib/redaction"
 import { fileLanguageForPath } from "@/lib/file-language"
 import {
@@ -460,6 +463,10 @@ const valveKeyValuesLanguage = StreamLanguage.define<ValveKeyValuesState>({
 const snbtLanguage = StreamLanguage.define({
   token(stream) {
     if (stream.eatSpace()) return null
+    if (stream.match("#")) {
+      stream.skipToEnd()
+      return "comment"
+    }
     if (stream.match(/^[{}[\],:;]/u)) return "punctuation"
     if (stream.peek() === '"' || stream.peek() === "'") {
       const quote = stream.next()
@@ -491,7 +498,7 @@ const snbtLanguage = StreamLanguage.define({
 })
 
 function snbtExtensions(path: string): Extension {
-  const binaryCompatible = !path.toLowerCase().endsWith(".snbt")
+  if (!isBinaryNbtPath(path)) return snbtLanguage
   return [
     snbtLanguage,
     linter(
@@ -500,9 +507,7 @@ function snbtExtensions(path: string): Extension {
           return []
         }
         const source = view.state.doc.toString()
-        const diagnostic = snbtDiagnosticForEditor(source, {
-          binaryCompatible,
-        })
+        const diagnostic = snbtDiagnosticForEditor(source)
         if (!diagnostic) return []
         return [
           {
@@ -761,6 +766,9 @@ export const SyntaxCodeEditor = React.forwardRef<
   },
   ref
 ) {
+  // Event-driven transactions run outside React.
+  // Surface their failures to the same boundary as a failed mount.
+  const [failure, setFailure] = React.useState<{ cause: unknown } | null>(null)
   const host = React.useRef<HTMLDivElement>(null)
   const view = React.useRef<EditorView | null>(null)
   const onChangeRef = React.useRef(onChange)
@@ -845,10 +853,18 @@ export const SyntaxCodeEditor = React.forwardRef<
 
     const nextView = new EditorView({
       parent: host.current,
+      dispatchTransactions(transactions, editor) {
+        const result = Result.try(() => editor.update(transactions))
+        if (Result.isFailure(result)) setFailure({ cause: result.failure })
+      },
       state: EditorState.create({
         doc: initialValue.current,
         extensions: [
           minimalSetup,
+          // CodeMirror has already isolated these errors, e.g. a failed plugin.
+          EditorView.exceptionSink.of((cause) =>
+            reportBrowserError(cause, { operation: "ui.code_editor.extension" })
+          ),
           completion.of([]),
           search({ top: true, createPanel: createSearchBridgePanel }),
           Prec.highest(
@@ -1035,6 +1051,8 @@ export const SyntaxCodeEditor = React.forwardRef<
       effects: setSearchQuery.of(new SearchQuery({ search: searchQuery })),
     })
   }, [searchQuery])
+
+  if (failure) throw failure.cause
 
   return (
     <div
