@@ -69,35 +69,18 @@ Kiln's own, replacing the mclo.gs upload game servers have now.
 
 ## Reading instance data
 
-Choose the smallest answer the user can act on. Opening a page or running a
-CLI command for one instance should cost about the same on a large fleet as
-on a small one.
-
-- **One instance.** Resolve its ID in the instance directory. Authorize the
-  viewer before contacting its Relay. For a saved Relay use
-  `loadPersistedRelayEffect(id)`, or `activeRelay(id)` when a paused Relay
-  must be refused. Credentials belong to the connection and pairing paths.
-- **A page of instances.** Use `instanceInventoryQueryOptions` in the browser
-  and `readInstanceInventory` in Hearth, including CLI handlers. Ask for
-  status, table fields or detail. Inventory groups by Relay and kind, reuses
-  pushed observations, and isolates failed Relays. Use `selectRelayIds` for
-  the same selection across endpoint, directory and permission queries.
+- Resolve a single ID in the instance directory. Use `activeRelay(id)` if
+  it must be enabled, otherwise `loadPersistedRelayEffect(id)`.
+- Use `readInstanceInventory` for status, table or detail reads across the
+  web and CLI. Apply the same `selectRelayIds` to endpoints and grants.
   An empty selection returns nothing.
-- **Fleet views.** Use `readRelayDirectory("enabled")` when reaching enabled
-  Relays or `readRelayDirectory("all")` when paused ones also belong. Filter
-  by access before fan-out. Avoid expanding a scoped request to a fleet
-  read and discarding most of the result.
-- **Feature data.** Keep a shared Hearth read behind the page and CLI. Give
-  the existing Relay request a specific view when it can skip work at the
-  source. Apply the scope in SQL and Docker before building the response.
-  Use `relayRpc` and the normal [Relay operation plan](relay-operations.md).
-  Display reads usually take no locks. Only take a shared lane when a read
-  must see a consistent resource during changes.
-- **Page timing.** Start independent reads in the route loader after access
-  checks. Use `renderRead` to stream slow Relay calls. A local first page
-  may be worth awaiting when its effect on first byte has been measured.
-  Keep picker-only data out of the initial table. Compare time to usable
-  rows, CLI completion, response bytes and work per Relay on populated data.
+- For fleet views, use `readRelayDirectory("enabled")` or include paused
+  Relays with `"all"`. Check access before contacting Relays.
+- Scope SQL and Docker reads at the source. Reuse `relayRpc` and the
+  existing [Relay operation plan](relay-operations.md).
+- Start independent reads together after route guards. Stream slow reads
+  with `renderRead` and defer picker data until needed. Measure time to
+  usable rows and CLI completion on populated hosts.
 
 ## What a kind adds
 
