@@ -474,9 +474,10 @@ const snbtLanguage = StreamLanguage.define({
     }
     if (stream.match(/^(?:bool|uuid)(?=\s*\()/u)) return "keyword"
     if (stream.match(/^(?:true|false)\b/u)) return "bool"
+    // Require a digit even for decimals so punctuation can never match an empty number.
     if (
       stream.match(
-        /^[+-]?(?:(?:0[xX][\da-fA-F](?:_?[\da-fA-F])*)|(?:0[bB][01](?:_?[01])*)|(?:(?:\d(?:_?\d)*)?(?:\.\d(?:_?\d)*)?|\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?)(?:[su]?[bBsSiIlLfFdD])?(?![\w.])/u
+        /^[+-]?(?:(?:0[xX][\da-fA-F](?:_?[\da-fA-F])*)|(?:0[bB][01](?:_?[01])*)|(?:(?:\d(?:_?\d)*)?\.\d(?:_?\d)*|\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?)(?:[su]?[bBsSiIlLfFdD])?(?![\w.])/u
       )
     ) {
       return "number"
