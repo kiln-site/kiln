@@ -9,7 +9,7 @@ import {
   InstanceInventorySource,
   readInstanceInventory,
 } from "@/server/instance-inventory.server"
-import { readRelayEndpoints } from "@/lib/relay-registry"
+import { readRelayDirectory } from "@/lib/relay-registry"
 import { selectRelayIds } from "@/lib/relay-selection"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
@@ -57,14 +57,14 @@ describeMysql("scoped instance inventory", () => {
           yield* insertRelay(relayId)
           yield* insertRelay(other)
           yield* insertRelay("c".repeat(12))
-          const selected = yield* readRelayEndpoints(
+          const selected = yield* readRelayDirectory(
             selectRelayIds([relayId, relayId, other.toUpperCase()])
           )
           assert.deepEqual(
             selected.map((relay) => relay.id),
             [relayId]
           )
-          assert.deepEqual(yield* readRelayEndpoints(selectRelayIds([])), [])
+          assert.deepEqual(yield* readRelayDirectory(selectRelayIds([])), [])
         })
     )
 

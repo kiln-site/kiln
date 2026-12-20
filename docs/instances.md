@@ -72,7 +72,7 @@ Kiln's own, replacing the mclo.gs upload game servers have now.
 - Resolve a single ID in the instance directory. Use `activeRelay(id)` if
   it must be enabled, otherwise `loadPersistedRelayEffect(id)`.
 - Use `readInstanceInventory` for status, table or detail reads across the
-  web and CLI. Apply the same `selectRelayIds` to endpoints and grants.
+  web and CLI. Apply the same `selectRelayIds` to metadata and grants.
   An empty selection returns nothing.
 - For fleet views, use `readRelayDirectory("enabled")` or include paused
   Relays with `"all"`. Check access before contacting Relays.

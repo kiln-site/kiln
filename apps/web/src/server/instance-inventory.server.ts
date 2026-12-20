@@ -20,8 +20,7 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { AccessPermission } from "@/lib/permissions"
 import { withVisibleDatabaseMembers } from "@/lib/database-member-visibility"
 import { effectiveScopePermissions } from "@/lib/resource-permissions"
-import { readRelayEndpoints } from "@/lib/relay-registry"
-import type { RelayEndpoint } from "@/lib/relay-control-endpoint"
+import { readRelayDirectory, type PersistedRelay } from "@/lib/relay-registry"
 import { selectRelayIds } from "@/lib/relay-selection"
 import {
   isRelayUpdating,
@@ -32,8 +31,6 @@ import {
   relayRpc,
 } from "@/lib/relay-connection"
 
-type InventoryRelay = RelayEndpoint & { enabled: boolean }
-
 type Kind = InstanceInventoryRequest["reference"]["kind"]
 
 /** Reads one Relay's share of a batch. Tests replace the Relay here. */
@@ -41,7 +38,7 @@ export class InstanceInventorySource extends Context.Service<
   InstanceInventorySource,
   {
     readonly read: (
-      relay: InventoryRelay,
+      relay: PersistedRelay,
       requests: ReadonlyArray<InstanceInventoryRequest>
     ) => Effect.Effect<Array<InstanceInventoryResult>, ExternalServiceError>
   }
@@ -77,7 +74,7 @@ export const readInstanceInventory = Effect.fnUntraced(function* (
   const admin = isPlatformAdmin(user)
   const { relays, grants } = yield* Effect.all(
     {
-      relays: readRelayEndpoints(selection),
+      relays: readRelayDirectory(selection),
       grants: admin
         ? Effect.succeed([])
         : listUserGrantsEffect(user.id, selection),
@@ -88,7 +85,7 @@ export const readInstanceInventory = Effect.fnUntraced(function* (
   const relaysById = new Map(relays.map((relay) => [relay.id, relay]))
   const groups = new Map<
     string,
-    { relay: InventoryRelay; requests: Array<InstanceInventoryRequest> }
+    { relay: PersistedRelay; requests: Array<InstanceInventoryRequest> }
   >()
   const denied: Array<InstanceInventoryResult> = []
   const unique = new Map(
@@ -214,7 +211,7 @@ function inventoryValue(
 }
 
 const readRelayInventory = Effect.fn("Instances.inventory.relay")(function* (
-  relay: InventoryRelay,
+  relay: PersistedRelay,
   requests: ReadonlyArray<InstanceInventoryRequest>
 ) {
   const kind = requests[0]!.reference.kind

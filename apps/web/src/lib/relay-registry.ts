@@ -324,41 +324,6 @@ export async function findPersistedRelayRowByFingerprint(
   return rows[0] ?? null
 }
 
-// Inventory needs only enough to reach each Relay. It must not parse access
-// rules or load credentials for every status poll.
-interface EndpointRow extends RowDataPacket {
-  id: string
-  enabled: number
-  hostname: string
-  port: number
-  use_tls: number
-  managed_tls: number
-}
-
-export const readRelayEndpoints = Effect.fn("relays.endpoints")(function* (
-  selection: RelaySelection
-) {
-  if (selection.values.length === 0) return []
-  const database = yield* Database
-  yield* Effect.annotateCurrentSpan("relay.count", selection.values.length)
-  const rows = yield* database.queryRows<EndpointRow>(
-    "relay_endpoints",
-    `SELECT id, enabled, hostname, port, use_tls, relay_ca_certificate IS NOT NULL AS managed_tls
-       FROM ${databaseTable("relay")} WHERE ${selection.where("id")}`,
-    selection.values
-  )
-  return rows
-    .filter((row) => selection.includes(row.id))
-    .map((row) => ({
-      id: row.id,
-      enabled: Boolean(row.enabled),
-      hostname: row.hostname,
-      port: Number(row.port),
-      useTls: Boolean(row.use_tls),
-      managedTls: Boolean(row.managed_tls),
-    }))
-})
-
 /** A directory read has an explicit scope. Connection credentials stay in
  * the pairing, issuance and authenticated connection paths. */
 export const readRelayDirectory = Effect.fn("relays.directory")(function* (
