@@ -2,6 +2,7 @@ import * as React from "react"
 import { useRouter } from "@tanstack/react-router"
 
 import {
+  loadClientNavigation,
   markPageCommit,
   markPageMilestone,
   resolveClientNavigation,
@@ -45,11 +46,16 @@ export function PageTimingMonitor() {
         startClientNavigation(path, routes.at(-1)?.id)
       }
     )
+    // Loaders and route code are done; React renders the route next.
+    const unsubscribeLoad = router.subscribe("onLoad", (event) =>
+      loadClientNavigation(event.toLocation.pathname)
+    )
     const unsubscribeResolved = router.subscribe("onResolved", (event) =>
       resolveClientNavigation(event.toLocation.pathname)
     )
     return () => {
       unsubscribeNavigate()
+      unsubscribeLoad()
       unsubscribeResolved()
     }
   }, [router])
@@ -75,6 +81,8 @@ function hardLoadAttributes(): Record<string, unknown> {
     ...(firstPaint && { "kiln.page.fcp_ms": Math.round(firstPaint.startTime) }),
     "kiln.page.ttfb_ms": Math.round(navigation.responseStart),
     "kiln.page.document_ms": Math.round(navigation.responseEnd),
+    // The HTML was parsed; module scripts may start once they arrive too.
+    "kiln.page.dom_interactive_ms": Math.round(navigation.domInteractive),
     ...(serverLoad === undefined
       ? {}
       : { "kiln.page.server_load_ms": Math.round(serverLoad) }),

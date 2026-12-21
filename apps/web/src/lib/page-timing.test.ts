@@ -7,6 +7,7 @@ import {
   markPageStartup,
   startPageOpen,
 } from "@/lib/page-timing"
+import { modulesStartMark } from "@/lib/modules-start"
 import { tableTimingAttributes } from "@/lib/table-timing"
 
 afterEach(() => {
@@ -15,6 +16,7 @@ afterEach(() => {
     if (entry.name.startsWith("kiln:page:"))
       performance.clearMeasures(entry.name)
   }
+  performance.clearMarks(modulesStartMark)
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -61,7 +63,13 @@ it.each([
         }
       }
     )
+    performance.mark(modulesStartMark, { startTime: 150 })
     markPageStartup("client_entry")
+    clock.mockReturnValue(260)
+    markPageStartup("hydrate_start")
+    // A later render of the same component doesn't move it.
+    clock.mockReturnValue(280)
+    markPageStartup("hydrate_start")
     clock.mockReturnValue(300)
     const frames: FrameRequestCallback[] = []
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
@@ -82,7 +90,9 @@ it.each([
 
     const measure = (name: string) =>
       performance.getEntriesByName(`kiln:page:${name}`)[0] as PerformanceMeasure
+    expect(measure("modules_start").duration).toBe(150)
     expect(measure("client_entry").duration).toBe(200)
+    expect(measure("hydrate_start").duration).toBe(260)
     expect(measure("shell_commit").duration).toBe(300)
     expect(measure("table").duration).toBe(paint)
     expect(measure("table").detail["kiln.page.table_source"]).toBe("element")
@@ -90,3 +100,17 @@ it.each([
     expect(measure("table_commit").duration).toBe(420)
   }
 )
+
+it("counts a repeat visit only after the route opened successfully", () => {
+  const visits = () =>
+    performance
+      .getEntriesByName("kiln:page:end")
+      .map(
+        (entry) => (entry as PerformanceMeasure).detail["kiln.page.route_visit"]
+      )
+  for (const result of ["cancelled", "ready", "ready"] as const) {
+    startPageOpen("/_app/activity", "client", performance.now())
+    finishPageOpen(result)
+  }
+  expect(visits()).toEqual(["first", "first", "repeat"])
+})
