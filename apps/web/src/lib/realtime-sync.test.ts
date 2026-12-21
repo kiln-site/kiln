@@ -2,6 +2,7 @@ import { QueryObserver } from "@tanstack/react-query"
 import { expect, test, vi } from "vite-plus/test"
 
 import { getRelayInstancesCollection } from "@/lib/collections/relay-instances"
+import { instanceInventoryScope } from "@/lib/instance-inventory"
 import { queryKeys } from "@/lib/query-options"
 import { createAppClients } from "@/lib/query-client"
 import { refreshViewerAccess, startRealtimeSync } from "@/lib/realtime-sync"
@@ -100,8 +101,24 @@ test.each(["continuous", "gap", "restart"] as const)(
       queryFn: async () => ["new message"],
       staleTime: Infinity,
     })
+    // A game server's state, read by the hydrated page while the stream
+    // opens. It is current unless a change was published in between.
+    let finishFirstRead = () => {}
+    let state = new Promise<string>((resolve) => {
+      finishFirstRead = () => resolve("starting")
+    })
+    const observation = new QueryObserver(queryClient, {
+      queryKey: instanceInventoryScope({
+        kind: "server",
+        relayId: "relay",
+        id: "server",
+      }),
+      queryFn: () => state,
+      staleTime: Infinity,
+    })
     const stopDirectory = directory.subscribe(() => {})
     const stopInbox = inbox.subscribe(() => {})
+    const stopObservation = observation.subscribe(() => {})
     const close = startRealtimeSync(
       queryClient,
       getRelayInstancesCollection(dbClient),
@@ -113,6 +130,7 @@ test.each(["continuous", "gap", "restart"] as const)(
       )
     }
     try {
+      state = Promise.resolve("running")
       send({ type: "reset", sequence, clear: false, hearth: true })
       // A targeted change arriving during recovery must still get through.
       send({
@@ -126,6 +144,13 @@ test.each(["continuous", "gap", "restart"] as const)(
       expect(directory.getCurrentResult().data).toEqual([
         connection === "continuous" ? "rendered" : "refreshed",
       ])
+      finishFirstRead()
+      await vi.waitFor(() =>
+        expect(observation.getCurrentResult().data).toBe(
+          connection === "continuous" ? "starting" : "running"
+        )
+      )
+      state = Promise.resolve("stopped")
       send({
         type: "reset",
         sequence: sequence + 2,
@@ -135,10 +160,15 @@ test.each(["continuous", "gap", "restart"] as const)(
       await vi.waitFor(() =>
         expect(directory.getCurrentResult().data).toEqual(["refreshed"])
       )
+      // Reconnecting must pick up a change missed while offline.
+      await vi.waitFor(() =>
+        expect(observation.getCurrentResult().data).toBe("stopped")
+      )
     } finally {
       close()
       stopDirectory()
       stopInbox()
+      stopObservation()
       vi.unstubAllGlobals()
       await dbClient.cleanup()
       queryClient.clear()
