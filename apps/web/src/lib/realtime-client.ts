@@ -488,8 +488,9 @@ export function fleetEventNeedsRecovery(
 export interface RecheckPushedStateOptions {
   /**
    * False when the stream follows the server render with no change in
-   * between. Every observation was read after that render, and the stream
-   * pushes each later change, so they are already current.
+   * between. Relay reachability and every observation were read after that
+   * render, and the stream pushes each later change, so they are already
+   * current.
    */
   observations?: boolean
 }
@@ -502,12 +503,12 @@ export function recheckPushedState(
   queryClient: QueryClient,
   { observations = true }: RecheckPushedStateOptions = {}
 ): void {
+  if (!observations) return
   recordReachabilityGap(queryClient)
   void queryClient.invalidateQueries({
     queryKey: queryKeys.relay.reachability,
     exact: true,
   })
-  if (!observations) return
   for (const kind of ["server", "relay"] as const)
     void recheckInstanceObservations(queryClient, {
       queryKey: instanceInventoryScope({ kind }),

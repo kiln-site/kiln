@@ -161,7 +161,6 @@ import type {
   BackupRunSortDirection,
 } from "@/lib/backup-runs"
 import {
-  refreshActiveBackupRunsFirstPages,
   resetActiveBackupRunsToFirstPage,
   resetBackupRunsToFirstPage,
 } from "@/lib/backup-runs-cache"
@@ -927,20 +926,15 @@ const BackupScopeControls = React.memo(function BackupScopeControls({
   )
 })
 
+// Asks the Relays what changed since their last report. Hearth pushes each
+// change it finds to this list, so nothing needs rereading here afterwards.
 const BackupRunsSyncKick = React.memo(function BackupRunsSyncKick() {
-  const queryClient = useQueryClient()
   React.useEffect(() => {
     const controller = new AbortController()
     // Let Strict Mode tear down its probe effect before dispatching the POST.
     const startTimeout = window.setTimeout(() => {
       forkPromise(
-        async () => {
-          await syncBackupRuns({ signal: controller.signal })
-          await refreshActiveBackupRunsFirstPages(
-            queryClient,
-            controller.signal
-          )
-        },
+        () => syncBackupRuns({ signal: controller.signal }),
         (cause) =>
           captureBackupRunsBackgroundError(
             "mountSync",
@@ -953,7 +947,7 @@ const BackupRunsSyncKick = React.memo(function BackupRunsSyncKick() {
       window.clearTimeout(startTimeout)
       controller.abort()
     }
-  }, [queryClient])
+  }, [])
   return null
 })
 

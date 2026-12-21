@@ -522,10 +522,11 @@ export function startRealtimeSync(
       }
       // The opening reset consumes one sequence number. If it immediately
       // follows the server render, no change was published during the gap.
-      // Still recover Relay state, but keep the game server and Relay
-      // observations this page read after rendering: rereading them would
-      // cancel and repeat each one. Every reconnect, gap or restart takes
-      // the usual refresh path, as does a page opened without SSR.
+      // Still recover the fleet, but keep the Relay reachability and the
+      // game server and Relay observations this page read after rendering:
+      // rereading them would cancel and repeat each one. Every reconnect,
+      // gap or restart takes the usual refresh path, as does a page opened
+      // without SSR.
       const cursor = options.renderCursor
       const uninterrupted =
         initialEpoch &&

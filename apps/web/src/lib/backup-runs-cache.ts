@@ -1,9 +1,4 @@
-import {
-  type InfiniteData,
-  type QueryKey,
-  type QueryClient,
-  replaceEqualDeep,
-} from "@tanstack/react-query"
+import type { InfiniteData, QueryClient } from "@tanstack/react-query"
 
 import type {
   BackupRun,
@@ -54,100 +49,6 @@ export async function resetActiveBackupRunsToFirstPage(
         ? [resetBackupRunsToFirstPage(queryClient, input, signal)]
         : []
     })
-  )
-}
-
-export async function refreshActiveBackupRunsFirstPages(
-  queryClient: QueryClient,
-  signal?: AbortSignal
-): Promise<void> {
-  signal?.throwIfAborted()
-  const active = queryClient
-    .getQueryCache()
-    .findAll({ queryKey: ["backups", "runs"], type: "active" })
-  await Promise.all(
-    active.flatMap((query) => {
-      const input = backupRunsInputFromQueryKey(query.queryKey)
-      return input
-        ? [refreshBackupRunsFirstPage(queryClient, input, signal)]
-        : []
-    })
-  )
-}
-
-async function refreshBackupRunsFirstPage(
-  queryClient: QueryClient,
-  input: BackupRunsQuery,
-  signal?: AbortSignal
-): Promise<void> {
-  const normalized = normalizeBackupRunsQuery(input)
-  const { cursor: _, ...query } = normalized
-  const queryKey = backupRunsQueryKey(query)
-  signal?.throwIfAborted()
-  const firstPage = await getBackupRunsPage({
-    data: { ...query, cursor: null },
-    signal,
-  })
-  await commitRefreshedBackupRunsFirstPage(
-    queryClient,
-    queryKey,
-    firstPage,
-    signal
-  )
-}
-
-async function commitRefreshedBackupRunsFirstPage(
-  queryClient: QueryClient,
-  queryKey: QueryKey,
-  firstPage: BackupRunsPage,
-  signal?: AbortSignal
-): Promise<void> {
-  signal?.throwIfAborted()
-  const current = queryClient.getQueryData<
-    InfiniteData<BackupRunsPage, string | null>
-  >(queryKey)
-  if (!backupRunsFirstPageBoundaryIsStable(current, firstPage)) {
-    await queryClient.cancelQueries({ exact: true, queryKey }, { silent: true })
-  }
-  signal?.throwIfAborted()
-  queryClient.setQueryData<InfiniteData<BackupRunsPage, string | null>>(
-    queryKey,
-    (latest) => mergeRefreshedBackupRunsFirstPage(latest, firstPage)
-  )
-}
-
-function mergeRefreshedBackupRunsFirstPage(
-  current: InfiniteData<BackupRunsPage, string | null> | undefined,
-  firstPage: BackupRunsPage
-): InfiniteData<BackupRunsPage, string | null> {
-  if (!current || current.pages.length === 0) {
-    return { pageParams: [null], pages: [firstPage] }
-  }
-  const currentFirstPage = current.pages[0]
-  const refreshedFirstPage = replaceEqualDeep(currentFirstPage, firstPage)
-  if (refreshedFirstPage === currentFirstPage) return current
-
-  if (backupRunsFirstPageBoundaryIsStable(current, refreshedFirstPage)) {
-    return {
-      ...current,
-      pages: [refreshedFirstPage, ...current.pages.slice(1)],
-    }
-  }
-  return { pageParams: [null], pages: [refreshedFirstPage] }
-}
-
-function backupRunsFirstPageBoundaryIsStable(
-  current: InfiniteData<BackupRunsPage, string | null> | undefined,
-  refreshedFirstPage: BackupRunsPage
-): boolean {
-  const currentFirstPage = current?.pages[0]
-  return Boolean(
-    currentFirstPage &&
-    currentFirstPage.nextCursor === refreshedFirstPage.nextCursor &&
-    currentFirstPage.items.length === refreshedFirstPage.items.length &&
-    currentFirstPage.items.every(
-      (backup, index) => backup.id === refreshedFirstPage.items[index]?.id
-    )
   )
 }
 
