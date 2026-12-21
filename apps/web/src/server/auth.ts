@@ -16,14 +16,16 @@ function requireRenderedAccount(request: Request, userId: string | null) {
 const getCurrentIdentity = createServerOnlyFn(async () => {
   const [
     { getRequest },
+    { traceAuthRead },
     { getAuthenticatedRealtimeIdentityFromHeaders, requestUser },
   ] = await Promise.all([
     import("@tanstack/react-start/server"),
+    import("@/observability/auth-reads.server"),
     import("@/lib/auth-session"),
   ])
   const request = getRequest()
-  const identity = await getAuthenticatedRealtimeIdentityFromHeaders(
-    request.headers
+  const identity = await traceAuthRead("Auth.identity", () =>
+    getAuthenticatedRealtimeIdentityFromHeaders(request.headers)
   )
   requireRenderedAccount(request, identity?.user.id ?? null)
   return identity && { ...identity, user: requestUser(identity.user, request) }
@@ -56,13 +58,15 @@ export const getAuthState = createServerFn({ method: "GET" }).handler(
   async () => {
     const [
       { installationState },
+      { traceAuthRead },
       { developmentBypassEnabled, publicSignupEnabled },
     ] = await Promise.all([
       import("@/lib/auth-bootstrap"),
+      import("@/observability/auth-reads.server"),
       import("@/lib/environment"),
     ])
     return {
-      ...(await installationState()),
+      ...(await traceAuthRead("Auth.installation", installationState)),
       developmentBypassEnabled: developmentBypassEnabled(),
       signupEnabled: publicSignupEnabled(),
       user: await getCurrentUser(),

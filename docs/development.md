@@ -76,6 +76,15 @@ reads. Parallel reads overlap. A whole App's volumes can arrive after the
 headers are sent, so that read can be missing. Background reconciliation
 and later pages do not delay the first table milestone.
 
+In a sampled document trace, count `Auth.identity` spans to see how often
+Hearth resolves the current user. `Auth.installation` covers setup discovery
+and `Access.pendingInvitations` covers pending scopes. On those spans,
+`kiln.auth.acquire_ms` includes queueing and establishing MySQL connections.
+`kiln.auth.query_ms` measures command round trips through the driver callback.
+The corresponding `_count` attributes count completed operations. Times sum
+across operations and can overlap. The Relay and grant reads use Effect SQL
+and already have their own spans.
+
 ## Access and worktrees
 
 Every engine uses loopback ports by default: Hearth at `http://localhost:3000`,
