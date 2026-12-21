@@ -1,19 +1,9 @@
-import { tagIds } from "@/lib/tags"
-import { instanceAliasSchema } from "@workspace/contracts"
 import { createServerFn } from "@tanstack/react-start"
 import {
   type Brick,
   type BrickRecipe,
-  brickIdExceedsRecommendedLength,
-  brickSchema,
   redactedBrickInputs,
-  brickSourceSchema,
-  instanceIdSchema,
-  relayCreateInstanceSchema,
-  relayInstanceNameSchema,
-  relayIdSchema,
   relaySnapshotSchema,
-  relayUpdateInstanceStartupSchema,
 } from "@workspace/contracts"
 import { z } from "zod"
 
@@ -36,6 +26,13 @@ import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { visibleBrickCatalogs } from "@/server/brick-catalogs.server"
 import {
+  customBrickInputSchema,
+  hearthCreateInstanceInputSchema,
+  hearthUpdateInstanceStartupInputSchema,
+  instanceInputSchema,
+  recipeInputSchema,
+} from "@/server/brick-inputs.server"
+import {
   getInstanceStartupHandler,
   loadInstanceRecipe,
   requestRelay,
@@ -45,6 +42,7 @@ import {
 import {
   changeInstanceStartup,
   createGameServerFor,
+  parseImportedBrickFromRelay,
   requireBrickSourcePermission,
   requireRelayProvisionAccess,
   saveCustom,
@@ -58,50 +56,6 @@ export {
 const brickVersionCatalogSchema = z.object({
   type: z.string().regex(/^[a-z0-9-]+$/u),
   variant: z.string().regex(/^[a-z0-9-]+$/u),
-})
-
-const relayInputSchema = z.object({ relayId: relayIdSchema })
-export const hearthCreateInstanceInputSchema = relayCreateInstanceSchema
-  .omit({ recipeDefinition: true })
-  .extend({
-    ...relayInputSchema.shape,
-    tagIds: tagIds.optional(),
-    idempotencyKey: z.uuid(),
-    name: relayInstanceNameSchema,
-    alias: instanceAliasSchema.optional(),
-  })
-  .strict()
-const recipeInputSchema = relayInputSchema.extend({ source: brickSourceSchema })
-const instanceInputSchema = relayInputSchema.extend({
-  instanceId: instanceIdSchema,
-})
-export const hearthUpdateInstanceStartupInputSchema =
-  relayUpdateInstanceStartupSchema
-    .extend(instanceInputSchema.shape)
-    .strict()
-    .superRefine((value, context) => {
-      if (value.recipeDefinition !== undefined) {
-        context.addIssue({
-          code: "custom",
-          message: "Brick definitions are resolved by Hearth",
-          path: ["recipeDefinition"],
-        })
-      }
-      if (value.limits !== undefined || value.diskLimitBytes !== undefined) {
-        context.addIssue({
-          code: "custom",
-          message: "Limits are changed on their own",
-          path: ["limits"],
-        })
-      }
-    })
-
-// A custom Brick is read by whoever would run it: a Relay, for a game
-// server's, and Hearth itself with no Relay named, for an App's or a
-// group's, which it turns into what runs.
-export const customBrickInputSchema = z.object({
-  relayId: relayIdSchema.optional(),
-  source: brickSourceSchema,
 })
 
 export const getBrickCatalog = createServerFn({ method: "GET" }).handler(
@@ -249,7 +203,7 @@ export const updateInstanceStartup = createServerFn({ method: "POST" })
     })
   )
 
-function recipePreview(brick: z.infer<typeof brickSchema>) {
+function recipePreview(brick: Brick) {
   const { iconSvg: _iconSvg, ...recipe } = brick
   return {
     ...recipe,
@@ -285,19 +239,6 @@ export const saveCustomBrick = createServerFn({ method: "POST" })
       user: await requireEligibleResourceUser(),
     })
   )
-
-export function parseImportedBrickFromRelay(value: unknown): {
-  brick: Brick
-  brickIdExceedsRecommendation: boolean
-} {
-  const brick = brickSchema.parse(value)
-  return {
-    brick,
-    brickIdExceedsRecommendation: brickIdExceedsRecommendedLength(
-      brick.metadata.id
-    ),
-  }
-}
 
 function canProvisionOnRelay(
   user: AuthenticatedUser,

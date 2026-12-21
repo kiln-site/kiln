@@ -39,7 +39,7 @@ import {
 import { requireEligibleResourceUser } from "@/server/auth"
 
 const backupStorageIdSchema = instanceIdSchema
-export const backupStorageInputSchema = z.strictObject({
+const backupStorageInputSchema = z.strictObject({
   accessKeyId: z.string().trim().min(1).max(512).optional(),
   allowPrivateNetwork: z.boolean().default(false),
   bucket: z.string().trim().pipe(resticS3BucketSchema),

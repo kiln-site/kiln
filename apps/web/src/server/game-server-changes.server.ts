@@ -5,6 +5,7 @@ import { createHash } from "node:crypto"
 import {
   appBrickProblem,
   brickIdExceedsRecommendedLength,
+  brickSchema,
   groupBrickProblem,
   relayCreateInstanceSchema,
   relayInstanceSchema,
@@ -60,14 +61,12 @@ import {
   visibleBrickCatalogs,
 } from "@/server/brick-catalogs.server"
 import { namedBrick } from "@/server/visible-bricks.server"
-import {
-  brickRecipeDefinition,
-  isBrickSourceChange,
-  parseImportedBrickFromRelay,
-  type customBrickInputSchema,
-  type hearthCreateInstanceInputSchema,
-  type hearthUpdateInstanceStartupInputSchema,
-} from "@/server/bricks"
+import { brickRecipeDefinition, isBrickSourceChange } from "@/server/bricks"
+import type {
+  customBrickInputSchema,
+  hearthCreateInstanceInputSchema,
+  hearthUpdateInstanceStartupInputSchema,
+} from "@/server/brick-inputs.server"
 import {
   loadInstanceRecipe,
   requestRelay,
@@ -374,6 +373,19 @@ async function hearthReadBrick(source: string): Promise<Brick> {
     brick.kind === "group" ? groupBrickProblem(brick) : appBrickProblem(brick)
   if (problem !== null) throw new InvalidRequestError({ message: problem })
   return brick
+}
+
+export function parseImportedBrickFromRelay(value: unknown): {
+  brick: Brick
+  brickIdExceedsRecommendation: boolean
+} {
+  const brick = brickSchema.parse(value)
+  return {
+    brick,
+    brickIdExceedsRecommendation: brickIdExceedsRecommendedLength(
+      brick.metadata.id
+    ),
+  }
 }
 
 // The Brick at a link, as a Relay reads it: where Hearth says the link is

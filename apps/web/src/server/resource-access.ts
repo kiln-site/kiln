@@ -72,7 +72,7 @@ import {
   publishResourceAccessChange,
 } from "@/lib/access-policy-mutations"
 
-export const resourceScopeSchema = z.object({
+const resourceScopeSchema = z.object({
   relayId: relayIdSchema,
   resourceType: accessGrantScopeTypeSchema,
   resourceId: z.string().min(1).max(64),
