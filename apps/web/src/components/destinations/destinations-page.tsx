@@ -1,4 +1,5 @@
 import * as React from "react"
+import { useHydrated } from "@tanstack/react-router"
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
 import {
   EllipsisVertical,
@@ -333,6 +334,10 @@ export function DestinationsPage() {
         ? 5000
         : false,
   })
+  // A slow download can make the rendered queries stale before hydration.
+  // Keep their browser-only retry and refresh states out of the first render.
+  const hydrated = useHydrated()
+  const updating = hydrated && (refreshing || isFetching)
   const search = useDataTableSearchStore("")
   const [purpose, setPurpose] = React.useState<Purpose | "all">("all")
   const [dialog, show] = React.useState<DialogState | null>(null)
@@ -346,9 +351,9 @@ export function DestinationsPage() {
       body: { kind: "ready" as const },
       rows:
         purpose === "all" ? rows : rows.filter((r) => r.purpose === purpose),
-      refreshing: refreshing || isFetching,
+      refreshing: updating,
     }),
-    [rows, purpose, refreshing, isFetching]
+    [rows, purpose, updating]
   )
   const create = (
     <Button
@@ -361,7 +366,7 @@ export function DestinationsPage() {
   )
   return (
     <div className="mx-auto flex h-full min-h-[23rem] w-full max-w-[90rem] flex-col gap-2 px-3 pb-5 sm:px-5">
-      {error && (
+      {hydrated && error && (
         <p role="alert" className="text-xs text-destructive">
           Couldn’t load App destinations. {error.message}
         </p>
