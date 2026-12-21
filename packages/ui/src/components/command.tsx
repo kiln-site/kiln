@@ -49,10 +49,6 @@ function CommandDialog({
 }) {
   return (
     <Dialog {...props}>
-      <DialogHeader className="sr-only">
-        <DialogTitle>{title}</DialogTitle>
-        <DialogDescription>{description}</DialogDescription>
-      </DialogHeader>
       <DialogContent
         className={cn(
           "top-[12dvh] translate-y-0 overflow-hidden rounded-xl! p-0",
@@ -61,6 +57,13 @@ function CommandDialog({
         showCloseButton={showCloseButton}
         finalFocus={finalFocus}
       >
+        {/* Inside the popup, the title and description exist only while it
+            is open, rather than as stray text wherever the dialog is
+            declared. */}
+        <DialogHeader className="sr-only">
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
         {children}
       </DialogContent>
     </Dialog>
