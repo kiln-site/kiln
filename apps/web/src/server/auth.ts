@@ -54,22 +54,34 @@ const setDevelopmentBypass = createServerOnlyFn(async (enabled: boolean) => {
   }
 })
 
+const readSetupState = createServerOnlyFn(async () => {
+  const [{ installationState }, { traceAuthRead }] = await Promise.all([
+    import("@/lib/auth-bootstrap"),
+    import("@/observability/auth-reads.server"),
+  ])
+  return traceAuthRead("Auth.installation", installationState)
+})
+
 export const getAuthState = createServerFn({ method: "GET" }).handler(
   async () => {
-    const [
-      { installationState },
-      { traceAuthRead },
-      { developmentBypassEnabled, publicSignupEnabled },
-    ] = await Promise.all([
-      import("@/lib/auth-bootstrap"),
-      import("@/observability/auth-reads.server"),
-      import("@/lib/environment"),
-    ])
+    const {
+      developmentBypassEnabled,
+      emailDeliveryConfig,
+      publicSignupEnabled,
+    } = await import("@/lib/environment")
+    const user = await getCurrentUser()
+    // A database session proves setup is complete. The development
+    // bypass also works on an empty installation.
+    const setup =
+      user && !user.isDevelopmentBypass
+        ? { setupRequired: false, setupTokenRequired: false }
+        : await readSetupState()
     return {
-      ...(await traceAuthRead("Auth.installation", installationState)),
+      ...setup,
+      emailDeliveryEnabled: emailDeliveryConfig() !== null,
       developmentBypassEnabled: developmentBypassEnabled(),
       signupEnabled: publicSignupEnabled(),
-      user: await getCurrentUser(),
+      user,
     }
   }
 )

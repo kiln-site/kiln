@@ -74,7 +74,6 @@ export async function ensureConfiguredSuperUser(): Promise<void> {
 }
 
 export async function installationState(): Promise<{
-  emailDeliveryEnabled: boolean
   setupRequired: boolean
   setupTokenRequired: boolean
 }> {
@@ -84,7 +83,6 @@ export async function installationState(): Promise<{
   )
   const setupRequired = Number(rows[0]?.user_count ?? 0) === 0
   return {
-    emailDeliveryEnabled: emailDeliveryConfig() !== null,
     setupRequired,
     setupTokenRequired: setupRequired && configuredSetupToken() !== null,
   }
