@@ -34,6 +34,7 @@ import {
   scheduleActionWithoutTargets,
 } from "@workspace/contracts/schedules"
 
+import { documentRead } from "@/effect/document-reads"
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { loadedKilnInstallationId } from "@/effect/installation"
 import { requireEmptyVariableScope } from "@/effect/value-links"
@@ -358,7 +359,8 @@ export const readRelayDirectory = Effect.fn("relays.directory")(function* (
   ).map(toPersistedRelay)
 })
 
-export const listPersistedRelaysEffect = () => readRelayDirectory("all")
+const allRelays = documentRead(readRelayDirectory("all"))
+export const listPersistedRelaysEffect = () => allRelays
 
 export function listEnabledRelays() {
   return runAppEffect("relays.enabled", readRelayDirectory("enabled"))

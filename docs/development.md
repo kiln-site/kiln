@@ -83,7 +83,22 @@ and `Access.pendingInvitations` covers pending scopes. On those spans,
 `kiln.auth.query_ms` measures command round trips through the driver callback.
 The corresponding `_count` attributes count completed operations. Times sum
 across operations and can overlap. The Relay and grant reads use Effect SQL
-and already have their own spans.
+and already have their own spans. On sampled Effect SQL reads,
+`kiln.db.acquire_ms` measures time until mysql2 hands over a connection,
+including any queueing or connection setup. It is part of the `db.*` span.
+A query using an existing transaction connection has no new acquisition.
+
+### Sharing directory reads during server rendering
+
+Define `documentRead` once at module scope for an unparameterized read of
+viewer-independent data. Parallel page loaders share its pending work and
+result until the response is ready or the request is aborted. Reads started
+later, including during streaming, run fresh. Treat shared results as
+read-only. Filter permissions and format private fields separately for each
+caller. Keep selected IDs separate from complete directories. For overlapping
+sets of IDs, create a resolver inside the document read (see
+`relay-owners.ts`). Never share mutations or long-lived subscriptions. A failed
+read can be retried within the same page.
 
 ## Access and worktrees
 

@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-start"
 
 import { kilnDocument, kilnWorkspaceHeader } from "./lib/admin-view"
+import { withDocumentReads } from "./effect/document-reads"
 import { tapPromiseError } from "./effect/promise"
 import {
   getRenderedAccount,
@@ -41,7 +42,7 @@ const tracingMiddleware = createMiddleware().server(
           async () =>
             handlerType === "serverFn"
               ? serveServerFunctionRequest(span, async () => next())
-              : next(),
+              : withDocumentReads(request, async () => next()),
           (cause) => {
             // The browser hung up, as when it leaves a page mid-stream:
             // Node ends the request with a connection reset.

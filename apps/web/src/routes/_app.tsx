@@ -15,6 +15,7 @@ import {
   managedDatabaseDirectoryQueryOptions,
   relaysQueryOptions,
   serverNavigationQueryOptions,
+  serverDirectoryQueryOptions,
   uiPreferencesQueryOptions,
 } from "@/lib/query-options"
 
@@ -63,13 +64,23 @@ export const Route = createFileRoute("/_app")({
     await Promise.all([
       context.queryClient
         .ensureQueryData(uiPreferencesQueryOptions())
-        .then((preferences) =>
-          context.queryClient.ensureQueryData(
+        .then(async (preferences) => {
+          // A child loader (e.g. Backup Runs) may already be loading the
+          // full directory. useServerNavigation reads it directly on hydration.
+          if (import.meta.env.SSR) {
+            const full = serverDirectoryQueryOptions()
+            const directory = context.queryClient.getQueryState(full.queryKey)
+            if (directory?.fetchStatus === "fetching") {
+              await context.queryClient.prefetchQuery(full)
+            }
+            if (context.queryClient.getQueryData(full.queryKey)) return
+          }
+          return context.queryClient.ensureQueryData(
             serverNavigationQueryOptions({
               selectedServerId: preferences.selectedInstance,
             })
           )
-        ),
+        }),
       context.queryClient.ensureQueryData(appDirectoryQueryOptions()),
       context.queryClient.ensureQueryData(
         managedDatabaseDirectoryQueryOptions()
