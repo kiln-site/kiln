@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test"
 
+import { hearthUpdateInstanceStartupInputSchema } from "@/server/brick-inputs.server"
 import {
-  hearthUpdateInstanceStartupInputSchema,
   startupResourceLimitsChanged,
   startupConfigurationChanged,
 } from "@/server/bricks"

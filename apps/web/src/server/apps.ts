@@ -1,20 +1,8 @@
-import { tagIds } from "@/lib/tags"
 import { environmentEditsSchema } from "@/lib/shared-values"
-import { sourceSelections, variableName } from "@/lib/shared-values"
-import { instanceAliasSchema } from "@workspace/contracts"
 import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
-  appNameSchema,
-  appRepositoryPathSchema,
-  brickSourceSchema,
-  brickVariableValuesSchema,
   databaseIdSchema,
-  MAXIMUM_APP_FILE_LENGTH,
-  githubBranchNameSchema,
-  githubRepositoryNameSchema,
-  newDatabaseNamesShape,
-  relayDatabaseNameSchema,
   relayIdSchema,
 } from "@workspace/contracts"
 import type { RelayApp } from "@workspace/contracts"
@@ -38,61 +26,13 @@ import {
 import { requireEligibleResourceUser } from "@/server/auth"
 import { resourceOperation } from "@/server/resource-operation.server"
 import { createAppFor, failureMessage } from "@/server/app-create.server"
+import { createAppInputSchema } from "@/server/app-inputs.server"
 import { connectDatabase } from "@/server/database-connections.server"
 import { runOperationPromise } from "@/operations/operation"
 
 const appInputSchema = z.strictObject({
   appId: appIdSchema,
   relayId: relayIdSchema,
-})
-export const createAppInputSchema = z.strictObject({
-  references: sourceSelections.optional(),
-  sharedVariables: z
-    .array(z.strictObject({ name: variableName, sourceId: z.uuid() }))
-    .max(1024)
-    .optional(),
-  alias: instanceAliasSchema.optional(),
-  // The App Brick it is installed from, and its answers.
-  brick: brickSourceSchema,
-  deploy: z.boolean().optional(),
-  // A database to connect it to from the start, a new one or one on its
-  // Relay, whose credentials go in its environment.
-  database: z
-    .discriminatedUnion("kind", [
-      z.strictObject({
-        ...newDatabaseNamesShape,
-        alias: instanceAliasSchema.optional(),
-        brick: brickSourceSchema,
-        kind: z.literal("new"),
-        variables: brickVariableValuesSchema.optional(),
-        // The App's own when left out.
-        name: relayDatabaseNameSchema.optional(),
-      }),
-      z.strictObject({ id: databaseIdSchema, kind: z.literal("existing") }),
-    ])
-    .optional(),
-  tagIds: tagIds.optional(),
-  idempotencyKey: z.uuid(),
-  name: appNameSchema,
-  relayId: relayIdSchema,
-  // Where the file its Brick builds is: a repository branch, or the file.
-  source: z
-    .discriminatedUnion("kind", [
-      z.strictObject({
-        autoDeploy: z.boolean().optional(),
-        branch: githubBranchNameSchema.optional(),
-        connectionId: z.uuid().optional(),
-        kind: z.literal("repository"),
-        path: appRepositoryPathSchema.optional(),
-        repository: githubRepositoryNameSchema,
-      }),
-      z.strictObject({
-        content: z.string().min(1).max(MAXIMUM_APP_FILE_LENGTH),
-        kind: z.literal("file"),
-      }),
-    ])
-    .optional(),
-  variables: brickVariableValuesSchema.optional(),
 })
 // What a page may change of an App's configuration. Its ports change one at
 // a time, as every kind's do (`saveInstancePort` and the rest), so a list of

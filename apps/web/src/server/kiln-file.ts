@@ -1,19 +1,14 @@
-import { tagIds } from "@/lib/tags"
 import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
-  instanceAliasSchema,
-  appNameSchema,
-  brickNamePattern,
-  databaseIdSchema,
   githubBranchNameSchema,
   githubRepositoryNameSchema,
   relayIdSchema,
 } from "@workspace/contracts"
-import { variableName, sourceSelections } from "@/lib/shared-values"
 import { z } from "zod"
 
 import { requireEligibleResourceUser } from "@/server/auth"
+import { createKilnFileAppInputSchema } from "@/server/kiln-file-inputs.server"
 
 // The Kiln file in a repository: what it would make, and an App made from
 // it.
@@ -38,39 +33,6 @@ export const getRepositoryKilnFile = createServerFn({ method: "GET" })
       await import("@/server/kiln-file-install.server")
     return previewKilnFile(user, data)
   })
-
-/**
- * An App made from a repository's Kiln file, as a page or the CLI asks for
- * one: read through the person's one usable source, at the repository's
- * default branch, unless each is named.
- */
-export const createKilnFileAppInputSchema = z.strictObject({
-  alias: instanceAliasSchema.optional(),
-  references: sourceSelections.optional(),
-  autoDeploy: z.boolean().optional(),
-  variables: z
-    .array(z.strictObject({ name: variableName, sourceId: z.uuid() }))
-    .max(128)
-    .optional(),
-  branch: githubBranchNameSchema.optional(),
-  connectionId: z.uuid().optional(),
-  /**
-   * The databases the file names that are ones already on its Relay, by
-   * key; the rest are made.
-   */
-  databases: z
-    .record(z.string().regex(brickNamePattern), databaseIdSchema)
-    .optional(),
-  deploy: z.boolean().optional(),
-  /** The App and the databases made with it are a group unless false. */
-  group: z.boolean().optional(),
-  tagIds: tagIds.optional(),
-  idempotencyKey: z.uuid(),
-  mode: z.enum(["follow", "init"]),
-  name: appNameSchema,
-  relayId: relayIdSchema,
-  repository: githubRepositoryNameSchema,
-})
 
 /** Creates an App from a repository's Kiln file, to initialize or follow. */
 export const createKilnFileApp = createServerFn({ method: "POST" })

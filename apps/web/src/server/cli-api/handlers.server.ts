@@ -99,7 +99,7 @@ import {
   changedAppEnvironment,
   getAppConfigHandler,
 } from "@/server/app-access"
-import { createAppInputSchema } from "@/server/apps"
+import { createAppInputSchema } from "@/server/app-inputs.server"
 import { containerPath } from "@/server/app-mounts.server"
 import {
   downloadFileForCli,
@@ -130,7 +130,7 @@ import {
 import {
   hearthCreateInstanceInputSchema,
   hearthUpdateInstanceStartupInputSchema,
-} from "@/server/bricks"
+} from "@/server/brick-inputs.server"
 import {
   changeInstanceStartup,
   createGameServerFor,
@@ -143,7 +143,7 @@ import {
   importDatabaseInputSchema,
 } from "@/server/database-dumps.server"
 import { changeDatabaseData } from "@/server/database-data.server"
-import { createDatabaseInputSchema } from "@/server/databases"
+import { createDatabaseInputSchema } from "@/server/database-inputs.server"
 import {
   changeFiles,
   saveFile,
@@ -162,7 +162,7 @@ import {
   installableBrickSource,
   installableBricksFor,
 } from "@/server/installable-bricks.server"
-import { createKilnFileAppInputSchema } from "@/server/kiln-file"
+import { createKilnFileAppInputSchema } from "@/server/kiln-file-inputs.server"
 import {
   followAppKilnFile,
   unfollowAppKilnFile,
