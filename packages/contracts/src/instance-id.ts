@@ -53,3 +53,9 @@ export type InstanceIdKind =
   // A tunnel's part on one Relay. Its ID is reserved so it is never handed
   // out again.
   | "gateway"
+
+// A Relay's ID is an instance ID like any other's; its public-key
+// fingerprint, which authenticates it, is a separate value.
+export const relayIdSchema = instanceIdSchema
+export const databaseIdSchema = instanceIdSchema
+export const appIdSchema = instanceIdSchema

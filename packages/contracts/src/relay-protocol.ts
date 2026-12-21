@@ -4,9 +4,6 @@ export const relayControlProtocol = "kiln-relay.v1" as const
 // Release compatibility level for response-shape changes. Keep this separate
 // from the WebSocket subprotocol so Hearth can be upgraded before Relay.
 export const relayControlProtocolVersion = 8 as const
-export const relayBrowserProtocol = "kiln-relay-browser.v1" as const
-export const relayBrowserConsoleProtocol = "kiln-relay-browser.v2" as const
-export const relayBrowserMaxFrameBytes = 256 * 1024
 // Shared safety cap for relay<->hearth control frames. File listings and
 // search results are paged well below this boundary.
 export const relayControlMaxFrameBytes = 1024 * 1024
@@ -1137,52 +1134,5 @@ export function relayPairingResponseTranscript(
     response.actions,
     response.nonce,
     response.expiresAt,
-  ])
-}
-
-export function relayBrowserProofTranscript(
-  input: {
-    readonly capabilityId: string
-    readonly expiresAt: number
-    readonly nonce: string
-    readonly relayId: string
-    readonly sessionId: string
-  },
-  protocol:
-    | typeof relayBrowserProtocol
-    | typeof relayBrowserConsoleProtocol = relayBrowserProtocol
-): string {
-  return JSON.stringify([
-    protocol,
-    "proof",
-    input.relayId,
-    input.sessionId,
-    input.nonce,
-    input.expiresAt,
-    input.capabilityId,
-  ])
-}
-
-export function relayBrowserRequestProofTranscript(input: {
-  readonly capabilityId: string
-  readonly expiresAt: number
-  readonly instanceId: string
-  readonly method: "GET" | "HEAD" | "POST" | "PUT"
-  readonly nonce: string
-  readonly path: string
-  readonly relayId: string
-  readonly requestedAt: number
-}): string {
-  return JSON.stringify([
-    relayBrowserProtocol,
-    "request-proof",
-    input.relayId,
-    input.capabilityId,
-    input.expiresAt,
-    input.method,
-    input.instanceId,
-    input.path,
-    input.nonce,
-    input.requestedAt,
   ])
 }

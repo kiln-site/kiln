@@ -12,7 +12,7 @@ import {
   relayJoinIdPattern,
   relayJoinStates,
 } from "../relay-join.js"
-import { RELAY_VOLUME_NAME_MAX_LENGTH } from "../relay-volume-name.js"
+import { RELAY_VOLUME_NAME_MAX_LENGTH } from "../relay-volumes.js"
 import {
   MAXIMUM_INSTANCE_NAME_LENGTH,
   MAXIMUM_PORT_NAME_LENGTH,
