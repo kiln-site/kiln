@@ -1,53 +1,68 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { assert, it } from "@effect/vitest"
-import { Effect, Ref } from "effect"
+import { Effect } from "effect"
 
 import { documentRead, inDocument, withDocumentReads } from "./document-reads"
 
-const page = (method = "GET") =>
+const page = (method = "GET", signal?: AbortSignal) =>
   new Request("https://hearth.test/backups/runs", {
     method,
+    signal,
     headers: { accept: "text/html" },
   })
 
-it.effect(
-  "loaders see a consistent result while later pages and writes read fresh data",
-  () =>
-    Effect.gen(function* () {
-      const value = yield* Ref.make("before")
-      const read = documentRead(Ref.get(value))
-      const [first, second] = withDocumentReads(
-        page(),
-        () => [inDocument(read), inDocument(read)] as const
-      )
-      assert.strictEqual(yield* first, "before")
-      yield* Ref.set(value, "after")
-      const fresh = withDocumentReads(page(), () => inDocument(read))
-      assert.deepStrictEqual(
-        yield* Effect.all([second, fresh], { concurrency: 2 }),
-        ["before", "after"]
-      )
-      const change = withDocumentReads(page("POST"), () => inDocument(read))
-      assert.strictEqual(yield* change, "after")
-      yield* Ref.set(value, "updated")
-      assert.strictEqual(yield* change, "updated")
-    })
-)
+it("loaders share results while other pages and writes read fresh data", async () => {
+  let value = "before"
+  const read = documentRead(Effect.sync(() => value))
+  const load = () => Effect.runPromise(inDocument(read))
+  await withDocumentReads(page(), async () => {
+    assert.strictEqual(await load(), "before")
+    value = "after"
+    assert.strictEqual(await load(), "before")
+    assert.strictEqual(await withDocumentReads(page(), load), "after")
+  })
+  await withDocumentReads(page("POST"), async () => {
+    assert.strictEqual(await load(), "after")
+    value = "updated"
+    assert.strictEqual(await load(), "updated")
+  })
+})
 
-it.effect(
-  "a transient failure can be retried by a later loader on the same page",
-  () =>
-    Effect.gen(function* () {
-      const available = yield* Ref.make(false)
-      const read = documentRead(
-        Ref.get(available).pipe(
-          Effect.flatMap((ok) =>
-            ok ? Effect.succeed("ready") : Effect.fail("offline")
-          )
-        )
-      )
-      const loader = withDocumentReads(page(), () => inDocument(read))
-      assert.strictEqual(yield* Effect.flip(loader), "offline")
-      yield* Ref.set(available, true)
-      assert.strictEqual(yield* loader, "ready")
-    })
-)
+it("work that inherits a finished or aborted page's context reads fresh data", async () => {
+  let value = "before"
+  const read = documentRead(Effect.sync(() => value))
+  const load = () => Effect.runPromise(inDocument(read))
+  const later = await withDocumentReads(page(), async () => {
+    assert.strictEqual(await load(), "before")
+    const captured = inDocument(read)
+    return AsyncLocalStorage.bind(() =>
+      Promise.all([load(), Effect.runPromise(captured)])
+    )
+  })
+  value = "after"
+  assert.deepStrictEqual(await later(), ["after", "after"])
+  const controller = new AbortController()
+  await withDocumentReads(page("GET", controller.signal), async () => {
+    assert.strictEqual(await load(), "after")
+    controller.abort()
+    value = "updated"
+    assert.strictEqual(await load(), "updated")
+  })
+})
+
+it("a transient failure can be retried by a later loader on the same page", async () => {
+  let available = false
+  const read = documentRead(
+    Effect.suspend(() =>
+      available ? Effect.succeed("ready") : Effect.fail("offline")
+    )
+  )
+  await withDocumentReads(page(), async () => {
+    assert.strictEqual(
+      await Effect.runPromise(Effect.flip(inDocument(read))),
+      "offline"
+    )
+    available = true
+    assert.strictEqual(await Effect.runPromise(inDocument(read)), "ready")
+  })
+})

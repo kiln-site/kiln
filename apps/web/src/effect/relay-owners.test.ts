@@ -1,6 +1,8 @@
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 
+import type { Database } from "@/effect/database"
+import { promiseEffect } from "@/effect/promise"
 import { inDocument, withDocumentReads } from "@/effect/document-reads"
 import { attachRelayOwnersEffect } from "@/effect/relay-owners"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -33,15 +35,21 @@ describeMysql("Relay owner identity", () => {
               headers: { accept: "text/html" },
             })
           const missing = { createdBy: "new-owner", id: "another" }
-          const [admin, member] = yield* withDocumentReads(page(), () =>
-            Effect.all(
-              [
-                inDocument(attachRelayOwnersEffect([...relays, missing], true)),
-                inDocument(
-                  attachRelayOwnersEffect([relays[1]!, missing], false)
+          const run = Effect.runPromiseWith(yield* Effect.context<Database>())
+          const [admin, member] = yield* promiseEffect(() =>
+            withDocumentReads(page(), () =>
+              Promise.all([
+                run(
+                  inDocument(
+                    attachRelayOwnersEffect([...relays, missing], true)
+                  )
                 ),
-              ],
-              { concurrency: 2 }
+                run(
+                  inDocument(
+                    attachRelayOwnersEffect([relays[1]!, missing], false)
+                  )
+                ),
+              ])
             )
           )
           assert.strictEqual(
@@ -52,8 +60,10 @@ describeMysql("Relay owner identity", () => {
           assert.notInclude(member[0]?.ownerName ?? "", "private")
           assert.isNull(member[1]?.ownerName)
           yield* insertUser("new-owner", { name: "New owner" })
-          const next = yield* withDocumentReads(page(), () =>
-            inDocument(attachRelayOwnersEffect([missing], false))
+          const next = yield* promiseEffect(() =>
+            withDocumentReads(page(), () =>
+              run(inDocument(attachRelayOwnersEffect([missing], false)))
+            )
           )
           assert.strictEqual(next[0]?.ownerName, "New owner")
         })

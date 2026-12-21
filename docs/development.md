@@ -92,11 +92,13 @@ A query using an existing transaction connection has no new acquisition.
 
 Define `documentRead` once at module scope for an unparameterized read of
 viewer-independent data. Parallel page loaders share its pending work and
-result. Treat that result as read-only. Filter permissions and format private
-fields separately for each caller. Keep selected IDs separate from complete
-directories. For overlapping sets of IDs, create a resolver inside the
-document read (see `relay-owners.ts`). Never share mutations or long-lived
-subscriptions. A failed read can be retried within the same page.
+result until the response is ready or the request is aborted. Reads started
+later, including during streaming, run fresh. Treat shared results as
+read-only. Filter permissions and format private fields separately for each
+caller. Keep selected IDs separate from complete directories. For overlapping
+sets of IDs, create a resolver inside the document read (see
+`relay-owners.ts`). Never share mutations or long-lived subscriptions. A failed
+read can be retried within the same page.
 
 ## Access and worktrees
 

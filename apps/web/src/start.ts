@@ -42,7 +42,7 @@ const tracingMiddleware = createMiddleware().server(
           async () =>
             handlerType === "serverFn"
               ? serveServerFunctionRequest(span, async () => next())
-              : withDocumentReads(request, () => next()),
+              : withDocumentReads(request, async () => next()),
           (cause) => {
             // The browser hung up, as when it leaves a page mid-stream:
             // Node ends the request with a connection reset.
