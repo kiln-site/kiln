@@ -86,6 +86,11 @@ Before editing files for a substantial task:
   a comment saying why.
 - Avoid patching framework/library internals unless explicitly given permission.
 - Use Sonner for transient feedback and shared tooltips
+- Hearth's browser code imports each contract from its module, as
+  `@workspace/contracts/instance-id`, never the package root: the root
+  re-exports every module, so a page importing it builds every schema before
+  it runs, and Hearth's client build refuses it. Server-only code may import
+  the root.
 - Every change the Relay makes to a game server, App, database, or shared
   infrastructure runs in its operation lanes, naming the lane keys it
   changes, never a lock, queue or busy flag of its own. Hearth's control

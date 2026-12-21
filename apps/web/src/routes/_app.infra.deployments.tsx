@@ -4,7 +4,7 @@ import {
   appIdSchema,
   instanceIdSchema,
   relayIdSchema,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-id"
 import { z } from "zod"
 
 import {

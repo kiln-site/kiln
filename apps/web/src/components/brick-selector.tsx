@@ -2,12 +2,12 @@ import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   brickKeywords,
-  RECOMMENDED_MAXIMUM_BRICK_ID_LENGTH,
   brickNamespace,
   brickReference,
   brickShownReference,
   type Brick,
-} from "@workspace/contracts"
+} from "@workspace/contracts/brick-recipe"
+import { RECOMMENDED_MAXIMUM_BRICK_ID_LENGTH } from "@workspace/contracts/instance-limits"
 import { Result } from "effect"
 import {
   BadgeCheck,

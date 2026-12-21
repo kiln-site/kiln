@@ -3,9 +3,11 @@ import {
   brickInputs,
   brickTemplateReferences,
   type BrickRecipe,
-  type BrickVariableValue,
-  type RelayInstance,
-} from "@workspace/contracts"
+} from "@workspace/contracts/brick-recipe"
+import type {
+  BrickVariableValue,
+  RelayInstance,
+} from "@workspace/contracts/relay-instance"
 
 export function startupPowerPermission(
   existing: Pick<RelayInstance, "desiredState" | "observedState">,

@@ -11,9 +11,11 @@ import {
   terminalColorQuery,
   terminalColors,
   terminalCursor,
-  type TerminalControl as SessionControl,
-  type TerminalEnd,
-  type TerminalTarget,
+} from "@workspace/contracts/terminal"
+import type {
+  TerminalControl as SessionControl,
+  TerminalEnd,
+  TerminalTarget,
 } from "@workspace/contracts"
 import { Effect } from "effect"
 import {

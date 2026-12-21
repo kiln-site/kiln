@@ -11,11 +11,10 @@ import {
 } from "@/lib/environment-suggestions"
 import * as React from "react"
 import {
-  isContext,
-  sourceReference,
   appEnvironmentAssignment,
   appEnvironmentUnreadLine,
-} from "@workspace/contracts"
+} from "@workspace/contracts/app-environment"
+import { isContext, sourceReference } from "@workspace/contracts/instance-alias"
 import {
   Copy,
   Check,

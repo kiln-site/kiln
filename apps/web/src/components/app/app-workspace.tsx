@@ -7,7 +7,7 @@ import { instanceStatePresentation } from "@/lib/instance-state-presentation"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useHydrated, useNavigate } from "@tanstack/react-router"
-import { primaryWebRoute, webRouteUrl } from "@workspace/contracts"
+import { primaryWebRoute, webRouteUrl } from "@workspace/contracts/web-routes"
 import type { RelayInstanceWebRoute } from "@workspace/contracts"
 import { Hammer, Rocket, Trash2, X } from "lucide-react"
 

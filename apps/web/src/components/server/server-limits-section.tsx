@@ -1,7 +1,10 @@
 import * as React from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { resourceLimitsEqual, type ResourceLimits } from "@workspace/contracts"
+import {
+  resourceLimitsEqual,
+  type ResourceLimits,
+} from "@workspace/contracts/resource-limits"
 import { RotateCw, TerminalSquare } from "lucide-react"
 
 import { Button, buttonVariants } from "@workspace/ui/components/button"
@@ -81,10 +84,7 @@ export function ServerContainerSection({
     () => ({ id, kind: "server" as const, relayId }),
     [id, relayId]
   )
-  const usage = React.useMemo(
-    () => ({ ...target, running }),
-    [running, target]
-  )
+  const usage = React.useMemo(() => ({ ...target, running }), [running, target])
   const save = React.useCallback(
     async (next: Readonly<Record<string, ResourceLimits>>) => {
       const serverLimits = next.server

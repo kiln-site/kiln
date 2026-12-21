@@ -1,5 +1,5 @@
 import type { SnbtDiagnostic } from "@workspace/contracts"
-import { snbtDiagnostic } from "@workspace/contracts"
+import { snbtDiagnostic } from "@workspace/contracts/snbt"
 
 export const maxInlineSnbtValidationCharacters = 128 * 1024
 

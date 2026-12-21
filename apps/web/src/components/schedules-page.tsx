@@ -53,7 +53,8 @@ import type {
   ScheduleAction,
   ScheduleTarget,
 } from "@workspace/contracts/schedules"
-import { instanceKind, type InstanceInventory } from "@workspace/contracts"
+import type { InstanceInventory } from "@workspace/contracts/instance-inventory"
+import { instanceKind } from "@workspace/contracts/instance-kind"
 import {
   normalizeScheduleCron,
   scheduleRequiresAdmin,

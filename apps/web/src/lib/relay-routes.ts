@@ -1,4 +1,4 @@
-import { relayConnectionSettingsSchema } from "@workspace/contracts"
+import { relayConnectionSettingsSchema } from "@workspace/contracts/relay-settings"
 import { z } from "zod"
 
 export type RelayControlDirection = "hearth" | "relay"

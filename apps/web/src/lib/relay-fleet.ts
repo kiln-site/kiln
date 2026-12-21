@@ -1,4 +1,4 @@
-import { projectRelayInstanceOverview } from "@workspace/contracts"
+import { projectRelayInstanceOverview } from "@workspace/contracts/instance-overview"
 import type { RelayInstance, RelayNode } from "@workspace/contracts"
 
 export type RelayReachability = "connected" | "unreachable"

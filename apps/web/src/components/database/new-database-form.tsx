@@ -3,18 +3,18 @@ import {
   editableBrickOptions,
   BrickOptions,
 } from "@/components/brick-setup"
-import { instanceAliasSchema } from "@workspace/contracts"
+import { instanceAliasSchema } from "@workspace/contracts/instance-alias"
 import { AliasInput } from "@/components/instance-alias"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
+import type { Brick } from "@workspace/contracts/brick-recipe"
+import type { DatabaseEngine } from "@workspace/contracts/database-engines"
 import {
   databaseEngineHasNamedDatabase,
   databaseNameIssue,
   databaseUsernameIssue,
-  type Brick,
-  type BrickVariableValue,
-  type DatabaseEngine,
-} from "@workspace/contracts"
+} from "@workspace/contracts/database-login"
+import type { BrickVariableValue } from "@workspace/contracts/relay-instance"
 import { LoaderCircle, Plus } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"

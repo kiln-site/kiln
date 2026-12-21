@@ -1,11 +1,11 @@
 import { usePersonalView } from "@/components/use-personal-view"
 import * as React from "react"
 import { Effect, Queue, Stream } from "effect"
-import {
-  CPU_LIMIT_MILLIS_PER_CORE,
-  type RelayWorkloadResourceKind,
-  type RelayWorkloadUsageEvent,
-} from "@workspace/contracts"
+import type {
+  RelayWorkloadResourceKind,
+  RelayWorkloadUsageEvent,
+} from "@workspace/contracts/relay-streams"
+import { CPU_LIMIT_MILLIS_PER_CORE } from "@workspace/contracts/resource-limits"
 
 import {
   Select,

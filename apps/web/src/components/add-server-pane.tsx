@@ -1,17 +1,15 @@
 import { showTagWarning, useNewInstanceTags } from "@/components/tags"
 import { BrickSetup } from "@/components/brick-setup"
-import { instanceAliasSchema } from "@workspace/contracts"
+import { instanceAliasSchema } from "@workspace/contracts/instance-alias"
 import { AliasInput } from "@/components/instance-alias"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Effect } from "effect"
 import { LoaderCircle, Rocket } from "lucide-react"
-import {
-  DEFAULT_INSTANCE_DISK_LIMIT_BYTES,
-  MAXIMUM_INSTANCE_NAME_LENGTH,
-  type Brick,
-} from "@workspace/contracts"
+import type { Brick } from "@workspace/contracts/brick-recipe"
+import { MAXIMUM_INSTANCE_NAME_LENGTH } from "@workspace/contracts/instance-limits"
+import { DEFAULT_INSTANCE_DISK_LIMIT_BYTES } from "@workspace/contracts/relay-instance"
 
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"

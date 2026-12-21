@@ -3,8 +3,8 @@ import {
   brickInputRequired,
   brickInputSensitive,
   type BrickInput,
-  type BrickVariableValue,
-} from "@workspace/contracts"
+} from "@workspace/contracts/brick-recipe"
+import type { BrickVariableValue } from "@workspace/contracts/relay-instance"
 
 import { Input } from "@workspace/ui/components/input"
 import {

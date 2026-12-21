@@ -1,4 +1,4 @@
-import { parseYaml } from "@workspace/contracts"
+import { parseYaml } from "@workspace/contracts/yaml"
 import { Predicate, Result } from "effect"
 
 // What a Compose file mounts into its services, read from the file as

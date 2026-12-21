@@ -1,5 +1,5 @@
 import { destinationTypes } from "./destination-types"
-import { backupStorageProviderName } from "@workspace/contracts"
+import { backupStorageProviderName } from "@workspace/contracts/backup-failures"
 import { Archive, Cloud, HardDrive } from "lucide-react"
 import { AppKindIcon } from "@/components/instance-kind-icon"
 import { ownsBackupPassword, canManageApps } from "@/lib/destination-access"

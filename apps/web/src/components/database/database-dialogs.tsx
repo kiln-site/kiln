@@ -27,12 +27,12 @@ import {
 import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 
+import { databaseFileRootId } from "@workspace/contracts/app-keys"
 import {
   DATABASE_DUMP_HEAD_BYTES,
   databaseDumpRefusal,
-  databaseFinalBackupProblem,
-  databaseFileRootId,
-} from "@workspace/contracts"
+} from "@workspace/contracts/database-dumps"
+import { databaseFinalBackupProblem } from "@workspace/contracts/database-engines"
 
 import {
   showDatabaseOperationError,

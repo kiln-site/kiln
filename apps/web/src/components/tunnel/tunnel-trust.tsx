@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { Download, Info, Monitor, ShieldCheck, Smartphone } from "lucide-react"
-import { tunnelTrustPaths } from "@workspace/contracts"
+import { tunnelTrustPaths } from "@workspace/contracts/tailscale"
 import { Button, buttonVariants } from "@workspace/ui/components/button"
 import {
   Dialog,

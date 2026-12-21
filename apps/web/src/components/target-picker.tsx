@@ -1,6 +1,9 @@
 import { tagPickerItem, useTagCreation, useTags } from "@/components/tags"
 import { resourceMembers } from "@/lib/tags"
-import { instanceKind, type ResourceType } from "@workspace/contracts"
+import {
+  instanceKind,
+  type ResourceType,
+} from "@workspace/contracts/instance-kind"
 import * as React from "react"
 import { ChevronsUpDown, Layers } from "lucide-react"
 

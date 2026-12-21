@@ -2,8 +2,8 @@ import { createFileRoute } from "@tanstack/react-router"
 import {
   appFileRootId,
   appVolumeFileRootId,
-  relayVolumeIdSchema,
-} from "@workspace/contracts"
+} from "@workspace/contracts/app-keys"
+import { relayVolumeIdSchema } from "@workspace/contracts/relay-volumes"
 import { z } from "zod"
 
 import { AppFilesPage } from "@/components/app/app-files-page"
@@ -18,9 +18,7 @@ export const Route = createFileRoute("/_app/app/$appId/files")({
       .string()
       .optional()
       .transform((volume) =>
-        relayVolumeIdSchema.safeParse(volume).success
-          ? volume
-          : undefined
+        relayVolumeIdSchema.safeParse(volume).success ? volume : undefined
       ),
   }),
   loaderDeps: ({ search }) => ({ volume: search.volume }),

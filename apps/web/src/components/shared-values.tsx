@@ -4,11 +4,13 @@ import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query"
 import {
   appEnvironmentVariables,
   appVariableReference,
+} from "@workspace/contracts/app-environment"
+import { fileRootOwner } from "@workspace/contracts/app-keys"
+import {
   instanceAliasSchema,
   referenceField,
-  fileRootOwner,
-  type DatabaseConnectionMember,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-alias"
+import type { DatabaseConnectionMember } from "@workspace/contracts"
 import {
   ArrowLeft,
   ChevronDown,

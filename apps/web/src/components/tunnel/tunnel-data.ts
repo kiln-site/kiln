@@ -5,7 +5,7 @@ import {
   appTailscaleMember,
   databaseTailscaleMember,
   instanceTailscaleMember,
-} from "@workspace/contracts"
+} from "@workspace/contracts/app-keys"
 import { showToast } from "@workspace/ui/components/sonner"
 
 import type { IdentityStatusPresentation } from "@/components/identity-name"

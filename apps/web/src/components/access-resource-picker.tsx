@@ -1,4 +1,4 @@
-import { builtinPermissionPresets } from "@workspace/contracts"
+import { builtinPermissionPresets } from "@workspace/contracts/access-permissions"
 import { memo, useState, type ReactNode } from "react"
 import { ArrowLeftRight, Tag, Users } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"

@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Link } from "@tanstack/react-router"
-import { APP_SERVICE, type AppConfig } from "@workspace/contracts"
+import { APP_SERVICE } from "@workspace/contracts/app-keys"
+import type { AppConfig } from "@workspace/contracts"
 import { Container, Gauge, ScrollText, Tags } from "lucide-react"
 
 import { buttonVariants } from "@workspace/ui/components/button"

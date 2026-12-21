@@ -1,14 +1,18 @@
 import {
   APP_ENVIRONMENT_NAME_PATTERN,
   appEnvironmentReserved,
-  brickConnectionTemplateNames,
+} from "@workspace/contracts/app-environment"
+import { brickConnectionTemplateNames } from "@workspace/contracts/brick-recipe"
+import {
   sourceReference,
   isContext,
-  instanceIdSchema,
   instanceAliasSchema,
   referenceField,
+} from "@workspace/contracts/instance-alias"
+import {
+  instanceIdSchema,
   relayIdSchema,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-id"
 import { z } from "zod"
 
 export const variableName = z

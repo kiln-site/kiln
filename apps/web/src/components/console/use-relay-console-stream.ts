@@ -10,7 +10,7 @@ import type {
   RelayInstanceLifecycleState,
   RelayObservedState,
 } from "@workspace/contracts"
-import { relayInstanceLifecycleEventTime as lifecycleEventTime } from "@workspace/contracts"
+import { relayInstanceLifecycleEventTime as lifecycleEventTime } from "@workspace/contracts/instance-lifecycle"
 
 import {
   consoleRecoveryLine,

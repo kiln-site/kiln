@@ -16,8 +16,8 @@ import {
   brickGame,
   brickMemoryInput,
   type Brick,
-  type BrickVariableValue,
-} from "@workspace/contracts"
+} from "@workspace/contracts/brick-recipe"
+import type { BrickVariableValue } from "@workspace/contracts/relay-instance"
 
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
@@ -288,7 +288,10 @@ const StartupForm = React.memo(function StartupForm({
     if (!canEdit || pending || submittingRef.current) return
     setError(null)
     // Said here as the Relay would say it, before anything is stopped.
-    const problem = brickAnswersProblem(Object.values(view.variables), variables)
+    const problem = brickAnswersProblem(
+      Object.values(view.variables),
+      variables
+    )
     if (problem) {
       setError(`${problem.message}.`)
       return
@@ -447,9 +450,9 @@ const StartupForm = React.memo(function StartupForm({
               void onRedeploy()
             }}
           >
-            Pulls the Brick's image again and replaces the container. The
-            server restarts if it is running. Its files stay on the volume,
-            and unsaved Startup changes are not applied.
+            Pulls the Brick's image again and replaces the container. The server
+            restarts if it is running. Its files stay on the volume, and unsaved
+            Startup changes are not applied.
           </RedeployDialog>
         </>
       ) : null}

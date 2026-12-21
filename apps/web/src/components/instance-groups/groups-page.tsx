@@ -9,7 +9,10 @@ import {
   Plus,
   UserRound,
 } from "lucide-react"
-import { instanceNouns, type ResourceKind } from "@workspace/contracts"
+import {
+  instanceNouns,
+  type ResourceKind,
+} from "@workspace/contracts/instance-kind"
 
 import { Button } from "@workspace/ui/components/button"
 import {

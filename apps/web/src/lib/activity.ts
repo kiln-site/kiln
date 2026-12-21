@@ -1,14 +1,16 @@
 import {
-  aNoun,
   databaseIdFromFileRoot,
   fileTransferAction,
-  instanceNouns,
   isServerFileRoot,
-  parseCliRelaySubject,
-  type RelayAuditRecord,
-  type RelayControlOperation,
+} from "@workspace/contracts/app-keys"
+import {
+  aNoun,
+  instanceNouns,
   type ResourceKind,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-kind"
+import type { RelayControlOperation } from "@workspace/contracts/relay-protocol"
+import { parseCliRelaySubject } from "@workspace/contracts/relay-subject"
+import type { RelayAuditRecord } from "@workspace/contracts"
 import { z } from "zod"
 
 // Only categories and counts may cross from secret-bearing saves into

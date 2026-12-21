@@ -20,7 +20,11 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react"
-import { instanceKind, instanceNouns, nounLabel } from "@workspace/contracts"
+import {
+  instanceKind,
+  instanceNouns,
+  nounLabel,
+} from "@workspace/contracts/instance-kind"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {

@@ -1,12 +1,12 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { instanceKind } from "@workspace/contracts/instance-kind"
+import { MINIMUM_INSTANCE_DISK_LIMIT_BYTES } from "@workspace/contracts/instance-limits"
 import {
-  MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
   MINIMUM_MEMORY_LIMIT_BYTES,
-  instanceKind,
   resourceLimitsEqual,
   type ResourceLimits,
-} from "@workspace/contracts"
+} from "@workspace/contracts/resource-limits"
 import {
   Archive,
   ArrowRight,

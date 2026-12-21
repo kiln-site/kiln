@@ -1,7 +1,7 @@
 import {
   relayConsoleCommandResultSchema,
   relayConsoleCompletionSchema,
-} from "@workspace/contracts"
+} from "@workspace/contracts/relay-streams"
 import type {
   RelayConsoleCompletion,
   RelayConsoleCommandResult,

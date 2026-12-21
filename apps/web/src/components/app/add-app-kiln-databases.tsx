@@ -1,6 +1,7 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { memberInstanceName, type DatabaseEngine } from "@workspace/contracts"
+import { memberInstanceName } from "@workspace/contracts/brick-recipe"
+import type { DatabaseEngine } from "@workspace/contracts/database-engines"
 
 import { Switch } from "@workspace/ui/components/switch"
 

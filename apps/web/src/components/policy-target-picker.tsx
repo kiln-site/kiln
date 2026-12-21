@@ -9,7 +9,11 @@ import { DataTableTextCell } from "@/components/data-table"
 import * as React from "react"
 import { Tag, Layers, ListFilter, ListX } from "lucide-react"
 import { useRouteContext } from "@tanstack/react-router"
-import { instanceKind, scopeType, resourceKinds } from "@workspace/contracts"
+import {
+  instanceKind,
+  scopeType,
+  resourceKinds,
+} from "@workspace/contracts/instance-kind"
 import {
   InstancePickerField,
   PickerCard,

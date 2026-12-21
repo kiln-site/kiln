@@ -1,5 +1,8 @@
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { accessPermissions, type AccessPermission } from "@workspace/contracts"
+import {
+  accessPermissions,
+  type AccessPermission,
+} from "@workspace/contracts/access-permissions"
 
 export { accessPermissions }
 export type { AccessPermission }

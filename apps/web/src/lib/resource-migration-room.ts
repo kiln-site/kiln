@@ -1,7 +1,7 @@
 import {
   CPU_LIMIT_MILLIS_PER_CORE,
   type ResourceLimits,
-} from "@workspace/contracts"
+} from "@workspace/contracts/resource-limits"
 
 import { formatBytes } from "@/lib/format-bytes"
 

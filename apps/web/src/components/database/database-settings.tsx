@@ -1,12 +1,12 @@
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
+import { databaseTailscaleMember } from "@workspace/contracts/app-keys"
 import {
   databaseConnectionUrl,
   databaseEngineHasNamedDatabase,
-  type ResourceLimits,
-  databaseTailscaleMember,
-} from "@workspace/contracts"
+} from "@workspace/contracts/database-login"
+import type { ResourceLimits } from "@workspace/contracts/resource-limits"
 import {
   ArrowRight,
   Cable,

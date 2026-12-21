@@ -2,7 +2,7 @@ import * as React from "react"
 import { useMutation } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { CircleAlert, LoaderCircle, Network, Trash2 } from "lucide-react"
-import { MAXIMUM_INSTANCE_NAME_LENGTH } from "@workspace/contracts"
+import { MAXIMUM_INSTANCE_NAME_LENGTH } from "@workspace/contracts/instance-limits"
 
 import { Button } from "@workspace/ui/components/button"
 import {

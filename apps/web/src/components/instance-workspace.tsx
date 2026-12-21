@@ -13,7 +13,7 @@ import {
   relayBrowserAuthorizationChanges,
 } from "@/lib/authenticated-relay-socket"
 import type { RelayObservedState } from "@workspace/contracts"
-import { relayInstanceLifecycleEventTime } from "@workspace/contracts"
+import { relayInstanceLifecycleEventTime } from "@workspace/contracts/instance-lifecycle"
 
 import {
   Tooltip,

@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { createFileRoute } from "@tanstack/react-router"
-import { relayJoinIdPattern } from "@workspace/contracts"
+import { relayJoinIdPattern } from "@workspace/contracts/relay-join"
 
 import { RelaysPage } from "@/components/relays-page"
 import { relaysCollectionOptions } from "@/lib/collections/relays"

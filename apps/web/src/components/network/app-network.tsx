@@ -4,8 +4,8 @@ import { Network, Rocket } from "lucide-react"
 import {
   APP_SERVICE as APP_SERVICE_NAME,
   appTailscaleMemberId,
-  webPortCandidates,
-} from "@workspace/contracts"
+} from "@workspace/contracts/app-keys"
+import { webPortCandidates } from "@workspace/contracts/web-routes"
 import type { AppPort } from "@workspace/contracts"
 
 import { showToast } from "@workspace/ui/components/sonner"

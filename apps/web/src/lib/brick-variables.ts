@@ -1,6 +1,4 @@
 import {
-  BRICK_INSTANCE_NAME_SUFFIX,
-  RECOMMENDED_MAXIMUM_BRICK_ID_LENGTH,
   brickAnswers,
   brickFollowers,
   brickInputProblem,
@@ -10,8 +8,12 @@ import {
   fillBrickTemplate,
   type Brick,
   type BrickInput,
-  type BrickVariableValue,
-} from "@workspace/contracts"
+} from "@workspace/contracts/brick-recipe"
+import {
+  BRICK_INSTANCE_NAME_SUFFIX,
+  RECOMMENDED_MAXIMUM_BRICK_ID_LENGTH,
+} from "@workspace/contracts/instance-limits"
+import type { BrickVariableValue } from "@workspace/contracts/relay-instance"
 
 export const LONG_STRING_FIELD_MAX_LENGTH = 256
 
@@ -144,7 +146,8 @@ export function stringVariableAllows(
   value: string
 ): boolean {
   return (
-    isTextBrickField(definition) && brickInputProblem(definition, value) === null
+    isTextBrickField(definition) &&
+    brickInputProblem(definition, value) === null
   )
 }
 

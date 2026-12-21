@@ -10,10 +10,10 @@ import {
   instanceInventoryRequestKey,
   type InstanceInventory,
   type InstanceInventoryRequest,
-  type InstanceKind,
-  type InstanceReference,
   type InstanceInventoryView,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-inventory"
+import type { InstanceKind } from "@workspace/contracts/instance-kind"
+import type { InstanceReference } from "@workspace/contracts/instance-state"
 import {
   Effect,
   Exit,

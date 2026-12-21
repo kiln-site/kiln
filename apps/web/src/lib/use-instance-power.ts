@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { instancePowerPermission } from "@workspace/contracts"
+import { instancePowerPermission } from "@workspace/contracts/access-permissions"
 
 import { recoverPromise } from "@/effect/promise"
 import { instanceInventoryScope } from "@/lib/instance-inventory"

@@ -1,13 +1,13 @@
 import {
-  appBackupVolumes,
-  type RelayVolumes,
   type ResourceKind,
   type ResourceType,
   scopeType,
   instanceKind,
   instanceNouns,
   resourceTypes,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-kind"
+import { appBackupVolumes } from "@workspace/contracts/relay-volumes"
+import type { RelayVolumes } from "@workspace/contracts"
 
 import type { PickerGroup } from "@/components/target-picker"
 

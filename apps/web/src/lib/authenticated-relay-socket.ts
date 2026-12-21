@@ -3,7 +3,7 @@ import {
   relayBrowserMaxFrameBytes,
   relayBrowserProofTranscript,
   relayBrowserProtocol,
-} from "@workspace/contracts"
+} from "@workspace/contracts/relay-browser-protocol"
 import type { RelayBrowserResourceKind } from "@workspace/contracts"
 import {
   Cause,

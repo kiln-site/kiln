@@ -20,14 +20,14 @@ import {
   Trash2,
   X,
 } from "lucide-react"
+import { backupStorageProviderName } from "@workspace/contracts/backup-failures"
+import type { BackupTargetKind } from "@workspace/contracts/backup-targets"
+import { backupDownloadFormats } from "@workspace/contracts/backups"
 import {
-  appBackupVolumes,
-  backupDownloadFormats,
-  backupStorageProviderName,
-  type BackupTargetKind,
   type InstanceKind,
   scopeType,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-kind"
+import { appBackupVolumes } from "@workspace/contracts/relay-volumes"
 import { Button } from "@workspace/ui/components/button"
 import {
   Dialog,

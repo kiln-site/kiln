@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { CircleAlert, LoaderCircle, Trash2 } from "lucide-react"
-import { instanceNouns, nounLabel } from "@workspace/contracts"
+import { instanceNouns, nounLabel } from "@workspace/contracts/instance-kind"
 
 import { Button } from "@workspace/ui/components/button"
 import {

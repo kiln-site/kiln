@@ -1,8 +1,6 @@
 import { withRenderedAccount } from "@/lib/browser-accounts"
-import {
-  relayBrowserConsoleProtocol,
-  relayConsoleStreamEventSchema,
-} from "@workspace/contracts"
+import { relayBrowserConsoleProtocol } from "@workspace/contracts/relay-browser-protocol"
+import { relayConsoleStreamEventSchema } from "@workspace/contracts/relay-streams"
 import type {
   RelayConsoleResource,
   RelayConsoleStreamEvent,

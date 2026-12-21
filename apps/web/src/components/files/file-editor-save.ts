@@ -1,7 +1,8 @@
 import * as React from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Effect } from "effect"
-import { isBinaryNbtPath, type RelayFileContent } from "@workspace/contracts"
+import { isBinaryNbtPath } from "@workspace/contracts/snbt"
+import type { RelayFileContent } from "@workspace/contracts"
 
 import type { EditorSessionStore } from "@/components/files/file-workspace-stores"
 import { directoryPath } from "@/components/files/file-tree-utils"

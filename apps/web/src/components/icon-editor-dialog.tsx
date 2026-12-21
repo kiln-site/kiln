@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Result } from "effect"
-import { instanceNouns, nounLabel } from "@workspace/contracts"
+import { instanceNouns, nounLabel } from "@workspace/contracts/instance-kind"
 import {
   Check,
   FolderOpen,

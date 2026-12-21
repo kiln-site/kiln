@@ -1,4 +1,7 @@
-import { contextFields, referenceField } from "@workspace/contracts"
+import {
+  contextFields,
+  referenceField,
+} from "@workspace/contracts/instance-alias"
 import { sourcePriority, type ValueSource } from "./shared-values"
 
 export type ContextKey = keyof typeof contextFields

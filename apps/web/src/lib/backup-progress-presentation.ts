@@ -1,8 +1,8 @@
-import {
-  type BackupTaskKind,
-  type BackupTaskPhase,
-  type BackupTaskStatus,
-} from "@workspace/contracts"
+import type {
+  BackupTaskKind,
+  BackupTaskPhase,
+  BackupTaskStatus,
+} from "@workspace/contracts/backups"
 
 type BackupUploadPhasePresentation = {
   taskCurrentArtifactId: string | null
@@ -70,8 +70,10 @@ export function backupHasPrimaryTaskFeedback(
   // A settled restore or export does not change the backup's own outcome.
   if (
     (backup.taskKind === "restore" || backup.taskKind === "export") &&
-    backup.taskStatus !== "queued" && backup.taskStatus !== "running"
-  ) return false
+    backup.taskStatus !== "queued" &&
+    backup.taskStatus !== "running"
+  )
+    return false
   // A failed delete leaves the backup in place; say why it wasn't deleted.
   if (backup.taskKind === "delete") {
     if (backup.taskStatus === "failed") return Boolean(backup.taskError)

@@ -15,7 +15,7 @@ import {
 } from "@/lib/environment-suggestions"
 import * as React from "react"
 import { Result } from "effect"
-import { isBinaryNbtPath } from "@workspace/contracts"
+import { isBinaryNbtPath } from "@workspace/contracts/snbt"
 import { indentLess, indentMore } from "@codemirror/commands"
 import {
   HighlightStyle,

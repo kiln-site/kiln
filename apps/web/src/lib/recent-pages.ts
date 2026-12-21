@@ -2,7 +2,8 @@ import * as React from "react"
 import { useRouterState } from "@tanstack/react-router"
 import { Result } from "effect"
 import { z } from "zod"
-import { instanceIdSchema, instancePageSegments } from "@workspace/contracts"
+import { instanceIdSchema } from "@workspace/contracts/instance-id"
+import { instancePageSegments } from "@workspace/contracts/instance-kind"
 
 const storageKey = (userId: string) => "kiln:recent-pages:v1:" + userId
 const visits = z

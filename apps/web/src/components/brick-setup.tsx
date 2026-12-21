@@ -5,8 +5,8 @@ import {
   brickInputs,
   type Brick,
   type BrickInput,
-  type BrickVariableValue,
-} from "@workspace/contracts"
+} from "@workspace/contracts/brick-recipe"
+import type { BrickVariableValue } from "@workspace/contracts/relay-instance"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {

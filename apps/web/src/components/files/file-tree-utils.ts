@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 
-import { relayFileUnarchiveSuffix } from "@workspace/contracts"
+import { relayFileUnarchiveSuffix } from "@workspace/contracts/relay-files"
 import { showToast } from "@workspace/ui/components/sonner"
 
 import type { UploadFile } from "@/components/files/file-upload-selection"

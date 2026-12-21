@@ -1,12 +1,12 @@
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Cable, Copy, Network, Unplug } from "lucide-react"
-import {
-  databaseEngineRuntimes,
-  databasePublicConnectionUrl,
-  databaseTailscaleMemberId,
-  type RelayDatabaseMember,
-  type RelayDatabasePublicStatus,
+import { databaseTailscaleMemberId } from "@workspace/contracts/app-keys"
+import { databaseEngineRuntimes } from "@workspace/contracts/database-bricks"
+import { databasePublicConnectionUrl } from "@workspace/contracts/database-login"
+import type {
+  RelayDatabaseMember,
+  RelayDatabasePublicStatus,
 } from "@workspace/contracts"
 
 import { Button } from "@workspace/ui/components/button"

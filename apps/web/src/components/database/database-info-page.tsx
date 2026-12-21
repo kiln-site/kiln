@@ -1,6 +1,6 @@
 import { EffectivePolicies } from "@/components/effective-policies"
 import * as React from "react"
-import { databaseEngineSupportsBrowsing } from "@workspace/contracts"
+import { databaseEngineSupportsBrowsing } from "@workspace/contracts/database-engines"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 

@@ -1,8 +1,8 @@
 import {
-  instanceKinds,
   instanceIdSchema,
   relayIdSchema,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-id"
+import { instanceKinds } from "@workspace/contracts/instance-kind"
 import { z } from "zod"
 
 // Kiln's own favorite names "kiln" for its ID and Relay.

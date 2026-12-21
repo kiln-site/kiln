@@ -1,8 +1,8 @@
+import { relayBrowserProtocol } from "@workspace/contracts/relay-browser-protocol"
 import {
-  relayBrowserProtocol,
   relayResourceStreamEventSchema,
   relayWorkloadUsageEventSchema,
-} from "@workspace/contracts"
+} from "@workspace/contracts/relay-streams"
 import type {
   RelayBrowserResourceKind,
   RelayResourceStreamEvent,

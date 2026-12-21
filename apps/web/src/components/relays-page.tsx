@@ -69,7 +69,7 @@ import {
   relayConnectionSettingsSchema,
   relayNameSchema,
   relayProxySettingsSchema,
-} from "@workspace/contracts"
+} from "@workspace/contracts/relay-settings"
 
 import {
   AddRelayDialog,
