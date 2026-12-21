@@ -15,35 +15,37 @@ interface AuthRead {
   query: Timing
 }
 
-const current = new AsyncLocalStorage<AuthRead>()
+const current = new AsyncLocalStorage<AuthRead | undefined>()
 
 // mysql2 starts a channel event before acquiring a connection or sending a
 // command. The callback can run in another async context (e.g. a pool handoff).
 // Match by event identity only. Never inspect SQL, parameters or results.
 function observe(name: string, key: keyof AuthRead) {
-  const channel = tracingChannel(name)
-  const pending = new WeakMap<object, { timing: Timing; start: number }>()
+  const channel = tracingChannel<AuthRead | undefined, object>(name)
+  const pending = new WeakMap<object, { owner: AuthRead; start: number }>()
   function start(event: unknown) {
-    const timing = current.getStore()?.[key]
-    if (timing && Predicate.isObject(event))
-      pending.set(event, { timing, start: performance.now() })
+    const owner = current.getStore()
+    if (owner && Predicate.isObject(event))
+      pending.set(event, { owner, start: performance.now() })
   }
-  function finish(event: unknown) {
-    if (!Predicate.isObject(event)) return
+  function finish(event: object) {
     const read = pending.get(event)
     if (!read) return
     pending.delete(event)
-    read.timing.count++
-    read.timing.ms += performance.now() - read.start
+    read.owner[key].count++
+    read.owner[key].ms += performance.now() - read.start
+    return read.owner
   }
   return {
     subscribe() {
       channel.start.subscribe(start)
-      channel.asyncStart.subscribe(finish)
+      // A queued pool callback starts the query in the releasing caller’s
+      // context. Restore the original read for the callback and its children.
+      channel.asyncStart.bindStore(current, finish)
     },
     unsubscribe() {
       channel.start.unsubscribe(start)
-      channel.asyncStart.unsubscribe(finish)
+      channel.asyncStart.unbindStore(current)
     },
   }
 }
