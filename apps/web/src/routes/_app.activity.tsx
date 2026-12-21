@@ -19,6 +19,7 @@ import {
   infraServersCollectionOptions,
 } from "@/lib/collections/infra-directories"
 import { activityQueryOptions } from "@/lib/query-options"
+import { openWithQuery } from "@/lib/page-reads"
 import { pageTitle } from "@/lib/page-title"
 import { requireGlobalDestinationAccess } from "@/lib/route-access"
 
@@ -53,15 +54,16 @@ export const Route = createFileRoute("/_app/activity")({
   },
   // The scope picker lists every instance from Hearth's own directories.
   loader: async ({ context, deps }) => {
-    const [data] = await Promise.all([
-      context.queryClient.ensureQueryData(
-        activityQueryOptions(deps.from, deps.to)
-      ),
+    // Every Relay is asked for its audit, so the slowest one sets how long
+    // this takes.
+    const options = activityQueryOptions(deps.from, deps.to)
+    await Promise.all([
+      openWithQuery(context.queryClient, options),
       context.dbClient.collection(infraServersCollectionOptions).preload(),
       context.dbClient.collection(infraAppsCollectionOptions).preload(),
       context.dbClient.collection(infraDatabasesCollectionOptions).preload(),
     ])
-    return data
+    return context.queryClient.getQueryData(options.queryKey)
   },
   head: () => ({ meta: [{ title: pageTitle("Activity") }] }),
   component: ActivityRoute,

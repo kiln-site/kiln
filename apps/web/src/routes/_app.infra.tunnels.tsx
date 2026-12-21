@@ -6,6 +6,7 @@ import {
   DATA_TABLE_SEARCH_MAX_LENGTH,
   useDataTableSearchStore,
 } from "@/lib/data-table-search"
+import { openWithQuery } from "@/lib/page-reads"
 import { pageTitle } from "@/lib/page-title"
 import { tunnelsQueryOptions } from "@/lib/query-options"
 import { requireInfrastructureDestinationAccess } from "@/lib/route-access"
@@ -21,7 +22,7 @@ export const Route = createFileRoute("/_app/infra/tunnels")({
     )
   },
   loader: ({ context }) =>
-    context.queryClient.ensureQueryData(tunnelsQueryOptions()),
+    openWithQuery(context.queryClient, tunnelsQueryOptions()),
   head: () => ({ meta: [{ title: pageTitle("Tunnels") }] }),
   component: InfraTunnelsRoute,
 })
