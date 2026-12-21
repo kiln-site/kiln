@@ -1,4 +1,5 @@
 import { useTags } from "@/components/tags"
+import { useLiveSuspenseQuery } from "@/lib/db"
 import { resourceMembers } from "@/lib/tags"
 import { supportsTagTargets } from "@/lib/schedule-tags"
 import {
@@ -8,7 +9,6 @@ import {
   systemTimingIssue,
 } from "@/lib/system-schedules"
 import * as React from "react"
-import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import {
   useMutation,
   useMutationState,

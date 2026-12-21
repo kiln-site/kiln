@@ -1,6 +1,8 @@
 import { offerFullView } from "@/lib/route-access"
-import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
+import { createFileRoute, redirect } from "@tanstack/react-router"
 
+import { TunnelWorkspaceShell } from "@/components/tunnel/tunnel-workspace"
+import { workspaceLayout } from "@/components/workspace-layout"
 import {
   selectTunnel,
   tunnelPermissionsOf,
@@ -32,5 +34,5 @@ export const Route = createFileRoute("/_app/tunnel/$tunnelId")({
       tunnel: { id: tunnel.id, permissions: tunnelPermissionsOf(tunnel) },
     }
   },
-  component: Outlet,
+  component: workspaceLayout(TunnelWorkspaceShell),
 })

@@ -9,7 +9,6 @@ import {
   type PendingInvitationCells,
 } from "@/components/pending-resource-invitations"
 import * as React from "react"
-import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import type { DatabaseEngine } from "@workspace/contracts"
@@ -93,6 +92,7 @@ import {
 } from "@/components/data-table-workspace"
 import { InstanceCard, InstanceStatus } from "@/components/instance-card"
 import { statusColumnWidth } from "@/components/instance-name-presentation"
+import { useLiveSuspenseQuery } from "@/lib/db"
 import { instanceInventoryScope } from "@/lib/instance-inventory"
 import { infraDatabasesCollectionOptions } from "@/lib/collections/infra-directories"
 import { InfraSyncButton } from "@/components/infra-sync-button"

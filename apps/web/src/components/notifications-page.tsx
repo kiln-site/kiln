@@ -1,5 +1,4 @@
 import * as React from "react"
-import { useLiveQuery } from "@tanstack/react-db"
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
 import type { Range } from "@tanstack/react-virtual"
 
@@ -11,10 +10,12 @@ import {
   NotificationRow,
   useNotificationList,
   UpdateGroupRow,
-  useNotificationClearing,
+  NotificationsEmptyState,
 } from "@/components/notification-list"
-import { NotificationsEmptyState } from "@/components/notifications"
-import { notificationsCollectionOptions } from "@/lib/collections/notifications"
+import {
+  useNotificationClearing,
+  useNotificationInbox,
+} from "@/components/use-notifications"
 
 /**
  * The full history, virtualized. `newIds` are the notifications that were
@@ -30,12 +31,7 @@ export function NotificationsPage({
   review?: UpdateKind
   newIds: ReadonlySet<string>
 }) {
-  const { data: notifications, isLoading } = useLiveQuery((query) =>
-    query
-      .from({ notification: notificationsCollectionOptions })
-      .orderBy(({ notification }) => notification.createdAt, "desc")
-      .orderBy(({ notification }) => notification.id, "desc")
-  )
+  const { isLoading, notifications } = useNotificationInbox()
   const { items, toggle } = useNotificationList(notifications, {
     focusId,
     review,

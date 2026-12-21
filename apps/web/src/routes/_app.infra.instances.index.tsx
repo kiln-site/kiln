@@ -3,11 +3,6 @@ import { z } from "zod"
 
 import { InstancesPage } from "@/components/instance-groups/instances-page"
 import {
-  infraAppsCollectionOptions,
-  infraDatabasesCollectionOptions,
-  infraServersCollectionOptions,
-} from "@/lib/collections/infra-directories"
-import {
   DATA_TABLE_SEARCH_MAX_LENGTH,
   useDataTableSearchStore,
 } from "@/lib/data-table-search"
@@ -17,6 +12,7 @@ import {
   type InstanceFilters,
 } from "@/lib/instance-filters"
 import { pageTitle } from "@/lib/page-title"
+import { preloadCollections } from "@/lib/preload-collections"
 import { instanceGroupsQueryOptions, tagsQuery } from "@/lib/query-options"
 import { requireInfrastructureDestinationAccess } from "@/lib/route-access"
 
@@ -42,9 +38,7 @@ export const Route = createFileRoute("/_app/infra/instances/")({
   // groups they're in, and what the add button offers.
   loader: async ({ context }) => {
     await Promise.all([
-      context.dbClient.collection(infraServersCollectionOptions).preload(),
-      context.dbClient.collection(infraAppsCollectionOptions).preload(),
-      context.dbClient.collection(infraDatabasesCollectionOptions).preload(),
+      preloadCollections(context.queryClient, "servers", "apps", "databases"),
       context.queryClient.ensureQueryData(instanceGroupsQueryOptions()),
       context.queryClient.ensureQueryData(tagsQuery),
       context.queryClient.ensureQueryData(infraRelayOptionsQueryOptions("app")),

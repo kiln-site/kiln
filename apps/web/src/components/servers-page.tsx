@@ -1,5 +1,6 @@
 import { TagButton, useTagSearch } from "@/components/tags"
 import { ServerKindIcon } from "@/components/instance-kind-icon"
+import { useLiveSuspenseQuery } from "@/lib/db"
 import {
   loadingInfraTableSource,
   useInfraTableSource,
@@ -13,7 +14,6 @@ import {
   type PendingInvitationCells,
 } from "@/components/pending-resource-invitations"
 import * as React from "react"
-import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import { useSuspenseQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {

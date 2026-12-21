@@ -11,6 +11,7 @@ import {
 
 import { AppRouteContent } from "@/components/app-route-content"
 import { AppSidebar } from "@/components/app-sidebar"
+import { DeferredDownloads } from "@/components/deferred-parts"
 import { HearthUpdateReloadNotice } from "@/components/hearth-update-reload"
 import { InfraUpdateDialogProvider } from "@/components/infra-update-dialog-provider"
 import { NotificationsProvider } from "@/components/notifications"
@@ -59,6 +60,7 @@ export const AppFrame = React.memo(function AppFrame({
           <RelayConnectionToastMonitor />
           <ResourceMigrationToasts />
           <PushNotificationsPrompt />
+          <DeferredDownloads />
           <MobileSidebarNavigationDismiss />
           <AppSidebar
             initialSelectedInstance={uiPreferences.selectedInstance}

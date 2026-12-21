@@ -1,5 +1,4 @@
 import * as React from "react"
-import { useLiveQuery } from "@tanstack/react-db"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
@@ -37,15 +36,18 @@ import { usePersonalViewOutsideKiln } from "@/components/use-personal-view"
 import { HearthMark } from "@/components/hearth-mark"
 import { CopyMetaRow } from "@/components/info-card"
 import { RelayKindIcon } from "@/components/instance-kind-icon"
-import { messageFrom } from "@/components/relay/relay-actions"
 import {
   SettingsEmptyState,
   SettingsPage,
   SettingsPanel,
 } from "@/components/settings-panel"
 import { settlePromises } from "@/effect/promise"
-import { kilnSettingsCollectionOptions } from "@/lib/collections/kiln-settings"
-import { kilnInstallationIdQueryOptions, queryKeys } from "@/lib/query-options"
+import { messageFrom } from "@/lib/error-message"
+import {
+  kilnInstallationIdQueryOptions,
+  kilnSettingsQueryOptions,
+  queryKeys,
+} from "@/lib/query-options"
 import {
   saveKilnSetting,
   syncKilnSetting,
@@ -55,15 +57,13 @@ import {
 
 // Kiln's settings, kept for the whole installation in Hearth's database. A
 // row is one setting, named as the environment variable that gives it its
-// first value. The rows are a live collection, so one someone else saves
+// first value. Hearth says when a row changes, so one someone else saves
 // shows here at once. See docs/kiln-settings.md.
 
 export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
   const queryClient = useQueryClient()
   const { data: installationId } = useQuery(kilnInstallationIdQueryOptions())
-  const { data: rows } = useLiveQuery((query) =>
-    query.from({ setting: kilnSettingsCollectionOptions })
-  )
+  const { data: rows } = useQuery(kilnSettingsQueryOptions())
   const [search, setSearch] = React.useState("")
   // The rows filter behind the typing, which stays immediate.
   const deferredSearch = React.useDeferredValue(search)

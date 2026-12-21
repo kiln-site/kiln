@@ -9,10 +9,9 @@ import { cn } from "@workspace/ui/lib/utils"
 
 import { AccountAvatar, UserAvatar } from "@/components/account-avatar"
 import { InfoHint } from "@/components/info-page"
-import { recoverPromise } from "@/effect/promise"
+import { forkPromise, recoverPromise } from "@/effect/promise"
 import { useChangeAdminView } from "@/components/admin-view-change"
 import { clearAppearanceCache } from "@/lib/appearance"
-import { authClient } from "@/lib/auth-client"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   announceActiveAccount,
@@ -33,8 +32,13 @@ const browserAccountsQueryOptions = {
   staleTime: 30_000,
 }
 
+// Only signing out needs it here, so other pages don't load it to start.
+const loadAuthClient = () => import("@/lib/auth-client")
+
+/** Loads what the account menu shows and what its sign out runs. */
 export function prefetchBrowserAccounts(queryClient: QueryClient) {
   void queryClient.prefetchQuery(browserAccountsQueryOptions)
+  forkPromise(loadAuthClient)
 }
 
 export function useBrowserAccounts(enabled = true) {
@@ -70,6 +74,7 @@ export async function switchToAccount(account: BrowserAccount) {
 
 /** Signs every account out of this browser. */
 export async function signOutAllAccounts() {
+  const { authClient } = await loadAuthClient()
   await authClient.signOut()
   announceActiveAccount(null)
   clearAppearanceCache()

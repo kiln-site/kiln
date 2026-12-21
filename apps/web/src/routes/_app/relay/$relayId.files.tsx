@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router"
 import { relayFileRootId } from "@workspace/contracts/app-keys"
 
 import { RelayFilesPage } from "@/components/relay/relay-files-page"
-import { relayHostAccessQueryOptions } from "@/components/relay/relay-host-access"
+import { relayHostAccessQueryOptions } from "@/lib/relay-host-access"
 import { filePageLocation, startFilePageReads } from "@/lib/file-page-reads"
 import { pageTitle } from "@/lib/page-title"
 import { renderRead } from "@/lib/render-reads"

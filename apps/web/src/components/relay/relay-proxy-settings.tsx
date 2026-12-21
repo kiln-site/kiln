@@ -1,3 +1,4 @@
+import { messageFrom } from "@/lib/error-message"
 import { allowsControlDial } from "@/lib/relay-routes"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
@@ -15,7 +16,7 @@ import {
   InfoHint,
   InfoSection,
 } from "@/components/info-page"
-import { messageFrom, showRelayError } from "@/components/relay/relay-actions"
+import { showRelayError } from "@/components/relay/relay-actions"
 import {
   proxyModeCoverage,
   type ProxyModeCoverage,

@@ -1,10 +1,9 @@
 import { QueryObserver } from "@tanstack/react-query"
 import { expect, test, vi } from "vite-plus/test"
 
-import { getRelayInstancesCollection } from "@/lib/collections/relay-instances"
 import { instanceInventoryScope } from "@/lib/instance-inventory"
 import { queryKeys } from "@/lib/query-options"
-import { createAppClients } from "@/lib/query-client"
+import { createAppQueryClient } from "@/lib/query-client"
 import { readRelayReachability } from "@/lib/relay-reachability"
 import { refreshViewerAccess, startRealtimeSync } from "@/lib/realtime-sync"
 
@@ -22,7 +21,7 @@ test("a change of view and later revocations follow the replacement stream", asy
     }
   }
   vi.stubGlobal("EventSource", Source)
-  const { dbClient, queryClient } = createAppClients()
+  const queryClient = createAppQueryClient()
   let visible = ["owned", "shared", "other"]
   const directory = new QueryObserver(queryClient, {
     queryKey: ["access-filtered-list"],
@@ -30,10 +29,7 @@ test("a change of view and later revocations follow the replacement stream", asy
     staleTime: Infinity,
   })
   const stop = directory.subscribe(() => {})
-  const close = startRealtimeSync(
-    queryClient,
-    getRelayInstancesCollection(dbClient)
-  )
+  const close = startRealtimeSync(queryClient)
   const epoch = crypto.randomUUID()
   const sendReset = (sequence: number, authorization: boolean) => {
     for (const stream of streams) {
@@ -70,7 +66,6 @@ test("a change of view and later revocations follow the replacement stream", asy
     close()
     stop()
     vi.unstubAllGlobals()
-    await dbClient.cleanup()
     queryClient.clear()
   }
 })
@@ -85,7 +80,7 @@ test.each(["continuous", "gap", "restart"] as const)(
       close() {}
     }
     vi.stubGlobal("EventSource", Source)
-    const { dbClient, queryClient } = createAppClients()
+    const queryClient = createAppQueryClient()
     const renderCursor = { epoch: crypto.randomUUID(), sequence: 41 }
     const epoch =
       connection === "restart" ? crypto.randomUUID() : renderCursor.epoch
@@ -135,11 +130,7 @@ test.each(["continuous", "gap", "restart"] as const)(
     const stopInbox = inbox.subscribe(() => {})
     const stopObservation = observation.subscribe(() => {})
     const stopReachability = reachability.subscribe(() => {})
-    const close = startRealtimeSync(
-      queryClient,
-      getRelayInstancesCollection(dbClient),
-      { renderCursor }
-    )
+    const close = startRealtimeSync(queryClient, { renderCursor })
     function send(event: object) {
       stream.dispatchEvent(
         new MessageEvent("kiln", { data: JSON.stringify({ epoch, ...event }) })
@@ -197,7 +188,6 @@ test.each(["continuous", "gap", "restart"] as const)(
       stopObservation()
       stopReachability()
       vi.unstubAllGlobals()
-      await dbClient.cleanup()
       queryClient.clear()
     }
   }

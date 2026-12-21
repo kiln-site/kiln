@@ -1,6 +1,5 @@
 import * as React from "react"
 import { PersonalActivityNotice } from "@/components/personal-view-recovery"
-import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { sortFn_basic } from "@tanstack/react-table"
@@ -83,6 +82,7 @@ import {
   type ServerPickerOption,
 } from "@/components/server-scope-picker"
 import { UserIdentity } from "@/components/user-identity"
+import { useLiveSuspenseQuery } from "@/lib/db"
 import {
   activityLocalRangeToUtc,
   activityTypes,

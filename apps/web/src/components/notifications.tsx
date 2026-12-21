@@ -1,12 +1,10 @@
 import * as React from "react"
-import { isNull, useLiveQuery } from "@tanstack/react-db"
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { QueryClient } from "@tanstack/react-query"
-import { Link, useRouter } from "@tanstack/react-router"
-import { Bell, Settings2 } from "lucide-react"
+import { useRouter } from "@tanstack/react-router"
+import { Bell } from "lucide-react"
 import { Predicate } from "effect"
 
-import { Button } from "@workspace/ui/components/button"
 import {
   dismissToast,
   showToast,
@@ -27,21 +25,14 @@ import {
   DrawerPopoverTrigger,
   useDrawerPopoverIsDrawer,
 } from "@/components/drawer-popover"
-import {
-  NotificationGroupLabel,
-  NotificationRow,
-  useNotificationList,
-  UpdateGroupRow,
-  useNotificationClearing,
-} from "@/components/notification-list"
+import { NotificationsPopoverPanel } from "@/components/deferred-parts"
 import { notificationCommands } from "@/components/notification-commands"
+import { useNotifications } from "@/components/use-notifications"
 import { forkPromise } from "@/effect/promise"
 import {
   markCachedNotificationRead,
   markCachedNotificationsRead,
   notificationPreferencesQueryOptions,
-  notificationsCollectionOptions,
-  notificationsPopoverLimit,
   notificationsQueryOptions,
 } from "@/lib/collections/notifications"
 import { createUpdateToasts } from "@/lib/update-toasts"
@@ -71,6 +62,8 @@ interface NotificationsPopoverStore {
 
 const noHighlights: ReadonlySet<string> = new Set()
 
+const warmPanel = () => void NotificationsPopoverPanel.preload?.()
+
 // Opening the popover is the moment the user looks, so it marks the inbox
 // read right there in the event, and remembers what was new to highlight it.
 function createNotificationsPopoverStore(
@@ -81,7 +74,10 @@ function createNotificationsPopoverStore(
   const listeners = new Set<() => void>()
   const setOpen = (next: boolean) => {
     if (open === next) return
-    if (next) highlighted = markCachedNotificationsRead(queryClient)
+    if (next) {
+      warmPanel()
+      highlighted = markCachedNotificationsRead(queryClient)
+    }
     open = next
     for (const listener of listeners) listener()
   }
@@ -102,7 +98,7 @@ function createNotificationsPopoverStore(
 const NotificationsPopoverContext =
   React.createContext<NotificationsPopoverStore | null>(null)
 
-function useNotificationsPopoverStore(): NotificationsPopoverStore {
+export function useNotificationsPopoverStore(): NotificationsPopoverStore {
   const store = React.useContext(NotificationsPopoverContext)
   if (!store) {
     throw new Error(
@@ -140,18 +136,11 @@ export const NotificationsProvider = React.memo(function NotificationsProvider({
   )
 })
 
-function useUnreadNotifications() {
-  const { data } = useLiveQuery((query) =>
-    query
-      .from({ notification: notificationsCollectionOptions })
-      .where(({ notification }) => isNull(notification.readAt))
-  )
-  return data
-}
+const countUnread = (inbox: ReadonlyArray<KilnNotification>) =>
+  notificationGroups(inbox.filter((row) => row.readAt === null)).length
 
 function useUnreadNotificationCount(): number {
-  const unread = useUnreadNotifications()
-  return React.useMemo(() => notificationGroups(unread).length, [unread])
+  return useNotifications(countUnread).data ?? 0
 }
 
 function unreadLabel(count: number) {
@@ -161,7 +150,7 @@ function unreadLabel(count: number) {
 }
 
 /** The unread total in the accent color, shortened to 9+. */
-function UnreadCountBadge({
+export function UnreadCountBadge({
   className,
   count,
 }: {
@@ -503,7 +492,11 @@ export const NotificationsBell = React.memo(function NotificationsBell({
       <Tooltip>
         <TooltipTrigger asChild>
           <DrawerPopoverTrigger asChild>
-            <NotificationsBellButton className={className} />
+            <NotificationsBellButton
+              className={className}
+              onFocus={warmPanel}
+              onPointerEnter={warmPanel}
+            />
           </DrawerPopoverTrigger>
         </TooltipTrigger>
         <TooltipContent
@@ -582,6 +575,8 @@ export const NotificationsMenuItem = React.memo(function NotificationsMenuItem({
       type="button"
       className="flex h-9 w-full items-center gap-2 px-2 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none"
       aria-label={unreadLabel(unread)}
+      onFocus={warmPanel}
+      onPointerEnter={warmPanel}
       onClick={() => {
         onSelect()
         store.open()
@@ -631,160 +626,20 @@ function NotificationsPopoverContent({ align }: { align: "start" | "end" }) {
       className="flex w-[min(30rem,calc(100vw-1rem))] flex-col p-0"
       onCloseAutoFocus={handleCloseAutoFocus}
     >
-      <NotificationsPopoverPanel onNavigate={navigate} />
+      <React.Suspense fallback={<NotificationsPopoverLoading />}>
+        <NotificationsPopoverPanel onNavigate={navigate} />
+      </React.Suspense>
     </DrawerPopoverContent>
   )
 }
 
-// Mounted only while the popover is open, so a closed popover never renders
-// the list.
-function NotificationsPopoverPanel({ onNavigate }: { onNavigate: () => void }) {
-  const store = useNotificationsPopoverStore()
-  const highlighted = React.useSyncExternalStore(
-    store.subscribe,
-    store.getHighlighted,
-    store.getHighlighted
-  )
-  const { data: notifications, isLoading } = useLiveQuery((query) =>
-    query
-      .from({ notification: notificationsCollectionOptions })
-      .orderBy(({ notification }) => notification.createdAt, "desc")
-      .orderBy(({ notification }) => notification.id, "desc")
-  )
-  const { items, toggle } = useNotificationList(notifications, {
-    limit: notificationsPopoverLimit,
-  })
-  const { clearThrough, dismiss } = useNotificationClearing()
+// As tall as the panel, so the popover opens at its size.
+function NotificationsPopoverLoading() {
   const drawer = useDrawerPopoverIsDrawer()
-  const newest = notifications[0]
-  // What was new when it opened, plus anything still unread: newer arrivals
-  // and older rows below the ones shown.
-  const newCount = React.useMemo(
-    () =>
-      notificationGroups(
-        notifications.filter(
-          (row) => row.readAt === null || highlighted.has(row.id)
-        )
-      ).length,
-    [notifications, highlighted]
-  )
-
   return (
-    <>
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border/70 pr-2 pl-4">
-        <h2 className="text-sm font-semibold">Notifications</h2>
-        {newCount > 0 ? <UnreadCountBadge count={newCount} /> : null}
-        <span className="flex-1" />
-        <Button
-          variant="ghost"
-          size="sm"
-          className="text-muted-foreground hover:text-foreground"
-          disabled={!newest}
-          onClick={() => newest && clearThrough(newest.createdAt)}
-        >
-          Clear all
-        </Button>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              asChild
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <Link
-                to="/settings/notifications"
-                aria-label="Notification settings"
-                onClick={onNavigate}
-              >
-                <Settings2 />
-              </Link>
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">Notification settings</TooltipContent>
-        </Tooltip>
-      </div>
-      {/* A fixed height, so the popover never resizes and a cut-off row
-          shows there's more: about four and a half rows, or most of a
-          phone's screen in its drawer. */}
-      <div
-        role="feed"
-        aria-label="Latest notifications"
-        aria-busy={isLoading}
-        className={cn(
-          "overflow-y-auto overscroll-contain",
-          drawer ? "h-[60dvh] min-h-0 shrink" : "h-[18rem]"
-        )}
-      >
-        {isLoading ? (
-          <p className="grid h-full place-items-center text-sm text-muted-foreground">
-            Loading notifications…
-          </p>
-        ) : notifications.length ? (
-          items.map((item) =>
-            item.kind === "group" ? (
-              <NotificationGroupLabel
-                key={item.key}
-                className="sticky top-0 z-10"
-                label={item.label}
-              />
-            ) : item.kind === "updates" ? (
-              <UpdateGroupRow
-                key={item.key}
-                item={item}
-                highlighted={highlighted}
-                toggle={toggle}
-              />
-            ) : (
-              <React.Fragment key={item.key}>
-                <NotificationRow
-                  nested={item.nested}
-                  variant="popover"
-                  className="border-b border-border/60 last:border-b-0"
-                  highlighted={
-                    highlighted.has(item.notification.id) ||
-                    item.notification.readAt === null
-                  }
-                  notification={item.notification}
-                  onDismiss={dismiss}
-                  onNavigate={onNavigate}
-                />
-                {item.showAll ? (
-                  <Link
-                    to="/notifications"
-                    search={{ focus: item.showAll.focus }}
-                    onClick={onNavigate}
-                    className="block border-b px-4 py-2 text-center text-sm font-medium text-primary-ink hover:bg-accent/50"
-                  >
-                    Show all {item.showAll.count} in inbox
-                  </Link>
-                ) : null}
-              </React.Fragment>
-            )
-          )
-        ) : (
-          <NotificationsEmptyState />
-        )}
-      </div>
-      <Link
-        to="/notifications"
-        className="flex h-10 shrink-0 items-center justify-center border-t border-border/70 text-sm font-medium text-primary-ink transition-colors hover:bg-accent/50 focus-visible:bg-accent/50 focus-visible:outline-none"
-        onClick={onNavigate}
-      >
-        View all notifications
-      </Link>
-    </>
-  )
-}
-
-export function NotificationsEmptyState() {
-  return (
-    <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
-      <Bell
-        className="size-5 text-muted-foreground/70 light:text-muted-foreground/85"
-        aria-hidden
-      />
-      <p className="text-sm font-medium">You're all caught up</p>
-    </div>
+    <div
+      className={drawer ? "h-[calc(60dvh+5.5rem)]" : "h-[23.5rem]"}
+      aria-busy
+    />
   )
 }

@@ -2,7 +2,6 @@ import type { QueryClient } from "@tanstack/react-query"
 
 import { showToast } from "@workspace/ui/components/sonner"
 
-import { settleResourceInvitationDecision } from "@/components/resource-invitation-dialog"
 import { tapPromiseError } from "@/effect/promise"
 import {
   notificationsQueryOptions,
@@ -14,6 +13,7 @@ import {
   migratedResourceHref,
 } from "@/lib/notification-links"
 import type { KilnNotification } from "@/lib/notifications"
+import { settleResourceInvitationDecision } from "@/lib/resource-invitation-query"
 import { redeployAppDeployment } from "@/server/app-deployments"
 import {
   deployInstanceUpdate,

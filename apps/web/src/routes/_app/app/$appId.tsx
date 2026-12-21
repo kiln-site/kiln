@@ -1,6 +1,8 @@
 import { offerFullView } from "@/lib/route-access"
-import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
+import { createFileRoute, redirect } from "@tanstack/react-router"
 
+import { AppWorkspaceShell } from "@/components/app/app-workspace"
+import { workspaceLayout } from "@/components/workspace-layout"
 import { instanceInventoryQueryOptions } from "@/lib/instance-inventory"
 import { appDirectoryQueryOptions } from "@/lib/query-options"
 import { renderRead } from "@/lib/render-reads"
@@ -41,5 +43,5 @@ export const Route = createFileRoute("/_app/app/$appId")({
       )
     )
   },
-  component: Outlet,
+  component: workspaceLayout(AppWorkspaceShell),
 })

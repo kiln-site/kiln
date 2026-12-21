@@ -37,7 +37,7 @@ import {
 import { InstanceFavoriteButton } from "@/components/instance-favorite"
 import { InstanceKindCounts } from "@/components/instance-kind-counts"
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
-import { KilnRestartButton } from "@/components/kiln/kiln-actions"
+import { KilnRestartButton } from "@/components/kiln/kiln-restart-button"
 import { usePersonalViewOutsideKiln } from "@/components/use-personal-view"
 import { KilnDataSection } from "@/components/kiln/kiln-data-section"
 import {

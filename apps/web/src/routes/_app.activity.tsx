@@ -13,14 +13,10 @@ import {
   activitySources,
   activityTypes,
 } from "@/lib/activity"
-import {
-  infraAppsCollectionOptions,
-  infraDatabasesCollectionOptions,
-  infraServersCollectionOptions,
-} from "@/lib/collections/infra-directories"
 import { activityQueryOptions } from "@/lib/query-options"
 import { openWithQuery } from "@/lib/page-reads"
 import { pageTitle } from "@/lib/page-title"
+import { preloadCollections } from "@/lib/preload-collections"
 import { requireGlobalDestinationAccess } from "@/lib/route-access"
 
 const activitySearchSchema = z
@@ -59,9 +55,7 @@ export const Route = createFileRoute("/_app/activity")({
     const options = activityQueryOptions(deps.from, deps.to)
     await Promise.all([
       openWithQuery(context.queryClient, options),
-      context.dbClient.collection(infraServersCollectionOptions).preload(),
-      context.dbClient.collection(infraAppsCollectionOptions).preload(),
-      context.dbClient.collection(infraDatabasesCollectionOptions).preload(),
+      preloadCollections(context.queryClient, "servers", "apps", "databases"),
     ])
     return context.queryClient.getQueryData(options.queryKey)
   },
