@@ -5,14 +5,12 @@ import { getRequest, setResponseHeader } from "@tanstack/react-start/server"
 import { Schema } from "effect"
 
 import { runAppEffect } from "@/effect/runtime"
-import {
-  resolveServerNavigation,
-  serverSelectionLimit,
-} from "@/lib/server-navigation"
+import { serverSelectionLimit } from "@/lib/server-navigation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import {
   readInfraRelayOptions,
   readInfraServerDirectory,
+  readServerNavigation,
 } from "@/server/infra-directory.server"
 
 export const getInfraServerDirectory = createServerFn({
@@ -46,12 +44,9 @@ export const getServerNavigation = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const user = await requireEligibleResourceUser()
     setResponseHeader("Cache-Control", "no-store")
-    const instances = await runAppEffect(
-      "Infra.directory.servers",
-      readInfraServerDirectory(user),
-      { signal: getRequest().signal }
-    )
-    return resolveServerNavigation(instances, data)
+    return runAppEffect("Infra.navigation", readServerNavigation(user, data), {
+      signal: getRequest().signal,
+    })
   })
 
 export const getInfraRelayOptions = createServerFn({ method: "GET" })

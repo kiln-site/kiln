@@ -6,7 +6,10 @@ import { AppCache } from "@/effect/cache"
 import type { DirectoryInstance } from "@/lib/instance-directory"
 import { registerPreparedInstanceEffect } from "@/lib/instance-registry"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { readInfraServerDirectory } from "@/server/infra-directory.server"
+import {
+  readInfraServerDirectory,
+  readServerNavigation,
+} from "@/server/infra-directory.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
 
@@ -132,6 +135,19 @@ describeMysql("Game Server directory", () => {
           // A list of recent IDs is supplied by the browser. It may narrow
           // what this user sees, never grant access to another instance.
           const other = "b".repeat(12)
+          const hidden = yield* readServerNavigation(user, {
+            serverId: other,
+          }).pipe(Effect.provide(disabledCache))
+          assert.deepStrictEqual(hidden, { instance: null, serverCount: 1 })
+          const fallback = yield* readServerNavigation(user, {
+            selectedServerId: other,
+          }).pipe(Effect.provide(disabledCache))
+          assert.strictEqual(fallback.instance?.id, id)
+          assert.strictEqual(fallback.instance?.relayId, relayId)
+          assert.strictEqual(
+            fallback.instance?.connectAddress,
+            rows[0]?.connectAddress
+          )
           const selected = (ids: string[]) =>
             readInfraServerDirectory(user, ids).pipe(
               Effect.provide(disabledCache)

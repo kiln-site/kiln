@@ -1,6 +1,7 @@
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 
+import { inDocument, withDocumentReads } from "@/effect/document-reads"
 import { attachRelayOwnersEffect } from "@/effect/relay-owners"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertUser } from "@/test/seed"
@@ -22,6 +23,41 @@ const seed = Effect.gen(function* () {
 
 describeMysql("Relay owner identity", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "sharing overlapping owners keeps emails private and sees new owners on the next page",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const page = () =>
+            new Request("https://hearth.test/backups/runs", {
+              headers: { accept: "text/html" },
+            })
+          const missing = { createdBy: "new-owner", id: "another" }
+          const [admin, member] = yield* withDocumentReads(page(), () =>
+            Effect.all(
+              [
+                inDocument(attachRelayOwnersEffect([...relays, missing], true)),
+                inDocument(
+                  attachRelayOwnersEffect([relays[1]!, missing], false)
+                ),
+              ],
+              { concurrency: 2 }
+            )
+          )
+          assert.strictEqual(
+            admin[1]?.ownerEmail,
+            "private.person@example.test"
+          )
+          assert.isNull(member[0]?.ownerEmail)
+          assert.notInclude(member[0]?.ownerName ?? "", "private")
+          assert.isNull(member[1]?.ownerName)
+          yield* insertUser("new-owner", { name: "New owner" })
+          const next = yield* withDocumentReads(page(), () =>
+            inDocument(attachRelayOwnersEffect([missing], false))
+          )
+          assert.strictEqual(next[0]?.ownerName, "New owner")
+        })
+    )
     it.effect("never derives names or emails for non-administrators", () =>
       Effect.gen(function* () {
         yield* seed

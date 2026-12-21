@@ -16,6 +16,7 @@ import type { SqlError } from "effect/sql/SqlError"
 
 import { databaseConnectionConfig } from "@/lib/database-config"
 
+import { timePoolAcquisition } from "@/observability/database-pool.server"
 import { DatabaseError } from "./errors"
 
 type QueryValue = boolean | Buffer | Date | null | number | string
@@ -172,6 +173,7 @@ export function makeDatabase(
       values?: Array<QueryValue>
     ) =>
       queryRows<TRow>(operation, statement, values).pipe(
+        timePoolAcquisition,
         Effect.withSpan(`db.${operation}`)
       ),
     transaction: (operation, run) =>

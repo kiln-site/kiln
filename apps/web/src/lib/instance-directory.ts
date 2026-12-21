@@ -2,6 +2,7 @@ import type { RelayInstance } from "@workspace/contracts"
 import { Effect, Option, Schema } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
+import { documentRead } from "@/effect/document-reads"
 import { Database } from "@/effect/database"
 import { databaseTable } from "@/lib/database-config"
 
@@ -65,9 +66,9 @@ const decodeMetadata = Schema.decodeUnknownOption(MetadataJson)
  * records from before the directory existed stay hidden until a snapshot
  * fills them in, since nothing identifies their kind yet.
  */
-export const listInstanceDirectoryEffect = Effect.fn(
-  "instances.directory.list"
-)(function* (ids?: readonly string[]) {
+const loadDirectory = Effect.fn("instances.directory.list")(function* (
+  ids?: readonly string[]
+) {
   if (ids?.length === 0) return []
   const database = yield* Database
   const rows = yield* database.queryRows<DirectoryRow>(
@@ -95,6 +96,11 @@ export const listInstanceDirectoryEffect = Effect.fn(
     ]
   })
 })
+
+const fullDirectory = documentRead(loadDirectory())
+
+export const listInstanceDirectoryEffect = (ids?: readonly string[]) =>
+  ids ? loadDirectory(ids) : fullDirectory
 
 // Current records for selecting instances in a transaction. Reservations
 // outlive deleted instances. A tunnel has no single host.

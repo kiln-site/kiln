@@ -2,6 +2,7 @@ import * as Telemetry from "@workspace/telemetry"
 import { Cause, Effect, Exit, Layer, ManagedRuntime } from "effect"
 import type { Context, Fiber, Tracer } from "effect"
 
+import { inDocument } from "./document-reads"
 import type { AppCache } from "./cache"
 import { AppCacheLive } from "./cache"
 import type { Database } from "./database"
@@ -81,7 +82,7 @@ export async function runAppEffect<TResult, TError>(
 ): Promise<TResult> {
   const exit = await runtime.runPromiseExit(
     inCurrentOperation(
-      Telemetry.withActiveParent(Effect.withSpan(effect, name))
+      inDocument(Telemetry.withActiveParent(Effect.withSpan(effect, name)))
     ),
     options
   )
