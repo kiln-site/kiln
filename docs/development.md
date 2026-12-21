@@ -46,20 +46,29 @@ performance
     (entry) =>
       entry.name.startsWith("kiln:page:") && entry.detail.navigation === "hard"
   )
+  .map((entry) => [entry.name.slice(10), Math.round(entry.duration)])
 ```
 
-Each duration starts at navigation. On Backup Runs, compare the following
-`kiln:page:` milestones on a production build. Vite serves modules individually
-in development, which can dominate the time to reach the client entry.
+Each duration starts at navigation. Measure a production build. Vite serves
+modules individually in development, which can dominate the time to reach the
+client entry. A load passes these `kiln:page:` milestones, mostly in this
+order.
 
-| Milestone                      | What happened                                                                                                                 |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `client_entry`                 | The client entry started running after its static imports.                                                                    |
-| `router_start`, `router_ready` | TanStack Start began and finished restoring the router and loading the matched route code. Subtract the two for elapsed time. |
-| `shell_commit`                 | The page monitor's layout effect ran in the app shell.                                                                        |
-| `hydrated`                     | The first frame callback after the monitor's passive effect ran. The route may still be hydrating.                            |
-| `table`                        | The first backup name, empty result or error painted. This can precede client startup.                                        |
-| `table_commit`                 | React ran the first layout effect for a settled table, including an empty result or error.                                    |
+| Milestone                      | What happened                                                                                                                                       |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scripts_loaded`               | The last script that arrived before Hearth's modules began. It can be the opened route's preloaded code, which doesn't block startup.               |
+| `modules_start`                | The first mark in Hearth’s module graph ran. The span’s `kiln.page.dom_interactive_ms` marks the end of HTML parsing.                               |
+| `client_entry`                 | The client entry started running after its static imports. Subtract `modules_start` for the time spent initializing modules.                        |
+| `router_start`, `router_ready` | TanStack Start began and finished restoring the router and loading the matched route code. Subtract the two for elapsed time.                       |
+| `hydrate_start`                | React began rendering the app to hydrate the document. The gap after `router_ready` is mostly waiting for React's scheduler.                        |
+| `shell_commit`                 | The monitor's layout effect ran when React committed the app shell. Suspended parts of the page may still be hydrating.                             |
+| `hydrated`                     | The first frame callback after the monitor's passive effect ran. The route may still be hydrating.                                                  |
+| `table`                        | The first backup name, empty result or error painted. This can precede client startup.                                                              |
+| `table_commit`                 | React ran the first layout effect for a settled table, including an empty result or error. Paint and input readiness can happen at different times. |
+| `end`                          | The open ended. Its `detail.result` is `ready` when every milestone the page needs was reached, and it carries what the open cost (below).          |
+
+The interval from `hydrate_start` to `shell_commit` includes scheduling time. React hydrates
+in a transition and yields to the browser between slices.
 
 Check the table measure's `detail` before comparing runs.
 
@@ -87,6 +96,49 @@ and already have their own spans. On sampled Effect SQL reads,
 `kiln.db.acquire_ms` measures time until mysql2 hands over a connection,
 including any queueing or connection setup. It is part of the `db.*` span.
 A query using an existing transaction connection has no new acquisition.
+
+### What an open cost
+
+The `end` measure’s `detail` and the page span describe the frames and
+script responses the browser reported during the open.
+
+- `kiln.page.blocking_ms` sums the browser’s blocking durations for reported
+  long animation frames. This is an estimate of main-thread contention.
+  `kiln.page.long_frames` counts those frames, and
+  `kiln.page.longest_frame_ms` is the longest. Each frame that overlaps
+  the open counts in full. A frame still running at the end is missing, as
+  are any earlier frames the browser did not buffer. These attributes are
+  absent in browsers without Long Animation Frame support.
+- `kiln.page.scripts` counts the JavaScript files that arrived during the
+  open, `kiln.page.scripts_cached` those that came from a cache or the
+  service worker. `kiln.page.script_kb` sums encoded body sizes, including
+  cache hits. `kiln.page.script_transfer_kb` sums reported transfer sizes,
+  including headers. Both use 1024-byte units. The browser buffers only
+  a limited number of resources, so the count can be low in development
+  where Vite loads modules individually.
+- `kiln.page.route_visit` is `first` until this document completes a ready open
+  of the route template and `repeat` thereafter. A full reload resets it.
+- `kiln.page.hidden` says the tab was in the background during the open.
+  Browsers throttle frames there, so leave those opens out of comparisons.
+
+The history behind these holds numbers only, never URLs or script names.
+
+### Measuring a navigation inside Hearth
+
+Client navigations are timed from the click. Filter for
+`entry.detail.navigation === "client"`, and clear the earlier measures with
+`performance.clearMeasures()` between runs.
+
+| Milestone                                | What happened                                                                                                         |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `route_loaded`                           | The router had the route's code and its loaders' data. React renders the route next.                                  |
+| `route`                                  | The first frame after React committed the route. The gap from `route_loaded` includes rendering and frame scheduling. |
+| `identity`, `status`, `content`, `table` | The page's own milestones painted, as on a fresh tab.                                                                 |
+| `end`                                    | The open ended, with its cost.                                                                                        |
+
+To tell the cost of a route's first visit from a repeat, compare opens by
+`kiln.page.route_visit`. A hover preload can move a first visit’s script
+downloads ahead of the click. Compare the route and table milestones separately.
 
 ### Sharing directory reads during server rendering
 

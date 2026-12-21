@@ -1,5 +1,7 @@
 import * as React from "react"
 
+import { modulesStartMark } from "@/lib/modules-start"
+import { lastScriptBy, pageCost } from "@/lib/page-cost"
 import { captureServerTablePaint } from "@/lib/table-timing"
 import { startBrowserSpan, type BrowserSpan } from "@/lib/browser-telemetry"
 
@@ -9,7 +11,9 @@ import { startBrowserSpan, type BrowserSpan } from "@/lib/browser-telemetry"
  * status was confirmed, and its main content was ready. Each milestone is a
  * `performance.measure` entry named `kiln:page:<milestone>`, readable in
  * devtools and by measurement scripts. The page span carries all timings,
- * with child spans for paint milestones only.
+ * with child spans for paint milestones only. When the open ends,
+ * `kiln:page:end` spans all of it and carries what it cost the main thread
+ * and how much script it loaded (see page-cost.ts).
  *
  * Every open has an ID. Milestones are marked against the open they belong
  * to, so a page that is leaving cannot mark the one replacing it.
@@ -23,9 +27,15 @@ export type PageMilestone =
   | "table"
 
 type Navigation = "hard" | "client"
-type Startup = "client_entry" | "router_start" | "router_ready"
+type Startup =
+  | "client_entry"
+  | "router_start"
+  | "router_ready"
+  | "hydrate_start"
 type Commit = "shell_commit" | "table_commit"
-type Milestone = PageMilestone | Startup | Commit
+// Read from the browser's own timeline on a fresh tab.
+type Boot = "scripts_loaded" | "modules_start"
+type Milestone = PageMilestone | Startup | Commit | Boot | "route_loaded"
 
 interface PageOpen {
   id: number
@@ -33,6 +43,7 @@ interface PageOpen {
   // The URL path the open is for.
   path: string
   navigation: Navigation
+  visit: "first" | "repeat"
   startedAt: number
   // The name was in the server's HTML, so it painted with the first paint.
   identityServerRendered: boolean
@@ -77,12 +88,16 @@ let pendingClientStart: number | undefined
 // Where the pending navigation is going; it may resolve somewhere else.
 let pendingClientPath: string | undefined
 const listeners = new Set<() => void>()
+// Only completed opens count. A cancelled navigation may never load its code.
+const visitedRoutes = new Set<string>()
 
 // The router only knows which page to attribute startup to after hydration
 // resolves. Preserve the original timestamps until the monitor mounts.
 const startup = new Map<Startup, number>()
 
+/** The first time a startup milestone happened, such as a first render. */
 export function markPageStartup(milestone: Startup) {
+  if (startup.has(milestone)) return
   startup.set(milestone, performance.now())
 }
 
@@ -118,11 +133,13 @@ export function startPageOpen(
 ): void {
   finishPageOpen("replaced")
   if (!routeId.startsWith("/_app/")) return
+  const visit = visitedRoutes.has(routeId) ? "repeat" : "first"
   const open: PageOpen = {
     id: nextId++,
     routeId,
     path,
     navigation,
+    visit,
     startedAt,
     identityServerRendered:
       navigation === "hard" &&
@@ -140,6 +157,7 @@ export function startPageOpen(
         "kiln.operation": "ui.page.open",
         "kiln.page.route": routeId,
         "kiln.page.navigation": navigation,
+        "kiln.page.route_visit": visit,
         ...(isInstanceRoute(routeId)
           ? { "kiln.instance.kind": instanceRoute.exec(routeId)?.[1] }
           : {}),
@@ -153,6 +171,7 @@ export function startPageOpen(
   }, maximumOpenMs)
   current = open
   if (navigation === "hard") {
+    recordBoot(open)
     for (const [milestone, at] of startup) record(open, milestone, at)
     startup.clear()
   }
@@ -191,6 +210,22 @@ export function startClientNavigation(
     path
   )
   if (current) current.chainStartedAt = chainStartedAt
+}
+
+/**
+ * The router loaded a client navigation's code and data for `path` and is
+ * about to render it.
+ */
+export function loadClientNavigation(path: string): void {
+  const open = current
+  if (
+    open?.navigation !== "client" ||
+    open.path !== path ||
+    pendingClientPath !== path ||
+    open.recorded.has("route_loaded")
+  )
+    return
+  record(open, "route_loaded", performance.now())
 }
 
 /**
@@ -257,8 +292,24 @@ export function finishPageOpen(
   if (!open) return
   current = null
   clearTimeout(open.timeout)
+  const end = performance.now()
+  if (result === "ready") visitedRoutes.add(open.routeId)
+  const cost = pageCost(open.startedAt, end)
+  performance.measure("kiln:page:end", {
+    start: open.startedAt,
+    end,
+    detail: {
+      route: open.routeId,
+      navigation: open.navigation,
+      result,
+      "kiln.page.route_visit": open.visit,
+      ...cost,
+    },
+  })
+  for (const [key, value] of Object.entries(cost))
+    open.span.setAttribute(key, value)
   open.span.setAttribute("kiln.page.result", result)
-  open.span.end()
+  open.span.end(undefined, end)
   notify()
 }
 
@@ -372,6 +423,16 @@ function finishIfReady(open: PageOpen) {
     required.push("content")
   if (required.every((milestone) => open.recorded.has(milestone)))
     finishPageOpen("ready")
+}
+
+// The browser's own record of startup before Hearth's code ran: when the
+// last script that arrived first was in, and when Hearth's modules began.
+function recordBoot(open: PageOpen) {
+  const modulesStart = performance.getEntriesByName(modulesStartMark, "mark")[0]
+  if (!modulesStart) return
+  const scriptsLoaded = lastScriptBy(modulesStart.startTime)
+  if (scriptsLoaded !== undefined) record(open, "scripts_loaded", scriptsLoaded)
+  record(open, "modules_start", modulesStart.startTime)
 }
 
 function recordServerTable(
