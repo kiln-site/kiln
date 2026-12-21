@@ -22,12 +22,12 @@ export const Route = createFileRoute("/_app/dashboard")({
   loader: async ({ context: { queryClient, user } }) => {
     const access = await routeAccessCapabilities(queryClient)
     // Start the same reads as the inbox and Deployments page while the
-    // frame loads. Neither should block navigation or fail the page.
+    // frame loads. Keep client navigation non-blocking if either is slow.
     void queryClient.prefetchQuery(notificationsQueryOptions())
     const infra = accessibleInfrastructureDestinations(access)
-    if (infra.some((d) => d.to === "/infra/deployments")) {
-      void queryClient.prefetchInfiniteQuery(deploymentsQueryOptions({}))
-    }
+    const deployments = infra.some((d) => d.to === "/infra/deployments")
+      ? queryClient.prefetchInfiniteQuery(deploymentsQueryOptions({}))
+      : undefined
     const favorites = await queryClient.ensureQueryData(
       instanceFavoritesQueryOptions()
     )
@@ -45,6 +45,9 @@ export const Route = createFileRoute("/_app/dashboard")({
           : dashboardServerQueryOptions(serverIds)
       )
     if (showTunnels) void queryClient.prefetchQuery(tunnelsQueryOptions())
+    // A pending deployment list can settle after the HTML is rendered but
+    // before hydration, replacing the loading message on the first render.
+    if (import.meta.env.SSR) await deployments
   },
   head: () => ({ meta: [{ title: pageTitle("Dashboard") }] }),
   component: Dashboard,
