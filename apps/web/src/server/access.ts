@@ -165,46 +165,52 @@ interface InstanceOwnerRow extends RowDataPacket {
   owner_provisional?: number
 }
 
-export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
-  async () => {
-    const user = await requireEligibleResourceUser()
-    const platformAdmin = isPlatformAdmin(user)
-    const relays = (await listPersistedRelays()).filter(
-      (relay) => relay.enabled
-    )
-    const grants = platformAdmin ? [] : await listUserGrants(user.id)
-    const enabledRelayIds = new Set(relays.map((relay) => relay.id))
-    const [pendingRows] = await traceAuthRead("Access.pendingInvitations", () =>
-      databasePool.query<
-        Array<
-          RowDataPacket & {
-            relay_id: string
-            resource_type: "relay" | "instance" | "database"
-            resource_id: string
-            invitation_id: string
-          }
-        >
-      >(
-        `SELECT g.relay_id, g.resource_type, g.resource_id, i.id AS invitation_id
+async function pendingScopesForUser(userId: string) {
+  const [pendingRows] = await traceAuthRead("Access.pendingInvitations", () =>
+    databasePool.query<
+      Array<
+        RowDataPacket & {
+          relay_id: string
+          resource_type: "relay" | "instance" | "database"
+          resource_id: string
+          invitation_id: string
+        }
+      >
+    >(
+      `SELECT g.relay_id, g.resource_type, g.resource_id, i.id AS invitation_id
            FROM ${databaseTable("access_grant")} g
            JOIN ${databaseTable("invitation")} i ON i.access_id = g.id AND i.user_id = g.user_id
            JOIN ${databaseTable("relay")} r ON r.id = g.relay_id AND r.enabled = TRUE
           WHERE g.user_id = ? AND g.state = 'pending' AND i.access_type = 'scoped'
             AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.declined_at IS NULL
             AND i.cancelled_at IS NULL AND i.expires_at > ?`,
-        [user.id, Date.now()]
-      )
+      [userId, Date.now()]
     )
+  )
+  return pendingRows.map((row) => ({
+    relayId: row.relay_id,
+    resourceType: row.resource_type,
+    resourceId: row.resource_id,
+    invitationId: row.invitation_id,
+  }))
+}
+
+export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
+  async () => {
+    const user = await requireEligibleResourceUser()
+    const platformAdmin = isPlatformAdmin(user)
+    const [directory, grants, pendingScopes] = await Promise.all([
+      listPersistedRelays(),
+      platformAdmin ? [] : listUserGrants(user.id),
+      pendingScopesForUser(user.id),
+    ])
+    const relays = directory.filter((relay) => relay.enabled)
+    const enabledRelayIds = new Set(relays.map((relay) => relay.id))
     return {
       // Whether any Relay this user can see is enabled, from Hearth's own
       // records, so the app frame never waits on the fleet to decide.
       relayConfigured: visibleRelaysForUser(user, relays, grants).length > 0,
-      pendingScopes: pendingRows.map((row) => ({
-        relayId: row.relay_id,
-        resourceType: row.resource_type,
-        resourceId: row.resource_id,
-        invitationId: row.invitation_id,
-      })),
+      pendingScopes,
       user,
       canCreateTunnels: hasPlatformPermission(user, "platform.tunnels.create"),
       canManageBackupStorage: hasPlatformPermission(
