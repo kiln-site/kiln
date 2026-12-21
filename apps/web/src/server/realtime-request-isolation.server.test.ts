@@ -14,7 +14,7 @@ import { auth } from "@/lib/auth"
 import { personalViewCookie } from "@/lib/auth-session"
 import { kilnWorkspaceHeader } from "@/lib/admin-view"
 import { isPlatformAdmin } from "@/lib/permissions"
-import { requireAuthenticatedUser } from "@/server/auth"
+import { getCurrentUser, requireAuthenticatedUser } from "@/server/auth"
 import { databaseTableName } from "@/lib/database-config"
 import {
   publishRealtimeChange,
@@ -102,6 +102,43 @@ const seedTarget = Effect.gen(function* () {
 
 describeMysql("realtime request isolation", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "a new page load sees session revocation even with the same cookie",
+      () =>
+        Effect.gen(function* () {
+          yield* seedTarget
+          const { header } = yield* sessionCookie
+          const page = createServerEntry({
+            fetch: async () => {
+              const users = await Promise.all([
+                getCurrentUser(),
+                getCurrentUser(),
+              ])
+              return Response.json(users.map((user) => user?.id ?? null))
+            },
+          })
+          const load = (cookie: string) =>
+            Effect.promise(async () => {
+              const response = await page.fetch(
+                new Request("http://hearth.test/backups/runs", {
+                  headers: { cookie },
+                })
+              )
+              return response.json()
+            })
+          const [signedIn, anonymous] = yield* Effect.all(
+            [load(header), load("")],
+            { concurrency: 2 }
+          )
+          assert.deepStrictEqual(signedIn, ["target", "target"])
+          assert.deepStrictEqual(anonymous, [null, null])
+
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`DELETE FROM ${sql(databaseTableName("session"))} WHERE id = 'target-session'`
+          assert.deepStrictEqual(yield* load(header), [null, null])
+        })
+    )
+
     it.effect(
       "only the signed-in admin can use the Kiln exception to personal view",
       () =>

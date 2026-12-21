@@ -1,34 +1,12 @@
 import { createServerFn, createServerOnlyFn } from "@tanstack/react-start"
 import { z } from "zod"
 
-import {
-  accountChangedMessage,
-  rendersOtherAccount,
-} from "@/lib/browser-accounts"
-
-// The shared session cookie may have moved to another account since the
-// calling tab loaded; refuse to act as that account on the tab's behalf.
-function requireRenderedAccount(request: Request, userId: string | null) {
-  if (rendersOtherAccount(request, userId))
-    throw new Error(accountChangedMessage)
-}
-
 const getCurrentIdentity = createServerOnlyFn(async () => {
-  const [
-    { getRequest },
-    { traceAuthRead },
-    { getAuthenticatedRealtimeIdentityFromHeaders, requestUser },
-  ] = await Promise.all([
+  const [{ getRequest }, { requestIdentity }] = await Promise.all([
     import("@tanstack/react-start/server"),
-    import("@/observability/auth-reads.server"),
-    import("@/lib/auth-session"),
+    import("@/server/request-identity.server"),
   ])
-  const request = getRequest()
-  const identity = await traceAuthRead("Auth.identity", () =>
-    getAuthenticatedRealtimeIdentityFromHeaders(request.headers)
-  )
-  requireRenderedAccount(request, identity?.user.id ?? null)
-  return identity && { ...identity, user: requestUser(identity.user, request) }
+  return requestIdentity(getRequest())
 })
 
 export const getCurrentUser = createServerOnlyFn(
