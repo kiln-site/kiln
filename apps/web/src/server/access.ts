@@ -16,6 +16,7 @@ import { z } from "zod"
 import type { ResourceScope } from "@/lib/resource-permissions"
 import { AccessInvitationEmail } from "@/emails/access-invitation-email"
 import { kilnEmailAttachments } from "@/emails/kiln-email"
+import { traceAuthRead } from "@/observability/auth-reads.server"
 import { Database } from "@/effect/database"
 import { runAppEffect } from "@/effect/runtime"
 import { forkPromise, promiseEffect } from "@/effect/promise"
@@ -173,24 +174,26 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
     )
     const grants = platformAdmin ? [] : await listUserGrants(user.id)
     const enabledRelayIds = new Set(relays.map((relay) => relay.id))
-    const [pendingRows] = await databasePool.query<
-      Array<
-        RowDataPacket & {
-          relay_id: string
-          resource_type: "relay" | "instance" | "database"
-          resource_id: string
-          invitation_id: string
-        }
-      >
-    >(
-      `SELECT g.relay_id, g.resource_type, g.resource_id, i.id AS invitation_id
+    const [pendingRows] = await traceAuthRead("Access.pendingInvitations", () =>
+      databasePool.query<
+        Array<
+          RowDataPacket & {
+            relay_id: string
+            resource_type: "relay" | "instance" | "database"
+            resource_id: string
+            invitation_id: string
+          }
+        >
+      >(
+        `SELECT g.relay_id, g.resource_type, g.resource_id, i.id AS invitation_id
            FROM ${databaseTable("access_grant")} g
            JOIN ${databaseTable("invitation")} i ON i.access_id = g.id AND i.user_id = g.user_id
            JOIN ${databaseTable("relay")} r ON r.id = g.relay_id AND r.enabled = TRUE
           WHERE g.user_id = ? AND g.state = 'pending' AND i.access_type = 'scoped'
             AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.declined_at IS NULL
             AND i.cancelled_at IS NULL AND i.expires_at > ?`,
-      [user.id, Date.now()]
+        [user.id, Date.now()]
+      )
     )
     return {
       // Whether any Relay this user can see is enabled, from Hearth's own
