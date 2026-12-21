@@ -413,7 +413,8 @@ export function applyDeletedInstance(
 
 export function applyRecoveredRelayConnection(
   queryClient: QueryClient,
-  connection: RelayConnection
+  connection: RelayConnection,
+  options?: RecheckPushedStateOptions
 ): Promise<void> {
   const snapshot =
     connection.status === "connected" || connection.status === "unreachable"
@@ -429,7 +430,7 @@ export function applyRecoveredRelayConnection(
   queryClient.setQueryData(queryKeys.relay.instances, snapshot.instances)
   queryClient.setQueryData(queryKeys.relay.snapshot, snapshot)
   queryClient.setQueryData(queryKeys.relay.connection, connection)
-  recheckPushedState(queryClient)
+  recheckPushedState(queryClient, options)
   return cancellation
 }
 
@@ -484,16 +485,29 @@ export function fleetEventNeedsRecovery(
   })
 }
 
+export interface RecheckPushedStateOptions {
+  /**
+   * False when the stream follows the server render with no change in
+   * between. Every observation was read after that render, and the stream
+   * pushes each later change, so they are already current.
+   */
+  observations?: boolean
+}
+
 /**
  * Game server and Relay state refreshes only on pushed changes, and stream
  * recovery means some may have been missed. Recheck what is mounted.
  */
-export function recheckPushedState(queryClient: QueryClient): void {
+export function recheckPushedState(
+  queryClient: QueryClient,
+  { observations = true }: RecheckPushedStateOptions = {}
+): void {
   recordReachabilityGap(queryClient)
   void queryClient.invalidateQueries({
     queryKey: queryKeys.relay.reachability,
     exact: true,
   })
+  if (!observations) return
   for (const kind of ["server", "relay"] as const)
     void recheckInstanceObservations(queryClient, {
       queryKey: instanceInventoryScope({ kind }),

@@ -321,7 +321,9 @@ function queryScopes(
 export async function refreshHearthRealtimeTopics(
   queryClient: QueryClient,
   topics: ReadonlyArray<HearthRealtimeTopic>,
-  scope?: HearthRealtimeScope
+  scope?: HearthRealtimeScope,
+  /** Reads the caller has already refreshed itself. */
+  skip?: (query: Query) => boolean
 ): Promise<void> {
   if (topics.includes("backups") || topics.includes("relays")) {
     await refreshBackupRuns(queryClient, scope?.backupId)
@@ -354,7 +356,14 @@ export async function refreshHearthRealtimeTopics(
   )
   await Promise.all(
     scopesToRefresh.map(({ exact, queryKey }) =>
-      queryClient.invalidateQueries({ exact, queryKey }, { throwOnError: true })
+      queryClient.invalidateQueries(
+        {
+          exact,
+          queryKey,
+          ...(skip && { predicate: (query) => !skip(query) }),
+        },
+        { throwOnError: true }
+      )
     )
   )
 }
