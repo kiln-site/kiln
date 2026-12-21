@@ -1,3 +1,5 @@
+import { APP_SERVICE } from "./app-keys.js"
+
 // What a web route answers to and where it sends people, shared by the
 // Relay's Traefik configuration and Hearth's tables and headers.
 
@@ -113,4 +115,9 @@ export function webPortCandidates(ports: Iterable<number>): Array<number> {
         !notAWebsite.has(port)
     )
     .sort((left, right) => left - right)
+}
+
+/** The service an App's web route reaches: its only one, unless it says. */
+export function webRouteService(route: { readonly service?: string }): string {
+  return route.service ?? APP_SERVICE
 }

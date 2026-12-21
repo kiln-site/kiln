@@ -1,6 +1,7 @@
 import { z } from "zod"
 
 import { backupRecoveryPasswordsSchema } from "./backup-passwords.js"
+import { backupTargetKindSchema, backupTargetSchema } from "./backup-targets.js"
 import { instanceIdSchema } from "./instance-id.js"
 
 import { relayTailscaleSubdomainSchema } from "./tailscale.js"
@@ -61,15 +62,6 @@ const backupFilenameSchema = z
       !hasUnsafeControlCharacter(value),
     { message: "Backup filenames must be a single safe path segment" }
   )
-
-// `volume` is a volume Kiln manages, named by its ID. An App is no target:
-// it is backed up as the volumes it uses.
-export const backupTargetKindSchema = z.enum([
-  "instance",
-  "database",
-  "platform",
-  "volume",
-])
 
 // `tar_archive` is a volume as Docker reads it, gzipped,
 // with each file's owner, mode, and extended attributes, and its symlinks.
@@ -220,14 +212,6 @@ export function backupFailureCodeFromMessage(
 
 // A string rather than the enum, so codes a newer Relay sends still parse.
 const backupFailureCodeWireSchema = z.string().min(1).max(64)
-
-export const backupTargetSchema = z
-  .object({
-    // Long enough for an App's Compose volume, `<App ID>/<key>`.
-    id: z.string().min(1).max(200),
-    kind: backupTargetKindSchema,
-  })
-  .strict()
 
 /**
  * A restore of a volume whose swap began and didn't finish, fencing its
@@ -1246,8 +1230,6 @@ export type BackupRestoreTaskInput = z.infer<
   typeof backupRestoreTaskInputSchema
 >
 export type BackupStatus = z.infer<typeof backupStatusSchema>
-export type BackupTarget = z.infer<typeof backupTargetSchema>
-export type BackupTargetKind = z.infer<typeof backupTargetKindSchema>
 export type BackupTaskInput = z.infer<typeof backupTaskInputSchema>
 export type BackupTaskReportInput = z.infer<typeof backupTaskReportInputSchema>
 export type BackupTaskKind = z.infer<typeof backupTaskKindSchema>

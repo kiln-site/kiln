@@ -234,3 +234,6 @@ export function legacyTailscaleMemberId(id: string): string | null {
   if (resourceIdPattern.test(id)) return instanceTailscaleMemberId(id)
   return tailscaleMemberIdSchema.safeParse(id).success ? id : null
 }
+
+// Image and Dockerfile apps run one service under this name.
+export const APP_SERVICE = "app"
