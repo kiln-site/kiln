@@ -700,15 +700,13 @@ function SidebarInstanceNavigation({
   const showApps =
     relayConfigured &&
     destinations.some((destination) => destination.to === "/infra/apps")
-  const kilnFallback = (
-    <SidebarKilnNavigation capabilities={capabilities} onKilnPage={false} />
-  )
+  const kilnFallback = <SidebarKilnNavigation capabilities={capabilities} />
   if (kilnRoute || selection === kilnPickerKey) {
     return (
-      <SidebarKilnNavigation
-        capabilities={capabilities}
-        onKilnPage={kilnRoute}
-      />
+      <>
+        {kilnRoute ? <RememberKilnSelection /> : null}
+        <SidebarKilnNavigation capabilities={capabilities} />
+      </>
     )
   }
   const relayFallback = relayConfigured ? (
@@ -830,55 +828,23 @@ const TunnelTabNavigation = React.memo(function TunnelTabNavigation({
   ))
 })
 
-const kilnSidebarDestinations = [systemDestination, ...adminPages]
-
 // Keep Kiln selected when visiting global pages, just like other instances.
-function SidebarKilnNavigation({
+// Each link follows its own active state, so moving between pages renders
+// only the links that change.
+const SidebarKilnNavigation = React.memo(function SidebarKilnNavigation({
   capabilities,
-  onKilnPage,
 }: {
   capabilities: NavigationAccessCapabilities
-  onKilnPage: boolean
 }) {
-  const host = useVisibleKilnHost(capabilities.isPlatformAdmin)
-  const active = useRouterState({
-    select: (state) => {
-      const path = state.matches.at(-1)?.pathname
-      return systemPages.some((page) => page.to === path)
-        ? systemDestination.to
-        : path
-    },
-  })
   return (
     <>
-      {onKilnPage && active !== "/dashboard" && (
-        <RememberSelectedInstance selection={kilnPickerKey} />
-      )}
       <SidebarSeparator />
       <SidebarGroup>
         <SidebarGroupContent>
           <SidebarMenu>
-            <InstanceSelector
-              capabilities={capabilities}
-              selection={{ kind: "kiln", host }}
-            />
+            <KilnInstanceSelector capabilities={capabilities} />
             {homeDestinations.map((item) => (
-              <SidebarMenuItem key={item.to}>
-                <SidebarMenuButton
-                  asChild
-                  tooltip={item.label}
-                  isActive={active === item.to}
-                >
-                  <Link
-                    to={item.to}
-                    activeOptions={{ exact: true, includeSearch: false }}
-                    preload="intent"
-                  >
-                    <item.icon />
-                    <span>{item.label}</span>
-                  </Link>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
+              <KilnNavigationItem key={item.to} item={item} />
             ))}
           </SidebarMenu>
           {capabilities.canAdministerKiln && (
@@ -887,19 +853,9 @@ function SidebarKilnNavigation({
                 Platform admin
               </SidebarGroupLabel>
               <SidebarMenu>
-                {kilnSidebarDestinations.map((item) => (
-                  <SidebarMenuItem key={item.to}>
-                    <SidebarMenuButton
-                      asChild
-                      tooltip={item.label}
-                      isActive={active === item.to}
-                    >
-                      <Link to={item.to} preload="intent">
-                        <item.icon />
-                        <span>{item.label}</span>
-                      </Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
+                <SystemNavigationItem />
+                {adminPages.map((item) => (
+                  <KilnNavigationItem key={item.to} item={item} />
                 ))}
               </SidebarMenu>
             </>
@@ -907,6 +863,76 @@ function SidebarKilnNavigation({
         </SidebarGroupContent>
       </SidebarGroup>
     </>
+  )
+})
+
+// The dashboard is everyone's home, so only Kiln's other pages select Kiln.
+function RememberKilnSelection() {
+  const onDashboard = useRouterState({
+    select: (state) => state.matches.at(-1)?.routeId === "/_app/dashboard",
+  })
+  return onDashboard ? null : (
+    <RememberSelectedInstance selection={kilnPickerKey} />
+  )
+}
+
+function KilnInstanceSelector({
+  capabilities,
+}: {
+  capabilities: NavigationAccessCapabilities
+}) {
+  const host = useVisibleKilnHost(capabilities.isPlatformAdmin)
+  return (
+    <InstanceSelector
+      capabilities={capabilities}
+      selection={{ kind: "kiln", host }}
+    />
+  )
+}
+
+function KilnNavigationItem({
+  item,
+}: {
+  item: (typeof homeDestinations)[number] | (typeof adminPages)[number]
+}) {
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton asChild tooltip={item.label}>
+        <Link
+          to={item.to}
+          activeOptions={{ exact: true, includeSearch: false }}
+          activeProps={{ "data-active": true }}
+          preload="intent"
+        >
+          <item.icon />
+          <span>{item.label}</span>
+        </Link>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  )
+}
+
+// System stands for every page of Kiln's own services.
+function SystemNavigationItem() {
+  const active = useRouterState({
+    select: (state) => {
+      const path = state.matches.at(-1)?.pathname
+      return systemPages.some((page) => page.to === path)
+    },
+  })
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        asChild
+        tooltip={systemDestination.label}
+        isActive={active}
+      >
+        <Link to={systemDestination.to} preload="intent">
+          <systemDestination.icon />
+          <span>{systemDestination.label}</span>
+        </Link>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
   )
 }
 
@@ -1291,16 +1317,18 @@ type InstanceSelection =
     }
   | { kind: "none"; serverCount: number }
 
-const InstanceSelector = React.memo(function InstanceSelector({
-  capabilities,
-  navigateToTab,
-  selection,
-}: {
+interface InstanceSelectorProps {
   capabilities: NavigationAccessCapabilities
   // Server tab navigation; database routes navigate here directly.
   navigateToTab?: (tab: InstanceTab, serverId: string) => void
   selection: InstanceSelection
-}) {
+}
+
+const InstanceSelector = React.memo(function InstanceSelector({
+  capabilities,
+  navigateToTab,
+  selection,
+}: InstanceSelectorProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [open, setOpen] = React.useState(false)
@@ -1565,7 +1593,40 @@ const InstanceSelector = React.memo(function InstanceSelector({
       </DrawerPopover>
     </SidebarMenuItem>
   )
-})
+}, sameInstanceSelectorProps)
+
+// Callers build `selection` as they render; it is unchanged while it names
+// the same instance, so the picker skips the renders of moving between pages.
+function sameInstanceSelectorProps(
+  previous: InstanceSelectorProps,
+  next: InstanceSelectorProps
+) {
+  return (
+    previous.capabilities === next.capabilities &&
+    previous.navigateToTab === next.navigateToTab &&
+    previous.selection.kind === next.selection.kind &&
+    selectedInstance(previous.selection) === selectedInstance(next.selection)
+  )
+}
+
+function selectedInstance(selection: InstanceSelection) {
+  switch (selection.kind) {
+    case "server":
+      return selection.instance
+    case "database":
+      return selection.database
+    case "app":
+      return selection.app
+    case "relay":
+      return selection.relay
+    case "tunnel":
+      return selection.view
+    case "kiln":
+      return selection.host
+    case "none":
+      return selection.serverCount
+  }
+}
 
 // The selected instance in the sidebar's picker button; collapsed, only its
 // icon shows.
