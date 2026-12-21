@@ -1,5 +1,5 @@
 import { resourceDeletionQueryOptions } from "@/lib/resource-deletion-queries"
-import { NO_RESOURCE_LIMITS } from "@workspace/contracts"
+import { NO_RESOURCE_LIMITS } from "@workspace/contracts/resource-limits"
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
 import { instanceInventoryQueryOptions } from "@/lib/instance-inventory"
 import { inventoryInstanceState } from "@/lib/instance-state"

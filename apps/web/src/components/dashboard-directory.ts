@@ -1,5 +1,5 @@
 import * as React from "react"
-import { instancePagePath } from "@workspace/contracts"
+import { instancePagePath } from "@workspace/contracts/instance-kind"
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
 import { Activity, Bell, Users } from "lucide-react"
 import type { InstancePickerItem } from "@/components/instance-picker"

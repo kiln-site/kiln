@@ -1,4 +1,4 @@
-import { brickCatalogPath, type Brick } from "@workspace/contracts"
+import { brickCatalogPath, type Brick } from "@workspace/contracts/brick-recipe"
 import { Result } from "effect"
 
 // Only the recipe's source URL decides trust; catalog metadata such as the

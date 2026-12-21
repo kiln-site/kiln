@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { relayFileRootId } from "@workspace/contracts"
+import { relayFileRootId } from "@workspace/contracts/app-keys"
 
 import { RelayFilesPage } from "@/components/relay/relay-files-page"
 import { relayHostAccessQueryOptions } from "@/components/relay/relay-host-access"

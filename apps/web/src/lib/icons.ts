@@ -3,7 +3,7 @@ import {
   databaseIdSchema,
   instanceIdSchema,
   relayIdSchema,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-id"
 import { z } from "zod"
 
 // Icons for game servers, apps, databases, instance groups, and accounts.

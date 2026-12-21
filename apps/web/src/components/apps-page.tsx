@@ -1,5 +1,5 @@
 import { TagButton, useTagSearch } from "@/components/tags"
-import { primaryWebRoute } from "@workspace/contracts"
+import { primaryWebRoute } from "@workspace/contracts/web-routes"
 import type { AppTableInventory, InstanceInventory } from "@workspace/contracts"
 import { AppKindIcon } from "@/components/instance-kind-icon"
 import type { getAppDirectory } from "@/server/apps"

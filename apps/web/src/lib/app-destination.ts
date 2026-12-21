@@ -1,11 +1,11 @@
 import { z } from "zod"
+import { appEnvironmentHolds } from "@workspace/contracts/app-environment"
 import {
   resticS3BucketSchema,
   resticS3RegionSchema,
-  appEnvironmentHolds,
-  storagePathSchema,
-  instanceIdSchema,
-} from "@workspace/contracts"
+} from "@workspace/contracts/backups"
+import { instanceIdSchema } from "@workspace/contracts/instance-id"
+import { storagePathSchema } from "@workspace/contracts/storage-grants"
 
 export const destinationInUseMessage =
   "This storage path overlaps an existing App or backup destination. Choose a separate prefix or bucket."

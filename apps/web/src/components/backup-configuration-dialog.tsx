@@ -9,7 +9,7 @@ import {
   Radio,
 } from "lucide-react"
 
-import { backupTargetSupportsIncremental } from "@workspace/contracts"
+import { backupTargetSupportsIncremental } from "@workspace/contracts/backups"
 import { Button } from "@workspace/ui/components/button"
 import {
   Dialog,

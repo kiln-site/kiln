@@ -1,4 +1,4 @@
-import { ResourceType } from "@workspace/contracts"
+import { ResourceType } from "@workspace/contracts/instance-kind"
 import { Schema } from "effect"
 
 export class DatabaseError extends Schema.TaggedError<DatabaseError>()(

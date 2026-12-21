@@ -1,5 +1,5 @@
 import * as React from "react"
-import { appEnvironmentVariables } from "@workspace/contracts"
+import { appEnvironmentVariables } from "@workspace/contracts/app-environment"
 import { useQuery } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
 import {

@@ -16,7 +16,10 @@ import { showToast } from "@workspace/ui/components/sonner"
 import { InfoCopyValue } from "@/components/info-page"
 import * as React from "react"
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query"
-import { instanceAliasSchema, suggestedAlias } from "@workspace/contracts"
+import {
+  instanceAliasSchema,
+  suggestedAlias,
+} from "@workspace/contracts/instance-alias"
 import { Input } from "@workspace/ui/components/input"
 import { Button } from "@workspace/ui/components/button"
 import { notALoginField } from "@/lib/not-a-login-field"

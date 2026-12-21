@@ -4,7 +4,7 @@ import { queryKeys } from "@/lib/query-options"
 import { getCliWriteLimit } from "@/server/cli"
 import * as React from "react"
 import type { CliAccessDuration, CliAccessMode } from "@workspace/contracts"
-import { cliAccessDurationSchema } from "@workspace/contracts"
+import { cliAccessDurationSchema } from "@workspace/contracts/cli"
 import {
   Check,
   ChevronsUpDown,

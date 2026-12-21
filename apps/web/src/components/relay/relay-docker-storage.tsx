@@ -4,8 +4,8 @@ import { HardDrive, Images, Layers } from "lucide-react"
 import {
   relayDockerPolicySchema,
   type RelayDockerPolicy,
-  type RelayDockerStorage,
-} from "@workspace/contracts"
+} from "@workspace/contracts/relay-settings"
+import type { RelayDockerStorage } from "@workspace/contracts"
 
 import { Input } from "@workspace/ui/components/input"
 import { Button } from "@workspace/ui/components/button"

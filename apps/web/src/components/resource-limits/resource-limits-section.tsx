@@ -2,11 +2,11 @@ import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Effect } from "effect"
 import { Gauge, LoaderCircle } from "lucide-react"
+import type { ResourceKind } from "@workspace/contracts/instance-kind"
 import {
   resourceLimitsEqual,
   type ResourceLimits,
-  type ResourceKind,
-} from "@workspace/contracts"
+} from "@workspace/contracts/resource-limits"
 
 import { Button } from "@workspace/ui/components/button"
 import {

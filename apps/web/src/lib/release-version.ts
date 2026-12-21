@@ -3,7 +3,7 @@ import {
   isKilnNightlyVersion,
   isKilnReleaseVersion,
   kilnReleaseVersionCore,
-} from "@workspace/contracts"
+} from "@workspace/contracts/release-version"
 
 export { isKilnReleaseVersion }
 

@@ -1,5 +1,5 @@
 import * as React from "react"
-import { instancePagePath } from "@workspace/contracts"
+import { instancePagePath } from "@workspace/contracts/instance-kind"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import {
   AddFirstRelayButton,

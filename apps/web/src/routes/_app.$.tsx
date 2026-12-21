@@ -1,4 +1,4 @@
-import { isInstanceId } from "@workspace/contracts"
+import { isInstanceId } from "@workspace/contracts/instance-id"
 import { createFileRoute, notFound, redirect } from "@tanstack/react-router"
 
 import { recoverPromise } from "@/effect/promise"

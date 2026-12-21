@@ -1,6 +1,6 @@
 import { useMemo } from "react"
 import { useNavigate } from "@tanstack/react-router"
-import { permissionCatalog } from "@workspace/contracts"
+import { permissionCatalog } from "@workspace/contracts/access-permissions"
 import {
   useMutation,
   useQuery,

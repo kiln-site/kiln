@@ -1,6 +1,7 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { appFileRootId, type AppBrickDeployType } from "@workspace/contracts"
+import type { AppBrickDeployType } from "@workspace/contracts/app-bricks"
+import { appFileRootId } from "@workspace/contracts/app-keys"
 import {
   Box,
   BrickWall,

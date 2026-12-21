@@ -35,7 +35,7 @@ import {
 import {
   expandPermissionSelections,
   type PermissionSelection,
-} from "@workspace/contracts"
+} from "@workspace/contracts/access-permissions"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { Badge } from "@workspace/ui/components/badge"

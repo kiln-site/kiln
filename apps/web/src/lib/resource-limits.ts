@@ -1,10 +1,10 @@
+import { MINIMUM_INSTANCE_DISK_LIMIT_BYTES } from "@workspace/contracts/instance-limits"
 import {
   CPU_LIMIT_MILLIS_PER_CORE,
   MINIMUM_CPU_LIMIT_MILLIS,
-  MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
   MINIMUM_MEMORY_LIMIT_BYTES,
   type ResourceLimits,
-} from "@workspace/contracts"
+} from "@workspace/contracts/resource-limits"
 
 import { formatBytes } from "@/lib/format-bytes"
 

@@ -8,10 +8,8 @@ import {
   LoaderCircle,
   TriangleAlert,
 } from "lucide-react"
-import {
-  instanceTailscaleMember,
-  MAXIMUM_INSTANCE_NAME_LENGTH,
-} from "@workspace/contracts"
+import { instanceTailscaleMember } from "@workspace/contracts/app-keys"
+import { MAXIMUM_INSTANCE_NAME_LENGTH } from "@workspace/contracts/instance-limits"
 
 import { Button } from "@workspace/ui/components/button"
 import {

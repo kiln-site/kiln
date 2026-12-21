@@ -1,7 +1,8 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useMatch } from "@tanstack/react-router"
-import { relayFileRootId, type RelayVolume } from "@workspace/contracts"
+import { relayFileRootId } from "@workspace/contracts/app-keys"
+import type { RelayVolume } from "@workspace/contracts"
 
 import { ResourceFilesPage } from "@/components/files/resource-files-page"
 import {

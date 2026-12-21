@@ -31,9 +31,9 @@ import {
 } from "lucide-react"
 import {
   accessPermissionSupported,
-  type DatabaseEngine,
   type PermissionScopeType,
-} from "@workspace/contracts"
+} from "@workspace/contracts/access-permissions"
+import type { DatabaseEngine } from "@workspace/contracts/database-engines"
 
 import {
   AppKindIcon,

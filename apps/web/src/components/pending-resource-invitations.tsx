@@ -1,4 +1,4 @@
-import { instanceKind } from "@workspace/contracts"
+import { instanceKind } from "@workspace/contracts/instance-kind"
 import {
   memo,
   useMemo,

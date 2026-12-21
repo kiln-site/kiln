@@ -8,7 +8,7 @@ import {
   type PermissionDefinition,
   type PermissionScopeType,
   type PermissionSelection,
-} from "@workspace/contracts"
+} from "@workspace/contracts/access-permissions"
 
 /**
  * Text names for permission selections, as typed in the permission editor:

@@ -1,11 +1,11 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
+import { APP_SERVICE } from "@workspace/contracts/app-keys"
 import {
-  APP_SERVICE,
   NO_RESOURCE_LIMITS,
-  type AppConfig,
   type ResourceLimits,
-} from "@workspace/contracts"
+} from "@workspace/contracts/resource-limits"
+import type { AppConfig } from "@workspace/contracts"
 
 import { useAppHeld, type AppHeld } from "@/components/app/app-held"
 import {

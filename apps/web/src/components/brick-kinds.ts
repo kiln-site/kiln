@@ -3,8 +3,8 @@ import {
   brickGame,
   type Brick,
   type BrickKind,
-  type HostedKind,
-} from "@workspace/contracts"
+} from "@workspace/contracts/brick-recipe"
+import type { HostedKind } from "@workspace/contracts/instance-kind"
 
 // What the Brick browser shows differently for each kind of instance: the
 // categories its Bricks sort into, and what a row says its Brick is.

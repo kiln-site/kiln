@@ -1,12 +1,12 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { relayInstanceWebRouteInputSchema } from "@workspace/contracts/relay-web-routes"
 import {
   primaryWebRoute,
-  relayInstanceWebRouteInputSchema,
   webRouteHostnames,
   webRouteUrl,
   wwwCounterpart,
-} from "@workspace/contracts"
+} from "@workspace/contracts/web-routes"
 import type {
   RelayInstanceWebRoute,
   RelayInstanceWebRouteInput,

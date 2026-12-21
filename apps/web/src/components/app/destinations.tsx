@@ -1,8 +1,6 @@
-import {
-  gatewaySelection,
-  type BrickInput,
-  type BrickVariableValue,
-} from "@workspace/contracts"
+import { gatewaySelection } from "@workspace/contracts/app-bricks"
+import type { BrickInput } from "@workspace/contracts/brick-recipe"
+import type { BrickVariableValue } from "@workspace/contracts/relay-instance"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { includesRelay } from "@/lib/app-destination"

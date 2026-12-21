@@ -1,5 +1,6 @@
 import { Predicate } from "effect"
-import { INSTANCE_ID_SOURCE, scopeTypeSchema } from "@workspace/contracts"
+import { INSTANCE_ID_SOURCE } from "@workspace/contracts/instance-id"
+import { scopeTypeSchema } from "@workspace/contracts/instance-kind"
 import { z } from "zod"
 
 import {

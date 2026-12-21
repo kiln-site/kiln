@@ -1,5 +1,8 @@
 import { getRouteApi } from "@tanstack/react-router"
-import { kilnBrickNamespace, kilnGitRepositorySlug } from "@workspace/contracts"
+import {
+  kilnBrickNamespace,
+  kilnGitRepositorySlug,
+} from "@workspace/contracts/git-repository"
 
 const rootRouteApi = getRouteApi("__root__")
 

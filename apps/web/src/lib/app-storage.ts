@@ -1,8 +1,8 @@
-import {
-  appMountFileName,
-  type AppMount,
-  type RelayAppContainer,
-  type RelayVolume,
+import { appMountFileName } from "@workspace/contracts/app-mounts"
+import type {
+  AppMount,
+  RelayAppContainer,
+  RelayVolume,
 } from "@workspace/contracts"
 
 import {

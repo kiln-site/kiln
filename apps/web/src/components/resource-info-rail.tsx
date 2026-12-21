@@ -1,4 +1,7 @@
-import { instanceKind, type ResourceType } from "@workspace/contracts"
+import {
+  instanceKind,
+  type ResourceType,
+} from "@workspace/contracts/instance-kind"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"

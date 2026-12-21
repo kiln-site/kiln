@@ -1,4 +1,4 @@
-import { isBinaryNbtPath } from "@workspace/contracts"
+import { isBinaryNbtPath } from "@workspace/contracts/snbt"
 
 export type FileLanguage = {
   id:

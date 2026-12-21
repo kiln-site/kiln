@@ -4,7 +4,7 @@ import {
   editableBrickOptions,
   BrickOptions,
 } from "@/components/brick-setup"
-import { instanceAliasSchema } from "@workspace/contracts"
+import { instanceAliasSchema } from "@workspace/contracts/instance-alias"
 import { AliasInput } from "@/components/instance-alias"
 import { ReferencePicker } from "@/components/reference-picker"
 import { requestedFields, type RequestedField } from "@/lib/shared-values"
@@ -14,16 +14,15 @@ import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import {
-  appVariableReference,
   appBrickDeploy,
   brickInstallAnswers,
-  brickInputs,
-  groupBrickInstall,
   type AppBrickDeployType,
   type AppBrickPublishedPort,
-  type Brick,
-  type BrickVariableValue,
-} from "@workspace/contracts"
+} from "@workspace/contracts/app-bricks"
+import { appVariableReference } from "@workspace/contracts/app-environment"
+import { brickInputs, type Brick } from "@workspace/contracts/brick-recipe"
+import { groupBrickInstall } from "@workspace/contracts/group-bricks"
+import type { BrickVariableValue } from "@workspace/contracts/relay-instance"
 import { LoaderCircle, Plus, Rocket } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"

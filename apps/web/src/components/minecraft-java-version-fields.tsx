@@ -1,6 +1,9 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { brickInputRequired, type BrickInput } from "@workspace/contracts"
+import {
+  brickInputRequired,
+  type BrickInput,
+} from "@workspace/contracts/brick-recipe"
 
 import { Input } from "@workspace/ui/components/input"
 import {

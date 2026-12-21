@@ -2,7 +2,7 @@ import {
   describeBackupFailure,
   knownBackupFailureCode,
   type BackupFailureDescription,
-} from "@workspace/contracts"
+} from "@workspace/contracts/backup-failures"
 
 import { backupFailedDeleteCopy } from "@/lib/backup-progress-presentation"
 import type { BackupRun } from "@/lib/backup-runs"

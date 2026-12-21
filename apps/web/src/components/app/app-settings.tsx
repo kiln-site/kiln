@@ -1,10 +1,10 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { appTailscaleMember } from "@workspace/contracts/app-keys"
 import {
-  appTailscaleMember,
   primaryWebRoute,
   webRouteService,
-} from "@workspace/contracts"
+} from "@workspace/contracts/web-routes"
 import type { RelayInstanceWebRoute } from "@workspace/contracts"
 import { Cable, Globe2, LoaderCircle, Rocket } from "lucide-react"
 

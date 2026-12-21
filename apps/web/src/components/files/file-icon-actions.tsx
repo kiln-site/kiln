@@ -4,7 +4,7 @@ import {
   appIdFromFileRoot,
   appVolumeFromFileRoot,
   isRelayFileRoot,
-} from "@workspace/contracts"
+} from "@workspace/contracts/app-keys"
 
 import { showToast } from "@workspace/ui/components/sonner"
 

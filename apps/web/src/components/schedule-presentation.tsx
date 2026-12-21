@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   Timer,
 } from "lucide-react"
-import { scopeType } from "@workspace/contracts"
+import { scopeType } from "@workspace/contracts/instance-kind"
 import {
   runsInHearth,
   type ScheduleAction,

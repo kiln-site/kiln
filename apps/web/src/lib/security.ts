@@ -1,10 +1,10 @@
+import type { AccessPermission } from "@workspace/contracts/access-permissions"
 import {
   instanceKind,
   scopeType,
-  type AccessPermission,
   type InstanceKind,
   type ScopeType,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-kind"
 import { z } from "zod"
 
 // Shared by Hearth's security worker, its server functions, and the pages

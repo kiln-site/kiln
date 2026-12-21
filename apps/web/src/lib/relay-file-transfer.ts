@@ -5,7 +5,7 @@
  * Transfers are effects, so callers can run them concurrently and cancel
  * them; the promise wrappers below run them through browser telemetry.
  */
-import { relayBrowserRequestProofTranscript } from "@workspace/contracts"
+import { relayBrowserRequestProofTranscript } from "@workspace/contracts/relay-browser-protocol"
 import { Effect, Option, Result, Schema } from "effect"
 import { Base64Url, Hex } from "effect/encoding"
 

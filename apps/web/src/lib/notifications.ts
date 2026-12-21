@@ -1,4 +1,4 @@
-import { scopeTypeSchema } from "@workspace/contracts"
+import { scopeTypeSchema } from "@workspace/contracts/instance-kind"
 import { z } from "zod"
 
 const releaseUrlSchema = z.url({ protocol: /^https$/ })

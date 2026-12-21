@@ -7,10 +7,12 @@ import {
   appEnvironmentAssignment,
   appEnvironmentVariables,
   appVariableReference,
+} from "@workspace/contracts/app-environment"
+import {
   sourceReference,
   referenceField,
   isContext,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-alias"
 
 export type EnvironmentLinks = readonly {
   name: string

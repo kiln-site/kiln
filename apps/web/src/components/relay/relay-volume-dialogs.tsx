@@ -3,8 +3,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
   RELAY_VOLUME_NAME_MAX_LENGTH,
   relayVolumeSlug,
-  type RelayVolume,
-} from "@workspace/contracts"
+} from "@workspace/contracts/relay-volumes"
+import type { RelayVolume } from "@workspace/contracts"
 import { CircleAlert, LoaderCircle, Plus, Trash2 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"

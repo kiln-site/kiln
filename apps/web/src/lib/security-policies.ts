@@ -1,7 +1,5 @@
-import {
-  resourceTypeSchema,
-  type PermissionScopeType,
-} from "@workspace/contracts"
+import type { PermissionScopeType } from "@workspace/contracts/access-permissions"
+import { resourceTypeSchema } from "@workspace/contracts/instance-kind"
 import { z } from "zod"
 
 export const verification = z.enum(["none", "password", "twoFactor"])

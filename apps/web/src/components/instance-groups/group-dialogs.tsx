@@ -3,12 +3,12 @@ import { useLiveQuery } from "@tanstack/react-db"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { LoaderCircle } from "lucide-react"
+import type { DatabaseEngine } from "@workspace/contracts/database-engines"
 import {
   instanceNouns,
   nounLabel,
-  type DatabaseEngine,
   type ResourceKind,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-kind"
 
 import { Button } from "@workspace/ui/components/button"
 import {

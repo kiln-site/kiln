@@ -1,4 +1,4 @@
-import { scopeType } from "@workspace/contracts"
+import { scopeType } from "@workspace/contracts/instance-kind"
 import type { BackupFilters } from "@/components/backups/state"
 import type { BackupRunsQuery } from "@/lib/backup-runs"
 

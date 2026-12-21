@@ -1,8 +1,6 @@
 import { instanceStatePresentation } from "@/lib/instance-state-presentation"
-import {
-  databaseEngineRuntimes,
-  type DatabaseEngine,
-} from "@workspace/contracts"
+import { databaseEngineRuntimes } from "@workspace/contracts/database-bricks"
+import type { DatabaseEngine } from "@workspace/contracts/database-engines"
 
 import { showToast } from "@workspace/ui/components/sonner"
 

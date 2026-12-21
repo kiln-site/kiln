@@ -5,7 +5,7 @@ import { UserRound } from "lucide-react"
 
 import { useTags } from "@/components/tags"
 import { resourceMembers } from "@/lib/tags"
-import { scopeType } from "@workspace/contracts"
+import { scopeType } from "@workspace/contracts/instance-kind"
 import { cn } from "@workspace/ui/lib/utils"
 import {
   DrawerPopover,

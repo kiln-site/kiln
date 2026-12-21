@@ -1,6 +1,6 @@
 import * as React from "react"
 import { Cloud } from "lucide-react"
-import { backupStorageProviderName } from "@workspace/contracts"
+import { backupStorageProviderName } from "@workspace/contracts/backup-failures"
 import {
   InstancePickerContent,
   type InstancePickerItem,

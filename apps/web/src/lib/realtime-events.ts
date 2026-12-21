@@ -1,9 +1,11 @@
 import {
   instanceIdSchema,
   relayIdSchema,
+} from "@workspace/contracts/instance-id"
+import {
   relayInstanceSchema,
   relayNodeSchema,
-} from "@workspace/contracts"
+} from "@workspace/contracts/relay-instance"
 import { z } from "zod"
 
 import { hearthRealtimeTopicSchema } from "@/lib/hearth-realtime-topics"

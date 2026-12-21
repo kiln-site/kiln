@@ -1,10 +1,9 @@
 import {
-  appIdSchema,
   backupTargetKindSchema,
   backupTargetSchema,
-  relayIdSchema,
   type BackupTargetKind,
-} from "@workspace/contracts"
+} from "@workspace/contracts/backup-targets"
+import { appIdSchema, relayIdSchema } from "@workspace/contracts/instance-id"
 import { z } from "zod"
 
 import type { CursorPage } from "@/lib/cursor-page"

@@ -1,4 +1,5 @@
-import { instanceIdSchema, tagName } from "@workspace/contracts"
+import { instanceIdSchema } from "@workspace/contracts/instance-id"
+import { tagName } from "@workspace/contracts/instance-tags"
 import { z } from "zod"
 
 export { tagName }

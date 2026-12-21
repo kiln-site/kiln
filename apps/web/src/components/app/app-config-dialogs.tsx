@@ -28,15 +28,13 @@ import {
 import {
   appEnvironmentUnreadLine,
   appEnvironmentVariables,
-} from "@workspace/contracts"
+} from "@workspace/contracts/app-environment"
 import { sharedValuesKey } from "@/components/value-source"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import {
-  appFileRootId,
-  type AppConfig,
-  type AppSourceType,
-} from "@workspace/contracts"
+import { appFileRootId } from "@workspace/contracts/app-keys"
+import type { AppSourceType } from "@workspace/contracts/app-sources"
+import type { AppConfig } from "@workspace/contracts"
 import { LoaderCircle, Rocket } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"

@@ -1,11 +1,8 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import {
-  appMountsSchema,
-  relayVolumeNameSchema,
-  type AppMount,
-  type RelayVolume,
-} from "@workspace/contracts"
+import { appMountsSchema, type AppMount } from "@workspace/contracts/app-mounts"
+import { relayVolumeNameSchema } from "@workspace/contracts/relay-volumes"
+import type { RelayVolume } from "@workspace/contracts"
 import {
   FileText,
   FolderTree,

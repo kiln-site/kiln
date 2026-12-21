@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react"
 import { Layers, Plus, TriangleAlert, X } from "lucide-react"
-import { permissionRelayReach } from "@workspace/contracts"
+import { permissionRelayReach } from "@workspace/contracts/access-permissions"
 import type {
   AccessPermission,
   PermissionScopeType,

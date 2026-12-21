@@ -1,9 +1,13 @@
-import { appIdFromFileRoot, appVolumeFromFileRoot } from "@workspace/contracts"
+import {
+  appIdFromFileRoot,
+  appVolumeFromFileRoot,
+} from "@workspace/contracts/app-keys"
 import { useFileRootPath } from "@/components/files/file-root-context"
 import { FilePageContent } from "@/components/files/file-page-content"
 import * as React from "react"
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query"
-import { isRelayFileRoot, type RelayFileEntry } from "@workspace/contracts"
+import { isRelayFileRoot } from "@workspace/contracts/app-keys"
+import type { RelayFileEntry } from "@workspace/contracts"
 import {
   ArrowDownUp,
   ArrowUp,

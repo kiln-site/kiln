@@ -1,7 +1,10 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { appGitHubBuildPaths, type AppGitHubBuild } from "@workspace/contracts"
+import {
+  appGitHubBuildPaths,
+  type AppGitHubBuild,
+} from "@workspace/contracts/app-sources"
 
 import { Input } from "@workspace/ui/components/input"
 import {

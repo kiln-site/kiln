@@ -4,8 +4,8 @@ import { useMatch, useSearch } from "@tanstack/react-router"
 import {
   appFileRootId,
   appVolumeFileRootId,
-  type RelayVolume,
-} from "@workspace/contracts"
+} from "@workspace/contracts/app-keys"
+import type { RelayVolume } from "@workspace/contracts"
 
 import { appFilesAvailable } from "@/components/app/app-presentation"
 import { useAppWorkspace } from "@/components/app/app-workspace-context"

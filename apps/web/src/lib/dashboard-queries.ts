@@ -1,5 +1,5 @@
 import { queryOptions } from "@tanstack/react-query"
-import { instancePageSegments } from "@workspace/contracts"
+import { instancePageSegments } from "@workspace/contracts/instance-kind"
 
 import type { InstanceFavorite } from "@/lib/instance-favorites"
 import {

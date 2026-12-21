@@ -2,7 +2,7 @@ import * as React from "react"
 import {
   formatRelayInstanceStateReason,
   type RelayInstanceStateReason,
-} from "@workspace/contracts"
+} from "@workspace/contracts/instance-state-reason"
 
 import {
   ConsoleLevelMenu,

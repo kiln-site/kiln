@@ -6,8 +6,8 @@ import {
   databaseTailscaleMemberId,
   instanceTailscaleMember,
   instanceTailscaleMemberId,
-  type ResourceKind,
-} from "@workspace/contracts"
+} from "@workspace/contracts/app-keys"
+import type { ResourceKind } from "@workspace/contracts/instance-kind"
 
 import { engineLabel } from "@/components/database/database-presentation"
 import type { InstanceNameInstance } from "@/components/instance-name-presentation"

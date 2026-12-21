@@ -1,4 +1,4 @@
-import { instanceKind } from "@workspace/contracts"
+import { instanceKind } from "@workspace/contracts/instance-kind"
 import * as React from "react"
 import { useSuspenseQuery } from "@tanstack/react-query"
 import { Link, Outlet, useNavigate, useSearch } from "@tanstack/react-router"
