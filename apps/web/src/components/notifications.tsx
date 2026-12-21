@@ -495,7 +495,6 @@ export const NotificationsBell = React.memo(function NotificationsBell({
 }) {
   const store = useNotificationsPopoverStore()
   const open = useNotificationsPopoverOpen(store)
-  const unread = useUnreadNotificationCount()
   // Collapsing the sidebar or crossing the phone breakpoint unmounts the bell;
   // closing then keeps the popover from reopening wherever it mounts next.
   React.useEffect(() => store.close, [store])
@@ -504,24 +503,7 @@ export const NotificationsBell = React.memo(function NotificationsBell({
       <Tooltip>
         <TooltipTrigger asChild>
           <DrawerPopoverTrigger asChild>
-            <button
-              type="button"
-              className={cn(
-                "relative grid size-8 shrink-0 place-items-center text-sidebar-foreground/55 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/45 focus-visible:outline-none data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground light:text-sidebar-foreground/78",
-                className
-              )}
-              aria-label={unreadLabel(unread)}
-            >
-              <Bell
-                className={cn("size-4", unread > 0 && "text-primary-ink")}
-              />
-              {unread > 0 ? (
-                <UnreadCountBadge
-                  count={unread}
-                  className="absolute -top-1 -right-1.5 ring-2 ring-sidebar"
-                />
-              ) : null}
-            </button>
+            <NotificationsBellButton className={className} />
           </DrawerPopoverTrigger>
         </TooltipTrigger>
         <TooltipContent
@@ -537,6 +519,34 @@ export const NotificationsBell = React.memo(function NotificationsBell({
     </DrawerPopover>
   )
 })
+
+// The bell's button follows the unread count by itself, so arriving
+// notifications leave the popover and tooltip around it alone.
+function NotificationsBellButton({
+  className,
+  ...props
+}: React.ComponentProps<"button">) {
+  const unread = useUnreadNotificationCount()
+  return (
+    <button
+      type="button"
+      {...props}
+      className={cn(
+        "relative grid size-8 shrink-0 place-items-center text-sidebar-foreground/55 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/45 focus-visible:outline-none data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground light:text-sidebar-foreground/78",
+        className
+      )}
+      aria-label={unreadLabel(unread)}
+    >
+      <Bell className={cn("size-4", unread > 0 && "text-primary-ink")} />
+      {unread > 0 ? (
+        <UnreadCountBadge
+          count={unread}
+          className="absolute -top-1 -right-1.5 ring-2 ring-sidebar"
+        />
+      ) : null}
+    </button>
+  )
+}
 
 /**
  * Anchors the popover to the collapsed sidebar's account avatar, where the
