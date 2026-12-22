@@ -18,26 +18,40 @@ Hearth decides what is due and asks; a Relay only asks the address it's given
 - **What:** the App's primary web route, over HTTPS, with its certificate
   checked. Someone can choose another path. While the App's Relay is away,
   Hearth keeps checking the address it last had.
-- **From where:** up to three connected Relays other than the App's own,
-  whoever owns them, the same ones each time so their latency compares. Relays
-  of different people go first, so with three owners or more nobody decides
-  alone. When there is no other, the App's own Relay checks it, which says
+- **From where:** connected Relays of the App's owner other than its own, three
+  unless they chose from one to five, the same ones each time so their latency
+  compares. Nobody else's Relay is asked. An App without an owner goes by its
+  Relay's. When there is no other, the App's own Relay checks it, which says
   less: it doesn't leave the host's network.
+- **Kiln's Relays fill in:** a platform administrator can have a Relay of Kiln's
+  own, one an administrator or nobody owns, check for everyone
+  (`relay.uptime_pool`, off by default). It's asked only for as many as an
+  App's owner is short of, and not at all once they turn that off. Nobody else
+  can share a Relay, and one whose owner stops being an administrator is no
+  longer shared.
 - **Opting a Relay out:** someone who may configure a Relay can turn off its
   uptime checks as they pair it or later (`relay.uptime_checks`, on by
   default). It's then asked about its own Apps at most, when no other Relay
   can check them. Pairing it again keeps the choice.
-- **How often:** each minute by default. All Apps one Relay checks go in the same
-  requests, 40 to each, four at a time. A Relay that fails to answer one isn't
-  asked the rest that round.
+- **How often:** each minute unless the App or its owner says otherwise. All Apps
+  one Relay checks go in the same requests, 40 to each, four at a time. A Relay
+  that fails to answer one isn't asked the rest that round.
 - **What passes:** any answer under 500, or one exact status when someone set
   it. An error of the proxy's own, for want of the App, fails whatever its
   status. A redirect is an answer and isn't followed.
 
-A Relay is asked for an address another Relay's owner chose, so it only ever
-connects to public ones: `publicLookup` picks the address and the connection
+One of Kiln's Relays is asked for addresses its owner didn't choose, so a Relay
+only ever connects to public ones: `publicLookup` picks the address and the connection
 goes to that one. A name that leads inside is `unknown`, not down. Whoever runs
 a Relay can see the addresses it's asked for, so a path must not hold a secret.
+
+## Settings
+
+Everyone has their own under **Monitoring > Settings**, for all the Apps they
+own, on whichever Relay: how many Relays check each, whether Kiln's fill in, how
+often, and after how many failures an App is down. They're a row of `setting`
+(`uptime`), and reach the checks within a minute. An App's own settings say the
+last two for that App when they're filled in; blank follows its owner's.
 
 ## From checks to a state
 

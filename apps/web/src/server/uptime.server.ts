@@ -1,11 +1,16 @@
+import { Effect } from "effect"
+
 import { runAppEffect } from "@/effect/runtime"
 import { listAppRecordsEffect } from "@/effect/managed-apps"
 import {
+  nobodysUptime,
   publishUptimeChange,
+  saveUptimePreferencesEffect,
   saveUptimeSettingsEffect,
   uptimeHistoryEffect,
   uptimeRecordsEffect,
   uptimeMonitorsEffect,
+  uptimeOwnersEffect,
   type UptimeRecord,
 } from "@/effect/uptime"
 import { listUserGrants } from "@/lib/access-control"
@@ -14,13 +19,17 @@ import { grantHasPermission, isPlatformAdmin } from "@/lib/permissions"
 import { listPersistedRelays } from "@/lib/relay-registry"
 import {
   uptimeDefaults,
+  uptimePreferenceDefaults,
+  uptimeTiming,
   type AppUptime,
   type Uptime,
   type UptimeOverview,
+  type UptimePreferences,
   type UptimeSettings,
 } from "@/lib/uptime"
 import { hasAppPermission } from "@/server/app-access"
 import { resourceOperation } from "@/server/resource-operation.server"
+import { operation, signedIn } from "@/operations/operation"
 import { checkedTooLongAgo } from "@/uptime/decisions"
 
 /** How something stands, unless it's too long ago to tell. */
@@ -46,17 +55,26 @@ export async function listUptimeHandler(
   user: AuthenticatedUser,
   instanceId?: string
 ): Promise<UptimeOverview> {
-  const [allApps, appRecords, relayRecords, monitors, allRelays, grants] =
-    await Promise.all([
-      runAppEffect("uptime.apps", listAppRecordsEffect()),
-      runAppEffect("uptime.records", uptimeRecordsEffect("apps", instanceId)),
-      runAppEffect("uptime.records", uptimeRecordsEffect("relays", instanceId)),
-      runAppEffect("uptime.monitors", uptimeMonitorsEffect()),
-      listPersistedRelays(),
-      isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
-    ])
+  const [
+    allApps,
+    appRecords,
+    relayRecords,
+    monitors,
+    owners,
+    allRelays,
+    grants,
+  ] = await Promise.all([
+    runAppEffect("uptime.apps", listAppRecordsEffect()),
+    runAppEffect("uptime.records", uptimeRecordsEffect("apps", instanceId)),
+    runAppEffect("uptime.records", uptimeRecordsEffect("relays", instanceId)),
+    runAppEffect("uptime.monitors", uptimeMonitorsEffect()),
+    runAppEffect("uptime.owners", uptimeOwnersEffect()),
+    listPersistedRelays(),
+    isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
+  ])
   const settingsOf = (id: string) =>
     monitors.get(id)?.settings ?? uptimeDefaults
+  const ownerOf = (id: string) => owners.get(id) ?? nobodysUptime
   const asked = (id: string) => instanceId === undefined || id === instanceId
   const apps = allApps.filter(
     (app) =>
@@ -74,7 +92,7 @@ export async function listUptimeHandler(
           grantHasPermission(grant, "relay.read")
       )
   )
-  // Checking an App from someone else's Relay doesn't tell its owner whose.
+  // One of Kiln's that checks someone's App isn't named to them.
   const relayNames = new Map(visibleRelays.map(({ id, name }) => [id, name]))
   const relays = visibleRelays.filter(({ id }) => asked(id))
   const history = await runAppEffect(
@@ -84,8 +102,11 @@ export async function listUptimeHandler(
       ...relays.map(({ id }) => id),
     ])
   )
-  const uptimeOf = (id: string, record: UptimeRecord | undefined): Uptime => {
-    const { intervalSeconds } = settingsOf(id)
+  const uptimeOf = (
+    id: string,
+    record: UptimeRecord | undefined,
+    { intervalSeconds }: Pick<UptimePreferences, "intervalSeconds">
+  ): Uptime => {
     const current = record && currentState(record, intervalSeconds)
     return {
       // Neither until its first check.
@@ -103,16 +124,25 @@ export async function listUptimeHandler(
     apps: apps
       .map((app): AppUptime => {
         const record = appRecords.get(app.appId)
+        const settings = settingsOf(app.appId)
+        const { ownerId, preferences } = ownerOf(app.appId)
+        const { failures, intervalSeconds } = preferences
         return {
-          ...uptimeOf(app.appId, record),
+          ...uptimeOf(app.appId, record, uptimeTiming(settings, preferences)),
           app: { id: app.appId, name: app.name, relayId: app.relayId },
           canManage: hasAppPermission(user, grants, app, "app.manage"),
-          settings: settingsOf(app.appId),
+          preferred: { failures, intervalSeconds },
+          settings,
           url: record?.url || null,
           vantages: (record?.vantages ?? []).map((vantage) => {
             const name = relayNames.get(vantage.relayId) ?? null
+            const relay = allRelays.find(({ id }) => id === vantage.relayId)
             return {
               ...vantage,
+              kiln:
+                !vantage.self &&
+                relay !== undefined &&
+                relay.createdBy !== ownerId,
               name,
               relayId: name === null ? "" : vantage.relayId,
             }
@@ -122,7 +152,7 @@ export async function listUptimeHandler(
       .sort((left, right) => left.app.name.localeCompare(right.app.name)),
     relays: relays
       .map(({ id, name }) => ({
-        ...uptimeOf(id, relayRecords.get(id)),
+        ...uptimeOf(id, relayRecords.get(id), uptimePreferenceDefaults),
         relay: { id, name },
       }))
       .sort((left, right) => left.relay.name.localeCompare(right.relay.name)),
@@ -144,4 +174,17 @@ export const changeUptimeSettings = resourceOperation({
     )
     publishUptimeChange()
   },
+})
+
+/** Saves how someone wants the Apps they own checked, one row of theirs. */
+export const changeUptimePreferences = operation<UptimePreferences>()({
+  name: "uptime.preferences.update",
+  doing: "Changing how your Apps' uptime is checked",
+  authorize: ({ user }) => signedIn(user),
+  locks: () => [],
+  run: ({ context: user, input }) =>
+    saveUptimePreferencesEffect(user.id, input).pipe(
+      Effect.tap(() => Effect.sync(publishUptimeChange))
+    ),
+  audit: () => null,
 })

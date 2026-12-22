@@ -19,7 +19,7 @@ import {
   listPersistedRelaysEffect,
   type PersistedRelay,
 } from "@/lib/relay-registry"
-import { uptimeDefaults } from "@/lib/uptime"
+import { uptimePreferenceDefaults } from "@/lib/uptime"
 import { appChecksEffect } from "@/uptime/app-checks.server"
 import {
   nextStanding,
@@ -81,7 +81,7 @@ const checkRelaysEffect = Effect.fnUntraced(function* (
         previous,
         reading,
         now,
-        uptimeDefaults.intervalSeconds * 1000 - 2_500
+        uptimePreferenceDefaults.intervalSeconds * 1000 - 2_500
       )
     )
       continue
@@ -91,7 +91,12 @@ const checkRelaysEffect = Effect.fnUntraced(function* (
             counts: { down: 0, up: 0 },
             standing: pausedStanding(previous, now),
           }
-        : nextStanding(previous, reading, now, uptimeDefaults.failures)
+        : nextStanding(
+            previous,
+            reading,
+            now,
+            uptimePreferenceDefaults.failures
+          )
     // A first miss shows too, as reconnecting.
     changed ||=
       previous?.state !== standing.state ||

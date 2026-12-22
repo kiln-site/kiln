@@ -10,12 +10,13 @@ import { Database } from "@/effect/database"
 import {
   copyUptimeSettingsEffect,
   moveUptimeEffect,
+  saveUptimePreferencesEffect,
   saveUptimeSettingsEffect,
   uptimeHistoryEffect,
   uptimeRecordsEffect,
 } from "@/effect/uptime"
 import { databaseTable } from "@/lib/database-config"
-import { uptimeDefaults } from "@/lib/uptime"
+import { uptimeDefaults, uptimePreferenceDefaults } from "@/lib/uptime"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRelay, insertRows, insertUser } from "@/test/seed"
 import { appChecksEffect } from "@/uptime/app-checks.server"
@@ -31,6 +32,7 @@ const others = ["relay0000003", "relay0000004"]
 const fake = vi.hoisted(() => ({
   answers: true,
   asked: new Set<string>(),
+  askedOf: new Set<string>(),
   away: new Set<string>(),
   domains: new Map<string, { appId: string; hostname: string }>(),
 }))
@@ -44,6 +46,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
     { checks = [] }: { checks?: ReadonlyArray<UptimeCheck> }
   ) => {
     if (operation === "relay.uptime.check") {
+      fake.askedOf.add(id)
       for (const check of checks) fake.asked.add(check.id)
       return {
         results: checks.map((check) => ({
@@ -110,6 +113,7 @@ const watched = Effect.gen(function* () {
   const check = yield* appChecksEffect()
   const aWhile = Effect.gen(function* () {
     fake.asked.clear()
+    fake.askedOf.clear()
     for (let minute = 0; minute < 4; minute++) {
       yield* TestClock.adjust("1 minute")
       yield* check
@@ -200,6 +204,63 @@ describeMysql("checking Apps", () => {
         yield* aWhile
         assert.strictEqual(fake.asked.size, 0)
         assert.strictEqual((yield* uptimeRecordsEffect("apps")).size, 0)
+      })
+    )
+
+    it.effect("asks only its owner's Relays, and Kiln's while they may", () =>
+      Effect.gen(function* () {
+        const aWhile = yield* watched
+        yield* insertUser("admin", { role: "admin", status: "enabled" })
+        yield* insertUser("stranger")
+        const relays = databaseTable("relay")
+        const own = (owner: string, relayId: string, pool = 0) =>
+          execute(
+            `UPDATE ${relays} SET created_by = ?, uptime_pool = ? WHERE id = ?`,
+            [owner, pool, relayId]
+          )
+        const [mine = "", kilns = ""] = others
+        // The App is its Relay's owner's, having no other.
+        yield* own("owner", oldRelay)
+        yield* own("owner", mine)
+        yield* own("admin", kilns, 1)
+        yield* own("stranger", newRelay, 1)
+        yield* aWhile
+        assert.deepStrictEqual([...fake.askedOf].sort(), [mine, kilns].sort())
+
+        yield* saveUptimePreferencesEffect("owner", {
+          ...uptimePreferenceDefaults,
+          kilnRelays: false,
+        })
+        yield* aWhile
+        assert.deepStrictEqual([...fake.askedOf], [mine])
+
+        // It isn't Kiln's once its owner is no administrator.
+        yield* saveUptimePreferencesEffect("owner", uptimePreferenceDefaults)
+        yield* execute(
+          `UPDATE ${databaseTable("user")} SET role = 'user' WHERE id = ?`,
+          ["admin"]
+        )
+        yield* aWhile
+        assert.deepStrictEqual([...fake.askedOf], [mine])
+      })
+    )
+
+    it.effect("is down after as many failures as its owner prefers", () =>
+      Effect.gen(function* () {
+        const aWhile = yield* watched
+        yield* execute(
+          `UPDATE ${databaseTable("app")} SET owner_id = 'owner'`,
+          []
+        )
+        yield* saveUptimePreferencesEffect("owner", {
+          ...uptimePreferenceDefaults,
+          failures: 6,
+        })
+        fake.answers = false
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(app), "up")
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(app), "down")
       })
     )
 

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 
 import { Metric } from "effect"
 
+import type { UptimeOwner } from "@/effect/uptime"
 import type { UptimeState, UptimeVantage } from "@/lib/uptime"
 
 export const uptimeChecks = Metric.counter("hearth.uptime.checks", {
@@ -13,9 +14,6 @@ export const uptimeChecks = Metric.counter("hearth.uptime.checks", {
 // Relays take a moment to connect to a Hearth that just started. Until then
 // one that's missing says nothing.
 export const relaysConnectWithinMs = 30_000
-
-// How many Relays check each App, so one's own trouble is outvoted.
-const vantagesPerApp = 3
 
 /** Where an App or a Relay stands between checks. */
 export interface UptimeStanding {
@@ -37,40 +35,46 @@ export interface UptimeVerdict {
 }
 
 /**
- * The connected Relays to ask about an App: others than its own that check
- * uptime, the same few each time so its latency compares, spread over all
- * Apps. Relays of different people go first, so with three owners or more
- * nobody decides alone. Only when there is none does its own Relay check it,
- * even one that checks nobody else's.
+ * The connected Relays to ask about an App: its owner's others, and where
+ * those are too few and they allow it, Kiln's that fill in. Nobody else's is
+ * ever asked. They're the same few each time so its latency compares, spread
+ * over all Apps. Only when there is none does the App's own Relay check it,
+ * even one that checks nothing else.
  */
 export function chooseVantages<
   Relay extends {
     readonly createdBy: string | null
     readonly id: string
     readonly uptimeChecks: boolean
+    readonly uptimePool: boolean
   },
 >(
   app: { readonly appId: string; readonly relayId: string },
-  connected: ReadonlyArray<Relay>
+  { ownerId, preferences }: UptimeOwner,
+  connected: ReadonlyArray<Relay>,
+  kilnOwned: (relay: Relay) => boolean
 ): Array<Relay> {
   const others = connected.filter(
     ({ id, uptimeChecks }) => uptimeChecks && id !== app.relayId
   )
-  if (!others.length) return connected.filter(({ id }) => id === app.relayId)
   const rank = ({ id }: Relay) =>
     createHash("sha1").update(`${app.appId}:${id}`).digest("hex")
-  const ranked = others
-    .map((relay) => [rank(relay), relay] as const)
-    .sort(([left], [right]) => (left < right ? -1 : 1))
-    .map(([, relay]) => relay)
-  const owners = new Set<string | null>()
-  const first: Array<Relay> = []
-  const more: Array<Relay> = []
-  for (const relay of ranked) {
-    ;(owners.has(relay.createdBy) ? more : first).push(relay)
-    owners.add(relay.createdBy)
-  }
-  return [...first, ...more].slice(0, vantagesPerApp)
+  const ranked = (relays: ReadonlyArray<Relay>) =>
+    relays
+      .map((relay) => [rank(relay), relay] as const)
+      .sort(([left], [right]) => (left < right ? -1 : 1))
+      .map(([, relay]) => relay)
+  const own = others.filter(({ createdBy }) => createdBy === ownerId)
+  const pool = preferences.kilnRelays
+    ? others.filter(
+        (relay) =>
+          relay.createdBy !== ownerId && relay.uptimePool && kilnOwned(relay)
+      )
+    : []
+  const chosen = [...ranked(own), ...ranked(pool)].slice(0, preferences.relays)
+  return chosen.length
+    ? chosen
+    : connected.filter(({ id }) => id === app.relayId)
 }
 
 /**

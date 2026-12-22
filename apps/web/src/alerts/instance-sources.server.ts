@@ -13,7 +13,9 @@ import type { AlertSource } from "@/alerts/worker.server"
 import { Database } from "@/effect/database"
 import { promiseEffect } from "@/effect/promise"
 import {
+  nobodysUptime,
   uptimeMonitorsEffect,
+  uptimeOwnersEffect,
   uptimeRecordsEffect,
   type UptimeRecord,
 } from "@/effect/uptime"
@@ -21,7 +23,7 @@ import { databaseTable } from "@/lib/database-config"
 import type { NotificationResource } from "@/lib/notifications"
 import { relayConnected, relayInstanceHealth } from "@/lib/relay-connection"
 import { listPersistedRelaysEffect } from "@/lib/relay-registry"
-import { uptimeDefaults } from "@/lib/uptime"
+import { uptimeDefaults, uptimeTiming } from "@/lib/uptime"
 import { readRelayVolumes } from "@/lib/volume-reads.server"
 import { checkedTooLongAgo } from "@/uptime/decisions"
 
@@ -160,10 +162,15 @@ export const unreachableAppsSource: AlertSource = {
   read: Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis
     const monitors = yield* uptimeMonitorsEffect()
+    const owners = yield* uptimeOwnersEffect()
     const records = yield* uptimeRecordsEffect("apps")
     const tooOld = (record: UptimeRecord) => {
       const { settings } = monitors.get(record.instanceId) ?? {}
-      const { intervalSeconds } = settings ?? uptimeDefaults
+      const { preferences } = owners.get(record.instanceId) ?? nobodysUptime
+      const { intervalSeconds } = uptimeTiming(
+        settings ?? uptimeDefaults,
+        preferences
+      )
       return checkedTooLongAgo(record, intervalSeconds, now)
     }
     const down = [...records.values()].filter(

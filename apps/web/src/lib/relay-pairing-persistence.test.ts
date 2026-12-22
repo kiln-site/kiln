@@ -8,7 +8,7 @@ import {
 } from "@/lib/relay-registry"
 import type { ControlRoute } from "@/lib/relay-routes"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRelay, selectRows } from "@/test/seed"
+import { insertRelay, insertUser, selectRows } from "@/test/seed"
 
 const pairedRelay = {
   browserOrigin: "https://relay.example.com",
@@ -164,6 +164,24 @@ describeMysql("Relay pairing persistence", () => {
           uptimeChecks: true,
         })
         assert.isFalse(yield* checks())
+      })
+    )
+
+    it.effect("shares only an administrator's Relay, and only for one", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* insertUser("admin", { role: "admin", status: "enabled" })
+        yield* insertUser("customer")
+        yield* insertRelay("relay-kiln", { created_by: "admin" })
+        yield* insertRelay("relay-theirs", { created_by: "customer" })
+        const share = (id: string, canRestrict: boolean) =>
+          Effect.tryPromise(() =>
+            updatePersistedRelay({ id, canRestrict, uptimePool: true })
+          )
+        yield* Effect.flip(share("relay-kiln", false))
+        yield* Effect.flip(share("relay-theirs", false))
+        yield* Effect.flip(share("relay-theirs", true))
+        assert.isTrue((yield* share("relay-kiln", true)).uptimePool)
       })
     )
 

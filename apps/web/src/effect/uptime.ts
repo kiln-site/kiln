@@ -1,5 +1,6 @@
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
+import { z } from "zod"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { retryDeadlocks } from "@/effect/database-deadlocks"
@@ -12,8 +13,11 @@ import {
   uptimeDays,
   uptimeDefaults,
   uptimeHours,
+  uptimePreferenceDefaults,
+  uptimePreferencesSchema,
   uptimeSettingsSchema,
   type UptimeBucket,
+  type UptimePreferences,
   type UptimeSettings,
   type UptimeState,
   type UptimeVantage,
@@ -23,6 +27,8 @@ import type { UptimeStanding } from "@/uptime/decisions"
 const monitorTable = databaseTable("uptime_monitor")
 const stateTable = databaseTable("uptime_state")
 const bucketTable = databaseTable("uptime_bucket")
+const settingTable = databaseTable("setting")
+const preferencesKey = "uptime"
 
 // Hours are for the last day's chart, and days for a year's uptime.
 const keepHoursMs = 8 * dayMs
@@ -61,8 +67,8 @@ interface MonitorRow extends RowDataPacket {
   instance_id: string
   enabled: number
   expected_status: number | null
-  failures: number
-  interval_seconds: number
+  failures: number | null
+  interval_seconds: number | null
   path: string | null
   revision: number
 }
@@ -102,6 +108,105 @@ export const uptimeMonitorsEffect = Effect.fnUntraced(function* () {
         },
       ]
     })
+  )
+})
+
+// Each on its own, so one that can't be read doesn't undo the others.
+const { shape } = uptimePreferencesSchema
+const savedPreferencesSchema = z.object({
+  failures: shape.failures.catch(uptimePreferenceDefaults.failures),
+  intervalSeconds: shape.intervalSeconds.catch(
+    uptimePreferenceDefaults.intervalSeconds
+  ),
+  kilnRelays: shape.kilnRelays.catch(uptimePreferenceDefaults.kilnRelays),
+  relays: shape.relays.catch(uptimePreferenceDefaults.relays),
+})
+
+interface PreferencesRow extends RowDataPacket {
+  setting_value: unknown
+}
+
+const readPreferences = (value: unknown): UptimePreferences =>
+  value === null || value === undefined
+    ? uptimePreferenceDefaults
+    : savedPreferencesSchema.parse(
+        // MariaDB gives JSON as text.
+        typeof value === "string" ? JSON.parse(value) : value
+      )
+
+/** How someone wants the Apps they own checked. */
+export const uptimePreferencesEffect = Effect.fn("uptime.preferences")(
+  function* (userId: string) {
+    const database = yield* Database
+    const [row] = yield* database.queryRows<PreferencesRow>(
+      "uptime.preferences",
+      `SELECT setting_value FROM ${settingTable}
+        WHERE user_id = ? AND setting_key = ?`,
+      [userId, preferencesKey]
+    )
+    return readPreferences(row?.setting_value)
+  }
+)
+
+export const saveUptimePreferencesEffect = Effect.fn("uptime.savePreferences")(
+  function* (userId: string, preferences: UptimePreferences) {
+    const database = yield* Database
+    const now = yield* Clock.currentTimeMillis
+    yield* database.execute(
+      "uptime.savePreferences",
+      `INSERT INTO ${settingTable}
+         (id, user_id, setting_key, setting_value, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value),
+         updated_at = VALUES(updated_at)`,
+      [
+        crypto.randomUUID(),
+        userId,
+        preferencesKey,
+        JSON.stringify(preferences),
+        now,
+        now,
+      ]
+    )
+  }
+)
+
+/** Whose Relays check an App, and how they want it done. */
+export interface UptimeOwner {
+  /** Null when neither the App nor its Relay is anyone's. */
+  readonly ownerId: string | null
+  readonly preferences: UptimePreferences
+}
+
+export const nobodysUptime: UptimeOwner = {
+  ownerId: null,
+  preferences: uptimePreferenceDefaults,
+}
+
+/** Every App's owner, or its Relay's when it has none, by App. */
+export const uptimeOwnersEffect = Effect.fnUntraced(function* () {
+  const database = yield* Database
+  const rows = yield* database.queryRows<
+    PreferencesRow & { app_id: string; owner_id: string | null }
+  >(
+    "uptime.owners",
+    `SELECT app.app_id, COALESCE(app.owner_id, relay.created_by) AS owner_id,
+            setting.setting_value
+       FROM ${databaseTable("app")} app
+       JOIN ${databaseTable("relay")} relay ON relay.id = app.relay_id
+       LEFT JOIN ${settingTable} setting
+         ON setting.user_id = COALESCE(app.owner_id, relay.created_by)
+        AND setting.setting_key = ?`,
+    [preferencesKey]
+  )
+  return new Map(
+    rows.map((row): [string, UptimeOwner] => [
+      row.app_id,
+      {
+        ownerId: row.owner_id,
+        preferences: readPreferences(row.setting_value),
+      },
+    ])
   )
 })
 

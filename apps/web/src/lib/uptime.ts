@@ -14,14 +14,39 @@ export type UptimeState = "down" | "paused" | "unknown" | "up"
 
 export const uptimeIntervals = [30, 60, 300, 900] as const
 
+const intervalSchema = z.literal(uptimeIntervals)
+const failuresSchema = z.number().int().min(1).max(10)
+
+/** How many Relays can check each App at most. */
+export const mostUptimeRelays = 5
+
+/** How someone wants the Apps they own checked. */
+export const uptimePreferencesSchema = z.strictObject({
+  /** How many checks in a row must fail before an App is down. */
+  failures: failuresSchema,
+  intervalSeconds: intervalSchema,
+  /** Whether Kiln's own Relays fill in when theirs are too few. */
+  kilnRelays: z.boolean(),
+  /** How many Relays other than an App's own check it. */
+  relays: z.number().int().min(1).max(mostUptimeRelays),
+})
+export type UptimePreferences = z.infer<typeof uptimePreferencesSchema>
+
+export const uptimePreferenceDefaults: UptimePreferences = {
+  failures: 2,
+  intervalSeconds: 60,
+  kilnRelays: true,
+  relays: 3,
+}
+
 export const uptimeSettingsSchema = z.strictObject({
   /** Off, for an App that opted out. */
   enabled: z.boolean(),
   /** The one answer that passes, or any under 500 when it's null. */
   expectedStatus: uptimeStatusSchema.nullable(),
-  /** How many checks in a row must fail before it's down. */
-  failures: z.number().int().min(1).max(10),
-  intervalSeconds: z.literal(uptimeIntervals),
+  /** Null for what its owner prefers, as the interval is. */
+  failures: failuresSchema.nullable(),
+  intervalSeconds: intervalSchema.nullable(),
   /** Asked for in place of the primary address's own path. */
   path: z
     .string()
@@ -44,9 +69,20 @@ export type UptimeSettings = z.infer<typeof uptimeSettingsSchema>
 export const uptimeDefaults: UptimeSettings = {
   enabled: true,
   expectedStatus: null,
-  failures: 2,
-  intervalSeconds: 60,
+  failures: null,
+  intervalSeconds: null,
   path: null,
+}
+
+/** When an App is checked, and when it's down, where its owner's say counts. */
+export function uptimeTiming(
+  { failures, intervalSeconds }: UptimeSettings,
+  preferences: UptimePreferences
+): Pick<UptimePreferences, "failures" | "intervalSeconds"> {
+  return {
+    failures: failures ?? preferences.failures,
+    intervalSeconds: intervalSeconds ?? preferences.intervalSeconds,
+  }
 }
 
 /** What one Relay saw in the newest check. */
@@ -90,10 +126,15 @@ export interface Uptime {
 export interface AppUptime extends Uptime {
   app: { id: string; name: string; relayId: string }
   canManage: boolean
+  /** Its owner's say, where its own settings leave it to them. */
+  preferred: Pick<UptimePreferences, "failures" | "intervalSeconds">
   settings: UptimeSettings
   url: string | null
-  /** Named only for those who can see the Relay. */
-  vantages: Array<UptimeVantage & { name: string | null }>
+  /**
+   * Named only for those who can see the Relay. It's one of Kiln's when its
+   * owner isn't the App's.
+   */
+  vantages: Array<UptimeVantage & { kiln: boolean; name: string | null }>
 }
 
 /** A Relay's, which only Hearth checks, over its own connection to it. */

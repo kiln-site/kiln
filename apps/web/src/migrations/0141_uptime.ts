@@ -7,7 +7,8 @@ import { databaseTable, databaseTableName } from "@/lib/database-config"
 // each Relay. `uptime_monitor` holds only the Apps whose checks someone
 // changed, `uptime_state` how each instance stands, and `uptime_bucket` its
 // checks counted by the hour and by the day. A Relay's `uptime_checks` is
-// whether it checks the Apps of other Relays.
+// whether it checks its owner's Apps on other Relays, and its `uptime_pool`
+// whether it also fills in for people who have too few Relays.
 export const uptime: Migration = {
   id: 141,
   name: "uptime",
@@ -18,8 +19,8 @@ export const uptime: Migration = {
       enabled tinyint(1) NOT NULL,
       path varchar(1024) NULL,
       expected_status smallint unsigned NULL,
-      interval_seconds smallint unsigned NOT NULL,
-      failures tinyint unsigned NOT NULL,
+      interval_seconds smallint unsigned NULL,
+      failures tinyint unsigned NULL,
       revision int unsigned NOT NULL,
       updated_at bigint unsigned NOT NULL,
       PRIMARY KEY (instance_id)
@@ -53,15 +54,17 @@ export const uptime: Migration = {
       KEY kiln_uptime_bucket_age_idx (span, starts_at)
     )`)
     const relay = databaseTableName("relay")
-    const found = yield* sql.unsafe<{ found: number }>(
-      `SELECT COUNT(*) AS found FROM information_schema.columns
-        WHERE table_schema = DATABASE() AND table_name = ?
-          AND column_name = 'uptime_checks'`,
+    const found = yield* sql.unsafe<{ name: string }>(
+      `SELECT column_name AS name FROM information_schema.columns
+        WHERE table_schema = DATABASE() AND table_name = ?`,
       [relay]
     )
-    if (Number(found[0]?.found ?? 0) === 0) {
+    const columns = new Set(found.map(({ name }) => name))
+    if (!columns.has("uptime_checks"))
       yield* sql.unsafe(`ALTER TABLE \`${relay}\`
         ADD COLUMN uptime_checks tinyint(1) NOT NULL DEFAULT 1`)
-    }
+    if (!columns.has("uptime_pool"))
+      yield* sql.unsafe(`ALTER TABLE \`${relay}\`
+        ADD COLUMN uptime_pool tinyint(1) NOT NULL DEFAULT 0`)
   }),
 }

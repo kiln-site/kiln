@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test"
 
-import type { UptimeVantage } from "@/lib/uptime"
+import {
+  uptimePreferenceDefaults,
+  type UptimePreferences,
+  type UptimeVantage,
+} from "@/lib/uptime"
 import {
   chooseVantages,
   judgeCheck,
@@ -20,33 +24,57 @@ const saw = (state: UptimeVantage["state"], latencyMs = 40): UptimeVantage => ({
 })
 
 describe("which Relays check an App", () => {
-  const relay = (id: string, uptimeChecks = true, createdBy = "someone") => ({
-    createdBy,
-    id,
-    uptimeChecks,
-  })
-  const asked = (...connected: Array<ReturnType<typeof relay>>) =>
-    chooseVantages({ appId: "app", relayId: "home" }, connected)
+  const relay = (
+    id: string,
+    { createdBy = "me", uptimeChecks = true, uptimePool = false } = {}
+  ) => ({ createdBy, id, uptimeChecks, uptimePool })
+  const kilns = (id: string) =>
+    relay(id, { createdBy: "admin", uptimePool: true })
+  const asked = (
+    connected: Array<ReturnType<typeof relay>>,
+    preferences: Partial<UptimePreferences> = {}
+  ) =>
+    chooseVantages(
+      { appId: "app", relayId: "home" },
+      {
+        ownerId: "me",
+        preferences: { ...uptimePreferenceDefaults, ...preferences },
+      },
+      connected,
+      ({ createdBy }) => createdBy === "admin"
+    )
       .map(({ id }) => id)
       .sort()
 
-  it("never asks one that was opted out about another Relay's App", () => {
-    expect(asked(relay("home"), relay("a"), relay("b", false))).toEqual(["a"])
-    expect(asked(relay("a", false), relay("b", false))).toEqual([])
+  it("never asks anyone else's", () => {
+    const theirs = relay("x", { createdBy: "x", uptimePool: true })
+    const notShared = relay("y", { createdBy: "admin" })
+    expect(asked([relay("a"), theirs, notShared])).toEqual(["a"])
+    expect(asked([theirs, notShared])).toEqual([])
   })
 
-  it("gives nobody a second say while others could tell", () => {
-    const many = ["a", "b", "c", "d", "e"].map((id) => relay(id))
-    const others = [relay("x", true, "x"), relay("y", true, "y")]
-    const chosen = asked(...many, ...others)
-    expect(chosen).toHaveLength(3)
-    expect(chosen).toEqual(expect.arrayContaining(["x", "y"]))
-    expect(asked(...many)).toHaveLength(3)
+  it("has Kiln's fill in only for as many as are missing", () => {
+    const pool = [kilns("k1"), kilns("k2"), kilns("k3")]
+    const own = ["a", "b", "c"].map((id) => relay(id))
+    expect(asked([...pool, ...own])).toEqual(["a", "b", "c"])
+    const filled = asked([...pool, relay("a"), relay("b")])
+    expect(filled).toHaveLength(3)
+    expect(filled).toEqual(expect.arrayContaining(["a", "b"]))
+    expect(asked([...pool, relay("a")], { relays: 1 })).toEqual(["a"])
+  })
+
+  it("asks none of Kiln's when its owner doesn't want them", () => {
+    const pool = [kilns("k1"), kilns("k2")]
+    expect(asked([...pool, relay("a")], { kilnRelays: false })).toEqual(["a"])
+    expect(asked([...pool, relay("home")], { kilnRelays: false })).toEqual([
+      "home",
+    ])
   })
 
   it("asks its own only when no other checks uptime", () => {
-    expect(asked(relay("home"), relay("a"))).toEqual(["a"])
-    expect(asked(relay("home", false), relay("a", false))).toEqual(["home"])
+    const off = { uptimeChecks: false }
+    expect(asked([relay("home"), relay("a")])).toEqual(["a"])
+    expect(asked([relay("home", off), relay("a", off)])).toEqual(["home"])
   })
 })
 

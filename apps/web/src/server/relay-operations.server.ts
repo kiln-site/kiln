@@ -38,6 +38,7 @@ export const changeRelayConnectionSchema = z
     controlFallback: z.boolean().optional(),
     controlRoutes: relayRoutesSchema.optional(),
     uptimeChecks: z.boolean().optional(),
+    uptimePool: z.boolean().optional(),
   })
 
 export const renameRelaySchema = z.object({

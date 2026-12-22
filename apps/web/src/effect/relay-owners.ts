@@ -7,6 +7,7 @@ import { Database } from "@/effect/database"
 import { isPlatformAdmin } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
+import { platformAdminIdsEffect } from "@/effect/notifications"
 import { DISPLAY_NAME_MAX_LENGTH, resolveDisplayName } from "@/lib/display-name"
 
 interface RelayOwnerRow extends RowDataPacket {
@@ -101,6 +102,16 @@ export function ownerDisplayName(
   const name = owner.name?.trim()
   return name ? name.slice(0, DISPLAY_NAME_MAX_LENGTH) : unnamedOwner
 }
+
+/**
+ * Tells whether a Relay is Kiln's own by its creator: a platform
+ * administrator's, or nobody's, which only they manage.
+ */
+export const kilnOwnedEffect = Effect.fnUntraced(function* () {
+  const admins = new Set(yield* platformAdminIdsEffect())
+  return ({ createdBy }: { readonly createdBy: string | null }) =>
+    createdBy === null || admins.has(createdBy)
+})
 
 /** Someone who owns something, as a viewer sees them. */
 export interface ViewedOwner {

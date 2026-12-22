@@ -112,8 +112,10 @@ export interface PersistedRelay extends RelayControlPolicy {
   paired: true
   port: number
   role: "custom" | "full_access" | "read_only"
-  /** Whether it checks the uptime of Apps on other Relays. */
+  /** Whether it checks the uptime of its owner's Apps on other Relays. */
   uptimeChecks: boolean
+  /** Whether it fills in for anyone's, which only one of Kiln's own does. */
+  uptimePool: boolean
   useTls: boolean
 }
 
@@ -199,6 +201,7 @@ interface RelayMetadataRow extends RowDataPacket {
   node_version: string | null
   port: number
   uptime_checks: number
+  uptime_pool: number
   use_tls: number
 }
 
@@ -318,7 +321,7 @@ export async function findPersistedRelayRowByFingerprint(
     `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
-            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes, uptime_checks,
+            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes, uptime_checks, uptime_pool,
             relay_public_key, relay_ca_certificate,
             client_public_key, client_private_key_ciphertext, created_by, created_at
        FROM ${databaseTable("relay")}
@@ -351,7 +354,7 @@ export const readRelayDirectory = Effect.fn("relays.directory")(function* (
     `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
-            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes, uptime_checks,
+            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes, uptime_checks, uptime_pool,
             relay_ca_certificate IS NOT NULL AS managed_tls, created_by, created_at
        FROM ${databaseTable("relay")}
       ${where}
@@ -379,7 +382,7 @@ export const loadEnabledRelayForIssuanceEffect = Effect.fn(
     `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
-            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes, uptime_checks,
+            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes, uptime_checks, uptime_pool,
             relay_public_key, relay_ca_certificate,
             client_public_key, client_private_key_ciphertext, created_by, created_at
        FROM ${databaseTable("relay")}
@@ -1166,6 +1169,7 @@ export async function updatePersistedRelay(input: {
   id: string
   port?: number | undefined
   uptimeChecks?: boolean | undefined
+  uptimePool?: boolean | undefined
   useTls?: boolean | undefined
 }): Promise<PersistedRelay> {
   const before = await loadPersistedRelay(input.id)
@@ -1188,6 +1192,18 @@ export async function updatePersistedRelay(input: {
     throw new Error(
       "Only a platform administrator can change a connection restriction."
     )
+  }
+  if (input.uptimePool !== undefined) {
+    if (!input.canRestrict)
+      throw new Error(
+        "Only a platform administrator can have a Relay check other people's Apps."
+      )
+    const { kilnOwnedEffect } = await import("@/effect/relay-owners")
+    const kilnOwned = await runAppEffect("relays.kilnOwned", kilnOwnedEffect())
+    if (input.uptimePool && !kilnOwned(before))
+      throw new Error(
+        "Only a platform administrator's Relay can check other people's Apps."
+      )
   }
   const changed =
     next.controlDial !== before.controlDial ||
@@ -1223,7 +1239,8 @@ export async function updatePersistedRelay(input: {
             control_dial = COALESCE(?, control_dial),
             control_fallback = COALESCE(?, control_fallback),
             control_routes = COALESCE(?, control_routes),
-            uptime_checks = COALESCE(?, uptime_checks), updated_at = ?
+            uptime_checks = COALESCE(?, uptime_checks),
+            uptime_pool = COALESCE(?, uptime_pool), updated_at = ?
       WHERE id = ?`,
     [
       input.hostname ?? null,
@@ -1233,6 +1250,7 @@ export async function updatePersistedRelay(input: {
       input.controlFallback ?? null,
       changed ? JSON.stringify(routes) : null,
       input.uptimeChecks ?? null,
+      input.uptimePool ?? null,
       Date.now(),
       input.id,
     ]
@@ -1658,7 +1676,7 @@ export const loadRelayCredentialsEffect = Effect.fn("relays.credentials")(
       `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
               client_id, client_role, client_actions, issuer_generation, enabled,
               last_connected_at, last_error, managed_ember_count,
-              node_arch, node_platform, node_version, control_dial, control_fallback, control_routes, uptime_checks,
+              node_arch, node_platform, node_version, control_dial, control_fallback, control_routes, uptime_checks, uptime_pool,
               relay_public_key, relay_ca_certificate,
               client_public_key, client_private_key_ciphertext,
               send_installation_id
@@ -1966,6 +1984,7 @@ function toPersistedRelay(row: RelayRow | DirectoryRow): PersistedRelay {
     port: Number(row.port),
     role: row.client_role,
     uptimeChecks: Boolean(row.uptime_checks),
+    uptimePool: Boolean(row.uptime_pool),
     useTls: Boolean(row.use_tls),
   }
 }
