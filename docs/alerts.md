@@ -13,11 +13,18 @@ There are two scopes, and a kind of alert belongs to one of them
   it.
 - **`kiln`**: about Kiln itself, for those who run it.
 
-| Kind                     | Opens when                                                   | Resolves when                  |
-| ------------------------ | ------------------------------------------------------------ | ------------------------------ |
-| `instance.unhealthy`     | It fails its [health check](health.md), or is down, a minute | It has been healthy for a minute |
-| `instance.deploy-failed` | Its newest deployment failed                                 | A newer one succeeds           |
-| `instance.backup-failed` | Its newest backup, or one of its copies, failed              | A newer one is complete        |
+| Kind                         | Opens when                                                    | Resolves when                          |
+| ---------------------------- | ------------------------------------------------------------- | -------------------------------------- |
+| `instance.unhealthy`         | It fails its [health check](health.md), or is down, a minute  | It has been healthy for a minute       |
+| `instance.deploy-failed`     | Its newest deployment failed                                  | A newer one succeeds                   |
+| `instance.backup-failed`     | Its newest backup, or one of its copies, failed               | A newer one is complete                |
+| `relay.offline`              | Hearth can't reach an enabled Relay for two minutes           | It's connected again                   |
+| `kiln.update-failed`         | The newest update of Hearth or a Relay failed                 | It runs that version                   |
+| `kiln.backup-failed`         | The newest backup of Kiln, or of a shared volume, failed      | A newer one is complete                |
+| `kiln.backup-cleanup-failed` | A Relay failed to delete the same backup three times in a day | None failed that often in the last day |
+
+A backup of Kiln that is overdue, and a disk limit that is reached, are only
+notifications (`kiln.backup-overdue`, `resource.disk-limit`).
 
 ## How they are found
 
@@ -61,7 +68,15 @@ notifies no one again. Whoever started a failed deployment isn't told of it.
 A failed backup of a volume only one App uses is that App's alert. Its Relay
 says which Apps use a volume, so nothing changes while it can't.
 
-When an instance recovers, those who were told hear that too, in place of what
+A `kiln` alert about a Relay names it as its `resource`: those who can read
+the Relay hear that it's offline, and those who can update it hear the rest. One
+that names no Relay is about Hearth or all of Kiln, and only platform
+administrators see it or hear of it. A Relay that is updating isn't offline.
+
+When an instance or a Relay recovers, those who were told hear that too, in place of what
 they were told. A deployment or backup that works again only clears it.
 
 Deleting an instance or a Relay removes its alerts.
+
+**Monitoring → Alerts** lists the open and the ended ones, everything each
+person can see. Those who can see a Relay can look at the two scopes apart.

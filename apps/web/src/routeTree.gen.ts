@@ -34,6 +34,7 @@ import { Route as AppBackupsRouteImport } from './routes/_app.backups'
 import { Route as AppDashboardRouteImport } from './routes/_app/dashboard'
 import { Route as AppInfraRouteImport } from './routes/_app.infra'
 import { Route as AppKilnRouteImport } from './routes/_app/kiln'
+import { Route as AppMonitoringRouteImport } from './routes/_app.monitoring'
 import { Route as AppNotificationsRouteImport } from './routes/_app.notifications'
 import { Route as AppOperationsRouteImport } from './routes/_app.operations'
 import { Route as AppServersRouteImport } from './routes/_app.servers'
@@ -79,6 +80,8 @@ import { Route as AppKilnTerminalRouteImport } from './routes/_app/kiln.terminal
 import { Route as AppKilnUsersRouteImport } from './routes/_app/kiln.users'
 import { Route as AppKilnViewerRouteImport } from './routes/_app/kiln.viewer'
 import { Route as AppKilnInfoRouteImport } from './routes/_app/kiln_.info'
+import { Route as AppMonitoringIndexRouteImport } from './routes/_app.monitoring.index'
+import { Route as AppMonitoringAlertsRouteImport } from './routes/_app.monitoring.alerts'
 import { Route as AppNotificationsNotificationIdRouteImport } from './routes/_app.notifications_.$notificationId'
 import { Route as AppRelayRelayIdRouteImport } from './routes/_app/relay/$relayId'
 import { Route as AppServerServerIdRouteImport } from './routes/_app/server/$serverId'
@@ -279,6 +282,11 @@ const AppInfraRoute = AppInfraRouteImport.update({
 const AppKilnRoute = AppKilnRouteImport.update({
   id: '/kiln',
   path: '/kiln',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppMonitoringRoute = AppMonitoringRouteImport.update({
+  id: '/monitoring',
+  path: '/monitoring',
   getParentRoute: () => AppRoute,
 } as any)
 const AppNotificationsRoute = AppNotificationsRouteImport.update({
@@ -505,6 +513,16 @@ const AppKilnInfoRoute = AppKilnInfoRouteImport.update({
   id: '/kiln_/info',
   path: '/kiln/info',
   getParentRoute: () => AppRoute,
+} as any)
+const AppMonitoringIndexRoute = AppMonitoringIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppMonitoringRoute,
+} as any)
+const AppMonitoringAlertsRoute = AppMonitoringAlertsRouteImport.update({
+  id: '/alerts',
+  path: '/alerts',
+  getParentRoute: () => AppMonitoringRoute,
 } as any)
 const AppNotificationsNotificationIdRoute =
   AppNotificationsNotificationIdRouteImport.update({
@@ -932,6 +950,7 @@ export interface FileRoutesByFullPath {
   '/dashboard': typeof AppDashboardRoute
   '/infra': typeof AppInfraRouteWithChildren
   '/kiln': typeof AppKilnRouteWithChildren
+  '/monitoring': typeof AppMonitoringRouteWithChildren
   '/notifications': typeof AppNotificationsRoute
   '/operations': typeof AppOperationsRoute
   '/servers': typeof AppServersRoute
@@ -973,6 +992,7 @@ export interface FileRoutesByFullPath {
   '/kiln/users': typeof AppKilnUsersRoute
   '/kiln/viewer': typeof AppKilnViewerRoute
   '/kiln/info': typeof AppKilnInfoRouteWithChildren
+  '/monitoring/alerts': typeof AppMonitoringAlertsRoute
   '/notifications/$notificationId': typeof AppNotificationsNotificationIdRoute
   '/relay/$relayId': typeof AppRelayRelayIdRouteWithChildren
   '/server/$serverId': typeof AppServerServerIdRouteWithChildren
@@ -996,6 +1016,7 @@ export interface FileRoutesByFullPath {
   '/backups/': typeof AppBackupsIndexRoute
   '/infra/': typeof AppInfraIndexRoute
   '/kiln/': typeof AppKilnIndexRoute
+  '/monitoring/': typeof AppMonitoringIndexRoute
   '/settings/': typeof AppSettingsIndexRoute
   '/app/$appId/$': typeof AppAppAppIdSplatRoute
   '/app/$appId/files': typeof AppAppAppIdFilesRouteWithChildren
@@ -1114,6 +1135,7 @@ export interface FileRoutesByTo {
   '/kiln/users': typeof AppKilnUsersRoute
   '/kiln/viewer': typeof AppKilnViewerRoute
   '/kiln/info': typeof AppKilnInfoRouteWithChildren
+  '/monitoring/alerts': typeof AppMonitoringAlertsRoute
   '/notifications/$notificationId': typeof AppNotificationsNotificationIdRoute
   '/settings/account': typeof AppSettingsAccountRoute
   '/settings/appearance': typeof AppSettingsAppearanceRoute
@@ -1134,6 +1156,7 @@ export interface FileRoutesByTo {
   '/backups': typeof AppBackupsIndexRoute
   '/infra': typeof AppInfraIndexRoute
   '/kiln': typeof AppKilnIndexRoute
+  '/monitoring': typeof AppMonitoringIndexRoute
   '/settings': typeof AppSettingsIndexRoute
   '/app/$appId/$': typeof AppAppAppIdSplatRoute
   '/app/$appId/files': typeof AppAppAppIdFilesRouteWithChildren
@@ -1220,6 +1243,7 @@ export interface FileRoutesById {
   '/_app/dashboard': typeof AppDashboardRoute
   '/_app/infra': typeof AppInfraRouteWithChildren
   '/_app/kiln': typeof AppKilnRouteWithChildren
+  '/_app/monitoring': typeof AppMonitoringRouteWithChildren
   '/_app/notifications': typeof AppNotificationsRoute
   '/_app/operations': typeof AppOperationsRoute
   '/_app/servers': typeof AppServersRoute
@@ -1261,6 +1285,7 @@ export interface FileRoutesById {
   '/_app/kiln/users': typeof AppKilnUsersRoute
   '/_app/kiln/viewer': typeof AppKilnViewerRoute
   '/_app/kiln_/info': typeof AppKilnInfoRouteWithChildren
+  '/_app/monitoring/alerts': typeof AppMonitoringAlertsRoute
   '/_app/notifications_/$notificationId': typeof AppNotificationsNotificationIdRoute
   '/_app/relay/$relayId': typeof AppRelayRelayIdRouteWithChildren
   '/_app/server/$serverId': typeof AppServerServerIdRouteWithChildren
@@ -1284,6 +1309,7 @@ export interface FileRoutesById {
   '/_app/backups/': typeof AppBackupsIndexRoute
   '/_app/infra/': typeof AppInfraIndexRoute
   '/_app/kiln/': typeof AppKilnIndexRoute
+  '/_app/monitoring/': typeof AppMonitoringIndexRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
   '/_app/app/$appId/$': typeof AppAppAppIdSplatRoute
   '/_app/app/$appId/files': typeof AppAppAppIdFilesRouteWithChildren
@@ -1370,6 +1396,7 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/infra'
     | '/kiln'
+    | '/monitoring'
     | '/notifications'
     | '/operations'
     | '/servers'
@@ -1411,6 +1438,7 @@ export interface FileRouteTypes {
     | '/kiln/users'
     | '/kiln/viewer'
     | '/kiln/info'
+    | '/monitoring/alerts'
     | '/notifications/$notificationId'
     | '/relay/$relayId'
     | '/server/$serverId'
@@ -1434,6 +1462,7 @@ export interface FileRouteTypes {
     | '/backups/'
     | '/infra/'
     | '/kiln/'
+    | '/monitoring/'
     | '/settings/'
     | '/app/$appId/$'
     | '/app/$appId/files'
@@ -1552,6 +1581,7 @@ export interface FileRouteTypes {
     | '/kiln/users'
     | '/kiln/viewer'
     | '/kiln/info'
+    | '/monitoring/alerts'
     | '/notifications/$notificationId'
     | '/settings/account'
     | '/settings/appearance'
@@ -1572,6 +1602,7 @@ export interface FileRouteTypes {
     | '/backups'
     | '/infra'
     | '/kiln'
+    | '/monitoring'
     | '/settings'
     | '/app/$appId/$'
     | '/app/$appId/files'
@@ -1657,6 +1688,7 @@ export interface FileRouteTypes {
     | '/_app/dashboard'
     | '/_app/infra'
     | '/_app/kiln'
+    | '/_app/monitoring'
     | '/_app/notifications'
     | '/_app/operations'
     | '/_app/servers'
@@ -1698,6 +1730,7 @@ export interface FileRouteTypes {
     | '/_app/kiln/users'
     | '/_app/kiln/viewer'
     | '/_app/kiln_/info'
+    | '/_app/monitoring/alerts'
     | '/_app/notifications_/$notificationId'
     | '/_app/relay/$relayId'
     | '/_app/server/$serverId'
@@ -1721,6 +1754,7 @@ export interface FileRouteTypes {
     | '/_app/backups/'
     | '/_app/infra/'
     | '/_app/kiln/'
+    | '/_app/monitoring/'
     | '/_app/settings/'
     | '/_app/app/$appId/$'
     | '/_app/app/$appId/files'
@@ -2000,6 +2034,13 @@ declare module '@tanstack/react-router' {
       path: '/kiln'
       fullPath: '/kiln'
       preLoaderRoute: typeof AppKilnRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/monitoring': {
+      id: '/_app/monitoring'
+      path: '/monitoring'
+      fullPath: '/monitoring'
+      preLoaderRoute: typeof AppMonitoringRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/notifications': {
@@ -2316,6 +2357,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/kiln/info'
       preLoaderRoute: typeof AppKilnInfoRouteImport
       parentRoute: typeof AppRoute
+    }
+    '/_app/monitoring/': {
+      id: '/_app/monitoring/'
+      path: '/'
+      fullPath: '/monitoring/'
+      preLoaderRoute: typeof AppMonitoringIndexRouteImport
+      parentRoute: typeof AppMonitoringRoute
+    }
+    '/_app/monitoring/alerts': {
+      id: '/_app/monitoring/alerts'
+      path: '/alerts'
+      fullPath: '/monitoring/alerts'
+      preLoaderRoute: typeof AppMonitoringAlertsRouteImport
+      parentRoute: typeof AppMonitoringRoute
     }
     '/_app/notifications_/$notificationId': {
       id: '/_app/notifications_/$notificationId'
@@ -2976,6 +3031,20 @@ const AppKilnRouteChildren: AppKilnRouteChildren = {
 const AppKilnRouteWithChildren =
   AppKilnRoute._addFileChildren(AppKilnRouteChildren)
 
+interface AppMonitoringRouteChildren {
+  AppMonitoringAlertsRoute: typeof AppMonitoringAlertsRoute
+  AppMonitoringIndexRoute: typeof AppMonitoringIndexRoute
+}
+
+const AppMonitoringRouteChildren: AppMonitoringRouteChildren = {
+  AppMonitoringAlertsRoute: AppMonitoringAlertsRoute,
+  AppMonitoringIndexRoute: AppMonitoringIndexRoute,
+}
+
+const AppMonitoringRouteWithChildren = AppMonitoringRoute._addFileChildren(
+  AppMonitoringRouteChildren,
+)
+
 interface AppSettingsRouteChildren {
   AppSettingsAccountRoute: typeof AppSettingsAccountRoute
   AppSettingsAppearanceRoute: typeof AppSettingsAppearanceRoute
@@ -3187,6 +3256,7 @@ interface AppRouteChildren {
   AppDashboardRoute: typeof AppDashboardRoute
   AppInfraRoute: typeof AppInfraRouteWithChildren
   AppKilnRoute: typeof AppKilnRouteWithChildren
+  AppMonitoringRoute: typeof AppMonitoringRouteWithChildren
   AppNotificationsRoute: typeof AppNotificationsRoute
   AppOperationsRoute: typeof AppOperationsRoute
   AppServersRoute: typeof AppServersRoute
@@ -3210,6 +3280,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppDashboardRoute: AppDashboardRoute,
   AppInfraRoute: AppInfraRouteWithChildren,
   AppKilnRoute: AppKilnRouteWithChildren,
+  AppMonitoringRoute: AppMonitoringRouteWithChildren,
   AppNotificationsRoute: AppNotificationsRoute,
   AppOperationsRoute: AppOperationsRoute,
   AppServersRoute: AppServersRoute,

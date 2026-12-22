@@ -12,6 +12,7 @@ import {
   canAccessAutomations,
   canAccessBackups,
   canAccessInfrastructureDestination,
+  canAccessMonitoring,
   appDestinationHref,
   databaseDestinationHref,
   firstAccessibleAppHref,
@@ -33,6 +34,7 @@ type GlobalProtectedDestination =
   | "activity"
   | "automations"
   | "backups"
+  | "monitoring"
 
 export async function routeAccessCapabilities(
   queryClient: QueryClient
@@ -63,7 +65,9 @@ export async function requireGlobalDestinationAccess(
         ? canAccessActivity(capabilities)
         : destination === "automations"
           ? canAccessAutomations(capabilities)
-          : canAccessBackups(capabilities)
+          : destination === "monitoring"
+            ? canAccessMonitoring(capabilities)
+            : canAccessBackups(capabilities)
   if (allowed) return capabilities
   offerFullView(queryClient)
   throw redirect({ href: firstAccessibleAppHref(capabilities), replace: true })

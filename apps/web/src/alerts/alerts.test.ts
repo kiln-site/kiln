@@ -14,11 +14,18 @@ import {
   failedDeploymentsSource,
   instanceHealthSource,
 } from "@/alerts/instance-sources.server"
+import {
+  failedKilnBackupsSource,
+  offlineRelaysSource,
+  stuckBackupDeletesSource,
+} from "@/alerts/kiln-sources.server"
 import { watchSourceEffect, type AlertSource } from "@/alerts/worker.server"
 import { deleteAlertsEffect, listAlertsEffect } from "@/effect/alerts"
+import { Database } from "@/effect/database"
 import { saveNotificationPreferencesEffect } from "@/effect/notification-preferences"
 import { listNotificationsEffect } from "@/effect/notifications"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTable } from "@/lib/database-config"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertBackup,
@@ -117,14 +124,14 @@ const inbox = (user: AuthenticatedUser) =>
   Effect.map(listNotificationsEffect(user), (notifications) =>
     notifications.map(({ content }) => ({
       kind: String(content.kind),
-      name: "resource" in content ? content.resource.name : null,
+      name: "resource" in content ? content.resource?.name : null,
       resolved: "resolvedAt" in content && content.resolvedAt !== null,
     }))
   )
 
 const openNames = (user: AuthenticatedUser) =>
   Effect.map(listAlertsEffect(user, { state: "open" }), (alerts) =>
-    alerts.map((alert) => ("resource" in alert ? alert.resource.name : null))
+    alerts.map((alert) => ("resource" in alert ? alert.resource?.name : null))
   )
 
 describeMysql("alerts", () => {
@@ -349,6 +356,86 @@ describeMysql("alerts", () => {
         yield* look(failedBackupsSource)
         assert.deepStrictEqual(yield* openNames(owner), [])
         assert.deepStrictEqual(yield* inbox(admin), [])
+      })
+    )
+
+    it.effect("tells only those who run Kiln about Kiln", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        yield* insertBackup("00000000-0000-4000-8000-0000000000d1", {
+          completed_at: start,
+          created_at: start,
+          relay_id: relayId,
+          status: "failed",
+          target_id: relayId,
+          target_kind: "platform",
+        })
+        yield* look(failedKilnBackupsSource)
+        yield* look(failedBackupsSource)
+        const kinds = (user: AuthenticatedUser) =>
+          Effect.map(listAlertsEffect(user, { state: "open" }), (alerts) =>
+            alerts.map(({ kind }) => String(kind))
+          )
+        assert.deepStrictEqual(yield* kinds(admin), ["kiln.backup-failed"])
+        assert.deepStrictEqual(yield* kinds(owner), [])
+        assert.deepStrictEqual(yield* inbox(owner), [])
+        assert.lengthOf(yield* inbox(admin), 1)
+        assert.deepStrictEqual(
+          yield* listAlertsEffect(admin, { scope: "instance", state: "open" }),
+          []
+        )
+      })
+    )
+
+    it.effect("opens for a Relay that stays away, until it's turned off", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const pending = yield* Ref.make<AlertsPending>(new Map())
+        const watch = watchSourceEffect(offlineRelaysSource, pending)
+        yield* watch
+        assert.lengthOf(yield* openNames(admin), 0)
+        yield* TestClock.adjust("2 minutes")
+        yield* watch
+        assert.lengthOf(yield* openNames(admin), 1)
+        const database = yield* Database
+        yield* database.execute(
+          "test.disable",
+          `UPDATE ${databaseTable("relay")} SET enabled = 0`
+        )
+        yield* watch
+        assert.lengthOf(yield* openNames(admin), 0)
+        assert.deepStrictEqual(yield* inbox(admin), [])
+      })
+    )
+
+    it.effect("notices a backup that can't be deleted", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const backup = "00000000-0000-4000-8000-0000000000e0"
+        yield* insertBackup(backup, {
+          relay_id: relayId,
+          status: "available",
+          target_id: lobby,
+        })
+        const failsToDelete = (id: number) =>
+          insertRows("backup_task", {
+            backup_id: backup,
+            created_at: start,
+            id: `00000000-0000-4000-8000-0000000000e${id}`,
+            status: "failed",
+            task_kind: "delete",
+            updated_at: start,
+          })
+        yield* failsToDelete(1)
+        yield* failsToDelete(2)
+        yield* look(stuckBackupDeletesSource)
+        assert.lengthOf(yield* openNames(admin), 0)
+        yield* failsToDelete(3)
+        yield* look(stuckBackupDeletesSource)
+        assert.lengthOf(yield* openNames(admin), 1)
+        yield* TestClock.adjust("25 hours")
+        yield* look(stuckBackupDeletesSource)
+        assert.lengthOf(yield* openNames(admin), 0)
       })
     )
   })

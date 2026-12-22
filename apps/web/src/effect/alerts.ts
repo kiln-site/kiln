@@ -19,6 +19,8 @@ import {
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   alertHistoryDays,
+  alertPageSize,
+  alertResource,
   alertScopes,
   type AlertScope,
   type AlertSubject,
@@ -29,10 +31,11 @@ import {
   type AlertContent,
   type AlertKind,
   type NotificationContent,
+  type NotificationResource,
 } from "@/lib/notifications"
 import { isPlatformAdmin } from "@/lib/permissions"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
-import { notificationAudiencesEffect } from "@/lib/resource-audience.server"
+import { notificationAudienceEffect } from "@/lib/resource-audience.server"
 
 interface AlertRow extends RowDataPacket {
   content: unknown
@@ -92,9 +95,9 @@ export const openAlertEffect = Effect.fn("alerts.open")(function* (
     openedAt,
     resolvedAt: null,
   }
-  const { wanted } = yield* alertAudienceEffect(content)
+  const wanted = yield* alertAudienceEffect(content)
   const { kind, ...data } = subject
-  const resource = "resource" in subject ? subject.resource : null
+  const resource = alertResource(subject)
   const told = yield* database.transaction("alerts.open", (tx) =>
     Effect.gen(function* () {
       const opened = yield* tx.execute(
@@ -168,7 +171,7 @@ export const endAlertEffect = Effect.fn("alerts.end")(function* (
     isAlertContent(content) && content.alertId === alert.alertId
   const hears =
     told.size && recovered && recoveryIsNews.has(alert.kind)
-      ? (yield* alertAudienceEffect(alert)).wanted.filter((id) => told.has(id))
+      ? (yield* alertAudienceEffect(alert)).filter((id) => told.has(id))
       : []
   // Together, or an alert that ended would stay in people's inboxes when
   // Hearth stops in between: nothing looks at one again once it's over.
@@ -205,26 +208,38 @@ export const endAlertEffect = Effect.fn("alerts.end")(function* (
 })
 
 /** A deployment or backup that works again says so for itself. */
-const recoveryIsNews: ReadonlySet<AlertKind> = new Set(["instance.unhealthy"])
+const recoveryIsNews: ReadonlySet<AlertKind> = new Set([
+  "instance.unhealthy",
+  "relay.offline",
+])
 
 // Those who can see what it's about, or who run Kiln, and want to hear.
 const alertAudienceEffect = Effect.fnUntraced(function* (
   content: AlertContent
 ) {
-  if (!("resource" in content)) {
-    const audience = yield* platformAdminIdsEffect()
-    return { audience, wanted: audience }
-  }
-  const { id, relayId, type } = content.resource
+  const resource = alertResource(content)
+  if (!resource) return yield* platformAdminIdsEffect()
+  const { id, relayId, type } = resource
   // An App's deployments have a notification of their own.
-  if (content.kind === "instance.deploy-failed" && type === "app")
-    return { audience: [], wanted: [] }
-  return yield* notificationAudiencesEffect(
+  if (content.kind === "instance.deploy-failed" && type === "app") return []
+  return yield* notificationAudienceEffect(
     { relayId, resourceId: id, resourceType: type },
-    `${type}.read`,
+    // Only whoever runs a Relay can do something about these.
+    content.kind === "kiln.update-failed" ||
+      content.kind === "kiln.backup-cleanup-failed"
+      ? "relay.update"
+      : `${type}.read`,
     content.kind
   )
 })
+
+function readsAlert(
+  reads: (resource: NotificationResource) => boolean,
+  alert: AlertContent
+) {
+  const resource = alertResource(alert)
+  return resource !== null && reads(resource)
+}
 
 export interface AlertsQuery {
   /** Before this, for the next page of ended ones. */
@@ -232,8 +247,6 @@ export interface AlertsQuery {
   scope?: AlertScope | undefined
   state: "open" | "resolved"
 }
-
-const alertPageSize = 50
 
 /** The alerts this person can see, newest first. */
 export const listAlertsEffect = Effect.fn("alerts.list")(function* (
@@ -276,10 +289,7 @@ export const listAlertsEffect = Effect.fn("alerts.list")(function* (
   )
   return rows
     .flatMap((row) => alertContent(row) ?? [])
-    .filter(
-      (content) =>
-        !readable || ("resource" in content && readable.reads(content.resource))
-    )
+    .filter((content) => !readable || readsAlert(readable.reads, content))
 })
 
 /**

@@ -49,6 +49,12 @@ import {
   failedDeploymentsSource,
   instanceHealthSource,
 } from "./alerts/instance-sources.server"
+import {
+  failedKilnBackupsSource,
+  failedUpdatesSource,
+  offlineRelaysSource,
+  stuckBackupDeletesSource,
+} from "./alerts/kiln-sources.server"
 import { startAlerts } from "./alerts/worker.server"
 import { startDiskLimitWarnings } from "./lib/disk-limit-warnings.server"
 import { startNotificationPushes } from "./lib/notification-pushes.server"
@@ -223,6 +229,10 @@ startAlerts([
   instanceHealthSource,
   failedDeploymentsSource,
   failedBackupsSource,
+  offlineRelaysSource,
+  failedUpdatesSource,
+  failedKilnBackupsSource,
+  stuckBackupDeletesSource,
 ])
 startNotificationPushes()
 startBackupMaintenance()

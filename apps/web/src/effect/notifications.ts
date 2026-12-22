@@ -536,7 +536,11 @@ const personalInbox = Effect.fnUntraced(function* (
         return true
       case "kiln.release":
       case "kiln.backup-overdue":
+      case "kiln.backup-failed":
         return false
+      // About Hearth, when it names no Relay.
+      case "kiln.update-failed":
+        return content.resource !== undefined && readable(content.resource)
       // Summaries include totals for the whole group. Don't show a mixed
       // report with numbers that don't match the visible resources.
       case "security.report":

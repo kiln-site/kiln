@@ -146,6 +146,7 @@ import {
   getInfraServerDirectory,
   getServerNavigation,
 } from "@/server/infra-directory"
+import { alertPageSize, type AlertScope } from "@/lib/alerts"
 import { getAlerts } from "@/server/alerts"
 import {
   getAppDeployments,
@@ -190,6 +191,8 @@ export const queryKeys = {
   alerts: {
     all: ["alerts"] as const,
     open: ["alerts", "open"] as const,
+    resolved: (scope: AlertScope | undefined) =>
+      ["alerts", "resolved", scope ?? null] as const,
   },
   securityPolicies: {
     all: ["security-policies"] as const,
@@ -1881,6 +1884,19 @@ export function relayFileActivityQueryOptions(
         getRelayFileActivity({ data: { instanceId, relayId }, signal })
       ),
     staleTime: 15_000,
+  })
+}
+
+/** What was wrong and is over, newest first. */
+export function resolvedAlertsQueryOptions(scope: AlertScope | undefined) {
+  return infiniteQueryOptions({
+    queryKey: queryKeys.alerts.resolved(scope),
+    queryFn: ({ pageParam }) =>
+      getAlerts({ data: { before: pageParam, scope, state: "resolved" } }),
+    getNextPageParam: (page) =>
+      page.length < alertPageSize ? undefined : page.at(-1)?.openedAt,
+    initialPageParam: undefined as number | undefined,
+    staleTime: Infinity,
   })
 }
 

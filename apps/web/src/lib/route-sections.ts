@@ -3,6 +3,7 @@ export type GlobalSection =
   | "activity"
   | "backups"
   | "infra"
+  | "monitoring"
   | "automations"
   | "notifications"
   | "settings"
@@ -13,6 +14,7 @@ export function globalSectionFromRouteId(
 ): GlobalSection {
   if (routeId?.startsWith("/_app/infra")) return "infra"
   if (routeId?.startsWith("/_app/backups")) return "backups"
+  if (routeId?.startsWith("/_app/monitoring")) return "monitoring"
   if (routeId?.startsWith("/_app/automations")) return "automations"
   if (routeId === "/_app/activity") return "activity"
   if (routeId === "/_app/access") return "access"

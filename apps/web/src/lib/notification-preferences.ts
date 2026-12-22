@@ -64,7 +64,13 @@ export const resourceNotificationKinds = {
     "instance.brick-update",
     "security.report",
   ],
-  relay: ["kiln.updated", "security.report"],
+  relay: [
+    "relay.offline",
+    "kiln.updated",
+    "kiln.update-failed",
+    "kiln.backup-cleanup-failed",
+    "security.report",
+  ],
 } as const satisfies Record<
   NotificationResource["type"],
   ReadonlyArray<NotificationKind>
@@ -183,6 +189,27 @@ export const notificationPreferenceGroups = [
     id: "kiln",
     kinds: [
       {
+        description: "Hearth can't reach a Relay.",
+        kind: "relay.offline",
+        label: "Relay offline",
+      },
+      {
+        description: "Hearth or a Relay couldn't be updated.",
+        kind: "kiln.update-failed",
+        label: "Failed updates",
+      },
+      {
+        adminOnly: true,
+        description: "A backup of Kiln itself, or of a shared volume, failed.",
+        kind: "kiln.backup-failed",
+        label: "Failed Kiln backups",
+      },
+      {
+        description: "Old backups can't be deleted and keep using storage.",
+        kind: "kiln.backup-cleanup-failed",
+        label: "Stuck backup cleanup",
+      },
+      {
         adminOnly: true,
         description: "A new Kiln release is out.",
         kind: "kiln.release",
@@ -249,6 +276,10 @@ const allKinds: ReadonlyArray<NotificationKind> = [
   "instance.unhealthy",
   "instance.deploy-failed",
   "instance.backup-failed",
+  "relay.offline",
+  "kiln.update-failed",
+  "kiln.backup-failed",
+  "kiln.backup-cleanup-failed",
 ] satisfies ReadonlyArray<NotificationKind>
 
 const storedKindSchema = z.object({

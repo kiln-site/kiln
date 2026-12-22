@@ -1,0 +1,241 @@
+import type { RelaySystemUpdate } from "@workspace/contracts"
+import type { RowDataPacket } from "mysql2/promise"
+import { Clock, Effect } from "effect"
+
+import type { AlertCondition, AlertOutcome } from "@/alerts/decisions"
+import {
+  backupFailureTitle,
+  backupFailureWindow,
+  ownedFailedBackupsEffect,
+} from "@/alerts/instance-sources.server"
+import type { AlertSource } from "@/alerts/worker.server"
+import { Database } from "@/effect/database"
+import { databaseTable } from "@/lib/database-config"
+import {
+  isRelayUpdating,
+  relayConnectionNode,
+  relayConnectionState,
+  relaySystemUpdates,
+} from "@/lib/relay-connection"
+import { listPersistedRelaysEffect } from "@/lib/relay-registry"
+
+const minute = 60_000
+const day = 86_400_000
+
+const failureIsNews = 3 * day
+
+/** What each enabled Relay is called, by its ID. */
+const enabledRelaysEffect = Effect.fnUntraced(function* () {
+  const relays = yield* listPersistedRelaysEffect()
+  return new Map(
+    relays.flatMap(({ enabled, id, name }) => (enabled ? [[id, name]] : []))
+  )
+})
+
+const relayResource = (id: string, name: string) =>
+  ({ id, name, relayId: id, type: "relay" }) as const
+
+const offlineKey = (relayId: string) => `relay.offline:${relayId}`
+
+/** Relays Hearth can't reach. One replacing itself is expected to go away. */
+export const offlineRelaysSource: AlertSource = {
+  every: "15 seconds",
+  kinds: ["relay.offline"],
+  name: "Relay connections",
+  patience: { opensAfterMs: 2 * minute, recoversAfterMs: 30_000 },
+  read: Effect.gen(function* () {
+    const relays = yield* enabledRelaysEffect()
+    const outcomes = new Map<string, AlertOutcome>()
+    const conditions: Array<AlertCondition> = []
+    for (const [id, name] of relays) {
+      const key = offlineKey(id)
+      if (relayConnectionState(id).status === "authenticated") {
+        outcomes.set(key, "recovered")
+      } else if (isRelayUpdating(id)) {
+        outcomes.set(key, "unknown")
+      } else {
+        conditions.push({
+          key,
+          news: true,
+          subject: {
+            detail: null,
+            kind: "relay.offline",
+            resource: relayResource(id, name),
+          },
+        })
+      }
+    }
+    return {
+      conditions,
+      // One removed or turned off has no outcome of its own.
+      outcome: (key) => outcomes.get(key) ?? "ended",
+    }
+  }),
+}
+
+/** Updates of Hearth or a Relay whose newest attempt failed. */
+export const failedUpdatesSource: AlertSource = {
+  every: "30 seconds",
+  kinds: ["kiln.update-failed"],
+  name: "Kiln updates",
+  patience: { opensAfterMs: 0, recoversAfterMs: 0 },
+  read: Effect.gen(function* () {
+    const relays = yield* enabledRelaysEffect()
+    const now = yield* Clock.currentTimeMillis
+    const silent = new Set<string>()
+    const conditions: Array<AlertCondition> = []
+    for (const [relayId, name] of relays) {
+      const updates = relaySystemUpdates(relayId)
+      if (!updates) {
+        silent.add(relayId)
+        continue
+      }
+      for (const component of ["hearth", "relay"] as const) {
+        const newest = newestUpdate(updates, component)
+        if (newest?.status !== "failed") continue
+        // It got there another way since.
+        if (
+          component === "relay" &&
+          relayConnectionNode(relayId)?.version === newest.version
+        )
+          continue
+        const failedAt = Date.parse(newest.finishedAt ?? newest.startedAt)
+        conditions.push({
+          key: `kiln.update-failed:${relayId}:${component}`,
+          news: now - failedAt < failureIsNews,
+          subject: {
+            detail: newest.error?.split("\n")[0]?.slice(0, 280) || null,
+            kind: "kiln.update-failed",
+            ...(component === "relay" && {
+              resource: relayResource(relayId, name),
+            }),
+            version: newest.version,
+          },
+        })
+      }
+    }
+    return {
+      conditions,
+      outcome: (key) =>
+        silent.has(key.split(":")[1] ?? "") ? "unknown" : "recovered",
+    }
+  }),
+}
+
+function newestUpdate(
+  updates: ReadonlyArray<RelaySystemUpdate>,
+  component: RelaySystemUpdate["component"]
+) {
+  return updates
+    .filter((update) => update.component === component)
+    .reduce<RelaySystemUpdate | null>(
+      (newest, update) =>
+        newest && Date.parse(newest.startedAt) >= Date.parse(update.startedAt)
+          ? newest
+          : update,
+      null
+    )
+}
+
+/**
+ * Backups of Kiln itself, and of volumes that belong to no one App, whose
+ * newest failed.
+ */
+export const failedKilnBackupsSource: AlertSource = {
+  every: "1 minute",
+  kinds: ["kiln.backup-failed"],
+  name: "Kiln backups",
+  patience: { opensAfterMs: 0, recoversAfterMs: 0 },
+  read: Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis
+    const { backups, unsure } = yield* ownedFailedBackupsEffect(
+      now - backupFailureWindow
+    )
+    return {
+      conditions: backups.flatMap(
+        ({ instance, row }): Array<AlertCondition> => {
+          if (instance) return []
+          const failedAt = Number(row.failed_at)
+          return [
+            {
+              key: `kiln.backup-failed:${row.relay_id}:${row.target_kind}:${row.target_id}`,
+              news: now - failedAt < failureIsNews,
+              subject: {
+                detail: backupFailureTitle(row.error_code),
+                kind: "kiln.backup-failed",
+                name: row.name,
+                target: row.target_kind === "platform" ? "kiln" : "volume",
+              },
+            },
+          ]
+        }
+      ),
+      outcome: (key) => {
+        const [, relayId = "", target] = key.split(":")
+        return target === "volume" && unsure.has(relayId)
+          ? "unknown"
+          : "recovered"
+      },
+    }
+  }),
+}
+
+// Kiln deletes backups past their retention again and again until it works.
+// This many failures of one within a day are more than bad luck.
+const deleteAttempts = 3
+
+interface StuckDeletesRow extends RowDataPacket {
+  backups: number | string
+  relay_id: string
+}
+
+/**
+ * Relays whose old backups can't be deleted, which otherwise shows only as
+ * storage that keeps growing.
+ */
+export const stuckBackupDeletesSource: AlertSource = {
+  every: "5 minutes",
+  kinds: ["kiln.backup-cleanup-failed"],
+  name: "backup deletes",
+  patience: { opensAfterMs: 0, recoversAfterMs: 0 },
+  read: Effect.gen(function* () {
+    const database = yield* Database
+    const relays = yield* enabledRelaysEffect()
+    const now = yield* Clock.currentTimeMillis
+    const rows = yield* database.queryRows<StuckDeletesRow>(
+      "alerts.stuckDeletes",
+      `SELECT stuck.relay_id, COUNT(*) AS backups
+         FROM (
+           SELECT backup.relay_id, backup.id
+             FROM ${databaseTable("backup_task")} task
+             JOIN ${databaseTable("backup")} backup
+               ON backup.id = task.backup_id AND backup.status <> 'deleted'
+            WHERE task.task_kind = 'delete' AND task.status = 'failed'
+              AND task.updated_at > ?
+            GROUP BY backup.relay_id, backup.id
+           HAVING COUNT(*) >= ${deleteAttempts}
+         ) stuck
+        GROUP BY stuck.relay_id`,
+      [now - day]
+    )
+    return {
+      conditions: rows.flatMap((row): Array<AlertCondition> => {
+        const name = relays.get(row.relay_id)
+        const backups = Number(row.backups)
+        if (name === undefined) return []
+        return [
+          {
+            key: `kiln.backup-cleanup-failed:${row.relay_id}`,
+            news: true,
+            subject: {
+              detail: `${backups === 1 ? "1 backup" : `${backups} backups`} can't be deleted`,
+              kind: "kiln.backup-cleanup-failed",
+              resource: relayResource(row.relay_id, name),
+            },
+          },
+        ]
+      }),
+      outcome: () => "recovered",
+    }
+  }),
+}

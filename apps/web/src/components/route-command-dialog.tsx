@@ -27,6 +27,8 @@ import {
   canAccessActivity,
   canAccessAutomations,
   canAccessBackups,
+  canAccessMonitoring,
+  monitoringDestinations,
   serverDestinationHref,
   settingsDestinations,
   type NavigationAccessCapabilities,
@@ -106,6 +108,12 @@ export function RouteCommandDialog({
     ...(canAccessAutomations(capabilities) ? automationDestinations : []),
     ...(canAccessBackups(capabilities) ? [managementRoutes[0]!] : []),
     ...(canAccessActivity(capabilities) ? [managementRoutes[1]!] : []),
+    ...(canAccessMonitoring(capabilities)
+      ? monitoringDestinations.map((page) => ({
+          ...page,
+          keywords: ["monitoring", "health", "down"],
+        }))
+      : []),
     ...(capabilities.canManageAccess ? [accessRoute] : []),
   ]
 

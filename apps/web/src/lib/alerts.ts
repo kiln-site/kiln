@@ -1,4 +1,8 @@
-import type { AlertContent, AlertKind } from "@/lib/notifications"
+import type {
+  AlertContent,
+  AlertKind,
+  NotificationResource,
+} from "@/lib/notifications"
 
 /**
  * An alert is something wrong for as long as it is: it opens when Kiln
@@ -14,7 +18,21 @@ export const alertScopes = {
   "instance.backup-failed": "instance",
   "instance.deploy-failed": "instance",
   "instance.unhealthy": "instance",
+  "kiln.backup-cleanup-failed": "kiln",
+  "kiln.backup-failed": "kiln",
+  "kiln.update-failed": "kiln",
+  "relay.offline": "kiln",
 } satisfies Record<AlertKind, AlertScope>
+
+/**
+ * The instance or Relay an alert is about. Without one it's about Hearth or
+ * all of Kiln, and only platform administrators see it.
+ */
+export function alertResource(
+  alert: AlertContent | AlertSubject
+): NotificationResource | null {
+  return ("resource" in alert ? alert.resource : null) ?? null
+}
 
 /** What an alert says before it has an ID and times of its own. */
 export type AlertSubject<Content extends AlertContent = AlertContent> =
@@ -24,3 +42,6 @@ export type AlertSubject<Content extends AlertContent = AlertContent> =
 
 /** How long ended alerts are kept. */
 export const alertHistoryDays = 90
+
+/** How many ended alerts a page of them holds. */
+export const alertPageSize = 50

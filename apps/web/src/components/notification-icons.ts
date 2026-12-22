@@ -9,8 +9,11 @@ import {
   HeartPulse,
   PackageCheck,
   PackagePlus,
+  PackageX,
   Rocket,
   ShieldAlert,
+  Trash2,
+  Unplug,
   UserMinus,
   UserPlus,
 } from "lucide-react"
@@ -33,4 +36,8 @@ export const notificationIcons = {
   "instance.unhealthy": HeartPulse,
   "instance.deploy-failed": CloudAlert,
   "instance.backup-failed": ArchiveX,
+  "relay.offline": Unplug,
+  "kiln.update-failed": PackageX,
+  "kiln.backup-failed": ArchiveX,
+  "kiln.backup-cleanup-failed": Trash2,
 } satisfies Record<NotificationKind, ComponentType<{ className?: string }>>
