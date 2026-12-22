@@ -23,11 +23,10 @@ import {
   accessibleInfrastructureDestinations,
   automationDestinations,
   kilnDestinations,
-  homeDestinations,
+  accessibleHomeDestinations,
   canAccessActivity,
   canAccessAutomations,
   canAccessBackups,
-  canAccessMonitoring,
   monitoringDestinations,
   serverDestinationHref,
   settingsDestinations,
@@ -104,16 +103,20 @@ export function RouteCommandDialog({
   )
   const infrastructureRoutes =
     accessibleInfrastructureDestinations(capabilities)
+  // Monitoring by its own pages.
+  const kilnRoutes = accessibleHomeDestinations(capabilities).flatMap(
+    (page): ReadonlyArray<NavigationDestination> =>
+      page.to === "/monitoring"
+        ? monitoringDestinations.map((section) => ({
+            ...section,
+            keywords: ["monitoring", ...page.keywords],
+          }))
+        : [page]
+  )
   const manageRoutes = [
     ...(canAccessAutomations(capabilities) ? automationDestinations : []),
     ...(canAccessBackups(capabilities) ? [managementRoutes[0]!] : []),
     ...(canAccessActivity(capabilities) ? [managementRoutes[1]!] : []),
-    ...(canAccessMonitoring(capabilities)
-      ? monitoringDestinations.map((page) => ({
-          ...page,
-          keywords: ["monitoring", "health", "down"],
-        }))
-      : []),
     ...(capabilities.canManageAccess ? [accessRoute] : []),
   ]
 
@@ -149,7 +152,7 @@ export function RouteCommandDialog({
           <CommandEmpty>No matching routes.</CommandEmpty>
           <RouteGroup
             heading="Kiln"
-            routes={homeDestinations}
+            routes={kilnRoutes}
             onSelect={navigateToRoute}
           />
           <CommandSeparator />

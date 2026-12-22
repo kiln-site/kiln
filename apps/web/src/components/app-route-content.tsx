@@ -5,7 +5,6 @@ import { InfraShell } from "@/components/infra-layout"
 import { KilnWorkspaceShell } from "@/components/kiln/kiln-workspace"
 import { SettingsShell } from "@/components/settings-layout"
 import { BackupsShell } from "@/components/backups-layout"
-import { MonitoringShell } from "@/components/monitoring/monitoring-layout"
 import { GlobalPageToolbar } from "@/components/global-page-toolbar"
 import { WorkspaceFrame } from "@/components/workspace-frame"
 import { globalSectionFromRouteId, isKilnRoute } from "@/lib/route-sections"
@@ -121,8 +120,6 @@ const GlobalRouteFrame = React.memo(function GlobalRouteFrame({
           </WorkspaceRouteFrame>
         ) : section === "backups" ? (
           <BackupsShell>{children}</BackupsShell>
-        ) : section === "monitoring" ? (
-          <MonitoringShell>{children}</MonitoringShell>
         ) : (
           children
         )}

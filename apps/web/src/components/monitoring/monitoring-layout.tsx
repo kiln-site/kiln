@@ -1,30 +1,31 @@
-import * as React from "react"
-import { Link } from "@tanstack/react-router"
+import { Link, Outlet } from "@tanstack/react-router"
 
 import { SectionNavigation } from "@/components/section-navigation"
 import { monitoringDestinations } from "@/lib/navigation-destinations"
 
-export const MonitoringShell = React.memo(function MonitoringShell({
-  children,
-}: {
-  children: React.ReactNode
-}) {
+/** Monitoring's sections, in Kiln's workspace. */
+export function MonitoringPage() {
   return (
-    <div className="mx-auto w-full max-w-[90rem] px-3 pt-3 pb-8 sm:px-5">
+    <>
       <SectionNavigation
-        className="mb-6"
+        className="mx-3 mt-2 sm:mx-5"
         label="Monitoring sections"
         sections={monitoringDestinations}
         title="Monitoring"
         renderLink={(tab, props) => (
           <Link
             to={tab.to}
+            preload="intent"
             activeOptions={{ includeSearch: false }}
             {...props}
           />
         )}
       />
-      {children}
-    </div>
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-[90rem] px-3 pt-4 pb-8 sm:px-5">
+          <Outlet />
+        </div>
+      </div>
+    </>
   )
-})
+}

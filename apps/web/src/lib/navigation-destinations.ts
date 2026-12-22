@@ -11,6 +11,7 @@ import {
   FolderSync,
   Globe2,
   HardDrive,
+  HeartPulse,
   History,
   LayoutDashboard,
   ListTodo,
@@ -741,12 +742,27 @@ export const homeDestinations = [
     keywords: ["home", "kiln", "dashboard"],
   },
   {
+    icon: HeartPulse,
+    label: "Monitoring",
+    to: "/monitoring",
+    keywords: ["health", "down", "status"],
+  },
+  {
     icon: Variable,
     label: "Variables",
     to: "/variables",
     keywords: ["environment", "personal", "secrets"],
   },
 ] as const satisfies ReadonlyArray<NavigationDestination>
+
+/** Kiln's pages for everyone, less those this person has nothing on. */
+export function accessibleHomeDestinations(
+  capabilities: NavigationAccessCapabilities
+) {
+  return homeDestinations.filter(
+    ({ to }) => to !== "/monitoring" || canAccessMonitoring(capabilities)
+  )
+}
 
 export const adminPages = [
   {
@@ -1067,14 +1083,13 @@ export function serverDestinationHref(
 }
 
 export function sectionDestinationLabel(
-  section: "automations" | "backups" | "infra" | "monitoring" | "settings",
+  section: "automations" | "backups" | "infra" | "settings",
   pathname: string
 ): string | null {
   const destinations = {
     automations: automationDestinations,
     backups: backupDestinations,
     infra: infrastructureDestinations,
-    monitoring: monitoringDestinations,
     settings: settingsDestinations,
   }[section]
   return (

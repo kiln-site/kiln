@@ -6,7 +6,6 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query"
 import {
-  HeartPulse,
   CalendarClock,
   Check,
   ChevronsUpDown,
@@ -145,12 +144,12 @@ import {
   accessibleDestinationsForRelay,
   accessibleDestinationsForServer,
   accessibleDestinationsForTunnel,
+  accessibleHomeDestinations,
   accessibleInfrastructureDestinations,
   appDestinations,
   canAccessActivity,
   canAccessAutomations,
   canAccessBackups,
-  canAccessMonitoring,
   homeDestinations,
   systemPages,
   adminPages,
@@ -836,7 +835,7 @@ const SidebarKilnNavigation = React.memo(function SidebarKilnNavigation({
         <SidebarGroupContent>
           <SidebarMenu>
             <KilnInstanceSelector capabilities={capabilities} />
-            {homeDestinations.map((item) => (
+            {accessibleHomeDestinations(capabilities).map((item) => (
               <KilnNavigationItem key={item.to} item={item} />
             ))}
           </SidebarMenu>
@@ -893,7 +892,8 @@ function KilnNavigationItem({
       <SidebarMenuButton asChild tooltip={item.label}>
         <Link
           to={item.to}
-          activeOptions={{ exact: true, includeSearch: false }}
+          // Monitoring's own pages are under it.
+          activeOptions={{ includeSearch: false }}
           activeProps={{ "data-active": true }}
           preload="intent"
         >
@@ -1845,21 +1845,15 @@ function AccountNavigation({
   const activeSection = useRouterState({
     select: (state) => {
       const section = globalSectionFromRouteId(state.matches.at(-1)?.routeId)
-      return section === "automations" ||
-        section === "backups" ||
-        section === "monitoring"
-        ? section
-        : null
+      return section === "automations" || section === "backups" ? section : null
     },
   })
   const showAutomations = canAccessAutomations(capabilities)
   const showBackups = canAccessBackups(capabilities)
-  const showMonitoring = canAccessMonitoring(capabilities)
   const showActivity = canAccessActivity(capabilities)
   const showManage =
     showAutomations ||
     showBackups ||
-    showMonitoring ||
     showActivity ||
     capabilities.canManageAccess
   return (
@@ -1873,24 +1867,6 @@ function AccountNavigation({
             </SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {showMonitoring ? (
-                  <SidebarMenuItem>
-                    <SidebarMenuButton
-                      asChild
-                      tooltip="Monitoring"
-                      isActive={activeSection === "monitoring"}
-                    >
-                      <Link
-                        to="/monitoring/alerts"
-                        activeOptions={{ includeSearch: false }}
-                        preload="intent"
-                      >
-                        <HeartPulse />
-                        <span>Monitoring</span>
-                      </Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ) : null}
                 {showAutomations ? (
                   <SidebarMenuItem>
                     <SidebarMenuButton
@@ -2152,9 +2128,6 @@ function globalSectionFromPathname(pathname: string): GlobalSection {
   }
   if (pathname === "/backups" || pathname.startsWith("/backups/")) {
     return "backups"
-  }
-  if (pathname === "/monitoring" || pathname.startsWith("/monitoring/")) {
-    return "monitoring"
   }
   if (pathname === "/access") return "access"
   if (pathname === "/notifications") return "notifications"

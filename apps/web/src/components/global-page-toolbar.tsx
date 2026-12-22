@@ -61,7 +61,6 @@ const sectionTitles: Record<PageSection, string> = {
   automations: "Automations",
   backups: "Backups",
   infra: "Infrastructure",
-  monitoring: "Monitoring",
   notifications: "Notifications",
   settings: "Settings",
 }
@@ -94,7 +93,6 @@ function sectionPageFromPathname(
   if (
     section !== "infra" &&
     section !== "backups" &&
-    section !== "monitoring" &&
     section !== "settings" &&
     section !== "automations"
   ) {
