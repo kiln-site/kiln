@@ -6,13 +6,13 @@ See whether visitors can reach your Apps, checked from other Relays, and whether
 
 Open **Monitoring**, under **Dashboard** when Kiln is selected in the sidebar, and choose **Uptime**. Every Relay is there, and every App with a domain, with its state, its uptime over the last 24 hours and 30 days, and how fast it answers. Each one's own **Info** page shows the same for it.
 
-Nothing needs setting up. Once a minute, Hearth notes whether each Relay is connected, and up to three other Relays in this Kiln open the App's primary domain over HTTPS. This covers what a health check can't see from the inside: DNS, the certificate, the proxy and the network.
+Nothing needs setting up. Once a minute, Hearth notes whether each Relay is connected, and up to three of your other Relays open the App's primary domain over HTTPS. This covers what a health check can't see from the inside: DNS, the certificate, the proxy and the network.
 
 A Relay is down when Hearth couldn't reach it twice in a row. An App is down when more than half of those Relays can't reach it, twice in a row. One Relay with network trouble of its own doesn't alert you.
 
 The percentages are the share of checks that passed. A single failed check doesn't count, and neither does time when Hearth wasn't running.
 
-With a single Relay, Kiln checks from that one. It then can't tell you about trouble between your host and the internet, so add a second Relay on another network when that matters.
+With a single Relay, and none of [Kiln's to fill in](#choose-which-relays-check), Kiln checks from that one. It then can't tell you about trouble between your host and the internet, so add a second Relay on another network when that matters.
 
 ## Change how an App is checked
 
@@ -20,15 +20,23 @@ Open the App's settings from **Monitoring → Uptime** or its **Uptime** card on
 
 - **Path**: check a page that proves the App works, such as `/healthz`. Whoever runs a Relay that checks it can see the path, so don't put a secret in it.
 - **Expected status**: accept only this one. Otherwise any answer below 500 passes.
-- **How often**, and how many failed checks in a row count as down.
+- **How often**, and how many failed checks in a row count as down. Left at their defaults, they follow the settings of the App's owner.
 
 Turn checks off there to opt an App out. A stopped App is paused, which doesn't count as downtime.
 
 ## Choose which Relays check
 
-Relays check for each other, whoever owns them. Where they can, the three that check an App belong to different people. **Use this Relay for uptime checks** is on when you add a Relay. Turn it off while you confirm the Relay, or later with **Configure** on its **Info** page.
+Your Apps are checked by your own Relays, never by another customer's, and yours never check anyone else's Apps. Under **Monitoring → Settings**, choose for all the Apps you own:
 
-The Relay then stops checking other Relays' Apps. It checks its own only if no other Relay can.
+- **Other Relays per App**: how many Relays besides an App's own check it, from one to five.
+- **Let Kiln's Relays fill in**: when you have too few, Relays that this Kiln's administrators share check for the rest. Turn it off to use only your own.
+- **Check every** and **Down after**: the defaults for Apps without their own.
+
+**Use this Relay for uptime checks** is on when you add a Relay. Turn it off while you confirm the Relay, or later with **Configure** on its **Info** page. The Relay then checks only its own Apps, and only if no other Relay can.
+
+### Share a Relay
+
+Administrators can turn on **Check other people's Apps too** in the **Configure** dialog of a Relay that they or Kiln own. It then fills in for people with too few Relays. It's off until you turn it on.
 
 ## Hear about it
 
