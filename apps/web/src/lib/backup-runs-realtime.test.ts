@@ -460,30 +460,70 @@ test("a backup that belongs where the last loaded one was isn't missed", async (
   }
 })
 
-test("a slow answer doesn't bring back a backup that's gone since", async () => {
-  const page = openList()
-  let respond = () => {}
-  try {
-    page.show()
-    await vi.waitFor(() => expect(page.ids()).toEqual(ids))
-    page.finish(first)
-    await vi.waitFor(() => expect(page.statuses()).toContain("available"))
+test.each([
+  ["changed again", (page: ReturnType<typeof openList>) => page.remove(second)],
+  [
+    "read again",
+    (page: ReturnType<typeof openList>) => {
+      hearth.statuses.delete(second)
+      return page.reread()
+    },
+  ],
+  [
+    "closed, and opened again",
+    async (page: ReturnType<typeof openList>) => {
+      page.hide()
+      page.remove(second)
+      const { queryKey } = page.options
+      await vi.waitFor(() =>
+        expect(page.queryClient.getQueryState(queryKey)?.isInvalidated).toBe(
+          true
+        )
+      )
+      await page.queryClient.prefetchInfiniteQuery(page.options)
+      page.show()
+    },
+  ],
+  [
+    "opened with other access",
+    async (page: ReturnType<typeof openList>) => {
+      page.hide()
+      hearth.statuses.delete(second)
+      page.queryClient.removeQueries({ queryKey: page.options.queryKey })
+      await page.queryClient.prefetchInfiniteQuery(page.options)
+    },
+  ],
+])(
+  "a slow answer doesn't bring back a backup that's gone from a list %s",
+  async (_, leave) => {
+    const page = openList()
+    const shown = () =>
+      page.queryClient
+        .getQueryData(page.options.queryKey)
+        ?.pages.flatMap(({ items }) => items.map(({ id }) => id))
+    let respond = () => {}
+    try {
+      page.show()
+      await vi.waitFor(() => expect(shown()).toEqual(ids))
+      page.finish(first)
+      await vi.waitFor(() => expect(page.statuses()).toContain("available"))
 
-    hearth.answering = new Promise((resolve) => {
-      respond = resolve
-    })
-    const deleting = page.changedHere(second, others[0]!)
-    hearth.answering = Promise.resolve()
-    page.remove(second)
-    await vi.waitFor(() => expect(page.ids()).toEqual([first, ...others]))
+      hearth.answering = new Promise((resolve) => {
+        respond = resolve
+      })
+      const deleting = page.changedHere(second, others[0]!)
+      hearth.answering = Promise.resolve()
+      await leave(page)
+      await vi.waitFor(() => expect(shown()).toEqual([first, ...others]))
 
-    respond()
-    await deleting
-    expect(page.ids()).toEqual([first, ...others])
-  } finally {
-    page.close()
+      respond()
+      await deleting
+      expect(shown()).toEqual([first, ...others])
+    } finally {
+      page.close()
+    }
   }
-})
+)
 
 test("a change made here stands when its list can't be read again", async () => {
   const page = openList()

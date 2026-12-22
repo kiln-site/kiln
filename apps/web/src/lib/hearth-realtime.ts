@@ -19,6 +19,8 @@ import {
   type BackupRunsPage,
 } from "@/lib/backup-runs"
 import {
+  dropPendingBackupRuns,
+  expectBackupRuns,
   patchBackupRunsData,
   rereadBackupRuns,
   rereadShownBackupRuns,
@@ -385,10 +387,6 @@ export function invalidateNameDependentBackupRuns(
   })
 }
 
-// Which refresh of a list last asked for each backup. What an older one read
-// can be out of date by the time it's all there.
-const latestBackupRefreshes = new WeakMap<Query, Map<string, object>>()
-
 /**
  * Rereads cached backup run lists: with a few runs, patches those into each
  * shown list; without, or with many, reads shown lists again as far as they're
@@ -408,6 +406,7 @@ export async function refreshBackupRuns(
       const input = backupRunsInputFromQueryKey(query.queryKey)
       if (!input) return
       if (query.getObserversCount() === 0) {
+        dropPendingBackupRuns(query)
         // A page being opened may be reading this list already. That read can
         // miss this change, and finishing it would clear the mark.
         await queryClient.cancelQueries({
@@ -421,18 +420,11 @@ export async function refreshBackupRuns(
         })
         return
       }
-      const latest = latestBackupRefreshes.get(query) ?? new Map()
-      latestBackupRefreshes.set(query, latest)
-      const reread = () => {
-        latest.clear()
-        return rereadBackupRuns(queryClient, input)
-      }
       if (!backupIds || backupIds.length > targetedBackupChangeLimit) {
-        await reread()
+        await rereadBackupRuns(queryClient, input)
         return
       }
-      const refresh = {}
-      for (const backupId of backupIds) latest.set(backupId, refresh)
+      const isCurrent = expectBackupRuns(query, backupIds)
       const changes = await Promise.all(
         backupIds.map(async (backupId) => ({
           backupId,
@@ -449,9 +441,11 @@ export async function refreshBackupRuns(
           () => undefined
         )
       }
+      // Its access changed, and another list took its place.
+      if (queryClient.getQueryCache().get(query.queryHash) !== query) return
       // Patching would pass the rest of a stale list off as current.
       if (query.state.isInvalidated) {
-        await reread()
+        await rereadBackupRuns(queryClient, input)
         return
       }
       const current = queryClient.getQueryData<
@@ -459,11 +453,10 @@ export async function refreshBackupRuns(
       >(query.queryKey)
       let next = current
       for (const { backupId, replacement } of changes) {
-        if (latest.get(backupId) !== refresh) continue
-        latest.delete(backupId)
+        if (!isCurrent(backupId)) continue
         const patch = patchBackupRunsData(next, backupId, replacement, input)
         if (patch.kind === "reread") {
-          await reread()
+          await rereadBackupRuns(queryClient, input)
           return
         }
         if (patch.kind === "update") next = patch.data

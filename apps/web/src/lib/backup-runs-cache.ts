@@ -1,4 +1,4 @@
-import type { InfiniteData, QueryClient } from "@tanstack/react-query"
+import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query"
 
 import type {
   BackupRun,
@@ -9,17 +9,39 @@ import { backupRunsInputFromQueryKey } from "@/lib/backup-runs"
 import { rereadInfiniteList } from "@/lib/infinite-list"
 import { backupRunsInfiniteQueryOptions } from "@/lib/query-options"
 
+// Which refresh last asked for each backup in a list. An answer that arrives
+// after a newer one, or after the whole list was read or marked stale, is out
+// of date.
+const pendingBackupRuns = new WeakMap<Query, Map<string, object>>()
+
+/** Asks for these backups in a list; tells whether an answer is still current. */
+export function expectBackupRuns(
+  query: Query,
+  backupIds: ReadonlyArray<string>
+): (backupId: string) => boolean {
+  const refresh = {}
+  const pending = pendingBackupRuns.get(query) ?? new Map<string, object>()
+  pendingBackupRuns.set(query, pending)
+  for (const backupId of backupIds) pending.set(backupId, refresh)
+  return (backupId) => pendingBackupRuns.get(query)?.get(backupId) === refresh
+}
+
+export function dropPendingBackupRuns(query: Query): void {
+  pendingBackupRuns.delete(query)
+}
+
 /** Reads a list again as far as it's loaded. */
 export function rereadBackupRuns(
   queryClient: QueryClient,
   input: BackupRunsQuery,
   signal?: AbortSignal
 ): Promise<void> {
-  return rereadInfiniteList(
-    queryClient,
-    backupRunsInfiniteQueryOptions(input),
-    signal
-  )
+  const options = backupRunsInfiniteQueryOptions(input)
+  const query = queryClient
+    .getQueryCache()
+    .find({ exact: true, queryKey: options.queryKey })
+  if (query) dropPendingBackupRuns(query)
+  return rereadInfiniteList(queryClient, options, signal)
 }
 
 export async function rereadShownBackupRuns(
