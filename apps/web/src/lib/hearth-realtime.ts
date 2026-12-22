@@ -434,6 +434,11 @@ export async function refreshBackupRuns(
           () => undefined
         )
       }
+      // Patching would pass the rest of a stale list off as current.
+      if (query.state.isInvalidated) {
+        await resetBackupRunsToFirstPage(queryClient, input)
+        return
+      }
       const current = queryClient.getQueryData<
         InfiniteData<BackupRunsPage, string | null>
       >(query.queryKey)

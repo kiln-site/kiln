@@ -2,7 +2,9 @@ import { InfiniteQueryObserver } from "@tanstack/react-query"
 import { beforeEach, expect, test, vi } from "vite-plus/test"
 
 import { getRelayInstancesCollection } from "@/lib/collections/relay-instances"
+import { resetBackupRunsToFirstPage } from "@/lib/backup-runs-cache"
 import { createAppClients } from "@/lib/query-client"
+import type { BackupRunsQuery } from "@/lib/backup-runs"
 import { backupRunsInfiniteQueryOptions } from "@/lib/query-options"
 import { startRealtimeSync } from "@/lib/realtime-sync"
 
@@ -52,12 +54,13 @@ function openList(status?: "active") {
   }
   vi.stubGlobal("EventSource", Source)
   const { dbClient, queryClient } = createAppClients()
-  const options = backupRunsInfiniteQueryOptions({
+  const input: BackupRunsQuery = {
     direction: "desc",
     search: "",
     sort: "createdAt",
     status,
-  })
+  }
+  const options = backupRunsInfiniteQueryOptions(input)
   const list = new InfiniteQueryObserver(queryClient, options)
   const epoch = crypto.randomUUID()
   const stopSync = startRealtimeSync(
@@ -89,8 +92,10 @@ function openList(status?: "active") {
         topics: ["backups"],
       })
     },
+    hide: () => stopList(),
     options,
     queryClient,
+    reset: () => resetBackupRunsToFirstPage(queryClient, input),
     show() {
       stopList = list.subscribe(() => {})
     },
@@ -163,6 +168,45 @@ test("a backup that finishes while the Active list loads leaves it", async () =>
     respond()
     await vi.waitFor(() =>
       expect(page.statuses()).toEqual(["running", "running", "running"])
+    )
+  } finally {
+    page.close()
+  }
+})
+
+test("a backup that finishes while a reopened list catches up shows as finished", async () => {
+  const page = openList()
+  let respond = () => {}
+  try {
+    page.show()
+    await vi.waitFor(() =>
+      expect(page.statuses()).toEqual(ids.map(() => "running"))
+    )
+    page.hide()
+    page.finish(first)
+    await vi.waitFor(() =>
+      expect(
+        page.queryClient.getQueryState(page.options.queryKey)?.isInvalidated
+      ).toBe(true)
+    )
+    // Reopening rereads the list, and its answer is already out of date.
+    hearth.reading = new Promise((resolve) => {
+      respond = resolve
+    })
+    page.show()
+    const caughtUp = page.reset()
+    await new Promise((resolve) => setTimeout(resolve))
+    page.finish(second)
+    await new Promise((resolve) => setTimeout(resolve))
+    respond()
+    await caughtUp
+    await vi.waitFor(() =>
+      expect(page.statuses()).toEqual([
+        "available",
+        "available",
+        "running",
+        "running",
+      ])
     )
   } finally {
     page.close()

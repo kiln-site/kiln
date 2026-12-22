@@ -1,36 +1,53 @@
-import type { InfiniteData, QueryClient } from "@tanstack/react-query"
+import {
+  CancelledError,
+  type InfiniteData,
+  type QueryClient,
+} from "@tanstack/react-query"
 
+import { ensuringPromise, recoverPromise } from "@/effect/promise"
 import type {
   BackupRun,
   BackupRunsPage,
   BackupRunsQuery,
 } from "@/lib/backup-runs"
-import {
-  backupRunsInputFromQueryKey,
-  backupRunsQueryKey,
-  normalizeBackupRunsQuery,
-} from "@/lib/backup-runs"
-import { getBackupRunsPage } from "@/server/backups"
+import { backupRunsInputFromQueryKey } from "@/lib/backup-runs"
+import { backupRunsInfiniteQueryOptions } from "@/lib/query-options"
 
+/**
+ * Restarts a list at its first page. The list stays marked stale until this
+ * read succeeds, so leaving the page or losing the connection can't pass old
+ * rows off as current. It's a read of the query like any other, so what
+ * changes the list meanwhile can wait for it.
+ */
 export async function resetBackupRunsToFirstPage(
   queryClient: QueryClient,
   input: BackupRunsQuery,
   signal?: AbortSignal
 ): Promise<void> {
-  const normalized = normalizeBackupRunsQuery(input)
-  const { cursor: _, ...query } = normalized
-  const queryKey = backupRunsQueryKey(query)
+  const options = backupRunsInfiniteQueryOptions(input)
+  const list = { exact: true, queryKey: options.queryKey }
+  const cancel = () => queryClient.cancelQueries(list)
   signal?.throwIfAborted()
-  await queryClient.cancelQueries({ exact: true, queryKey }, { silent: true })
+  await cancel()
+  await queryClient.invalidateQueries({ ...list, refetchType: "none" })
   signal?.throwIfAborted()
-  const firstPage = await getBackupRunsPage({
-    data: { ...query, cursor: null },
-    signal,
-  })
-  signal?.throwIfAborted()
-  queryClient.setQueryData<InfiniteData<BackupRunsPage, string | null>>(
-    queryKey,
-    { pageParams: [null], pages: [firstPage] }
+  signal?.addEventListener("abort", cancel, { once: true })
+  await ensuringPromise(
+    () =>
+      recoverPromise(
+        () =>
+          queryClient.fetchInfiniteQuery({
+            ...options,
+            pages: 1,
+            retry: false,
+            staleTime: 0,
+          }),
+        (cause) => {
+          // A newer reset took over, or nobody shows the list anymore.
+          if (!(cause instanceof CancelledError)) throw cause
+        }
+      ),
+    () => signal?.removeEventListener("abort", cancel)
   )
 }
 

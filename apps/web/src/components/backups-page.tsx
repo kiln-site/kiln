@@ -1017,8 +1017,6 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
     () => backupRunsInfiniteQueryOptions(queryInput),
     [queryInput]
   )
-  const refreshStaleCacheOnMount =
-    queryClient.getQueryState(queryOptions.queryKey)?.isInvalidated ?? false
   const query = useInfiniteQuery(queryOptions)
   const resetKey = JSON.stringify(queryInput)
   const source = useCursorDataTableSource({
@@ -1027,7 +1025,10 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
     resetKey,
   })
   React.useEffect(() => {
-    if (!refreshStaleCacheOnMount) return
+    // A list that changed while it wasn't shown. Without rows, the query
+    // reads it by itself.
+    const cached = queryClient.getQueryState(queryOptions.queryKey)
+    if (!cached?.isInvalidated || cached.data === undefined) return
     const controller = new AbortController()
     forkPromise(
       () =>
@@ -1040,7 +1041,7 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
         )
     )
     return () => controller.abort()
-  }, [queryClient, queryInput, refreshStaleCacheOnMount])
+  }, [queryClient, queryInput, queryOptions])
   const visibleBackups = useBackupsWithDeleteFeedback(
     source.rows,
     deleteFeedbackStore
