@@ -18,6 +18,8 @@ export const AppUptimeCard = React.memo(function AppUptimeCard({
 }) {
   const { data: uptime } = useQuery(appUptimeQueryOptions(appId))
   const [changing, setChanging] = React.useState(false)
+  // Closed for good once someone may no longer change it.
+  if (changing && !uptime?.canManage) setChanging(false)
   if (!uptime) return null
   return (
     <UptimeCard
@@ -42,7 +44,7 @@ export const AppUptimeCard = React.memo(function AppUptimeCard({
         ) : null
       }
     >
-      {changing && uptime.canManage ? (
+      {changing ? (
         <UptimeSettingsDialog uptime={uptime} onOpenChange={setChanging} />
       ) : null}
     </UptimeCard>

@@ -62,10 +62,11 @@ export function UptimePage() {
       [...data.apps].sort((left, right) => appOrder(left) - appOrder(right)),
     [data]
   )
-  // Gone, dialog and all, once someone may no longer change it.
   const changing =
     apps?.find(({ app, canManage }) => canManage && app.id === changingId) ??
     null
+  // Closed for good once it's gone, or someone may no longer change it.
+  if (changingId && apps && !changing) setChangingId(null)
   return (
     <div className="flex flex-col gap-4">
       {relays.length ? (
