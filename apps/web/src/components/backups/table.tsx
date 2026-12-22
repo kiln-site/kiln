@@ -65,7 +65,7 @@ import {
   type DataTableInstance,
 } from "@/lib/data-table"
 import type { DataTableSource } from "@/lib/data-table-source"
-import { refreshBackupRuns } from "@/lib/hearth-realtime"
+import { refreshChangedBackupRuns } from "@/lib/hearth-realtime"
 import { settlePromises } from "@/effect/promise"
 import { deleteBackup } from "@/server/backups"
 import type { BackupRunSort, BackupRunSortDirection } from "@/lib/backup-runs"
@@ -1029,7 +1029,7 @@ export const BackupBulkActions = React.memo(function BackupBulkActions({
       if (deleted.length > 0) {
         selectionStore.deselect(deleted.map((outcome) => outcome.backup.id))
       }
-      await refreshBackupRuns(
+      await refreshChangedBackupRuns(
         queryClient,
         outcomes.map((outcome) => outcome.backup.id)
       )

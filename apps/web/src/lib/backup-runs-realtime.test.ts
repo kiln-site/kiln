@@ -9,6 +9,7 @@ import {
   useCursorDataTableSource,
   type DataTableSource,
 } from "@/lib/data-table-source"
+import { refreshChangedBackupRuns } from "@/lib/hearth-realtime"
 import { createAppQueryClient } from "@/lib/query-client"
 import { backupRunsInfiniteQueryOptions } from "@/lib/query-options"
 import { startRealtimeSync } from "@/lib/realtime-sync"
@@ -25,6 +26,8 @@ const hearth = vi.hoisted(() => ({
   sizes: new Map<string, number>(),
   pageSize: 100,
   reading: Promise.resolve(),
+  // Holds back one backup after it was read.
+  answering: Promise.resolve(),
 }))
 type Filter = {
   data: Pick<BackupRunsQuery, "cursor" | "direction" | "sort" | "status">
@@ -38,7 +41,8 @@ const run = (id: string, { data }: Filter) => {
     data.sort === "size"
       ? (hearth.sizes.get(id) ?? null)
       : [...hearth.statuses.keys()].indexOf(id)
-  return { artifacts: [], id, orderKey: { id, value }, status }
+  const bytes = hearth.sizes.get(id) ?? null
+  return { artifacts: [], bytes, id, orderKey: { id, value }, status }
 }
 // Hearth's order: by value, those without one last, then by ID.
 const inOrder =
@@ -49,14 +53,19 @@ const inOrder =
       if (right.value === null) return -1
     }
     const ascending =
-      (left.value ?? 0) - (right.value ?? 0) || (left.id < right.id ? -1 : 1)
+      (left.value ?? 0) - (right.value ?? 0) ||
+      Number(left.id > right.id) - Number(left.id < right.id)
     return direction === "asc" ? ascending : -ascending
   }
 vi.mock("@/server/backups", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getBackupRunForQuery: async (
     query: Filter & { data: { backupId: string } }
-  ) => run(query.data.backupId, query),
+  ) => {
+    const found = run(query.data.backupId, query)
+    await hearth.answering
+    return found
+  },
   getBackupRunsPage: async (query: Filter) => {
     const { cursor, direction } = query.data
     const compare = inOrder(direction)
@@ -64,10 +73,7 @@ vi.mock("@/server/backups", async (importOriginal) => ({
     const rest = [...hearth.statuses.keys()]
       .flatMap((id) => run(id, query) ?? [])
       .sort((left, right) => compare(left.orderKey, right.orderKey))
-      .filter(
-        ({ id, orderKey }) =>
-          !after || (id !== after.id && compare(orderKey, after) > 0)
-      )
+      .filter(({ orderKey }) => !after || compare(orderKey, after) > 0)
     const items = rest.slice(0, hearth.pageSize)
     const page = {
       items,
@@ -84,6 +90,7 @@ vi.mock("@/server/backups", async (importOriginal) => ({
 
 beforeEach(() => {
   hearth.reading = Promise.resolve()
+  hearth.answering = Promise.resolve()
   hearth.pageSize = 100
   hearth.sizes = new Map()
   // The first of them is the newest.
@@ -148,6 +155,14 @@ function openList(
       hearth.statuses.delete(id)
       changed(id)
     },
+    bytes: (id: string) =>
+      list
+        .getCurrentResult()
+        .data?.pages.flatMap((page) => page.items)
+        .find((item) => item.id === id)?.bytes,
+    /** What an action on this page does once Hearth has made its change. */
+    changedHere: (...backupIds: Array<string>) =>
+      refreshChangedBackupRuns(queryClient, backupIds),
     hide: () => stopList(),
     ids: () =>
       list
@@ -379,12 +394,15 @@ test("a backup sorted by size moves to its place once it finishes", async () => 
     // Its size isn't known yet, so it's last.
     expect(page.ids()).toEqual([second, ...others, first])
 
+    // Seen once the stream has settled, so the rest arrive as live changes.
+    page.finish(second)
+    await vi.waitFor(() => expect(page.statuses()).toContain("available"))
     // It stays there while its size grows, up to what it ends with.
     hearth.sizes.set(first, 25)
-    const shown = page.table()
     page.record(first)
-    await vi.waitFor(() => expect(page.table()).not.toEqual(shown))
+    await vi.waitFor(() => expect(page.bytes(first)).toBe(25))
     expect(page.ids()).toEqual([second, ...others, first])
+
     page.finish(first)
 
     await vi.waitFor(() =>
@@ -437,6 +455,48 @@ test("a backup that belongs where the last loaded one was isn't missed", async (
     await vi.waitFor(() => expect(page.ids()).toContain(added))
     await page.loadMore()
     expect(page.ids()).toEqual([first, added, ...others])
+  } finally {
+    page.close()
+  }
+})
+
+test("a slow answer doesn't bring back a backup that's gone since", async () => {
+  const page = openList()
+  let respond = () => {}
+  try {
+    page.show()
+    await vi.waitFor(() => expect(page.ids()).toEqual(ids))
+    page.finish(first)
+    await vi.waitFor(() => expect(page.statuses()).toContain("available"))
+
+    hearth.answering = new Promise((resolve) => {
+      respond = resolve
+    })
+    const deleting = page.changedHere(second, others[0]!)
+    hearth.answering = Promise.resolve()
+    page.remove(second)
+    await vi.waitFor(() => expect(page.ids()).toEqual([first, ...others]))
+
+    respond()
+    await deleting
+    expect(page.ids()).toEqual([first, ...others])
+  } finally {
+    page.close()
+  }
+})
+
+test("a change made here stands when its list can't be read again", async () => {
+  const page = openList()
+  try {
+    page.show()
+    await vi.waitFor(() => expect(page.ids()).toEqual(ids))
+    hearth.answering = Promise.reject(new Error("Offline"))
+    hearth.reading = Promise.reject(new Error("Offline"))
+
+    await page.changedHere(second)
+
+    expect(page.table().notice?.kind).toBe("stale")
+    expect(page.ids()).toEqual(ids)
   } finally {
     page.close()
   }

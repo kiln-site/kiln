@@ -161,7 +161,7 @@ import type {
   BackupRunSortDirection,
 } from "@/lib/backup-runs"
 import { rereadBackupRuns } from "@/lib/backup-runs-cache"
-import { refreshBackupRuns } from "@/lib/hearth-realtime"
+import { refreshChangedBackupRuns } from "@/lib/hearth-realtime"
 import { forkPromise } from "@/effect/promise"
 import { reportBrowserError } from "@/lib/browser-telemetry"
 type BackupStorage = Awaited<ReturnType<typeof getBackupStorage>>[number]
@@ -1729,7 +1729,7 @@ function CreateBackupDialog({
       })
     },
     onSuccess: async (result, configuration) => {
-      await refreshBackupRuns(queryClient, result.backupIds)
+      await refreshChangedBackupRuns(queryClient, result.backupIds)
       showToast({
         message: result.relayAccepted
           ? `${configuration.name} queued`
@@ -2197,7 +2197,7 @@ function RestoreBackupDialog({
         : restoreInstanceBackup({ data })
     },
     onSuccess: async (result) => {
-      await refreshBackupRuns(queryClient, [
+      await refreshChangedBackupRuns(queryClient, [
         backup.id,
         ...(result.safetyBackupId ? [result.safetyBackupId] : []),
       ])
@@ -2298,10 +2298,10 @@ function DeleteBackupDialog({
       }),
     onError: async () => {
       deleteFeedbackStore.remove([backup.id])
-      await refreshBackupRuns(queryClient, [backup.id])
+      await refreshChangedBackupRuns(queryClient, [backup.id])
     },
     onSuccess: async (result) => {
-      await refreshBackupRuns(queryClient, [backup.id])
+      await refreshChangedBackupRuns(queryClient, [backup.id])
       showToast({
         message: result.forgotten
           ? `${backup.name} forgotten`

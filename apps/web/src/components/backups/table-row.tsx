@@ -46,7 +46,7 @@ import {
   backupShowsArchivedLocalArtifact,
   backupTaskUploadProgressPercent,
 } from "@/lib/backup-progress-presentation"
-import { refreshBackupRuns } from "@/lib/hearth-realtime"
+import { refreshChangedBackupRuns } from "@/lib/hearth-realtime"
 import {
   cancelBackup,
   copyBackupToDestination,
@@ -494,7 +494,7 @@ const CancelBackupButton = React.memo(function CancelBackupButton({
       })
     },
     onSuccess: async () => {
-      await refreshBackupRuns(queryClient, [backup.id])
+      await refreshChangedBackupRuns(queryClient, [backup.id])
       showToast({ message: "Backup cancelled", type: "success" })
     },
   })
@@ -564,7 +564,7 @@ export const BackupNameEditor = React.memo(function BackupNameEditor({
     },
     onSuccess: async (result: { name: string }) => {
       nameStore.set(backupId, result.name)
-      await refreshBackupRuns(queryClient, [backupId])
+      await refreshChangedBackupRuns(queryClient, [backupId])
       setEditing(false)
       showToast({
         message: "Backup renamed",
@@ -716,7 +716,7 @@ export const BackupAvailabilityTags = React.memo(
         })
       },
       onSuccess: async () => {
-        await refreshBackupRuns(queryClient, [backup.id])
+        await refreshChangedBackupRuns(queryClient, [backup.id])
         showToast({
           message: "Backup copy started",
           type: "success",
