@@ -127,6 +127,7 @@ import {
   getSchedules,
   getScheduleVolumeOptions,
 } from "@/server/schedules"
+import { openWithInfiniteQuery } from "@/lib/page-reads"
 import type { RelayFleetSnapshot } from "@/lib/relay-fleet"
 import { readRelayReachability } from "@/lib/relay-reachability"
 import type { ServerNavigationInput } from "@/lib/server-navigation"
@@ -482,17 +483,9 @@ export function adminUsersQueryOptions(search: string) {
   })
 }
 
-// Both Access and Kiln Users open on this list. Wait for the first page
-// alongside the frame on SSR. On client navigation let the page open while
-// it loads, and leave already paginated lists to their mounted observer.
+// Both Access and Kiln Users open on this list.
 export function preloadAdminUsers(queryClient: QueryClient) {
-  const options = adminUsersQueryOptions("")
-  if (queryClient.getQueryData(options.queryKey)) return
-  const loading = queryClient.prefetchInfiniteQuery({
-    ...options,
-    retry: false,
-  })
-  if (import.meta.env.SSR) return loading
+  return openWithInfiniteQuery(queryClient, adminUsersQueryOptions(""))
 }
 
 export function authStateQueryOptions() {

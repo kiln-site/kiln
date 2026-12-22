@@ -19,6 +19,7 @@ import {
   enabledBackupRelays,
   initialBackupOrder,
 } from "@/lib/backup-runs-selection"
+import { openWith } from "@/lib/page-reads"
 import { renderRead } from "@/lib/render-reads"
 import { pageTitle } from "@/lib/page-title"
 
@@ -33,7 +34,7 @@ export const Route = createFileRoute("/_app/backups/runs")({
     search,
     status,
   }),
-  loader: async ({ context: { queryClient }, deps }) => {
+  loader: async ({ cause, context: { queryClient }, deps }) => {
     const directories = {
       app: queryClient.ensureQueryData(appDirectoryQueryOptions()),
       database: queryClient.ensureQueryData(
@@ -44,9 +45,7 @@ export const Route = createFileRoute("/_app/backups/runs")({
         .ensureQueryData(relaysQueryOptions())
         .then(enabledBackupRelays),
     }
-    const loadRuns = async () => {
-      // Local search, sorting and status are owned by the mounted table.
-      if (!import.meta.env.SSR) return
+    const startRuns = async () => {
       const resources = deps.server
         ? await directories[deps.kind ?? "server"]
         : []
@@ -57,21 +56,27 @@ export const Route = createFileRoute("/_app/backups/runs")({
         search: deps.search ?? "",
         status: deps.status,
       })
+      if (queryClient.getQueryData(options.queryKey)) return {}
       // Only a whole App needs the Relay to discover its volumes. Stream
       // that page while the shell renders. Catalog-only reads go in the HTML.
-      if (selection.app) {
-        void queryClient.prefetchInfiniteQuery(
-          renderRead("backup-runs", options)
-        )
-        return
-      }
-      await queryClient.prefetchInfiniteQuery({ ...options, retry: false })
+      const streams = import.meta.env.SSR && Boolean(selection.app)
+      const read = queryClient.prefetchInfiniteQuery(
+        streams
+          ? renderRead("backup-runs", options)
+          : { ...options, retry: false }
+      )
+      // Wrapped, since awaiting this waits for the start and not the read.
+      return streams ? {} : { read }
     }
+    // Once open, the table reads for its own search, sorting and filters.
+    const starting = cause === "stay" ? undefined : startRuns()
     await Promise.all([
       ...Object.values(directories),
       queryClient.ensureQueryData(backupStorageQueryOptions()),
-      loadRuns(),
+      starting,
     ])
+    const runs = await starting
+    if (runs?.read) await openWith(runs.read)
   },
   head: () => ({ meta: [{ title: pageTitle("Backup Runs") }] }),
   component: BackupRunsRoute,

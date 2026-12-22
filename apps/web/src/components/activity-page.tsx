@@ -129,7 +129,8 @@ export interface ActivityFilters {
 }
 
 interface ActivityPageProps {
-  initialData: ActivityData
+  /** Missing while the Relays are still answering. */
+  initialData?: ActivityData
   filterStore: ActivityFiltersStore
   onFiltersChange: (change: Partial<ActivityFilters>) => void
 }
@@ -203,7 +204,13 @@ type ActivityDataStore = ReturnType<typeof createActivityDataStore>
 
 // The parts of the activity response the controls around the table read, so
 // a refetch repaints a control only when its part changed.
-function createActivityDataStore(initialData: ActivityData) {
+const noActivity: ActivityData = {
+  entries: [],
+  relays: [],
+  truncatedRelayIds: [],
+}
+
+function createActivityDataStore(initialData: ActivityData = noActivity) {
   let data = initialData
   let actors = activityActors(initialData)
   let actorsVersion = 0
@@ -349,7 +356,7 @@ const ActivityDataBridge = React.memo(function ActivityDataBridge({
   filterStore: ActivityFiltersStore
   searchStore: DataTableSearchStore
 }) {
-  const data = useActivityData(filterStore)
+  const { data } = useActivityData(filterStore)
   React.useLayoutEffect(() => {
     if (data) dataStore.setData(data)
   }, [data, dataStore])
@@ -1443,7 +1450,7 @@ const ActivityTable = React.memo(function ActivityTable({
   filterStore: ActivityFiltersStore
   searchStore: DataTableSearchStore
 }) {
-  const data = useActivityData(filterStore)
+  const { data, error, refetch } = useActivityData(filterStore)
   const filters = useActivityRowFilters(filterStore)
   const rows = React.useMemo(
     () => (data ? filterActivity(data.entries, filters) : []),
@@ -1451,11 +1458,15 @@ const ActivityTable = React.memo(function ActivityTable({
   )
   const source = React.useMemo(
     (): DataTableSource<ActivityEntry> => ({
-      body: data ? { kind: "ready" } : { kind: "loading" },
+      body: data
+        ? { kind: "ready" }
+        : error
+          ? { kind: "error", error, retry: () => void refetch() }
+          : { kind: "loading" },
       refreshing: false,
       rows,
     }),
-    [data, rows]
+    [data, error, refetch, rows]
   )
   const filtered = activityFilterCount(filters) > 0
   const emptyState = React.useCallback(
@@ -1978,15 +1989,13 @@ function useActivityRowFilters(
   )
 }
 
-function useActivityData(
-  filterStore: ActivityFiltersStore
-): ActivityData | undefined {
+function useActivityData(filterStore: ActivityFiltersStore) {
   const { from, to } = useActivityDateFilters(filterStore)
-  const { data } = useQuery({
+  const { data, error, refetch } = useQuery({
     ...activityQueryOptions(from, to),
     placeholderData: keepPreviousData,
   })
-  return data
+  return { data, error, refetch }
 }
 
 function useActivityDateFilters(filterStore: ActivityFiltersStore): {
