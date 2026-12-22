@@ -7,6 +7,7 @@ import {
   publishPolicyChange,
 } from "@/effect/security-policies"
 import { deleteAlertsEffect } from "@/effect/alerts"
+import { deleteUptimeEffect } from "@/effect/uptime"
 import { deleteInstanceDeploymentsEffect } from "@/effect/app-deployments"
 import {
   instanceGroupOfEffect,
@@ -105,6 +106,7 @@ export const cleanUpDeletedResourceEffect = Effect.fn(
   // What it decided about its updates, and what Kiln found.
   yield* deleteInstanceUpdatesEffect(id)
   yield* deleteAlertsEffect(resource)
+  if (kind === "app") yield* deleteUptimeEffect(id)
   // Its place in a group, and the group when it was the last in it. The
   // rest of the group, on any Relay, hears it left.
   const group = yield* instanceGroupOfEffect(id)

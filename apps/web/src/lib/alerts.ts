@@ -20,6 +20,7 @@ export const alertScopes = {
   "instance.backup-failed": "instance",
   "instance.deploy-failed": "instance",
   "instance.unhealthy": "instance",
+  "instance.unreachable": "instance",
   "kiln.backup-cleanup-failed": "kiln",
   "kiln.backup-failed": "kiln",
   "kiln.update-failed": "kiln",

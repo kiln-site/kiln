@@ -12,6 +12,11 @@ export interface AlertCondition {
    */
   readonly news: boolean
   readonly subject: AlertSubject
+  /**
+   * Alerts that explain this one, by their keys: those told of one that's
+   * open aren't told of this too.
+   */
+  readonly toldBy?: ReadonlyArray<string>
 }
 
 /**

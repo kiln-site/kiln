@@ -1,0 +1,64 @@
+# Uptime
+
+A [health check](health.md) asks an App's containers, on its own Relay, whether
+the App works. Uptime asks whether its visitors reach it: DNS, the
+certificate, the proxy and the network between are all part of the answer. So
+the checks come from outside, from other Relays.
+
+Every App with a web route is checked, unless someone who manages it opts it
+out on its uptime settings.
+
+## A check
+
+Hearth decides what is due and asks; a Relay only asks the address it's given
+(`apps/web/src/uptime/worker.server.ts`, `relay.uptime.check`,
+`apps/relay/src/uptime-check.ts`).
+
+- **What:** the App's primary web route, over HTTPS, with its certificate
+  checked. Someone can choose another path. While the App's Relay is away,
+  Hearth keeps checking the address it last had.
+- **From where:** up to three connected Relays other than the App's own, the
+  same ones each time so their latency compares. An installation with one Relay
+  checks from that one, which says less: it doesn't leave the host's network.
+- **How often:** each minute by default. All Apps one Relay checks go in the same
+  requests, 40 to each.
+- **What passes:** any answer under 500, or one exact status when someone set
+  it. An error of the proxy's own, for want of the App, fails whatever its
+  status. A redirect is an answer and isn't followed.
+
+A Relay is asked for an address another Relay's owner chose, so it only ever
+connects to public ones: `publicLookup` picks the address and the connection
+goes to that one. A name that leads inside is `unknown`, not down.
+
+## From checks to a state
+
+`apps/web/src/uptime/decisions.ts` holds the rules:
+
+- An App is down in one check when more than half of the Relays that can tell
+  say so. A tie is up: one Relay may have trouble of its own.
+- It is `down` after two such checks in a row, or as many as someone chose, and
+  has been since the first of them. A failure that doesn't last counts as
+  nothing.
+- It isn't down before its address answered once. DNS may not be there yet, or
+  a network with one Relay may not reach its own public address. It is
+  `unknown`, and says why.
+- One that someone stopped is `paused`. That isn't downtime.
+
+An App that is `down` opens the [alert](alerts.md) `instance.unreachable`.
+
+## What is kept
+
+| Table            | Holds                                                         |
+| ---------------- | ------------------------------------------------------------- |
+| `uptime_monitor` | The settings of the Apps someone changed; the rest have none  |
+| `uptime_state`   | How each App stands, and what each Relay last saw             |
+| `uptime_bucket`  | Checks passed and failed, and latency, by the hour and the day |
+
+Hours are kept for 8 days and days for 400. A moved App's copy takes over its
+settings and history. A deleted App's go.
+
+## Limits
+
+Hearth runs the checks, so nothing is checked while Hearth is down, and that
+time counts as neither up nor down. An outage of Hearth itself is something
+only a monitor outside this installation can notice.

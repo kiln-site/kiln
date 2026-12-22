@@ -27,7 +27,11 @@ import {
   stuckBackupDeletesSource,
 } from "@/alerts/kiln-sources.server"
 import { watchSourceEffect, type AlertSource } from "@/alerts/worker.server"
-import { deleteAlertsEffect, listAlertsEffect } from "@/effect/alerts"
+import {
+  deleteAlertsEffect,
+  listAlertsEffect,
+  openAlertEffect,
+} from "@/effect/alerts"
 import { Database } from "@/effect/database"
 import { saveNotificationPreferencesEffect } from "@/effect/notification-preferences"
 import {
@@ -552,6 +556,34 @@ describeMysql("alerts", () => {
         yield* watch
         assert.lengthOf(yield* openNames(admin), 0)
         assert.deepStrictEqual(yield* inbox(admin), [])
+      })
+    )
+
+    it.effect("doesn't tell those who know why an App can't be reached", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const sees = yield* watched
+        yield* sees([down(lobby, "Lobby")])
+        const unreachable: AlertCondition = {
+          key: `instance.unreachable:${lobby}`,
+          news: true,
+          subject: {
+            detail: "HTTP 502",
+            kind: "instance.unreachable",
+            resource: { id: lobby, name: "Lobby", relayId, type: "instance" },
+            url: "https://lobby.example.com",
+          },
+          toldBy: [`instance.unhealthy:${relayId}:${lobby}`],
+        }
+        yield* insertUser("newcomer", { role: "admin" })
+        yield* openAlertEffect(unreachable)
+        const kinds = (user: AuthenticatedUser) =>
+          Effect.map(inbox(user), (all) => all.map(({ kind }) => kind))
+        assert.deepStrictEqual(yield* kinds(owner), ["instance.unhealthy"])
+        assert.deepStrictEqual(yield* kinds(person("newcomer", "admin")), [
+          "instance.unreachable",
+        ])
+        assert.lengthOf(yield* openNames(owner), 2)
       })
     )
 

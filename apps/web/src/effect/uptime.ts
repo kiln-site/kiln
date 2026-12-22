@@ -1,0 +1,358 @@
+import type { RowDataPacket } from "mysql2/promise"
+import { Clock, Effect } from "effect"
+
+import { Database } from "@/effect/database"
+import { databaseTable } from "@/lib/database-config"
+import { publishRealtimeChange } from "@/lib/realtime-source.server"
+import {
+  dayMs,
+  hourMs,
+  uptimeDays,
+  uptimeDefaults,
+  uptimeHours,
+  uptimeSettingsSchema,
+  type UptimeBucket,
+  type UptimeSettings,
+  type UptimeState,
+  type UptimeVantage,
+} from "@/lib/uptime"
+import type { UptimeStanding } from "@/uptime/decisions"
+
+const monitorTable = databaseTable("uptime_monitor")
+const stateTable = databaseTable("uptime_state")
+const bucketTable = databaseTable("uptime_bucket")
+
+// Hours are for the last day's chart, and days for a year's uptime.
+const keepHoursMs = 8 * dayMs
+const keepDaysMs = 400 * dayMs
+
+/** How an App stands, and where and from where it was checked. */
+export interface UptimeRecord extends UptimeStanding {
+  readonly appId: string
+  readonly checkedAt: number
+  readonly relayId: string
+  readonly url: string
+  readonly vantages: ReadonlyArray<UptimeVantage>
+}
+
+/** What one check adds to an App's history. */
+export interface UptimeCounts {
+  readonly down: number
+  readonly latencyMs: number | null
+  readonly up: number
+}
+
+/** Has every open tab that shows uptime load it again. */
+export function publishUptimeChange() {
+  publishRealtimeChange({
+    audience: { kind: "authenticated" },
+    topics: ["uptime"],
+    type: "hearth.invalidate",
+  })
+}
+
+interface MonitorRow extends RowDataPacket {
+  app_id: string
+  enabled: number
+  expected_status: number | null
+  failures: number
+  interval_seconds: number
+  path: string | null
+}
+
+/** The settings of the Apps that have any of their own, by App. */
+export const uptimeSettingsEffect = Effect.fnUntraced(function* () {
+  const database = yield* Database
+  const rows = yield* database.queryRows<MonitorRow>(
+    "uptime.settings",
+    `SELECT app_id, enabled, path, expected_status, interval_seconds, failures
+       FROM ${monitorTable}`
+  )
+  return new Map(
+    rows.map((row) => {
+      const read = uptimeSettingsSchema.safeParse({
+        enabled: Boolean(row.enabled),
+        expectedStatus: row.expected_status,
+        failures: row.failures,
+        intervalSeconds: row.interval_seconds,
+        path: row.path,
+      })
+      return [
+        row.app_id,
+        read.success
+          ? read.data
+          : { ...uptimeDefaults, enabled: Boolean(row.enabled) },
+      ] as const
+    })
+  )
+})
+
+/**
+ * Saves how an App is checked. Turned off, it stands nowhere. Turned on, it
+ * waits, without an address, for the worker to check or forget it.
+ */
+export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
+  function* (appId: string, settings: UptimeSettings) {
+    const database = yield* Database
+    const now = yield* Clock.currentTimeMillis
+    yield* database.transaction("uptime.saveSettings", (tx) =>
+      Effect.gen(function* () {
+        yield* tx.execute(
+          `INSERT INTO ${monitorTable}
+             (app_id, enabled, path, expected_status, interval_seconds,
+              failures, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE enabled = VALUES(enabled),
+             path = VALUES(path), expected_status = VALUES(expected_status),
+             interval_seconds = VALUES(interval_seconds),
+             failures = VALUES(failures), updated_at = VALUES(updated_at)`,
+          [
+            appId,
+            settings.enabled ? 1 : 0,
+            settings.path,
+            settings.expectedStatus,
+            settings.intervalSeconds,
+            settings.failures,
+            now,
+          ]
+        )
+        if (settings.enabled)
+          yield* tx.execute(
+            `INSERT IGNORE INTO ${stateTable}
+               (app_id, relay_id, url, state, since, failures, vantages,
+                checked_at)
+             VALUES (?, '', '', 'unknown', ?, 0, '[]', 0)`,
+            [appId, now]
+          )
+        else
+          yield* tx.execute(`DELETE FROM ${stateTable} WHERE app_id = ?`, [
+            appId,
+          ])
+      })
+    )
+  }
+)
+
+interface StateRow extends RowDataPacket {
+  app_id: string
+  checked_at: number | string
+  detail: string | null
+  failing_since: number | string | null
+  failures: number
+  latency_ms: number | null
+  relay_id: string
+  since: number | string
+  state: UptimeState
+  up_at: number | string | null
+  url: string
+  vantages: Array<UptimeVantage> | string
+}
+
+const when = (value: number | string | null) =>
+  value === null ? null : Number(value)
+
+/** How every checked App stands, by App. */
+export const uptimeRecordsEffect = Effect.fnUntraced(function* () {
+  const database = yield* Database
+  const rows = yield* database.queryRows<StateRow>(
+    "uptime.records",
+    `SELECT app_id, relay_id, url, state, detail, since, failures,
+            failing_since, up_at, latency_ms, vantages, checked_at
+       FROM ${stateTable}`
+  )
+  return new Map(
+    rows.map((row) => [
+      row.app_id,
+      {
+        appId: row.app_id,
+        checkedAt: Number(row.checked_at),
+        detail: row.detail,
+        failingSince: when(row.failing_since),
+        failures: row.failures,
+        latencyMs: row.latency_ms,
+        relayId: row.relay_id,
+        since: Number(row.since),
+        state: row.state,
+        upAt: when(row.up_at),
+        url: row.url,
+        // MariaDB gives JSON as text.
+        vantages:
+          typeof row.vantages === "string"
+            ? (JSON.parse(row.vantages) as Array<UptimeVantage>)
+            : row.vantages,
+      } satisfies UptimeRecord,
+    ])
+  )
+})
+
+/** Keeps what one round of checks found, all of it or none. */
+export const recordUptimeEffect = Effect.fnUntraced(function* (
+  records: ReadonlyArray<UptimeRecord & { readonly counts: UptimeCounts }>
+) {
+  if (!records.length) return
+  const database = yield* Database
+  const counted = records.filter(({ counts }) => counts.up || counts.down)
+  yield* database.transaction("uptime.record", (tx) =>
+    Effect.gen(function* () {
+      yield* tx.execute(
+        `INSERT INTO ${stateTable}
+           (app_id, relay_id, url, state, detail, since, failures,
+            failing_since, up_at, latency_ms, vantages, checked_at)
+         VALUES ${records.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}
+         ON DUPLICATE KEY UPDATE relay_id = VALUES(relay_id),
+           url = VALUES(url), state = VALUES(state), detail = VALUES(detail),
+           since = VALUES(since), failures = VALUES(failures),
+           failing_since = VALUES(failing_since), up_at = VALUES(up_at),
+           latency_ms = VALUES(latency_ms), vantages = VALUES(vantages),
+           checked_at = VALUES(checked_at)`,
+        records.flatMap((record) => [
+          record.appId,
+          record.relayId,
+          record.url,
+          record.state,
+          record.detail,
+          record.since,
+          record.failures,
+          record.failingSince,
+          record.upAt,
+          record.latencyMs,
+          JSON.stringify(record.vantages),
+          record.checkedAt,
+        ])
+      )
+      if (!counted.length) return
+      const buckets = counted.flatMap(({ appId, checkedAt, counts }) =>
+        (
+          [
+            ["hour", hourMs],
+            ["day", dayMs],
+          ] as const
+        ).map(([span, length]) => [
+          appId,
+          span,
+          checkedAt - (checkedAt % length),
+          counts.up,
+          counts.down,
+          counts.latencyMs ?? 0,
+          counts.latencyMs === null ? 0 : 1,
+        ])
+      )
+      yield* tx.execute(
+        `INSERT INTO ${bucketTable}
+           (app_id, span, starts_at, up_checks, down_checks, latency_ms_sum,
+            latency_checks)
+         VALUES ${buckets.map(() => "(?, ?, ?, ?, ?, ?, ?)").join(", ")}
+         ON DUPLICATE KEY UPDATE up_checks = up_checks + VALUES(up_checks),
+           down_checks = down_checks + VALUES(down_checks),
+           latency_ms_sum = latency_ms_sum + VALUES(latency_ms_sum),
+           latency_checks = latency_checks + VALUES(latency_checks)`,
+        buckets.flat()
+      )
+    })
+  )
+})
+
+/** Apps no longer checked, as when their last web route went. */
+export const forgetUptimeRecordsEffect = Effect.fnUntraced(function* (
+  appIds: ReadonlyArray<string>
+) {
+  if (!appIds.length) return
+  const database = yield* Database
+  yield* database.execute(
+    "uptime.forget",
+    `DELETE FROM ${stateTable}
+      WHERE app_id IN (${appIds.map(() => "?").join(", ")})`,
+    [...appIds]
+  )
+})
+
+interface BucketRow extends RowDataPacket {
+  app_id: string
+  down_checks: number
+  latency_checks: number
+  latency_ms_sum: number | string
+  span: "day" | "hour"
+  starts_at: number | string
+  up_checks: number
+}
+
+/** The last day's hours and the last month's days of these Apps. */
+export const uptimeHistoryEffect = Effect.fn("uptime.history")(function* (
+  appIds: ReadonlyArray<string>
+) {
+  const history = new Map<
+    string,
+    { days: Array<UptimeBucket>; hours: Array<UptimeBucket> }
+  >()
+  if (!appIds.length) return history
+  const database = yield* Database
+  const now = yield* Clock.currentTimeMillis
+  const rows = yield* database.queryRows<BucketRow>(
+    "uptime.history",
+    `SELECT app_id, span, starts_at, up_checks, down_checks, latency_ms_sum,
+            latency_checks
+       FROM ${bucketTable}
+      WHERE app_id IN (${appIds.map(() => "?").join(", ")})
+        AND ((span = 'hour' AND starts_at > ?) OR (span = 'day' AND starts_at > ?))
+      ORDER BY starts_at`,
+    [...appIds, now - uptimeHours * hourMs, now - uptimeDays * dayMs]
+  )
+  for (const row of rows) {
+    const app = history.get(row.app_id) ?? { days: [], hours: [] }
+    history.set(row.app_id, app)
+    app[row.span === "day" ? "days" : "hours"].push({
+      down: row.down_checks,
+      latencyMs: row.latency_checks
+        ? Math.round(Number(row.latency_ms_sum) / row.latency_checks)
+        : null,
+      startsAt: Number(row.starts_at),
+      up: row.up_checks,
+    })
+  }
+  return history
+})
+
+/** Forgets everything about a deleted App's uptime. */
+export const deleteUptimeEffect = Effect.fn("uptime.delete")(function* (
+  appId: string
+) {
+  const database = yield* Database
+  for (const table of [monitorTable, stateTable, bucketTable])
+    yield* database.execute(
+      "uptime.delete",
+      `DELETE FROM ${table} WHERE app_id = ?`,
+      [appId]
+    )
+})
+
+/** Gives a moved App's copy the uptime of the App it replaces. */
+export const moveUptimeEffect = Effect.fn("uptime.move")(function* (
+  fromId: string,
+  toId: string
+) {
+  const database = yield* Database
+  // What the copy already has, from a run cut short, stays.
+  for (const table of [monitorTable, bucketTable])
+    yield* database.execute(
+      "uptime.move",
+      `UPDATE IGNORE ${table} SET app_id = ? WHERE app_id = ?`,
+      [toId, fromId]
+    )
+  yield* database.execute(
+    "uptime.move",
+    `DELETE FROM ${stateTable} WHERE app_id = ?`,
+    [fromId]
+  )
+})
+
+/** Forgets history past its keeping. */
+export const pruneUptimeEffect = Effect.fn("uptime.prune")(function* () {
+  const database = yield* Database
+  const now = yield* Clock.currentTimeMillis
+  yield* database.execute(
+    "uptime.prune",
+    `DELETE FROM ${bucketTable}
+      WHERE (span = 'hour' AND starts_at < ?) OR (span = 'day' AND starts_at < ?)`,
+    [now - keepHoursMs, now - keepDaysMs]
+  )
+})

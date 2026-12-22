@@ -112,6 +112,10 @@ export function notificationTitle(content: NotificationContent): string {
         ? `Your ${type} is down`
         : `Your ${type} is unhealthy`
     }
+    case "instance.unreachable":
+      return content.resolvedAt === null
+        ? `Your ${resourceTypeLabels[content.resource.type]} can't be reached`
+        : `Your ${resourceTypeLabels[content.resource.type]} can be reached again`
     case "relay.offline":
       return content.resolvedAt === null
         ? "Your Relay is offline"
@@ -164,6 +168,8 @@ export function alertTitle(alert: AlertContent): {
       return { detail, subject, title: "Deployment failed" }
     case "instance.backup-failed":
       return { detail, subject, title: "Backup failed" }
+    case "instance.unreachable":
+      return { detail, subject, title: "Unreachable" }
     case "relay.offline":
       return { detail, subject, title: "Offline" }
     case "kiln.update-failed":
@@ -227,6 +233,7 @@ export function notificationDetail(
       return `${count === 1 ? label : `Up to ${label.toLowerCase()}`} in ${where}${exploited}`
     }
     case "instance.unhealthy":
+    case "instance.unreachable":
     case "relay.offline":
       return content.resolvedAt === null
         ? named(content)

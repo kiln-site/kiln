@@ -16,6 +16,7 @@ There are two scopes, and a kind of alert belongs to one of them
 | Kind                         | Opens when                                                    | Resolves when                          |
 | ---------------------------- | ------------------------------------------------------------- | -------------------------------------- |
 | `instance.unhealthy`         | It fails its [health check](health.md), or is down, a minute  | It has been healthy for a minute       |
+| `instance.unreachable`       | An App is [down](uptime.md) for its visitors                  | It can be reached again                |
 | `instance.deploy-failed`     | Its newest deployment failed                                  | A newer one succeeds                   |
 | `instance.backup-failed`     | Its newest backup, or one of its copies, failed               | A newer one is complete                |
 | `relay.offline`              | Hearth can't reach an enabled Relay for two minutes           | It's connected again                   |
@@ -67,6 +68,11 @@ notifies no one again. Whoever started a failed deployment isn't told of it.
 
 A failed backup of a volume only one App uses is that App's alert. Its Relay
 says which Apps use a volume, so nothing changes while it can't.
+
+One failure can open several alerts: an App whose Relay went away can't be
+reached either. A condition names the alerts that explain it (`toldBy`), and
+whoever was told of one of those isn't told again. The alert itself still
+opens, for the record.
 
 A `kiln` alert about a Relay names it as its `resource`: those who can read
 the Relay see and hear that it's offline, and those who can update it the rest,

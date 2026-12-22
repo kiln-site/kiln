@@ -41,14 +41,23 @@ export function isPublicAddress(address: string): boolean {
   )
 }
 
-// What was checked is what's connected to.
-const publicLookup: LookupFunction = (hostname, options, callback) => {
+/** The code `publicLookup` fails with when a name leads only inside. */
+export const NO_PUBLIC_ADDRESS = "ERR_NO_PUBLIC_ADDRESS"
+
+/** Finds only a name's public addresses: what's checked is connected to. */
+export const publicLookup: LookupFunction = (hostname, options, callback) => {
   lookup(hostname, { ...options, all: true }, (cause, addresses) => {
     const open = (addresses ?? []).filter(({ address }) =>
       isPublicAddress(address)
     )
     if (cause || open.length === 0) {
-      callback(cause ?? new Error("No public address"), "")
+      callback(
+        cause ??
+          Object.assign(new Error("No public address"), {
+            code: NO_PUBLIC_ADDRESS,
+          }),
+        ""
+      )
     } else if (options.all) {
       callback(null, open)
     } else {

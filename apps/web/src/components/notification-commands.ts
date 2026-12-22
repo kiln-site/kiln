@@ -112,6 +112,7 @@ export function notificationCommands(
     case "access.removed":
       return []
     case "instance.unhealthy":
+    case "instance.unreachable":
     case "relay.offline":
       return open(notificationHref(content, platformAdmin))
     case "instance.deploy-failed":

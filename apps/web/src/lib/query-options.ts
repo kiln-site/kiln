@@ -147,6 +147,7 @@ import {
   getServerNavigation,
 } from "@/server/infra-directory"
 import { alertPageSize, type AlertScope } from "@/lib/alerts"
+import { getUptime } from "@/server/uptime"
 import { getAlerts } from "@/server/alerts"
 import {
   getAppDeployments,
@@ -188,6 +189,11 @@ const disconnectedRelayPollDelayMs = 15_000
 const relayPollHeaders = { "x-kiln-request-purpose": "relay-poll" }
 
 export const queryKeys = {
+  uptime: {
+    all: ["uptime"] as const,
+    app: (appId: string) => ["uptime", "app", appId] as const,
+    list: ["uptime", "list"] as const,
+  },
   alerts: {
     all: ["alerts"] as const,
     open: ["alerts", "open"] as const,
@@ -1884,6 +1890,29 @@ export function relayFileActivityQueryOptions(
         getRelayFileActivity({ data: { instanceId, relayId }, signal })
       ),
     staleTime: 15_000,
+  })
+}
+
+// Checks go by every minute, and only a change of state wakes the page.
+const uptimeRefreshMs = 60_000
+
+/** How reachable each App this person can see is. */
+export function uptimeQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.uptime.list,
+    queryFn: () => getUptime({ data: {} }),
+    refetchInterval: uptimeRefreshMs,
+    staleTime: uptimeRefreshMs,
+  })
+}
+
+/** How reachable one App is, or null when it isn't checked. */
+export function appUptimeQueryOptions(appId: string) {
+  return queryOptions({
+    queryKey: queryKeys.uptime.app(appId),
+    queryFn: async () => (await getUptime({ data: { appId } }))[0] ?? null,
+    refetchInterval: uptimeRefreshMs,
+    staleTime: uptimeRefreshMs,
   })
 }
 

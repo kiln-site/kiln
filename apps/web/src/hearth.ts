@@ -48,6 +48,7 @@ import {
   failedBackupsSource,
   failedDeploymentsSource,
   instanceHealthSource,
+  unreachableAppsSource,
 } from "./alerts/instance-sources.server"
 import {
   failedKilnBackupsSource,
@@ -55,6 +56,7 @@ import {
   offlineRelaysSource,
   stuckBackupDeletesSource,
 } from "./alerts/kiln-sources.server"
+import { startUptimeChecks } from "./uptime/worker.server"
 import { startAlerts } from "./alerts/worker.server"
 import { startDiskLimitWarnings } from "./lib/disk-limit-warnings.server"
 import { startNotificationPushes } from "./lib/notification-pushes.server"
@@ -229,11 +231,13 @@ startAlerts([
   instanceHealthSource,
   failedDeploymentsSource,
   failedBackupsSource,
+  unreachableAppsSource,
   offlineRelaysSource,
   failedUpdatesSource,
   failedKilnBackupsSource,
   stuckBackupDeletesSource,
 ])
+startUptimeChecks()
 startNotificationPushes()
 startBackupMaintenance()
 startDnsWorker()

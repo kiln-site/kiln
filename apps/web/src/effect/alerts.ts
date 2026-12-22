@@ -78,11 +78,27 @@ export const openAlertsEffect = Effect.fnUntraced(function* (
   )
 })
 
+/** Whoever was told of any of these alerts that are open, by their keys. */
+const toldOfEffect = Effect.fnUntraced(function* (keys: ReadonlyArray<string>) {
+  if (!keys.length) return new Set<string>()
+  const database = yield* Database
+  const rows = yield* database.queryRows<RowDataPacket & { user_id: string }>(
+    "alerts.toldOf",
+    `SELECT DISTINCT notification.user_id
+       FROM ${databaseTable("alert")} alert
+       JOIN ${databaseTable("notification")} notification
+         ON notification.source_key = CONCAT('alert:', alert.id)
+      WHERE alert.open_key IN (${keys.map(() => "?").join(", ")})`,
+    [...keys]
+  )
+  return new Set(rows.map((row) => row.user_id))
+})
+
 /** Opens an alert and tells whoever should hear of it. */
 export const openAlertEffect = Effect.fn("alerts.open")(function* (
   condition: AlertCondition
 ) {
-  const { actorUserId, key, subject } = condition
+  const { actorUserId, key, subject, toldBy } = condition
   const database = yield* Database
   const openedAt = yield* Clock.currentTimeMillis
   const alertId = randomUUID()
@@ -96,7 +112,10 @@ export const openAlertEffect = Effect.fn("alerts.open")(function* (
     openedAt,
     resolvedAt: null,
   }
-  const wanted = yield* alertAudienceEffect(content)
+  const know = yield* toldOfEffect(toldBy ?? [])
+  const wanted = (yield* alertAudienceEffect(content)).filter(
+    (userId) => !know.has(userId)
+  )
   const { kind, ...data } = subject
   const resource = alertResource(subject)
   const told = yield* database.transaction("alerts.open", (tx) =>
@@ -211,6 +230,7 @@ export const endAlertEffect = Effect.fn("alerts.end")(function* (
 /** A deployment or backup that works again says so for itself. */
 const recoveryIsNews: ReadonlySet<AlertKind> = new Set([
   "instance.unhealthy",
+  "instance.unreachable",
   "relay.offline",
 ])
 

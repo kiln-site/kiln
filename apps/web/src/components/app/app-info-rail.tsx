@@ -148,6 +148,7 @@ const noNotificationKinds: ReadonlyArray<NotificationKind> = []
 // Its deployments, updates and vulnerabilities are for those who manage it.
 const readerNotificationKinds: ReadonlyArray<NotificationKind> = [
   "instance.unhealthy",
+  "instance.unreachable",
   "instance.backup-failed",
 ]
 

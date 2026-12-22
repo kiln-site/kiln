@@ -170,6 +170,13 @@ export const notificationContentSchema = z.discriminatedUnion("kind", [
     kind: z.literal("instance.backup-failed"),
     resource: notificationResourceSchema,
   }),
+  // An App's visitors can't reach it, as other Relays see it.
+  z.object({
+    ...alertFields,
+    kind: z.literal("instance.unreachable"),
+    resource: notificationResourceSchema,
+    url: z.string(),
+  }),
   // Hearth can't reach a Relay, so nothing on it can be managed.
   z.object({
     ...alertFields,
