@@ -326,9 +326,6 @@ export async function relayHarness(
 export async function scheduleWorker(harness: RelayHarness) {
   const directory = await mkdtemp(join(tmpdir(), "kiln-relay-schedules-"))
   const manager = await ScheduleManager.make({
-    enqueueBackup: async () => {
-      throw new Error("not used")
-    },
     findInstance: (instanceId) => harness.docker.findInstance(instanceId),
     findVolume: async () => null,
     getBackup: async () => null,
@@ -338,6 +335,9 @@ export async function scheduleWorker(harness: RelayHarness) {
     listDatabaseIds: async () =>
       new Set((await harness.databases.list()).map(({ id }) => id)),
     platformTargetId: () => "platform",
+    takeBackups: async () => {
+      throw new Error("not used")
+    },
     powerIntent: (kind, id) => harness.power.intent(kind, id),
     relayId: "relay-a",
     runContainerCommand: (target, command) =>

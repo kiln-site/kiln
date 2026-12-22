@@ -143,6 +143,39 @@ plain read first would let two hold it shared, each waiting for the other to
 let go, and the database would end one. `hearth.database.deadlocks`, by
 `db.operation`, counts any it ends.
 
+### Backups that overlap
+
+Two backups are the same when they take the same target, the same way (full or
+incremental, live or stopped) and to the same destinations. One is enough, so
+the same backup is never waiting twice for one target:
+
+| The same backup is | Asked for by a person | Due on a schedule |
+| --- | --- | --- |
+| Waiting to start | Given that one | Waits for that one |
+| Running | Asked first: back up after it, or cancel it and start theirs | Waits for that one if it started once the step was due; otherwise takes its own after it |
+
+A different backup of the same target runs after the one running. A person's
+check is made with the policy row locked (`waitingBackups` in
+`apps/web/src/effect/backup-overlaps.ts`), so of two asked for at once, one is
+made. A schedule's is made in the Relay's journal
+([Schedules](schedules.md#how-an-occurrence-runs)). Nothing marks a target as
+busy: it is while it has a create queued or running, so a backup that breaks
+leaves nothing to clear.
+
+A Relay makes its schedules' backups itself and Hearth hears of them when it
+next asks. So when Hearth knows of no such backup running, it asks the Relay
+before it says so, for up to two seconds (`hearOfBackupsEffect`). A Relay that
+doesn't answer is taken as Hearth last knew it. Then, or when a person and a
+schedule ask in the same moment, two may be made, which run one after the
+other.
+
+A backup before a restore or a deletion is never shared, since it has to hold
+what was there at that moment. The backups of a stopped batch are shared only
+when another batch of the Relay takes exactly the same ones, since they agree
+with each other only within one stopped window. A backup the Relay makes for a
+schedule leaves nothing out, so where the target has exclusions, a person's
+is a different backup.
+
 ## Catalog and policy
 
 A backup records its Relay, target kind and ID, artifact kind, reason, storage

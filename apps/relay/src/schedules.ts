@@ -1,14 +1,11 @@
 import { access, readFile, rename, unlink } from "node:fs/promises"
 import { resolve } from "node:path"
 
-import { Data, Effect, Result, Schedule, Semaphore } from "effect"
+import { Data, Effect, Option, Result, Schedule, Semaphore } from "effect"
 import type { Fiber } from "effect"
 import { z } from "zod"
 
-import {
-  type BackupTaskInput,
-  type RelayBackupTask,
-} from "@workspace/contracts"
+import type { RelayBackupTask } from "@workspace/contracts"
 import {
   nextScheduleOccurrence,
   resolveScheduleBackupName,
@@ -34,6 +31,7 @@ import {
   type ScheduleRun,
 } from "@workspace/contracts/schedules"
 
+import type { ScheduledBackupInput } from "./backup-sharing.js"
 import {
   legacyScheduleStateSchema,
   type RelayScheduleState,
@@ -87,6 +85,13 @@ class ScheduledBackupWaitError extends Data.TaggedError(
   readonly taskId: string
 }> {}
 
+// A backup a step would share rather than take its own can't stand for it:
+// it was cancelled, as when someone starts theirs over, or it had started
+// before the step was due.
+class SharedBackupUnfitError extends Data.TaggedError(
+  "SharedBackupUnfitError"
+)<{ readonly taskId: string }> {}
+
 class BucketBackupRefusedError extends Data.TaggedError(
   "BucketBackupRefusedError"
 )<{
@@ -94,7 +99,14 @@ class BucketBackupRefusedError extends Data.TaggedError(
 }> {}
 
 export interface ScheduleManagerOptions {
-  readonly enqueueBackup: (input: BackupTaskInput) => Promise<RelayBackupTask>
+  /**
+   * The backups a step waits for, in the order asked: its own, queued, or
+   * the same one already waiting or taken since `dueAt` in its place.
+   */
+  readonly takeBackups: (
+    inputs: ReadonlyArray<ScheduledBackupInput>,
+    dueAt: number
+  ) => Promise<ReadonlyArray<RelayBackupTask>>
   readonly findInstance: (instanceId: string) => Promise<object | null>
   readonly findVolume: (volumeId: string) => Promise<object | null>
   readonly forkEffect?: (
@@ -157,6 +169,14 @@ export class ScheduleManager {
   readonly #options: ScheduleManagerOptions
   readonly #semaphore = Semaphore.makeUnsafe(1)
   readonly #bootAt = Date.now()
+  /** Bucket backups schedules have asked Hearth for, by what they back up. */
+  readonly #bucketBackups = new Map<
+    string,
+    {
+      readonly scheduleId: string
+      readonly taken: Promise<ReadonlyArray<TakenBucketBackup>>
+    }
+  >()
   /** Occurrences a restart cut short, to carry on once the Relay is up. */
   #unfinished: ReadonlyArray<ScheduleOccurrence> = []
   #nextRunAt: number | null | undefined
@@ -358,9 +378,15 @@ export class ScheduleManager {
     signal?: AbortSignal
   ) {
     const startedAt = Date.now()
+    // A step that changes a target's power or runs a command there mustn't
+    // come between another schedule's, so those schedules take turns at a
+    // target. Backups line up in the Relay's queue on their own, so a
+    // schedule of them alone keeps out only another run of itself: due with
+    // another schedule, it still takes its backup rather than skip it.
+    const reservedFor = takesOnlyBackups(schedule) ? `${schedule.id}:` : ""
     const targetStates = schedule.targets.map(
       (target): TargetExecutionState => {
-        const activeKey = `${target.kind}:${target.id}`
+        const activeKey = `${reservedFor}${target.kind}:${target.id}`
         const overlapping = this.#activeTargets.has(activeKey)
         if (!overlapping) this.#activeTargets.add(activeKey)
         return {
@@ -456,6 +482,10 @@ export class ScheduleManager {
           signal ? { signal } : undefined
         )
 
+        // A backup serves this occurrence if it started since then: since it
+        // was due, or since its last step that wasn't a backup, so one from
+        // before the step that stopped a server isn't taken for one after.
+        let dueAt = scheduledAt
         // Actions execute as ordered phases. A wait pauses the sequence once;
         // target work is still bounded by the normal concurrency limit.
         for (const action of schedule.actions) {
@@ -493,6 +523,7 @@ export class ScheduleManager {
               )
             )
             if (Result.isSuccess(waitResult)) {
+              dueAt = Date.now()
               sequenceAttempts.push(
                 sequenceAttempt({
                   action,
@@ -550,6 +581,7 @@ export class ScheduleManager {
                     sequenceFailure,
                     recordProgress,
                     together,
+                    dueAt,
                     signal
                   )
                 ),
@@ -557,6 +589,7 @@ export class ScheduleManager {
             ),
             signal ? { signal } : undefined
           )
+          if (action.type !== "backup") dueAt = Date.now()
         }
         return targetStates.map((state) =>
           targetRun(schedule.id, scheduledAt, state)
@@ -628,6 +661,7 @@ export class ScheduleManager {
     sequenceFailure: string | null,
     recordProgress: (required: boolean) => Promise<boolean>,
     together: StoppedTogether | null,
+    dueAt: number,
     signal?: AbortSignal
   ) {
     if (state.activeKey === null) return
@@ -809,6 +843,7 @@ export class ScheduleManager {
                 scheduledAt,
                 state.powerIntent,
                 together,
+                dueAt,
                 signal
               )
             )
@@ -904,6 +939,7 @@ export class ScheduleManager {
     scheduledAt: number,
     powerIntent: string,
     together: StoppedTogether | null,
+    dueAt: number,
     signal?: AbortSignal
   ): Promise<ContainerCommandResult | undefined> {
     if (action.type === "console_command") {
@@ -953,30 +989,33 @@ export class ScheduleManager {
           target,
           together,
           scheduledAt,
+          dueAt,
           signal
         )
         return
       }
       if (backupExecution(action, target)?.destination?.kind === "s3") {
         const member = { targetId: target.id, targetKind: target.kind }
-        const taken = await this.#takeBucketBackups({
-          actionId: action.id,
-          members: [member],
-          revision: schedule.revision,
-          scheduledAt,
-          scheduleId: schedule.id,
-        })
-        await Effect.runPromise(
-          this.#waitForBucketBackup(takenTaskId(taken, member)),
-          signal ? { signal } : undefined
+        await this.#backUpToBucket(
+          action,
+          {
+            actionId: action.id,
+            members: [member],
+            revision: schedule.revision,
+            scheduledAt,
+            scheduleId: schedule.id,
+          },
+          [member],
+          dueAt,
+          signal
         )
         return
       }
-      const input = this.#targetBackup(schedule, action, target, scheduledAt)
-      const queued = await this.#options.enqueueBackup(input)
-      await Effect.runPromise(
-        this.#waitForBackup(queued),
-        signal ? { signal } : undefined
+      await this.#backUp(
+        [this.#targetBackup(schedule, action, target, scheduledAt)],
+        () => true,
+        dueAt,
+        signal
       )
     }
   }
@@ -988,7 +1027,7 @@ export class ScheduleManager {
     action: Extract<TargetScheduleAction, { type: "backup" }>,
     target: ScheduleTarget,
     scheduledAt: number
-  ): Extract<BackupTaskInput, { kind: "create" }> {
+  ): ScheduledBackupInput {
     // An App is backed up as its volumes, and a volume with the Apps of
     // the step that use it (`#backUpTogether`).
     if (target.kind === "app" || target.kind === "volume") {
@@ -1100,6 +1139,7 @@ export class ScheduleManager {
     target: ScheduleTarget,
     together: StoppedTogether | null,
     scheduledAt: number,
+    dueAt: number,
     signal?: AbortSignal
   ) {
     const whole =
@@ -1181,31 +1221,26 @@ export class ScheduleManager {
           targetKind: "database" as const,
         })),
       ]
-      const taken = await this.#takeBucketBackups({
-        actionId: action.id,
-        members: asked,
-        revision: schedule.revision,
-        scheduledAt,
-        scheduleId: schedule.id,
-        together: true,
-      })
-      await Effect.runPromise(
-        Effect.all(
-          asked
-            .filter(own)
-            .map((member) =>
-              this.#waitForBucketBackup(takenTaskId(taken, member))
-            ),
-          { concurrency: "unbounded", discard: true }
-        ),
-        signal ? { signal } : undefined
+      await this.#backUpToBucket(
+        action,
+        {
+          actionId: action.id,
+          members: asked,
+          revision: schedule.revision,
+          scheduledAt,
+          scheduleId: schedule.id,
+          together: true,
+        },
+        asked.filter(own),
+        dueAt,
+        signal
       )
       return
     }
     const stopped = action.consistency === "stopped"
     const batch =
       stopped && members >= 2 ? { batch: { id: batchId, size: members } } : {}
-    const volumes = executions.map((execution): BackupTaskInput => {
+    const volumes = executions.map((execution): ScheduledBackupInput => {
       // The App a volume's backup is named for: the first of those that
       // use it, whichever App asks.
       const of = [...(execution.appIds ?? [])].sort()[0] ?? execution.targetId
@@ -1256,7 +1291,7 @@ export class ScheduleManager {
       }
     })
     // A database of the batch is dumped within its stopped window.
-    const dumps = databases.map((database): BackupTaskInput => {
+    const dumps = databases.map((database): ScheduledBackupInput => {
       const input = this.#targetBackup(schedule, action, database, scheduledAt)
       return {
         ...input,
@@ -1269,13 +1304,109 @@ export class ScheduleManager {
     // window starts only once its whole batch has arrived. Each target of
     // a batch queues the same tasks, by the same IDs: the first makes
     // them, and the others, now or after a restart, find them there.
-    const queued = await Promise.all(
-      [...volumes, ...dumps].map((input) => this.#options.enqueueBackup(input))
-    )
-    await Effect.runPromise(
-      Effect.all(
-        queued.filter(own).map((task) => this.#waitForBackup(task)),
+    await this.#backUp([...volumes, ...dumps], own, dueAt, signal)
+  }
+
+  // Takes a step's backups, or shares the same ones already waiting or taken
+  // since it was due, and waits for those `own` picks out. One shared that is
+  // cancelled is no answer for this step, so it asks again.
+  #backUp(
+    inputs: ReadonlyArray<ScheduledBackupInput>,
+    own: (input: ScheduledBackupInput, index: number) => boolean | undefined,
+    dueAt: number,
+    signal?: AbortSignal
+  ) {
+    const attempt = Effect.gen({ self: this }, function* () {
+      const tasks = yield* promiseEffect(() =>
+        this.#options.takeBackups(inputs, dueAt)
+      )
+      yield* Effect.all(
+        inputs.flatMap((input, index) => {
+          const task = tasks[index]
+          return task && own(input, index)
+            ? [this.#waitForBackup(task, task.taskId !== input.taskId)]
+            : []
+        }),
         { concurrency: "unbounded", discard: true }
+      )
+    })
+    return Effect.runPromise(
+      attempt.pipe(
+        Effect.retry({
+          while: (cause) => cause instanceof SharedBackupUnfitError,
+        })
+      ),
+      signal ? { signal } : undefined
+    )
+  }
+
+  // As `#backUp`, for full backups to a bucket. Hearth makes those, so what
+  // this Relay knows of another schedule's is that it asked for them.
+  async #backUpToBucket(
+    action: Extract<TargetScheduleAction, { type: "backup" }>,
+    request: ScheduledBucketBackupRequest,
+    own: ReadonlyArray<ScheduledBucketBackupRequest["members"][number]>,
+    dueAt: number,
+    signal?: AbortSignal
+  ) {
+    const work = JSON.stringify([
+      action.destination,
+      action.consistency ?? "live",
+      request.members
+        .map(({ targetId, targetKind }) => `${targetKind}:${targetId}`)
+        .sort(),
+    ])
+    const waitForOwn = (
+      taken: ReadonlyArray<TakenBucketBackup>,
+      shared: boolean
+    ) =>
+      Effect.all(
+        own.map((member) =>
+          this.#bucketBackupArrival(takenTaskId(taken, member)).pipe(
+            Effect.flatMap((task) =>
+              shared && task.startedAt !== null && task.startedAt < dueAt
+                ? Effect.fail(
+                    new SharedBackupUnfitError({ taskId: task.taskId })
+                  )
+                : this.#waitForBackup(task, shared)
+            )
+          )
+        ),
+        { concurrency: "unbounded", discard: true }
+      )
+    // Others share it only while it's under way, and until it proves unfit.
+    const forget = (entry: { readonly taken: Promise<unknown> }) =>
+      Effect.sync(() => {
+        if (this.#bucketBackups.get(work) === entry) {
+          this.#bucketBackups.delete(work)
+        }
+      })
+    const attempt = Effect.gen({ self: this }, function* () {
+      const other = this.#bucketBackups.get(work)
+      if (other && other.scheduleId !== request.scheduleId) {
+        // One Hearth refused that schedule may still be this one's to take.
+        const taken = yield* Effect.option(promiseEffect(() => other.taken))
+        if (Option.isSome(taken)) {
+          return yield* waitForOwn(taken.value, true).pipe(
+            Effect.tapErrorTag("SharedBackupUnfitError", () => forget(other))
+          )
+        }
+      }
+      const asked = {
+        scheduleId: request.scheduleId,
+        taken: this.#takeBucketBackups(request),
+      }
+      this.#bucketBackups.set(work, asked)
+      return yield* promiseEffect(() => asked.taken).pipe(
+        Effect.flatMap((taken) => waitForOwn(taken, false)),
+        Effect.ensuring(forget(asked))
+      )
+    })
+    await Effect.runPromise(
+      attempt.pipe(
+        Effect.retry({
+          while: (cause) => cause instanceof SharedBackupUnfitError,
+        })
       ),
       signal ? { signal } : undefined
     )
@@ -1298,9 +1429,9 @@ export class ScheduleManager {
   // A bucket backup Hearth took arrives as a manual one does, sent by
   // Hearth, so there is nothing to wait on until it has. One that hasn't
   // within a few minutes fails its step; Hearth still sends it when it can.
-  #waitForBucketBackup(taskId: string) {
+  #bucketBackupArrival(taskId: string) {
     const getBackup = this.#options.getBackup
-    const arrived = Effect.gen(function* () {
+    return Effect.gen(function* () {
       for (;;) {
         const task = yield* Effect.tryPromise({
           try: () => getBackup(taskId),
@@ -1326,10 +1457,10 @@ export class ScheduleManager {
           ),
       })
     )
-    return arrived.pipe(Effect.flatMap((task) => this.#waitForBackup(task)))
   }
 
-  #waitForBackup(initial: RelayBackupTask) {
+  // `shared` is one something else asked for (`#backUp`).
+  #waitForBackup(initial: RelayBackupTask, shared: boolean) {
     const getBackup = this.#options.getBackup
     const poll = Effect.gen(function* () {
       let task: RelayBackupTask | null = initial
@@ -1350,6 +1481,9 @@ export class ScheduleManager {
             taskId: initial.taskId,
           })
         }
+      }
+      if (shared && task.status === "cancelled") {
+        return yield* new SharedBackupUnfitError({ taskId: initial.taskId })
       }
       if (task.status !== "succeeded") {
         return yield* new ScheduledBackupWaitError({
@@ -1469,6 +1603,12 @@ function sequenceAttempt(input: {
     startedAt: input.startedAt,
     status: input.status,
   }
+}
+
+function takesOnlyBackups(schedule: RelayScheduleProjection) {
+  return schedule.actions.every(
+    ({ type }) => type === "backup" || type === "wait"
+  )
 }
 
 function targetRun(

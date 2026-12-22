@@ -41,7 +41,6 @@ import {
   backupExportStateEffect,
 } from "@/effect/backups"
 import { listManagedDatabaseRecordsEffect } from "@/effect/managed-databases"
-import { attachRelayOwnersEffect } from "@/effect/relay-owners"
 import { loadBackupStorageEffect } from "@/backups/destinations/s3"
 import {
   backupDestinationRefusal,
@@ -58,6 +57,7 @@ import {
 } from "@/lib/access-control"
 import { hasBackupPermission } from "@/lib/backup-access"
 import { appBackupPermission } from "@/lib/backup-target-permissions"
+import { backupStarters } from "@/server/backup-starters.server"
 import {
   requireBackupTargetPermission,
   requireBackupTargetRestore,
@@ -219,19 +219,17 @@ async function publicBackupRuns(
   user: AuthenticatedUser,
   items: ReadonlyArray<BackupCatalogPageRecord>
 ): Promise<Array<BackupRun>> {
-  const people = await runAppEffect(
-    "backups.people",
-    attachRelayOwnersEffect(
-      items.map(({ record }) => ({ createdBy: record.createdBy })),
-      false
-    )
+  const startedBy = await backupStarters(
+    user,
+    items.map(({ record }) => record)
   )
   return items.map((item, index) => {
-    const { createdBy, objectKey: _, scheduleName, ...record } = item.record
-    const person =
-      createdBy === user.id
-        ? (user.name ?? user.email)
-        : (people[index]?.ownerName ?? "Deleted user")
+    const {
+      createdBy: _createdBy,
+      objectKey: _,
+      scheduleName: _scheduleName,
+      ...record
+    } = item.record
     return {
       ...record,
       artifacts: record.artifacts.map(
@@ -239,7 +237,7 @@ async function publicBackupRuns(
       ),
       orderKey: { id: record.id, value: item.orderValue },
       relayPresent: item.relayPresent,
-      startedBy: createdBy ? person : scheduleName,
+      startedBy: startedBy[index] ?? null,
       tagIds: item.tagIds,
     }
   })

@@ -38,6 +38,7 @@ import {
   targetTagLimits,
   type LimitRow,
 } from "@/effect/backup-limits"
+import { waitingBackups, type SameBackup } from "@/effect/backup-overlaps"
 import { stillExpired } from "@/effect/backup-retention"
 import { Database } from "@/effect/database"
 import { isDeadlock, retryDeadlocks } from "@/effect/database-deadlocks"
@@ -490,10 +491,15 @@ const reserveBackupCreateEffect = Effect.fn("backups.reserveCreate")(function* (
     .pipe(retryDeadlocks)
 })
 
+/** The same backup, already waiting to start, that one asked for is given. */
+export type WaitingBackup = SameBackup & { readonly kind: "waiting" }
+
 /**
  * Reserves backups started together, as backing up an App reserves its
  * folder's and each owned volume's, in one transaction: all of them, or,
- * if any is refused, none, so no batch runs short of a member.
+ * if any is refused, none, so no batch runs short of a member. One whose
+ * same backup already waits to start is given that one instead, which keeps
+ * what this one would.
  */
 export const reserveBackupBatchEffect = Effect.fn("backups.reserveBatch")(
   function* (inputs: ReadonlyArray<BackupCreateReservation>) {
@@ -513,12 +519,28 @@ export const reserveBackupBatchEffect = Effect.fn("backups.reserveBatch")(
           for (const input of ordered) {
             yield* lockBackupPolicy(transaction, input, now)
           }
-          return yield* Effect.forEach(inputs, (input) =>
-            reserveBackupCreateIn(transaction, input, now)
-          )
+          // Read once those are held, so of two asked for at once, the
+          // second finds the first.
+          const waiting = yield* waitingBackups(transaction, inputs)
+          const reserved: Array<BackupCreateDispatch | WaitingBackup> = []
+          for (const [index, input] of inputs.entries()) {
+            const same = waiting[index]
+            reserved.push(
+              same
+                ? { ...same, kind: "waiting" }
+                : yield* reserveBackupCreateIn(transaction, input, now)
+            )
+          }
+          return reserved
         })
     )
-    return yield* reserve.pipe(retryDeadlocks)
+    const reserved = yield* reserve.pipe(retryDeadlocks)
+    yield* Effect.annotateCurrentSpan({
+      "kiln.backup.count": reserved.length,
+      "kiln.backup.shared": reserved.filter(({ kind }) => kind === "waiting")
+        .length,
+    })
+    return reserved
   }
 )
 

@@ -205,6 +205,7 @@ export function RelayVolumesPage() {
                 : "Stopping it takes permission to stop the Apps that use it"
             }
             target={{ id: dialog.volume.id, kind: "volume" }}
+            targetName={dialog.volume.name}
             title={`Back up ${dialog.volume.name}`}
             onOpenChange={(open) => {
               if (!open) closeDialog()

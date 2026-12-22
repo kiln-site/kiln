@@ -121,6 +121,7 @@ import {
   restoreResource,
   syncBackups,
 } from "@/server/backup-operations.server"
+import { hearOfBackupsEffect } from "@/server/backup-runs.server"
 import { appBackupTargetsNow } from "@/server/app-backups.server"
 import { readBackupTargets } from "@/server/backup-targets.server"
 import {
@@ -2786,6 +2787,7 @@ const backups = HttpApiBuilder.group(CliApi, "backups", (handlers) =>
     .handle("create", ({ payload }) =>
       Effect.gen(function* () {
         const targets = yield* requestedTargets(payload)
+        yield* hearOfBackupsEffect(targets)
         const run = yield* operationFor(backUpTargets, {
           consistency: payload.consistency ?? "live",
           ...(payload.mode ? { mode: payload.mode } : {}),
@@ -2800,6 +2802,7 @@ const backups = HttpApiBuilder.group(CliApi, "backups", (handlers) =>
         return {
           backupId,
           backupIds: run.backupIds,
+          waiting: run.waiting,
           relayAccepted: run.relayAccepted,
         }
       }).pipe(refusals)

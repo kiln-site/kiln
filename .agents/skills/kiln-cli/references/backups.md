@@ -16,6 +16,10 @@ kiln backups create app <id> --storage local
 
 - Confirm completion and record backup IDs. A queued task can wait for a
   Relay. `kiln backups sync` reconciles catalogs and outstanding work.
+- Asking for a backup that's the same as one already waiting to start (same
+  target, mode and destination) returns that one's ID, listed in `waiting`,
+  and adds none. One already running is left to finish, and the new backup
+  starts after it.
 - Check full or incremental support for the target. Platform backups are
   full. A database needs a supported dump engine.
 - App backups cover volumes individually. They exclude App settings and

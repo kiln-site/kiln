@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto"
 
+import { Effect } from "effect"
+
 import {
   InvalidRequestError,
   PermissionDeniedError,
@@ -19,20 +21,32 @@ import {
   backupDestinationUse,
 } from "@/backups/destinations/use"
 import {
+  runningBackupsEffect,
+  type BackupWork,
+  type SameBackup,
+} from "@/effect/backup-overlaps"
+import {
   reserveBackupBatchEffect,
+  type BackupCreateDispatch,
   type BackupCreateReservation,
+  type WaitingBackup,
 } from "@/effect/backups"
 import { kilnInstallationId } from "@/effect/installation"
 import { listManagedDatabaseRecordsEffect } from "@/effect/managed-databases"
+import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
 import { isPlatformAdmin, requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { publishBackupChange } from "@/lib/backup-realtime.server"
-import { dispatchBackupTask } from "@/lib/backup-reconciliation"
+import {
+  dispatchBackupTask,
+  reconcileRelayBackups,
+} from "@/lib/backup-reconciliation"
 import type { BackupAction } from "@/lib/backup-target-permissions"
 import { relayRpc } from "@/lib/relay-connection"
 import { activeRelay, type PersistedRelay } from "@/lib/relay-registry"
 import { readRelayVolumes } from "@/lib/volume-reads.server"
+import { backupStarters } from "@/server/backup-starters.server"
 import {
   requireAppsPermission,
   requireBackupTargetPermission,
@@ -119,10 +133,53 @@ async function requireRunStorage(
   }
 }
 
-type Member = Pick<
-  BackupCreateReservation,
-  "artifactKind" | "consistency" | "mode" | "targetId" | "targetKind"
-> & { relay: PersistedRelay }
+// What backing up one of a run's targets takes, how, and where to.
+function runWork(data: BackupRunInput, target: BackupRunTarget): BackupWork {
+  // Stopped with volumes of its Relay, a database is dumped within their
+  // stopped window: once the Apps that use them are stopped, so it and
+  // their archives are taken while those Apps write nothing.
+  const consistency =
+    target.kind === "volume"
+      ? data.consistency
+      : target.kind === "database" &&
+          data.consistency === "stopped" &&
+          data.targets.some(
+            ({ kind, relayId }) =>
+              kind === "volume" && relayId === target.relayId
+          )
+        ? "stopped"
+        : undefined
+  return {
+    ...(consistency ? { consistency } : {}),
+    // Left unsaid, incremental, which goes to one destination.
+    mode: data.mode ?? (data.storageIds.length > 1 ? "full" : "incremental"),
+    relayId: target.relayId,
+    storageIds: data.storageIds,
+    targetId: target.kind === "platform" ? kilnInstallationId() : target.id,
+    targetKind: target.kind,
+  }
+}
+
+/**
+ * Asks each Relay a run is on for the backups Hearth hasn't heard of, as one
+ * the Relay's schedule began, so the run isn't made twice. A Relay that's
+ * away or slow is taken as Hearth last knew it: at worst the same backup is
+ * made again, after that one.
+ */
+export const hearOfBackupsEffect = Effect.fn("backups.hearFromRelays")(
+  (targets: ReadonlyArray<Pick<BackupRunTarget, "relayId">>) =>
+    Effect.forEach(
+      new Set(targets.map(({ relayId }) => relayId)),
+      (relayId) =>
+        promiseEffect(async () =>
+          reconcileRelayBackups(await activeRelay(relayId))
+        ).pipe(Effect.timeout("2 seconds"), Effect.ignore),
+      { concurrency: "unbounded", discard: true }
+    )
+)
+
+type Member = BackupWork &
+  Pick<BackupCreateReservation, "artifactKind"> & { relay: PersistedRelay }
 
 // What one Relay's share of a run reserves, once each target is checked
 // as backing it up alone checks it.
@@ -136,46 +193,36 @@ async function relayMembers(
   const of = <Kind extends BackupRunTarget["kind"]>(kind: Kind) =>
     targets.filter((target) => target.kind === kind)
   const members: Array<Member> = []
+  const add = (target: BackupRunTarget, artifactKind: Member["artifactKind"]) =>
+    members.push({ ...runWork(data, target), artifactKind, relay })
 
   const instances = of("instance")
-  // Left unsaid, incremental, which goes to one destination.
-  const mode =
-    data.mode ?? (data.storageIds.length > 1 ? "full" : "incremental")
   if (instances.length > 0) {
     const snapshot = relaySnapshotSchema.parse(
       await relayRpc(relay, "relay.snapshot", {}, 15_000, subject)
     )
     const known = new Set(snapshot.instances.map((instance) => instance.id))
-    for (const { id } of instances) {
-      if (!known.has(id))
+    for (const target of instances) {
+      if (!known.has(target.id))
         throw ResourceNotFoundError.make({
           message: "Server not found on this Relay",
           resource: "instance",
         })
-      members.push({
-        artifactKind: "archive",
-        mode,
-        relay,
-        targetId: id,
-        targetKind: "instance",
-      })
+      add(target, "archive")
     }
   }
 
   const volumes = of("volume")
-  // Stopped with volumes of its Relay, a database is dumped within their
-  // stopped window: once the Apps that use them are stopped, so it and
-  // their archives are taken while those Apps write nothing.
-  const withStopped = data.consistency === "stopped" && volumes.length > 0
   const databases = of("database")
   if (databases.length > 0) {
     const records = await runAppEffect(
       "backups.databaseTarget",
       listManagedDatabaseRecordsEffect()
     )
-    for (const { id } of databases) {
+    for (const target of databases) {
       const database = records.find(
-        (record) => record.relayId === relay.id && record.databaseId === id
+        (record) =>
+          record.relayId === relay.id && record.databaseId === target.id
       )
       if (!database)
         throw ResourceNotFoundError.make({
@@ -187,14 +234,7 @@ async function relayMembers(
           message: `${database.engine} logical backups are not supported yet`,
         })
       }
-      members.push({
-        artifactKind: "database_dump",
-        ...(withStopped ? { consistency: "stopped" as const } : {}),
-        mode,
-        relay,
-        targetId: id,
-        targetKind: "database",
-      })
+      add(target, "database_dump")
     }
   }
 
@@ -224,25 +264,8 @@ async function relayMembers(
       "A stopped backup stops and starts every App that uses what it backs up; you need permission to stop each"
     )
   }
-  for (const { id } of volumes) {
-    members.push({
-      artifactKind: "tar_archive",
-      consistency: data.consistency,
-      mode,
-      relay,
-      targetId: id,
-      targetKind: "volume",
-    })
-  }
-
-  if (of("platform").length > 0) {
-    members.push({
-      artifactKind: "platform_bundle",
-      relay,
-      targetId: kilnInstallationId(),
-      targetKind: "platform",
-    })
-  }
+  for (const target of volumes) add(target, "tar_archive")
+  for (const target of of("platform")) add(target, "platform_bundle")
   return members
 }
 
@@ -251,6 +274,9 @@ async function relayMembers(
  * together or not at all, and started together. The volumes of a stopped
  * run on one Relay share one stopped window there, so every App that uses
  * any of them stops once, and its databases there are dumped within it.
+ *
+ * One whose same backup already waits to start isn't backed up twice: the
+ * run counts that one as its own, and `waiting` says which those are.
  */
 export async function createBackupRunHandler(
   user: AuthenticatedUser,
@@ -289,7 +315,7 @@ export async function createBackupRunHandler(
       (member) =>
         member.relay.id === relayId && member.consistency === "stopped"
     ).length
-  const reserved = await runAppEffect(
+  const taken = await runAppEffect(
     "backups.reserveRun",
     reserveBackupBatchEffect(
       members.map(({ relay, ...member }) => ({
@@ -299,24 +325,69 @@ export async function createBackupRunHandler(
         createdBy: user.id,
         exclude: [],
         name: data.name,
-        relayId: relay.id,
         requestedMaxBytes: null,
-        storageIds: data.storageIds,
         taskId: randomUUID(),
       }))
     )
   )
-  reserved.forEach((input, index) =>
-    publishBackupChange(members[index]!.relay.id, input.backupId)
-  )
+  const reserved: Array<{
+    input: BackupCreateDispatch
+    relay: PersistedRelay
+  }> = []
+  const waiting: Array<WaitingBackup> = []
+  taken.forEach((backup, index) => {
+    if (backup.kind === "waiting") waiting.push(backup)
+    else reserved.push({ input: backup, relay: members[index]!.relay })
+  })
+  for (const { input, relay } of reserved) {
+    publishBackupChange(relay.id, input.backupId)
+  }
   const dispatched = await Promise.allSettled(
-    reserved.map((input, index) =>
-      dispatchBackupTask(members[index]!.relay, input, subject)
+    reserved.map(({ input, relay }) =>
+      dispatchBackupTask(relay, input, subject)
     )
   )
   return {
-    backupIds: reserved.map((input) => input.backupId),
+    backupIds: taken.map(({ backupId }) => backupId),
     batchId: batchId ?? null,
     relayAccepted: dispatched.every((result) => result.status === "fulfilled"),
+    waiting: waiting.map(({ backupId, name }) => ({ backupId, name })),
   }
+}
+
+/** A backup being made now, the same as one of those a run would make. */
+export interface RunningBackup extends Omit<
+  SameBackup,
+  "createdBy" | "scheduleName"
+> {
+  /** Who or which schedule started it, where known. */
+  startedBy: string | null
+}
+
+/**
+ * What a run would make that is being made already, for someone to decide
+ * whether theirs starts once those are done or in their place.
+ */
+export async function getRunningBackupsHandler(
+  user: AuthenticatedUser,
+  data: BackupRunInput
+): Promise<Array<RunningBackup>> {
+  for (const target of data.targets) {
+    await requireRunTargetPermission(user, target, "backup.create")
+  }
+  const work = data.targets.map((target) => runWork(data, target))
+  const running = await runAppEffect(
+    "backups.running",
+    Effect.gen(function* () {
+      const known = yield* runningBackupsEffect(work)
+      if (known.length > 0) return known
+      yield* hearOfBackupsEffect(data.targets)
+      return yield* runningBackupsEffect(work)
+    })
+  )
+  const startedBy = await backupStarters(user, running)
+  return running.map((found, index) => {
+    const { createdBy: _createdBy, scheduleName: _name, ...backup } = found
+    return { ...backup, startedBy: startedBy[index] ?? null }
+  })
 }

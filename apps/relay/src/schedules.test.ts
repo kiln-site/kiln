@@ -9,7 +9,7 @@ import { Effect, Fiber, ManagedRuntime } from "effect"
 import { SqlClient } from "effect/sql"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
-import type { RelayBackupTask } from "@workspace/contracts"
+import type { BackupTaskInput, RelayBackupTask } from "@workspace/contracts"
 import {
   type RelayScheduleProjection,
   type ScheduledBucketBackupRequest,
@@ -72,7 +72,7 @@ async function advanceUntil(assertion: () => void | Promise<void>, stepMs = 0) {
 
 async function manager(
   overrides: Partial<{
-    enqueueBackup: ScheduleManagerOptions["enqueueBackup"]
+    takeBackups: ScheduleManagerOptions["takeBackups"]
     listAppIds: ScheduleManagerOptions["listAppIds"]
     findInstance: (instanceId: string) => Promise<object | null>
     findVolume: ScheduleManagerOptions["findVolume"]
@@ -86,15 +86,21 @@ async function manager(
 ) {
   const directory = await mkdtemp(join(tmpdir(), "kiln-schedules-"))
   directories.push(directory)
+  // The Relay's own queue, which nothing works through but the test.
+  let queue: {
+    run: <A, E>(effect: Effect.Effect<A, E>) => Promise<A>
+    store: RelayStateStore["Service"]
+  }
   const options: Omit<ScheduleManagerOptions, "state"> = {
-    enqueueBackup:
-      overrides.enqueueBackup ??
-      (async () => {
-        throw new Error("not used")
-      }),
+    takeBackups:
+      overrides.takeBackups ??
+      ((inputs, dueAt) =>
+        queue.run(queue.store.takeScheduledBackups(inputs, dueAt, Date.now()))),
     findInstance: overrides.findInstance ?? (async () => null),
     findVolume: overrides.findVolume ?? (async () => null),
-    getBackup: overrides.getBackup ?? (async () => null),
+    getBackup:
+      overrides.getBackup ??
+      ((taskId) => queue.run(queue.store.getBackupTask(taskId))),
     listAppIds: overrides.listAppIds ?? (async () => new Set()),
     listDatabaseIds: overrides.listDatabaseIds ?? (async () => new Set()),
     platformTargetId: () => "platform",
@@ -120,6 +126,7 @@ async function manager(
     const runtime = ManagedRuntime.make(makeRelayStateLayer(filename))
     runtimes.push(runtime)
     const store = await runtime.runPromise(RelayStateStore)
+    queue = { run: (effect) => runtime.runPromise(effect), store }
     const schedules = await ScheduleManager.make({
       ...options,
       state: store.schedules,
@@ -128,7 +135,23 @@ async function manager(
     return schedules
   }
   const schedules = await start()
-  return { filename, restart: start, schedules }
+  return {
+    filename,
+    /** Runs what the Relay's queue holds, as its one worker does. */
+    queue: {
+      cancel: ({ taskId }: RelayBackupTask) =>
+        queue.run(queue.store.cancelBackupTask(taskId, Date.now())),
+      finish: ({ taskId }: RelayBackupTask) =>
+        queue.run(
+          queue.store.completeBackupTask(taskId, { warnings: [] }, Date.now())
+        ),
+      next: () => queue.run(queue.store.claimNextBackupTask(Date.now())),
+      put: (input: BackupTaskInput) =>
+        queue.run(queue.store.enqueueBackupTask(input, Date.now())),
+    },
+    restart: start,
+    schedules,
+  }
 }
 
 const projection: RelayScheduleProjection = {
@@ -189,10 +212,11 @@ describe("Relay schedule persistence", () => {
     const task = (taskId: string) =>
       ({ status, taskId }) as unknown as RelayBackupTask
     const { restart, schedules } = await manager({
-      enqueueBackup: async ({ taskId }) => {
-        enqueued.push(taskId)
-        return task(taskId)
-      },
+      takeBackups: async (inputs) =>
+        inputs.map(({ taskId }) => {
+          enqueued.push(taskId)
+          return task(taskId)
+        }),
       findInstance: async () => ({}),
       getBackup: async (taskId) => task(taskId),
     })
@@ -227,10 +251,11 @@ describe("Relay schedule persistence", () => {
     const enqueued: Array<string> = []
     const power: Array<string> = []
     const { restart, schedules } = await manager({
-      enqueueBackup: async ({ taskId }) => {
-        enqueued.push(taskId)
-        return { status: "running", taskId } as unknown as RelayBackupTask
-      },
+      takeBackups: async (inputs) =>
+        inputs.map(({ taskId }) => {
+          enqueued.push(taskId)
+          return { status: "running", taskId } as unknown as RelayBackupTask
+        }),
       findInstance: async () => ({}),
       runPower: async (kind, id, action) => {
         power.push(`${kind}:${id}:${action}`)
@@ -494,29 +519,28 @@ describe("Relay scheduled App backups", () => {
   // once.
   const queue = () => {
     const tasks = new Map<string, RelayBackupTask>()
-    const enqueueBackup: ScheduleManagerOptions["enqueueBackup"] = async (
-      input
-    ) => {
-      const known = tasks.get(input.taskId)
-      if (known) return known
-      const task = {
-        backupId: input.backupId,
-        input,
-        status: "succeeded",
-        taskId: input.taskId,
-      } as unknown as RelayBackupTask
-      tasks.set(input.taskId, task)
-      return task
-    }
-    return { enqueueBackup, tasks }
+    const takeBackups: ScheduleManagerOptions["takeBackups"] = async (inputs) =>
+      inputs.map((input) => {
+        const known = tasks.get(input.taskId)
+        if (known) return known
+        const task = {
+          backupId: input.backupId,
+          input,
+          status: "succeeded",
+          taskId: input.taskId,
+        } as unknown as RelayBackupTask
+        tasks.set(input.taskId, task)
+        return task
+      })
+    return { takeBackups, tasks }
   }
   // Stopped is chosen so an App's files and its database agree. Dumped as
   // the App runs, the database would be of another moment than the files.
   it("takes a stopped step's database in one batch with its App's volumes", async () => {
     const database = "d".repeat(12)
-    const { enqueueBackup, tasks } = queue()
+    const { takeBackups, tasks } = queue()
     const { schedules } = await manager({
-      enqueueBackup,
+      takeBackups,
       listAppIds: async () => new Set([site]),
       listDatabaseIds: async () => new Set([database]),
     })
@@ -567,6 +591,188 @@ describe("Relay scheduled App backups", () => {
   })
 })
 
+// Two schedules due together, or one due as someone backs up the same thing.
+describe("Relay scheduled backups that overlap", () => {
+  const stop = {
+    action: "stop",
+    id: "0e9a7f5c-77e8-4b39-8c1a-6d5bb9c0b3a1",
+    type: "power",
+  } as const
+  const other: RelayScheduleProjection = {
+    ...projection,
+    actions: [{ ...localBackup, id: "d7a1b9d2-3e4f-4a6b-8c7d-9e0f1a2b3c4d" }],
+    id: "2b1c7e3a-64f0-4a55-9a0e-5b8f7c6d1e22",
+    name: "Weekly",
+  }
+  // The same thing, to the same place, as a person backs it up.
+  const manual = {
+    artifactKind: "archive",
+    backupId: "77777777-7777-4777-8777-777777777771",
+    destination: { kind: "local" },
+    exclude: [],
+    kind: "create",
+    maxBytes: null,
+    mode: "full",
+    reason: "manual",
+    target: { id: "server-a", kind: "instance" },
+    taskId: "77777777-7777-4777-8777-7777777777c1",
+  } satisfies BackupTaskInput
+  const run = (schedules: ScheduleManager, { id }: RelayScheduleProjection) =>
+    schedules.runNow({ revision: 1, scheduleId: id })
+  const targetStatus = async (
+    schedules: ScheduleManager,
+    { id }: RelayScheduleProjection
+  ) => (await schedules.overview([id])).runs[0]?.targetRuns[0]?.status
+  const nextBackup = async (
+    queue: Awaited<ReturnType<typeof manager>>["queue"]
+  ) => {
+    let task: RelayBackupTask | null = null
+    await advanceUntil(async () => {
+      task ??= await queue.next()
+      expect(task).not.toBeNull()
+    }, 100)
+    return task as unknown as RelayBackupTask
+  }
+  const settle = async () => {
+    for (let step = 0; step < 20; step += 1) {
+      await vi.advanceTimersByTimeAsync(500)
+      await yieldToEventLoop()
+    }
+  }
+
+  it("serve two schedules due together with one backup, and answer both", async () => {
+    const { queue, schedules } = await manager({
+      findInstance: async () => ({}),
+    })
+    const nightly = { ...projection, actions: [localBackup] }
+    await schedules.apply(nightly)
+    await schedules.apply(other)
+    await run(schedules, nightly)
+    await run(schedules, other)
+
+    await queue.finish(await nextBackup(queue))
+
+    await advanceUntil(async () => {
+      expect(await targetStatus(schedules, nightly)).toBe("succeeded")
+      expect(await targetStatus(schedules, other)).toBe("succeeded")
+    }, 500)
+    expect(await queue.next()).toBeNull()
+  })
+
+  // Skipping the second left out, say, the day's copy to another place
+  // whenever an hourly backup ran at the time.
+  it("take both, one after the other, when they differ", async () => {
+    const { queue, schedules } = await manager({
+      findInstance: async () => ({}),
+    })
+    const nightly = { ...projection, actions: [localBackup] }
+    const snapshots: RelayScheduleProjection = {
+      ...other,
+      actions: [
+        {
+          ...localBackup,
+          executions: [
+            {
+              destination: { kind: "restic", repository: { kind: "local" } },
+              mode: "incremental",
+              targetId: "server-a",
+              targetKind: "instance",
+            },
+          ],
+          id: other.actions[0]!.id,
+          mode: "incremental",
+        } as RelayScheduleProjection["actions"][number],
+      ],
+    }
+    await schedules.apply(nightly)
+    await schedules.apply(snapshots)
+    await run(schedules, nightly)
+    await run(schedules, snapshots)
+
+    await queue.finish(await nextBackup(queue))
+    await queue.finish(await nextBackup(queue))
+
+    await advanceUntil(async () => {
+      expect(await targetStatus(schedules, nightly)).toBe("succeeded")
+      expect(await targetStatus(schedules, snapshots)).toBe("succeeded")
+    }, 500)
+  })
+
+  it("share someone's own that hasn't started, and take another when that is cancelled", async () => {
+    const { queue, schedules } = await manager({
+      findInstance: async () => ({}),
+    })
+    await queue.put(manual)
+    await vi.advanceTimersByTimeAsync(minuteMs)
+    await schedules.apply(other)
+    await run(schedules, other)
+    await settle()
+
+    const shared = await nextBackup(queue)
+    expect(shared.taskId).toBe(manual.taskId)
+    expect(await queue.next()).toBeNull()
+    await queue.cancel(shared)
+
+    const own = await nextBackup(queue)
+    expect(own.input).toMatchObject({ reason: "scheduled" })
+    await queue.finish(own)
+    await advanceUntil(
+      async () =>
+        expect(await targetStatus(schedules, other)).toBe("succeeded"),
+      500
+    )
+  })
+
+  // It holds the server as it was before the stop, still being written to.
+  it("don't take one that started before their stop step for one after it", async () => {
+    const { queue, schedules } = await manager({
+      findInstance: async () => ({}),
+      runPower: async () => {
+        await queue.put(manual)
+        expect((await queue.next())?.taskId).toBe(manual.taskId)
+        await vi.advanceTimersByTimeAsync(1_000)
+      },
+    })
+    await schedules.apply({ ...other, actions: [stop, ...other.actions] })
+    await run(schedules, other)
+
+    expect((await nextBackup(queue)).input).toMatchObject({
+      reason: "scheduled",
+    })
+  })
+
+  it("still leave a target to the schedule changing its power, and to their own last run", async () => {
+    const { queue, schedules } = await manager({
+      findInstance: async () => ({}),
+    })
+    const nightly = { ...projection, actions: [stop, localBackup] }
+    const restart = { ...other, actions: [stop] }
+    const third = {
+      ...other,
+      id: "3c1c7e3a-64f0-4a55-9a0e-5b8f7c6d1e33",
+      name: "Hourly",
+    }
+    await schedules.apply(nightly)
+    await schedules.apply(restart)
+    await schedules.apply(third)
+    await run(schedules, nightly)
+    await nextBackup(queue)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await run(schedules, restart)
+    await run(schedules, third)
+    await nextBackup(queue)
+    await run(schedules, third)
+
+    await advanceUntil(async () => {
+      expect(await targetStatus(schedules, restart)).toBe("skipped_overlap")
+      const { runs } = await schedules.overview([third.id], { history: true })
+      expect(runs.map(({ targetRuns }) => targetRuns[0]?.status)).toContain(
+        "skipped_overlap"
+      )
+    }, 500)
+  })
+})
+
 describe("Relay scheduled backups to a bucket", () => {
   const nightly: RelayScheduleProjection = {
     ...projection,
@@ -599,11 +805,14 @@ describe("Relay scheduled backups to a bucket", () => {
     const own: Array<string> = []
     return {
       asked,
+      /** When what it takes started, or null while it waits. */
+      startsAt: null as number | null,
       options: {
-        enqueueBackup: async (input) => {
-          own.push(input.taskId)
-          return { status: "succeeded", taskId: input.taskId } as never
-        },
+        takeBackups: async (inputs) =>
+          inputs.map(({ taskId }) => {
+            own.push(taskId)
+            return { status: "succeeded", taskId } as never
+          }),
         findInstance: async () => ({}),
         getBackup: async (taskId) => sent.get(taskId) ?? null,
         takeBucketBackups: (request) =>
@@ -615,7 +824,8 @@ describe("Relay scheduled backups to a bucket", () => {
       own,
       // Hearth takes it, giving each backup IDs of its own, and sends its
       // task after `sendAfterMs`, or never.
-      take: (request: ScheduledBucketBackupRequest, sendAfterMs?: number) => {
+      take(request: ScheduledBucketBackupRequest, sendAfterMs?: number) {
+        const { startsAt } = this
         const backups = request.members.map((member) => ({
           ...member,
           backupId: randomUUID(),
@@ -626,6 +836,7 @@ describe("Relay scheduled backups to a bucket", () => {
             for (const { backupId, taskId } of backups) {
               sent.set(taskId, {
                 backupId,
+                startedAt: startsAt,
                 status: "succeeded",
                 taskId,
               } as unknown as RelayBackupTask)
@@ -700,6 +911,34 @@ describe("Relay scheduled backups to a bucket", () => {
     } finally {
       await Effect.runPromise(Fiber.interrupt(worker))
     }
+  })
+
+  it("asks once for two schedules due together, unless what the first took had already started", async () => {
+    const hearth = hearths((request) => [hearth.take(request, 5_000)])
+    const { schedules } = await manager(hearth.options)
+    const weekly = { ...nightly, id: "2b1c7e3a-64f0-4a55-9a0e-5b8f7c6d1e22" }
+    const statuses = async () =>
+      (await schedules.overview([nightly.id, weekly.id])).runs.map(
+        ({ status }) => status
+      )
+    await schedules.apply(nightly)
+    await schedules.apply(weekly)
+    await runNow(schedules)
+    await schedules.runNow({ revision: 1, scheduleId: weekly.id })
+    await advanceUntil(
+      async () => expect(await statuses()).toEqual(["succeeded", "succeeded"]),
+      1_000
+    )
+    expect(hearth.asked).toHaveLength(1)
+
+    // This time the first's is under way when the second falls due.
+    hearth.startsAt = Date.now()
+    await runNow(schedules)
+    await advanceUntil(() => expect(hearth.asked).toHaveLength(2))
+    await vi.advanceTimersByTimeAsync(1_000)
+    await schedules.runNow({ revision: 1, scheduleId: weekly.id })
+    await advanceUntil(() => expect(hearth.asked).toHaveLength(3), 1_000)
+    expect(hearth.asked[2]?.scheduleId).toBe(weekly.id)
   })
 
   it("fails the step, rather than wait for good, when the task Hearth took never arrives", async () => {

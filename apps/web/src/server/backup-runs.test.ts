@@ -3,17 +3,28 @@ import { randomUUID } from "node:crypto"
 import { assert, layer } from "@effect/vitest"
 import { relayInstanceSchema, relaySnapshotSchema } from "@workspace/contracts"
 import { Effect } from "effect"
+import { SqlClient } from "effect/sql"
 import { afterAll, vi } from "vite-plus/test"
 
+import { Database } from "@/effect/database"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTable } from "@/lib/database-config"
 import type { AccessPermission } from "@/lib/permissions"
 import {
   createBackupRunHandler,
+  getRunningBackupsHandler,
   type BackupRunInput,
 } from "@/server/backup-runs.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertGrant, insertRelay, insertRows, selectRows } from "@/test/seed"
+import {
+  insertBackup,
+  insertGrant,
+  insertRelay,
+  insertRows,
+  insertUser,
+  selectRows,
+} from "@/test/seed"
 import { testBrick } from "@/test/bricks"
 
 const relayId = "1".repeat(12)
@@ -30,6 +41,8 @@ const relay = vi.hoisted(() => ({
     batch?: { id: string; size: number }
     target: { id: string; kind: string }
   }>,
+  // What Hearth finds when it asks after its backups.
+  report: async () => {},
   // The game servers it has.
   snapshot: null as unknown,
 }))
@@ -82,6 +95,7 @@ vi.mock("@/lib/backup-reconciliation", () => ({
   ) => {
     relay.dispatched.push(input)
   },
+  reconcileRelayBackups: () => relay.report(),
 }))
 
 // App configurations are kept encrypted.
@@ -176,6 +190,7 @@ const seed = Effect.gen(function* () {
     username: "site",
   })
   relay.dispatched = []
+  relay.report = async () => {}
 })
 
 // Two volumes and a database, chosen together.
@@ -197,6 +212,7 @@ const run = (input: BackupRunInput) =>
   })
 const backups = selectRows<{
   batch_id: string | null
+  id: string
   target_id: string
   target_kind: string
 }>("backup")
@@ -322,6 +338,126 @@ describeMysql("Backup runs", () => {
             [undefined]
           )
         })
+    )
+
+    it.effect(
+      "gives a run the backups already waiting that keep the same, and makes the rest",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          yield* grant(["backup.create"])
+          const first = yield* run({
+            ...chosen("live"),
+            targets: [{ id: media, kind: "volume", relayId }],
+          })
+          relay.dispatched = []
+
+          const made = yield* run({ ...chosen("live"), name: "Another" })
+
+          assert.deepStrictEqual(made.waiting, [
+            { backupId: first.backupIds[0]!, name: "Before the upgrade" },
+          ])
+          assert.include(made.backupIds, first.backupIds[0])
+          assert.lengthOf(yield* backups, 3)
+          assert.sameMembers(
+            relay.dispatched.map(({ target }) => target.id),
+            [uploads, databaseId]
+          )
+        })
+    )
+
+    it.effect(
+      "says who started what is running, to those who may back it up",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          yield* insertUser(user.id, { name: "Member" })
+          const running = (input: BackupRunInput) =>
+            Effect.tryPromise({
+              try: () => getRunningBackupsHandler(user, input),
+              catch: (error) => error as Error,
+            })
+          const refused = yield* running(chosen("live")).pipe(Effect.flip)
+          assert.include(refused.message, "permission to back up this volume")
+
+          yield* grant(["backup.create"])
+          yield* run(chosen("live"))
+          assert.deepStrictEqual(yield* running(chosen("live")), [])
+          const backupId = (yield* backups).find(
+            ({ target_id }) => target_id === media
+          )!.id
+          const database = yield* Database
+          yield* database.execute(
+            "test",
+            `UPDATE ${databaseTable("backup_task")}
+                SET status = 'running', started_at = ? WHERE backup_id = ?`,
+            [at, backupId]
+          )
+
+          assert.deepStrictEqual(yield* running(chosen("live")), [
+            {
+              backupId,
+              name: "Before the upgrade",
+              reason: "manual",
+              relayId,
+              startedAt: at,
+              startedBy: "Member",
+              targetId: media,
+              targetKind: "volume",
+            },
+          ])
+        })
+    )
+
+    // Its Relay makes a schedule's backup itself, so it can be running with
+    // nothing in Hearth saying so yet.
+    it.effect("finds a schedule's backup that Hearth hasn't heard of", () =>
+      Effect.gen(function* () {
+        yield* seed
+        yield* grant(["backup.create"])
+        const runPromise = Effect.runPromiseWith(
+          yield* Effect.context<SqlClient.SqlClient>()
+        )
+        relay.report = () =>
+          runPromise(
+            Effect.gen(function* () {
+              yield* insertBackup("nightly", {
+                backup_mode: "incremental",
+                name: "Nightly",
+                reason: "scheduled",
+                relay_id: relayId,
+                status: "running",
+                target_id: media,
+                target_kind: "volume",
+              })
+              yield* insertRows("backup_artifact", {
+                id: "nightly-artifact",
+                backup_id: "nightly",
+                created_at: at,
+                destination_key: "local",
+                status: "running",
+                updated_at: at,
+              })
+              yield* insertRows("backup_task", {
+                id: "nightly-task",
+                backup_id: "nightly",
+                created_at: at,
+                started_at: at,
+                status: "running",
+                task_kind: "create",
+                updated_at: at,
+              })
+            })
+          )
+
+        const running = yield* Effect.promise(() =>
+          getRunningBackupsHandler(user, chosen("live"))
+        )
+        assert.deepStrictEqual(
+          running.map(({ name, reason }) => ({ name, reason })),
+          [{ name: "Nightly", reason: "scheduled" }]
+        )
+      })
     )
   })
 })

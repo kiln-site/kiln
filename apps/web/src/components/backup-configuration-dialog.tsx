@@ -103,10 +103,13 @@ interface BackupConfigurationFormProps {
 }
 
 export function BackupConfigurationDialog({
+  children,
   onOpenChange,
   open,
   ...form
 }: BackupConfigurationFormProps & {
+  /** A dialog that opens over this one, which then stays open beneath it. */
+  children?: React.ReactNode
   onOpenChange: (open: boolean) => void
   open: boolean
 }) {
@@ -126,6 +129,7 @@ export function BackupConfigurationDialog({
           {...form}
           onCancel={() => onOpenChange(false)}
         />
+        {children}
       </DialogContent>
     </Dialog>
   )

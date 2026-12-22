@@ -59,6 +59,7 @@ import {
 } from "@workspace/contracts"
 
 import { ProvisioningConflictError, RelayStateError } from "./errors.js"
+import { sharedBackups, type ScheduledBackupInput } from "../backup-sharing.js"
 import { BROWSER_AUTHORIZATION_FLOOR_RETENTION_MS } from "../browser-security.js"
 import {
   makeRelayScheduleState,
@@ -762,6 +763,16 @@ export class RelayStateStore extends Context.Service<
       input: BackupTaskInput,
       now: number
     ) => Effect.Effect<RelayBackupTask, RelayStateError>
+    /**
+     * Queues the backups one step of a schedule takes, all of them at once.
+     * One already taken, or waiting to be, since the step was due is
+     * answered in place of its own (`sharedBackups`).
+     */
+    readonly takeScheduledBackups: (
+      inputs: ReadonlyArray<ScheduledBackupInput>,
+      dueAt: number,
+      now: number
+    ) => Effect.Effect<ReadonlyArray<RelayBackupTask>, RelayStateError>
     readonly claimNextBackupTask: (
       now: number
     ) => Effect.Effect<RelayBackupTask | null, RelayStateError>
@@ -2770,6 +2781,115 @@ const makeRelayStateStore = Effect.gen(function* () {
     }
   )
 
+  // Queues a task inside a transaction the caller holds, or answers the one
+  // already under its ID.
+  const enqueueTask = Effect.fn("RelayStateStore.enqueueTask")(function* (
+    input: BackupTaskInput,
+    now: number
+  ) {
+    const existing = (yield* backupTasks({ taskId: input.taskId }))[0]
+    if (existing) {
+      if (
+        existing.backupId !== input.backupId ||
+        existing.kind !== input.kind ||
+        existing.input.target.kind !== input.target.kind ||
+        existing.input.target.id !== input.target.id
+      ) {
+        return yield* Effect.fail(
+          new Error("Backup task ID already has different input")
+        )
+      }
+      if (existing.inputRefreshRequired) {
+        yield* sql`
+          UPDATE relay_backup_tasks
+          SET input_json = ${JSON.stringify(input)},
+              input_refresh_required = 0,
+              error = NULL,
+              error_code = NULL,
+              phase = NULL,
+              current_artifact_id = NULL,
+              current_path = NULL,
+              updated_at = ${now}
+          WHERE task_id = ${input.taskId}
+            AND status = 'queued'
+            AND input_refresh_required = 1
+        `
+        return (yield* backupTasks({ taskId: input.taskId }))[0] ?? existing
+      }
+      return existing
+    }
+    // A create that arrives after its backup's delete, as one Hearth
+    // sent just before it was deleted, mustn't write what that delete
+    // already removed: it's recorded cancelled, never run.
+    const deleted =
+      input.kind === "create" &&
+      (yield* sql<{ taskId: string }>`
+        SELECT task_id AS taskId
+        FROM relay_backup_tasks
+        WHERE backup_id = ${input.backupId} AND kind = 'delete'
+        LIMIT 1
+      `).length > 0
+    yield* sql`
+      INSERT INTO relay_backup_tasks (
+        task_id,
+        backup_id,
+        kind,
+        status,
+        input_json,
+        error,
+        finished_at,
+        created_at,
+        updated_at
+      ) VALUES (
+        ${input.taskId},
+        ${input.backupId},
+        ${input.kind},
+        ${deleted ? "cancelled" : "queued"},
+        ${deleted ? scrubBackupTaskInputJson(JSON.stringify(input)) : JSON.stringify(input)},
+        ${deleted ? "The backup was deleted before this create arrived" : null},
+        ${deleted ? now : null},
+        ${now},
+        ${now}
+      )
+    `
+    if (input.kind === "export") {
+      yield* pruneSupersededExportTasks()
+    }
+    const created = (yield* backupTasks({ taskId: input.taskId }))[0]
+    return yield* created
+      ? Effect.succeed(created)
+      : Effect.fail(new Error("Backup task was not persisted"))
+  })
+
+  // The backups that waited or started since `dueAt`, oldest first, of what
+  // `inputs` back up. One since deleted is none.
+  const backupsSince = Effect.fn("RelayStateStore.backupsSince")(function* (
+    inputs: ReadonlyArray<ScheduledBackupInput>,
+    dueAt: number
+  ) {
+    const rows = yield* sql<{ taskId: string }>`
+      SELECT task_id AS taskId
+      FROM relay_backup_tasks AS task
+      WHERE kind = 'create'
+        AND status IN ('queued', 'running', 'succeeded')
+        AND (started_at IS NULL OR started_at >= ${dueAt})
+        AND json_extract(input_json, '$.target.id')
+          IN ${sql.in([...new Set(inputs.map(({ target }) => target.id))])}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM relay_backup_tasks AS deletion
+          WHERE deletion.backup_id = task.backup_id
+            AND deletion.kind = 'delete'
+        )
+      ORDER BY created_at ASC, task_id ASC
+    `
+    // One that can't be read is the worker's to fail, and is none to share.
+    const tasks = yield* Effect.forEach(rows, ({ taskId }) =>
+      backupTasks({ taskId }).pipe(Effect.orElseSucceed(() => []))
+    )
+    return tasks.flat()
+  })
+
   const provisioningJobs = Effect.fn("RelayStateStore.provisioningJobs")(
     function* (
       filter:
@@ -3622,84 +3742,28 @@ const makeRelayStateStore = Effect.gen(function* () {
         `.pipe(Effect.asVoid)
       ),
     enqueueBackupTask: (input, now) =>
+      run("enqueue_backup_task", sql.withTransaction(enqueueTask(input, now))),
+    takeScheduledBackups: (inputs, dueAt, now) =>
       run(
-        "enqueue_backup_task",
+        "take_scheduled_backups",
         sql.withTransaction(
           Effect.gen(function* () {
-            const existing = (yield* backupTasks({ taskId: input.taskId }))[0]
-            if (existing) {
-              if (
-                existing.backupId !== input.backupId ||
-                existing.kind !== input.kind ||
-                existing.input.target.kind !== input.target.kind ||
-                existing.input.target.id !== input.target.id
-              ) {
-                return yield* Effect.fail(
-                  new Error("Backup task ID already has different input")
-                )
-              }
-              if (existing.inputRefreshRequired) {
-                yield* sql`
-                  UPDATE relay_backup_tasks
-                  SET input_json = ${JSON.stringify(input)},
-                      input_refresh_required = 0,
-                      error = NULL,
-                      error_code = NULL,
-                      phase = NULL,
-                      current_artifact_id = NULL,
-                      current_path = NULL,
-                      updated_at = ${now}
-                  WHERE task_id = ${input.taskId}
-                    AND status = 'queued'
-                    AND input_refresh_required = 1
-                `
-                return (
-                  (yield* backupTasks({ taskId: input.taskId }))[0] ?? existing
-                )
-              }
-              return existing
-            }
-            // A create that arrives after its backup's delete, as one Hearth
-            // sent just before it was deleted, mustn't write what that delete
-            // already removed: it's recorded cancelled, never run.
-            const deleted =
-              input.kind === "create" &&
-              (yield* sql<{ taskId: string }>`
-                SELECT task_id AS taskId
-                FROM relay_backup_tasks
-                WHERE backup_id = ${input.backupId} AND kind = 'delete'
-                LIMIT 1
-              `).length > 0
-            yield* sql`
-              INSERT INTO relay_backup_tasks (
-                task_id,
-                backup_id,
-                kind,
-                status,
-                input_json,
-                error,
-                finished_at,
-                created_at,
-                updated_at
-              ) VALUES (
-                ${input.taskId},
-                ${input.backupId},
-                ${input.kind},
-                ${deleted ? "cancelled" : "queued"},
-                ${deleted ? scrubBackupTaskInputJson(JSON.stringify(input)) : JSON.stringify(input)},
-                ${deleted ? "The backup was deleted before this create arrived" : null},
-                ${deleted ? now : null},
-                ${now},
-                ${now}
+            // Asked again, as each target of a batch asks, or after a
+            // restart: what it queued itself is still its own, and a batch
+            // is queued whole.
+            const own = yield* Effect.forEach(inputs, ({ taskId }) =>
+              backupTasks({ taskId }).pipe(
+                Effect.map((found) => found.length > 0)
               )
-            `
-            if (input.kind === "export") {
-              yield* pruneSupersededExportTasks()
-            }
-            const created = (yield* backupTasks({ taskId: input.taskId }))[0]
-            return yield* created
-              ? Effect.succeed(created)
-              : Effect.fail(new Error("Backup task was not persisted"))
+            )
+            const shared =
+              own.includes(true) && inputs.some(({ batch }) => batch)
+                ? []
+                : sharedBackups(inputs, yield* backupsSince(inputs, dueAt))
+            return yield* Effect.forEach(inputs, (input, index) => {
+              const task = own[index] ? null : shared[index]
+              return task ? Effect.succeed(task) : enqueueTask(input, now)
+            })
           })
         )
       ),
