@@ -33,7 +33,7 @@ Hearth decides what is due and asks; a Relay only asks the address it's given
   uptime checks as they pair it or later (`relay.uptime_checks`, on by
   default). It's then asked about its own Apps at most, when no other Relay
   can check them. Pairing it again keeps the choice.
-- **How often:** each minute unless the App or its owner says otherwise. All Apps
+- **How often:** each minute, or every 30 seconds to an hour as the App or its owner says. All Apps
   one Relay checks go in the same requests, 40 to each, four at a time. A Relay
   that fails to answer one isn't asked the rest that round.
 - **What passes:** any answer under 500, or one exact status when someone set

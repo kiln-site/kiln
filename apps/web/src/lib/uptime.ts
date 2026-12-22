@@ -12,13 +12,17 @@ import { z } from "zod"
  */
 export type UptimeState = "down" | "paused" | "unknown" | "up"
 
-export const uptimeIntervals = [30, 60, 300, 900] as const
+/** The least and the most of each number someone can choose. */
+export const uptimeLimits = {
+  failures: { min: 1, max: 10 },
+  intervalSeconds: { min: 30, max: 3_600 },
+  relays: { min: 1, max: 5 },
+} as const
 
-const intervalSchema = z.literal(uptimeIntervals)
-const failuresSchema = z.number().int().min(1).max(10)
-
-/** How many Relays can check each App at most. */
-export const mostUptimeRelays = 5
+const within = ({ max, min }: { readonly max: number; readonly min: number }) =>
+  z.number().int().min(min).max(max)
+const failuresSchema = within(uptimeLimits.failures)
+const intervalSchema = within(uptimeLimits.intervalSeconds)
 
 /** How someone wants the Apps they own checked. */
 export const uptimePreferencesSchema = z.strictObject({
@@ -28,7 +32,7 @@ export const uptimePreferencesSchema = z.strictObject({
   /** Whether Kiln's own Relays fill in when theirs are too few. */
   kilnRelays: z.boolean(),
   /** How many Relays other than an App's own check it. */
-  relays: z.number().int().min(1).max(mostUptimeRelays),
+  relays: within(uptimeLimits.relays),
 })
 export type UptimePreferences = z.infer<typeof uptimePreferencesSchema>
 
