@@ -4,7 +4,8 @@ import type { AppUptime, RelayUptime, Uptime } from "@/lib/uptime"
 /** How an App's uptime reads as a status. */
 export function appUptimeStatus(uptime: AppUptime): IdentityStatusPresentation {
   if (!uptime.settings.enabled) return { label: "Off", tone: "neutral" }
-  return uptimeStatus(uptime, "Stopped")
+  // It says why when nobody stopped the App itself.
+  return uptimeStatus(uptime, uptime.detail ? "Paused" : "Stopped")
 }
 
 /** How a Relay's uptime reads as a status. */
