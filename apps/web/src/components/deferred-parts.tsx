@@ -90,9 +90,11 @@ export const NotificationsPopoverPanel = deferredPart(
 
 /**
  * Downloads what any page may need next, one at a time while the browser is
- * idle, most likely first: the parts above, each workspace's frame, and
- * TanStack DB. One that fails downloads again when it's needed, and with data
- * saver on, each waits until then.
+ * idle, most likely first: the parts above, each workspace's frame, TanStack
+ * DB, and then the pages the sidebar links to, so a click waits only for that
+ * page's data. Hovering a link loads its page too, but a quick click comes
+ * before that's done. One that fails downloads again when it's needed, and
+ * with data saver on, each waits until then.
  */
 export const DeferredDownloads = React.memo(function DeferredDownloads() {
   const router = useRouter()
@@ -108,15 +110,26 @@ export const DeferredDownloads = React.memo(function DeferredDownloads() {
       () => import("@/lib/db"),
     ]
     let stopped = false
+    const run = async (download: () => unknown) => {
+      await browserIdle()
+      if (stopped) return
+      await recoverPromise(
+        async () => download(),
+        () => undefined
+      )
+    }
     forkPromise(async () => {
-      for (const download of downloads) {
-        await browserIdle()
-        if (stopped) return
-        await recoverPromise(
-          async () => download(),
-          () => undefined
+      for (const download of downloads) await run(download)
+      // Safari has no idle callbacks, and no way to say data is limited.
+      if (stopped || !("requestIdleCallback" in window)) return
+      for (const pathname of sidebarPages())
+        await run(() =>
+          Promise.all(
+            router
+              .getMatchedRoutes(pathname)[0]
+              .map(async (route) => router.loadRouteChunk(route))
+          )
         )
-      }
     })
     return () => {
       stopped = true
@@ -130,6 +143,18 @@ function savesData() {
     connection?: { saveData?: boolean }
   }
   return connection?.saveData === true
+}
+
+/**
+ * The links on screen, which are the pages this person may open. A phone's
+ * sidebar is normally closed at this point and has none, so there only
+ * touching a link loads its page.
+ */
+function sidebarPages() {
+  const links = document.querySelectorAll<HTMLAnchorElement>(
+    '[data-slot="sidebar"] a[href^="/"]'
+  )
+  return new Set(Array.from(links, (link) => link.pathname))
 }
 
 function browserIdle() {
