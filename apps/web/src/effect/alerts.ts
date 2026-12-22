@@ -154,11 +154,13 @@ export const endAlertEffect = Effect.fn("alerts.end")(function* (
   })
   const database = yield* Database
   const resolvedAt = yield* Clock.currentTimeMillis
-  // Only opening it tells anyone, so who was told doesn't change meanwhile.
+  // Only opening it tells anyone, so who was told doesn't change meanwhile. One
+  // who turned the kind off has it too, but cleared from the start.
   const rows = yield* database.queryRows<RowDataPacket & { user_id: string }>(
     "alerts.told",
     `SELECT user_id FROM ${databaseTable("notification")}
-      WHERE source_key = ?`,
+      WHERE source_key = ?
+        AND (dismissed_at IS NULL OR dismissed_at > created_at)`,
     [sourceKey(alert.alertId)]
   )
   const told = new Set(rows.map((row) => row.user_id))

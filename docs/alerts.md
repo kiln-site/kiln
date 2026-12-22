@@ -58,6 +58,9 @@ everything or for that instance on its Info page. An App's failed deployment
 is an alert like any other's, but `app.deployed` already tells of it, so it
 notifies no one again. Whoever started a failed deployment isn't told of it.
 
+A failed backup of a volume only one App uses is that App's alert. Its Relay
+says which Apps use a volume, so nothing changes while it can't.
+
 When an instance recovers, those who were told hear that too, in place of what
 they were told. A deployment or backup that works again only clears it.
 

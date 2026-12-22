@@ -3,7 +3,7 @@ import { Effect, Ref } from "effect"
 import { TestClock } from "effect/testing"
 import { vi } from "vite-plus/test"
 
-import type { InstanceHealth } from "@workspace/contracts"
+import type { InstanceHealth, RelayVolumes } from "@workspace/contracts"
 import type {
   AlertCondition,
   AlertOutcome,
@@ -16,6 +16,7 @@ import {
 } from "@/alerts/instance-sources.server"
 import { watchSourceEffect, type AlertSource } from "@/alerts/worker.server"
 import { deleteAlertsEffect, listAlertsEffect } from "@/effect/alerts"
+import { saveNotificationPreferencesEffect } from "@/effect/notification-preferences"
 import { listNotificationsEffect } from "@/effect/notifications"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -33,6 +34,15 @@ const reported = vi.hoisted(() => new Map<string, Array<InstanceHealth>>())
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   relayInstanceHealth: (relayId: string) => reported.get(relayId) ?? null,
+}))
+const volumesOf = vi.hoisted(() => new Map<string, RelayVolumes>())
+vi.mock("@/lib/volume-reads.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/volume-reads.server")>()),
+  readRelayVolumes: async ({ id }: { id: string }) => {
+    const volumes = volumesOf.get(id)
+    if (!volumes) throw new Error("The Relay can't be reached")
+    return volumes
+  },
 }))
 
 const start = Date.parse("2026-12-01T12:00:00.000Z")
@@ -206,6 +216,88 @@ describeMysql("alerts", () => {
         yield* deleteAlertsEffect({ id: lobby, kind: "instance", relayId })
         assert.deepStrictEqual(yield* openNames(admin), ["Survival"])
         assert.deepStrictEqual(yield* inbox(owner), [])
+      })
+    )
+
+    it.effect("takes a volume's failed backup as that of the App it's of", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const appId = "app000000001"
+        const volumeId = "3f786850e387550fdab836ed7e6dc881de23001b"
+        yield* insertRows("app", {
+          app_id: appId,
+          config_ciphertext: "config",
+          created_at: 0,
+          created_by: "admin",
+          name: "Shop",
+          owner_id: "admin",
+          relay_id: relayId,
+          updated_at: 0,
+        })
+        yield* insertBackup("00000000-0000-4000-8000-0000000000b1", {
+          completed_at: start,
+          created_at: start,
+          relay_id: relayId,
+          status: "failed",
+          target_id: volumeId,
+          target_kind: "volume",
+        })
+        const used = (...apps: ReadonlyArray<string>) =>
+          volumesOf.set(relayId, {
+            filesAvailable: true,
+            measuring: false,
+            missing: [],
+            protection: { ready: true, reason: null },
+            uncovered: [],
+            volumes: [
+              {
+                createdAt: null,
+                dockerName: "shop-data",
+                id: volumeId,
+                kind: "kiln",
+                mountpoint: null,
+                mounts: [],
+                name: "Shop data",
+                sizeBytes: null,
+                users: apps.map((id) => ({
+                  appId: id,
+                  composeKey: null,
+                  configured: true,
+                  mounted: true,
+                })),
+              },
+            ],
+          })
+        used(appId)
+        yield* look(failedBackupsSource)
+        assert.deepStrictEqual(yield* openNames(admin), ["Shop"])
+
+        // Its Relay went away, so nobody knows whose it is.
+        volumesOf.clear()
+        yield* look(failedBackupsSource)
+        assert.deepStrictEqual(yield* openNames(admin), ["Shop"])
+
+        used(appId, "app000000002")
+        yield* look(failedBackupsSource)
+        assert.deepStrictEqual(yield* openNames(admin), [])
+        volumesOf.clear()
+      })
+    )
+
+    it.effect("tells of a recovery only those who heard of it", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const hears = (inbox: boolean) =>
+          saveNotificationPreferencesEffect("owner", {
+            kinds: { "instance.unhealthy": { inbox, push: inbox } },
+          })
+        yield* hears(false)
+        const sees = yield* watched
+        yield* sees([down(lobby, "Lobby")])
+        yield* hears(true)
+        yield* sees([])
+        assert.deepStrictEqual(yield* inbox(owner), [])
+        assert.strictEqual((yield* inbox(admin)).length, 1)
       })
     )
 

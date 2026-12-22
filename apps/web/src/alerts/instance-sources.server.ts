@@ -8,13 +8,15 @@ import {
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
-import type { AlertCondition } from "@/alerts/decisions"
+import type { AlertCondition, AlertReading } from "@/alerts/decisions"
 import type { AlertSource } from "@/alerts/worker.server"
 import { Database } from "@/effect/database"
+import { promiseEffect } from "@/effect/promise"
 import { databaseTable } from "@/lib/database-config"
 import type { NotificationResource } from "@/lib/notifications"
 import { relayInstanceHealth } from "@/lib/relay-connection"
 import { listPersistedRelaysEffect } from "@/lib/relay-registry"
+import { readRelayVolumes } from "@/lib/volume-reads.server"
 
 const minute = 60_000
 const day = 86_400_000
@@ -198,7 +200,7 @@ interface FailedBackupRow extends RowDataPacket {
  * copies failed, newest first. One somebody cancelled says nothing either
  * way.
  */
-export const failedBackupsEffect = Effect.fnUntraced(function* (since: number) {
+const failedBackupsEffect = Effect.fnUntraced(function* (since: number) {
   const database = yield* Database
   const backup = databaseTable("backup")
   const cancelled = (alias: string) => `EXISTS (
@@ -234,19 +236,66 @@ export const failedBackupsEffect = Effect.fnUntraced(function* (since: number) {
   )
 })
 
-/**
- * The instance a backup is of. An App's are of the volumes it owns, whose
- * IDs start with its own; any other volume, and Kiln itself, are of none.
- */
-export function backedUpInstance({
-  target_id: id,
-  target_kind: kind,
-}: Pick<FailedBackupRow, "target_id" | "target_kind">) {
-  if (kind === "platform") return null
-  if (kind !== "volume") return { id, type: kind }
-  const [appId, key] = id.split("/")
-  return appId && key ? ({ id: appId, type: "app" } as const) : null
+interface OwnedFailedBackup {
+  readonly instance: { readonly id: string; readonly type: ResourceType } | null
+  readonly row: FailedBackupRow
 }
+
+/**
+ * Failed backups with the instance each is of: null for Kiln's own, and for a
+ * volume that no App or several use. Only a volume's Relay knows which Apps
+ * use it, so those of a Relay that can't say now are left out, and it is in
+ * `unsure`. One of a volume that's gone is over.
+ */
+export const ownedFailedBackupsEffect = Effect.fnUntraced(function* (
+  since: number
+) {
+  const failed = yield* failedBackupsEffect(since)
+  const asked = new Set(
+    failed.flatMap((row) =>
+      row.target_kind === "volume" ? [row.relay_id] : []
+    )
+  )
+  const relays = asked.size ? yield* listPersistedRelaysEffect() : []
+  const users = new Map<string, ReadonlySet<string>>()
+  const unsure = new Set(asked)
+  yield* Effect.forEach(
+    relays.filter(({ enabled, id }) => enabled && asked.has(id)),
+    (relay) =>
+      promiseEffect(() => readRelayVolumes(relay, undefined, 15_000)).pipe(
+        Effect.map(({ protection, volumes }) => {
+          if (!protection.ready) return
+          unsure.delete(relay.id)
+          for (const volume of volumes)
+            if (volume.id !== null)
+              users.set(
+                `${relay.id}:${volume.id}`,
+                new Set(volume.users.map(({ appId }) => appId))
+              )
+        }),
+        Effect.ignore
+      ),
+    { concurrency: 8, discard: true }
+  )
+  const backups = failed.flatMap((row): Array<OwnedFailedBackup> => {
+    const { relay_id: relayId, target_id: id, target_kind: type } = row
+    if (type === "platform") return [{ instance: null, row }]
+    if (type !== "volume") return [{ instance: { id, type }, row }]
+    const apps = users.get(`${relayId}:${id}`)
+    if (!apps) return []
+    const [appId] = apps
+    return [
+      {
+        instance:
+          appId !== undefined && apps.size === 1
+            ? { id: appId, type: "app" }
+            : null,
+        row,
+      },
+    ]
+  })
+  return { backups, unsure }
+})
 
 /** Why a backup failed, in a few words, when Kiln knows. */
 export function backupFailureTitle(errorCode: string | null) {
@@ -262,23 +311,25 @@ export const failedBackupsSource: AlertSource = {
   patience: { opensAfterMs: 0, recoversAfterMs: 0 },
   read: Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis
-    const rows = yield* failedBackupsEffect(now - backupFailureWindow)
+    const { backups, unsure } = yield* ownedFailedBackupsEffect(
+      now - backupFailureWindow
+    )
     return yield* failuresReading(
       "instance.backup-failed",
-      rows.flatMap((row) => {
-        const target = backedUpInstance(row)
-        return target
+      backups.flatMap(({ instance, row }) =>
+        instance
           ? [
               {
-                ...target,
+                ...instance,
                 at: Number(row.failed_at),
                 detail: backupFailureTitle(row.error_code),
                 relayId: row.relay_id,
               },
             ]
           : []
-      }),
-      now
+      ),
+      now,
+      unsure
     )
   }),
 }
@@ -295,7 +346,9 @@ const failuresReading = Effect.fnUntraced(function* (
     relayId: string
     type: ResourceType
   }>,
-  now: number
+  now: number,
+  /** Relays whose failures might not all be here. */
+  unsure: ReadonlySet<string> = new Set()
 ) {
   const nameOf = yield* instanceNamesEffect(failures)
   return {
@@ -313,6 +366,7 @@ const failuresReading = Effect.fnUntraced(function* (
         },
       ]
     }),
-    outcome: () => "recovered" as const,
-  }
+    outcome: (key: string) =>
+      unsure.has(key.split(":")[1] ?? "") ? "unknown" : "recovered",
+  } satisfies AlertReading
 })
