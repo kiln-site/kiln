@@ -434,7 +434,7 @@ export const config = Command.make(
     ),
     healthCheck: Flag.String("health-check").pipe(
       Flag.withDescription(
-        "Check its container with this command, run in it, which succeeds once it is ready"
+        "Check its container with this command, run in it, which succeeds while it is healthy, or with an HTTP request, as `GET :3000/health`"
       ),
       Flag.optional
     ),

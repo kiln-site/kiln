@@ -11,6 +11,7 @@ import {
   kilnFileNames,
   parseYaml,
   readKilnFile,
+  sameHealthCheck,
   type AppConfig,
   type AppMount,
   type KilnFile,
@@ -257,7 +258,7 @@ export function heldByKilnFile(
   }
   if (
     held.holds.includes("healthcheck") &&
-    next.healthcheck?.command !== saved.healthcheck?.command
+    !sameHealthCheck(next.healthcheck, saved.healthcheck)
   ) {
     return "Its health check"
   }
@@ -374,9 +375,7 @@ export function kilnConfiguration(input: {
   const healthcheck =
     file.healthcheck ?? (said("healthcheck") ? undefined : config.healthcheck)
   if (command !== config.command) changes.push("Changed its start command")
-  if (
-    (healthcheck?.command ?? null) !== (config.healthcheck?.command ?? null)
-  ) {
+  if (!sameHealthCheck(healthcheck, config.healthcheck)) {
     changes.push("Changed its health check")
   }
   // The ports it publishes, beside those its owner published themselves.

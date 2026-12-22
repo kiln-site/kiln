@@ -62,7 +62,7 @@ Use `--kiln-database main=<database-id>` to reuse a matching database on the sam
 | --- | --- |
 | `limits` | `{ memory: 1G, cpu: 2 }` |
 | `mounts` | `[{ path: /data, volume: uploads }]` |
-| `healthcheck` | `{ command: wget -qO- localhost:3000/health }` |
+| `healthcheck` | `{ http: /health, port: 3000 }` or `{ command: … }` |
 | `command` | `npm start` |
 | `ports` | `[{ containerPort: 2525, hostPort: 2525 }]` |
 

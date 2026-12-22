@@ -15,6 +15,7 @@ import { text as readText } from "node:stream/consumers"
 
 import type {
   AppConfig,
+  HealthCheck,
   AppPort,
   RelayApp,
   RelayDeploymentLog,
@@ -41,6 +42,9 @@ import {
   appMountFileName,
   appServiceNameSchema,
   CPU_LIMIT_MILLIS_PER_CORE,
+  HEALTH_CHECK_NO_CLIENT,
+  healthCheckCommand,
+  healthCheckDefaults,
   NO_RESOURCE_LIMITS,
   relayAppDeploymentSchema,
   relayAppSchema,
@@ -78,6 +82,7 @@ import {
   createContainer,
   ramInBytes,
   WORKLOAD_SLICE_LABEL,
+  type ContainerHealthcheck,
   type ContainerSpec,
 } from "./docker-container-spec.js"
 import {
@@ -190,28 +195,50 @@ const SETTLE_MS = 3_000
 const HEALTH_TIMEOUT_MS = 10 * 60_000
 const HEALTH_POLL_MS = 1_000
 
+// How often a container is checked while it starts, so it is ready as soon
+// as it answers.
+const HEALTH_START_INTERVAL_MS = 2_000
+// Docker Engine 25, the first whose API takes that. Compose refuses it from
+// an older one, where a check while starting waits its whole interval.
+const START_INTERVAL_API: readonly [number, number] = [1, 44]
+
 // The health check an App's configuration gives its container, as its
-// Brick's `ready` command. While it starts it is checked every two
-// seconds, so it is ready as soon as it answers, and no failure counts
+// Brick's `ready` command. Unless it says otherwise, no failure counts
 // against it for as long as a deployment waits (`HEALTH_TIMEOUT_MS`): a
 // slow first start gets all of that, not a shorter time of Docker's.
 // Once it has passed it is checked twice a minute, and three failures in
 // a row make it unhealthy. It takes the place of a check the image has.
-function appHealthcheck(
-  config: Pick<AppConfig, "healthcheck">
-): Pick<ContainerSpec, "healthcheck"> {
-  return config.healthcheck
-    ? {
-        healthcheck: {
-          command: config.healthcheck.command,
-          intervalMs: 30_000,
-          retries: 3,
-          startIntervalMs: 2_000,
-          startPeriodMs: HEALTH_TIMEOUT_MS,
-          timeoutMs: 10_000,
-        },
-      }
-    : {}
+function containerHealthcheck(check: HealthCheck): ContainerHealthcheck {
+  const timing = { ...healthCheckDefaults, ...check }
+  return {
+    command: healthCheckCommand(check),
+    intervalMs: timing.intervalSeconds * 1_000,
+    retries: timing.retries,
+    startIntervalMs: HEALTH_START_INTERVAL_MS,
+    startPeriodMs: timing.startPeriodSeconds * 1_000,
+    timeoutMs: timing.timeoutSeconds * 1_000,
+  }
+}
+
+// The same for a Compose service, in place of what its file says. Compose
+// reads a `$` as a variable, which the check's own shell should get.
+function composeHealthcheck(
+  check: HealthCheck | undefined,
+  startInterval: boolean
+): Partial<ComposeService> {
+  if (!check) return {}
+  const { intervalMs, retries, startIntervalMs, startPeriodMs, timeoutMs } =
+    containerHealthcheck(check)
+  return {
+    healthcheck: {
+      interval: `${intervalMs}ms`,
+      retries,
+      ...(startInterval && { start_interval: `${startIntervalMs}ms` }),
+      start_period: `${startPeriodMs}ms`,
+      test: ["CMD-SHELL", healthCheckCommand(check).replaceAll("$", "$$$$")],
+      timeout: `${timeoutMs}ms`,
+    },
+  }
 }
 
 interface ContainerHealth {
@@ -229,6 +256,8 @@ function probeDiagnostic(raw: string | undefined): string | null {
       output
     )
   if (status) return `HTTP ${status[1]}`
+  if (output.includes(HEALTH_CHECK_NO_CLIENT))
+    return "it has no curl or wget to make an HTTP check with"
   if (/connection refused|ECONNREFUSED/iu.test(output))
     return "connection refused"
   if (/timed out|exceeded timeout|ETIMEDOUT/iu.test(output)) return "timed out"
@@ -1875,7 +1904,9 @@ export class AppDriver {
       createContainer(this.#engine, {
         command: shellWords(config.command),
         env: environment,
-        ...appHealthcheck(config),
+        ...(config.healthcheck && {
+          healthcheck: containerHealthcheck(config.healthcheck),
+        }),
         hostname,
         image: image.reference,
         ...containerLimitSpec({
@@ -2277,6 +2308,14 @@ export class AppDriver {
       )
     log("Reading Compose file")
     const normalized = await readConfig(base)
+    for (const service of Object.keys(input.config.serviceHealthchecks)) {
+      if (!normalized.services?.[service]) {
+        log(
+          `The Compose file has no "${service}" service. Skipping the health check saved for it.`,
+          "warn"
+        )
+      }
+    }
     const kept = await this.#keepComposeVolumes(input, base, normalized)
     await this.#publishing(input.appId, composeHostPorts(normalized), () =>
       this.#holdingComposeVolumes(
@@ -2303,7 +2342,9 @@ export class AppDriver {
             mounts,
             noCache: input.noCache === true,
             routes,
+            serviceHealthchecks: input.config.serviceHealthchecks,
             serviceLimits: input.config.serviceLimits,
+            startInterval: await this.#takesStartInterval(),
             tailscale,
           }
           const previous = await this.#appContainers(input.appId)
@@ -2787,6 +2828,13 @@ export class AppDriver {
     }
   }
 
+  async #takesStartInterval(): Promise<boolean> {
+    const { ApiVersion } = await docker(this.#engine.version())
+    const [major = 0, minor = 0] = (ApiVersion ?? "").split(".").map(Number)
+    const [firstMajor, firstMinor] = START_INTERVAL_API
+    return major > firstMajor || (major === firstMajor && minor >= firstMinor)
+  }
+
   // Names, labels, and networks every service so its containers are found
   // as the app's, and rewrites binds into the data directory or checkout to
   // the host paths Docker needs. With `deferAliases`, services join the
@@ -2809,7 +2857,10 @@ export class AppDriver {
       mounts: ReadonlyArray<ConfigMount>
       noCache: boolean
       routes: AppRoutePlan
+      serviceHealthchecks: AppConfig["serviceHealthchecks"]
       serviceLimits: AppConfig["serviceLimits"]
+      /** Whether the daemon takes how often to check while starting. */
+      startInterval: boolean
       tailscale: ReadonlyArray<{
         address: string
         network: string
@@ -2896,6 +2947,13 @@ export class AppDriver {
             build: { ...(service.build as object), no_cache: true },
           }),
         ...composeLimits(service, options.serviceLimits[name]),
+        ...composeHealthcheck(
+          // A service may be named like something every object has.
+          Object.hasOwn(options.serviceHealthchecks, name)
+            ? options.serviceHealthchecks[name]
+            : undefined,
+          options.startInterval
+        ),
         ...placement,
         container_name: this.#containerName(
           options.appId,

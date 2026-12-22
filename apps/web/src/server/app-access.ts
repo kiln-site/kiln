@@ -12,12 +12,15 @@ import {
   appEnvironmentHolds,
   appEnvironmentVariables,
   appEnvironmentReserved,
+  appServiceNameSchema,
   changeAppEnvironment,
+  healthCheckSchema,
   permissionRelayReach,
+  sameHealthCheck,
 } from "@workspace/contracts"
 import type { AppConfig, AppEnvironmentChange } from "@workspace/contracts"
 import { Effect } from "effect"
-import type { z } from "zod"
+import { z } from "zod"
 
 import {
   listAppBrickNamesEffect,
@@ -111,9 +114,12 @@ export async function authorizedAppFor(
 // applies them to running containers, databases through the network,
 // which the Relay keeps, and mounts one at a time (`AppMountChange`);
 // everything else waits for the next deployment. A host port is published
-// once for each protocol: a second couldn't deploy.
+// once for each protocol: a second couldn't deploy. A field with a default is
+// left out or named anew: `partial` keeps the default, which would empty it in
+// every edit of something else. A service's health check changes on its own, and
+// null goes back to what its file or image says.
 export const appConfigPatchSchema = appConfigSchema
-  .omit({ mounts: true, serviceLimits: true })
+  .omit({ mounts: true, serviceHealthchecks: true, serviceLimits: true })
   .partial()
   .extend({
     ports: appConfigSchema.shape.ports
@@ -130,6 +136,9 @@ export const appConfigPatchSchema = appConfigSchema
           seen.add(key)
         }
       })
+      .optional(),
+    serviceHealthchecks: z
+      .record(appServiceNameSchema, healthCheckSchema.nullable())
       .optional(),
   })
 
@@ -279,7 +288,10 @@ function configSummary(
   ] as const) {
     if (before[key] !== after[key]) fields.push(key)
   }
-  if (before.healthcheck?.command !== after.healthcheck?.command)
+  if (
+    !sameHealthCheck(before.healthcheck, after.healthcheck) ||
+    !isDeepStrictEqual(before.serviceHealthchecks, after.serviceHealthchecks)
+  )
     fields.push("healthcheck")
   if (!isDeepStrictEqual(before.ports, after.ports)) fields.push("ports")
   if (!isDeepStrictEqual(before.mounts, after.mounts)) fields.push("mounts")
@@ -326,7 +338,9 @@ export async function updateAppConfigHandler(
   /** What changing `variables` did, by name; null when none were named. */
   variables: AppVariablesChanged | null
 }> {
-  const patch = appConfigPatchSchema.parse(data.config)
+  const { serviceHealthchecks, ...patch } = appConfigPatchSchema.parse(
+    data.config
+  )
   const { ports, variables, environmentEdits } = data
   if (environmentEdits && patch.environment === undefined)
     throw new InvalidRequestError({
@@ -358,7 +372,11 @@ export async function updateAppConfigHandler(
     const { environment: _text, ...named } = change
     return named
   }
-  if (Object.keys(patch).length === 0 && (variables || ports || mounts)) {
+  if (
+    Object.keys(patch).length === 0 &&
+    !serviceHealthchecks &&
+    (variables || ports || mounts)
+  ) {
     const change = variables
       ? changedAppEnvironment(app.config.environment, variables)
       : null
@@ -436,6 +454,16 @@ export async function updateAppConfigHandler(
         return appConfigSchema.parse({
           ...current,
           ...patch,
+          ...(serviceHealthchecks
+            ? {
+                serviceHealthchecks: Object.fromEntries(
+                  Object.entries({
+                    ...current.serviceHealthchecks,
+                    ...serviceHealthchecks,
+                  }).filter(([, check]) => check !== null)
+                ),
+              }
+            : {}),
           ...(change ? { environment: change.environment } : {}),
           ...(saved.ports ? { ports: saved.ports.ports } : {}),
           ...(saved.mounts ? { mounts: saved.mounts.mounts } : {}),

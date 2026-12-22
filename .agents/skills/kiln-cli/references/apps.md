@@ -127,6 +127,7 @@ See [networking](networking.md).
 
 - `kiln app config <id>` reads saved and deployed configuration. With flags
   it changes the image, Compose file, Dockerfile, command or health check.
+  `--health-check` takes a command, or an HTTP request as `GET :3000/health`.
   Check ownership first. Change file-controlled settings in the repository.
 - `kiln app env list <id>` shows names. Pass secret values privately via
   `kiln app env set <id> --file -`. Remove named keys with

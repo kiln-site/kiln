@@ -23,7 +23,11 @@ kiln app logs '<app-id>'
 
 Compare `deployment.state` and the commit with **Infrastructure → Deployments**. Check the runtime log and request the real health URL. A failed build can leave the old revision serving traffic.
 
-Add a health check so Kiln waits for readiness. Published ports, Tailscale, shared writable storage, some Compose settings or limited memory can force Kiln to stop the old containers first. Check the deployment log for the reason. Keep persistent data in [volumes](/volumes).
+A new container takes over once its health check passes. Kiln uses the `HEALTHCHECK` in your image or the `healthcheck` in your Compose file. To set your own, open the App’s **Info** page and choose **Health check** in the Container section: request a path such as `/health`, or run a command.
+
+An HTTP check runs inside the container, which needs `curl` or `wget`. Any answer under 400 passes. Choose a path that doesn't redirect, since `wget` follows redirects.
+
+Published ports, Tailscale, shared writable storage, some Compose settings or limited memory can force Kiln to stop the old containers first. Check the deployment log for the reason. Keep persistent data in [volumes](/volumes).
 
 ## Roll back
 

@@ -35,6 +35,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { appFileRootId } from "@workspace/contracts/app-keys"
 import type { AppSourceType } from "@workspace/contracts/app-sources"
 import type { AppConfig } from "@workspace/contracts"
+import type { HealthCheck } from "@workspace/contracts/health-check"
 import { LoaderCircle, Rocket } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -80,6 +81,14 @@ import { updateAppConfig, updateAppMounts } from "@/server/apps"
 // deploys when asked; changes otherwise apply on the next deploy.
 
 export type EditableAppConfig = AppConfig
+
+/** The fields to change. A service's health check changes on its own. */
+type AppConfigChange = Omit<
+  Partial<EditableAppConfig>,
+  "serviceHealthchecks"
+> & {
+  serviceHealthchecks?: Record<string, HealthCheck | null>
+}
 export type SaveNext = "deploy" | "stay"
 
 export function useAppConfigSave(
@@ -93,7 +102,7 @@ export function useAppConfigSave(
       github,
       next,
     }: {
-      config: Partial<EditableAppConfig>
+      config: AppConfigChange
       environmentEdits?: EnvironmentEdits | undefined
       /** Makes this repository the app's source, deploying it if asked. */
       github?: GitHubSourceDraft

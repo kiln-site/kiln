@@ -31,7 +31,9 @@ import {
   relaySubject,
   aNoun,
   instanceNouns,
+  describeHealthCheck,
   relaySaveFileInputSchema,
+  writtenHealthCheck,
   ResourceKind,
   scopeType,
   instanceKind,
@@ -1331,7 +1333,9 @@ const appConfigAnswer = ({
   source,
   image: cliAppImage(config.image)?.image ?? "",
   command: config.command,
-  healthCheck: config.healthcheck?.command ?? null,
+  healthCheck: config.healthcheck
+    ? describeHealthCheck(config.healthcheck)
+    : null,
   ports: config.ports.map(({ containerPort, hostPort, protocol }) => ({
     hostPort,
     containerPort,
@@ -1604,7 +1608,7 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
                 healthcheck:
                   payload.healthCheck === null
                     ? undefined
-                    : { command: payload.healthCheck },
+                    : writtenHealthCheck(payload.healthCheck),
               }),
         })
         // A health check removed is named as one left undefined, which the

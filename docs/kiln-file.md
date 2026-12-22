@@ -73,7 +73,7 @@ nothing else: a part it leaves out is its owner's, to set in Hearth.
 | `alias`       | Suggested alias for the new App      | Override with `--alias` at creation       |
 | `build`       | The source's build file              | `type`: `dockerfile` or `compose`; `path` |
 | `command`     | Start command                        | For a Dockerfile                          |
-| `healthcheck` | Health check                         | `{ command }`, for a Dockerfile           |
+| `healthcheck` | Health check                         | For a Dockerfile: see [Health](health.md) |
 | `environment` | A mapping or a block of `.env` text  | Other variables are its owner's           |
 | `ports`       | Published ports                      | For a Dockerfile                          |
 | `mounts`      | Volumes, files and paths on the node | See below                                 |
@@ -92,7 +92,8 @@ in a schedule or grant a variable scope.
 
 A Compose file says how each of its services starts, is checked and is
 published, as Hearth's pages leave those to it, so a file that builds one
-is refused `command`, `healthcheck` and `ports`.
+is refused `command`, `healthcheck` and `ports`. A service's
+[health check](health.md) can still be replaced in Hearth.
 
 Use references for credentials, shared settings and values that can change
 between deployments. Keep literal secrets in Hearth. A file can set up to

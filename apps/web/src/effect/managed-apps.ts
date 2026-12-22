@@ -19,6 +19,7 @@ import {
   databaseIdSchema,
   instanceIdSchema,
   defaultAppConfig,
+  sameHealthCheck,
 } from "@workspace/contracts"
 import { z } from "zod"
 
@@ -590,7 +591,7 @@ export function heldByAppBrick(
     if (next.dockerfile !== saved.dockerfile) return "Its Dockerfile"
   }
   if (next.command !== saved.command) return "Its start command"
-  if (next.healthcheck?.command !== saved.healthcheck?.command) {
+  if (!sameHealthCheck(next.healthcheck, saved.healthcheck)) {
     return "Its health check"
   }
   if (next.mounts !== saved.mounts) {
