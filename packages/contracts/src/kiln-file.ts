@@ -31,6 +31,7 @@ import {
   type AppPort,
   type RelayInstanceWebRouteInput,
 } from "./index.js"
+import type { HealthCheck } from "./health-check.js"
 import {
   CPU_LIMIT_MILLIS_PER_CORE,
   MINIMUM_CPU_LIMIT_MILLIS,
@@ -257,7 +258,7 @@ export interface KilnFile {
   databases: Readonly<Record<string, KilnDatabase>>
   environment: Readonly<Record<string, string>>
   /** Its health check, when it sets one. */
-  healthcheck?: { command: string }
+  healthcheck?: HealthCheck
   /**
    * Its limits by service. A Dockerfile's one container goes by the empty
    * name.

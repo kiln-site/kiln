@@ -13,7 +13,7 @@ import {
   type RelayApp,
 } from "@workspace/contracts"
 import { Effect } from "effect"
-import { afterEach, describe, expect, it, vi } from "vite-plus/test"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 vi.mock("./command.js", () => import("./test/docker.js"))
 
@@ -352,6 +352,41 @@ describe("an App whose configuration gives a health check", () => {
       imageReference: running!.image,
       imageId: built.Id,
     })
+    expect(appContainers().map((container) => container.id)).toEqual([
+      running!.id,
+    ])
+    expect(running!.state.running).toBe(true)
+  })
+})
+
+// Kiln's check goes over whatever the Compose file says, so a service whose
+// file checks nothing still holds back a deployment that isn't well.
+describe("a Compose service given a health check of its own", () => {
+  let removeCompose: () => Promise<void>
+  beforeEach(async () => {
+    removeCompose = await composeConfigCommand()
+  })
+  afterEach(() => removeCompose())
+
+  it("keeps the running service when the new one fails it", async () => {
+    const harness = await createdApp()
+    const compose = (image: string) =>
+      ["services:", "  web:", `    image: ${image}`, ""].join("\n")
+    fakeDocker.images.set("nginx:stable", {})
+    fakeDocker.unhealthyImages.add("nginx:stable")
+    await deploy(harness, {
+      compose: compose("nginx:alpine"),
+      sourceType: "compose",
+    })
+    const [running] = appContainers()
+
+    const failed = await deploy(harness, {
+      compose: compose("nginx:stable"),
+      serviceHealthchecks: { web: { http: "/health", port: 80 } },
+      sourceType: "compose",
+    })
+
+    expect(failed.deployment).toMatchObject({ state: "failed" })
     expect(appContainers().map((container) => container.id)).toEqual([
       running!.id,
     ])

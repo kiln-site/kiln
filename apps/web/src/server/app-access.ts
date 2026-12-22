@@ -14,6 +14,7 @@ import {
   appEnvironmentReserved,
   changeAppEnvironment,
   permissionRelayReach,
+  sameHealthCheck,
 } from "@workspace/contracts"
 import type { AppConfig, AppEnvironmentChange } from "@workspace/contracts"
 import { Effect } from "effect"
@@ -279,7 +280,10 @@ function configSummary(
   ] as const) {
     if (before[key] !== after[key]) fields.push(key)
   }
-  if (before.healthcheck?.command !== after.healthcheck?.command)
+  if (
+    !sameHealthCheck(before.healthcheck, after.healthcheck) ||
+    !isDeepStrictEqual(before.serviceHealthchecks, after.serviceHealthchecks)
+  )
     fields.push("healthcheck")
   if (!isDeepStrictEqual(before.ports, after.ports)) fields.push("ports")
   if (!isDeepStrictEqual(before.mounts, after.mounts)) fields.push("mounts")

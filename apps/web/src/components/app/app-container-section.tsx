@@ -2,7 +2,7 @@ import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import { APP_SERVICE } from "@workspace/contracts/app-keys"
 import type { AppConfig } from "@workspace/contracts"
-import { Container, Gauge, ScrollText, Tags } from "lucide-react"
+import { Container, Gauge, HeartPulse, ScrollText, Tags } from "lucide-react"
 
 import { buttonVariants } from "@workspace/ui/components/button"
 import {
@@ -47,6 +47,12 @@ import {
 
 type AppContainer = App["containers"][number]
 
+// Loaded on first click, so the page doesn't carry it.
+const AppHealthCheckDialog = React.lazy(async () => ({
+  default: (await import("@/components/app/app-health-check-dialog"))
+    .AppHealthCheckDialog,
+}))
+
 const PENDING_DEPLOY = {
   detail: "Deploy this app to remove the limits taken off its services.",
   label: "Pending deploy",
@@ -67,7 +73,9 @@ export function AppContainerSection({
   const containers = React.useMemo(() => appContainers(app), [app])
   const services = appServices(app)
   const { select, selected } = useSelectedAppContainer()
-  const [dialog, setDialog] = React.useState<"labels" | "limits" | null>(null)
+  const [dialog, setDialog] = React.useState<
+    "health" | "labels" | "limits" | null
+  >(null)
   const compose = useAppRunsCompose(app)
   const available = appRelayAvailable(app)
   const index = selectedIndex(containers, selected)
@@ -112,6 +120,14 @@ export function AppContainerSection({
           <Gauge />
         </SectionIconButton>
       ) : null}
+      {config && limitService !== null ? (
+        <SectionIconButton
+          label="Health check"
+          onClick={() => setDialog("health")}
+        >
+          <HeartPulse />
+        </SectionIconButton>
+      ) : null}
       {container ? (
         <SectionIconButton
           label="Container labels"
@@ -141,6 +157,18 @@ export function AppContainerSection({
       ) : null}
       {dialog === "labels" && container ? (
         <AppContainerLabelsDialog container={container} onOpenChange={close} />
+      ) : null}
+      {dialog === "health" && config && limitService !== null ? (
+        <React.Suspense fallback={null}>
+          <AppHealthCheckDialog
+            app={app}
+            compose={compose}
+            config={config}
+            port={container?.exposedPorts[0]}
+            service={limitService}
+            onOpenChange={close}
+          />
+        </React.Suspense>
       ) : null}
       {dialog === "limits" && config && canLimit ? (
         <AppLimitsDialog
