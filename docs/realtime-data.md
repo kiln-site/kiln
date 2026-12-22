@@ -117,8 +117,9 @@ it does not become the authority for that intent.
 - Every backup reservation path, including CLI and final-delete backups, pushes
   the catalog change immediately. Hearth reconciles active Relay tasks every
   second, whether or not a browser shows them, and each change patches the one
-  backup or resets the list's first page; backup lists don't poll. An App's
-  backup summary polls every 3 seconds while one of its backups runs.
+  backup into the list, where its order puts it, or rereads the list as far as
+  it's loaded; backup lists don't poll. An App's backup summary polls every 3
+  seconds while one of its backups runs.
 - Relay identity changes intentionally refresh Relay-derived labels across
   mounted domains, refresh stream policy, and recover the fleet snapshot.
   Health checks refresh only the Relay list; proxy writes use an exact Relay

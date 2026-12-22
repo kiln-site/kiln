@@ -127,9 +127,8 @@ export async function refreshAccessQueries(
       },
       { cancelRefetch: false }
     ),
-    // Shown run lists restart at their first page rather than rereading
-    // every page they had loaded. Like any shown read, one the viewer can no
-    // longer open fails alone.
+    // Shown run lists are read again as far as they're loaded. Like any shown
+    // read, one the viewer can no longer open fails alone.
     recoverPromise(
       () => refreshBackupRuns(queryClient, undefined, included),
       (cause) => {

@@ -65,7 +65,7 @@ import {
   type DataTableInstance,
 } from "@/lib/data-table"
 import type { DataTableSource } from "@/lib/data-table-source"
-import { resetActiveBackupRunsToFirstPage } from "@/lib/backup-runs-cache"
+import { refreshChangedBackupRuns } from "@/lib/hearth-realtime"
 import { settlePromises } from "@/effect/promise"
 import { deleteBackup } from "@/server/backups"
 import type { BackupRunSort, BackupRunSortDirection } from "@/lib/backup-runs"
@@ -479,7 +479,12 @@ const BackupDesktopTable = React.memo(function BackupDesktopTable({
         initialState: initialTableState,
         manualSorting: true,
       },
-      virtualization: { estimateRowHeight: 76, overscan: 8, rowHeight: "auto" },
+      virtualization: {
+        estimateRowHeight: 76,
+        keepsPlace: true,
+        overscan: 8,
+        rowHeight: "auto",
+      },
     })
   }, [
     canCreate,
@@ -1024,7 +1029,10 @@ export const BackupBulkActions = React.memo(function BackupBulkActions({
       if (deleted.length > 0) {
         selectionStore.deselect(deleted.map((outcome) => outcome.backup.id))
       }
-      await resetActiveBackupRunsToFirstPage(queryClient)
+      await refreshChangedBackupRuns(
+        queryClient,
+        outcomes.map((outcome) => outcome.backup.id)
+      )
 
       if (failed.length > 0) {
         showToast({

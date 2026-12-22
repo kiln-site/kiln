@@ -160,10 +160,8 @@ import type {
   BackupRunSort,
   BackupRunSortDirection,
 } from "@/lib/backup-runs"
-import {
-  resetActiveBackupRunsToFirstPage,
-  resetBackupRunsToFirstPage,
-} from "@/lib/backup-runs-cache"
+import { rereadBackupRuns } from "@/lib/backup-runs-cache"
+import { refreshChangedBackupRuns } from "@/lib/hearth-realtime"
 import { forkPromise } from "@/effect/promise"
 import { reportBrowserError } from "@/lib/browser-telemetry"
 type BackupStorage = Awaited<ReturnType<typeof getBackupStorage>>[number]
@@ -1031,8 +1029,7 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
     if (!cached?.isInvalidated || cached.data === undefined) return
     const controller = new AbortController()
     forkPromise(
-      () =>
-        resetBackupRunsToFirstPage(queryClient, queryInput, controller.signal),
+      () => rereadBackupRuns(queryClient, queryInput, controller.signal),
       (cause) =>
         captureBackupRunsBackgroundError(
           "staleRefresh",
@@ -1732,7 +1729,7 @@ function CreateBackupDialog({
       })
     },
     onSuccess: async (result, configuration) => {
-      await resetActiveBackupRunsToFirstPage(queryClient)
+      await refreshChangedBackupRuns(queryClient, result.backupIds)
       showToast({
         message: result.relayAccepted
           ? `${configuration.name} queued`
@@ -2200,7 +2197,10 @@ function RestoreBackupDialog({
         : restoreInstanceBackup({ data })
     },
     onSuccess: async (result) => {
-      await resetActiveBackupRunsToFirstPage(queryClient)
+      await refreshChangedBackupRuns(queryClient, [
+        backup.id,
+        ...(result.safetyBackupId ? [result.safetyBackupId] : []),
+      ])
       showToast({
         message: result.relayAccepted
           ? `Restore of ${targetName} queued`
@@ -2298,10 +2298,10 @@ function DeleteBackupDialog({
       }),
     onError: async () => {
       deleteFeedbackStore.remove([backup.id])
-      await resetActiveBackupRunsToFirstPage(queryClient)
+      await refreshChangedBackupRuns(queryClient, [backup.id])
     },
     onSuccess: async (result) => {
-      await resetActiveBackupRunsToFirstPage(queryClient)
+      await refreshChangedBackupRuns(queryClient, [backup.id])
       showToast({
         message: result.forgotten
           ? `${backup.name} forgotten`

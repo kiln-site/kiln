@@ -10,6 +10,8 @@ import type { CursorPage } from "@/lib/cursor-page"
 
 export const backupRunSorts = ["name", "target", "size", "createdAt"] as const
 export const backupRunsSearchMaxLength = 200
+/** More changed backups than this are read with their whole list. */
+export const targetedBackupChangeLimit = 10
 export type BackupRunSort = (typeof backupRunSorts)[number]
 export type BackupRunSortDirection = "asc" | "desc"
 export type BackupRunStatus = "active" | "available" | "failed"

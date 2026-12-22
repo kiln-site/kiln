@@ -31,7 +31,8 @@ import {
   useRestoreDestination,
   type RestoreDestination,
 } from "@/components/backups/restore-destination"
-import { resetActiveBackupRunsToFirstPage } from "@/lib/backup-runs-cache"
+import { rereadShownBackupRuns } from "@/lib/backup-runs-cache"
+import { refreshChangedBackupRuns } from "@/lib/hearth-realtime"
 import {
   appDirectoryQueryOptions,
   backupStorageQueryOptions,
@@ -75,9 +76,7 @@ export function ResourceBackupDialog({
   const queryClient = useQueryClient()
   const storage = useQuery(backupStorageQueryOptions())
   const create = useMutation({
-    mutationFn: (
-      configuration: BackupConfiguration
-    ): Promise<{ relayAccepted: boolean }> =>
+    mutationFn: (configuration: BackupConfiguration) =>
       createBackupRun({
         data: {
           consistency: configuration.consistency,
@@ -89,7 +88,7 @@ export function ResourceBackupDialog({
       }),
     onSuccess: async (result, configuration) => {
       await Promise.all([
-        resetActiveBackupRunsToFirstPage(queryClient),
+        refreshChangedBackupRuns(queryClient, result.backupIds),
         queryClient.invalidateQueries({ queryKey: ["backups", "app"] }),
       ])
       showToast({
@@ -208,7 +207,10 @@ export function ResourceRestoreDialog({
       }),
     onSuccess: async (result) => {
       await Promise.all([
-        resetActiveBackupRunsToFirstPage(queryClient),
+        refreshChangedBackupRuns(queryClient, [
+          backup.id,
+          ...(result.safetyBackupId ? [result.safetyBackupId] : []),
+        ]),
         queryClient.invalidateQueries({ queryKey: ["backups", "app"] }),
       ])
       showToast({
@@ -350,7 +352,7 @@ export const UnfinishedRestoreNotice = React.memo(
             queryKey: queryKeys.backups.unfinished,
           }),
           queryClient.invalidateQueries({ queryKey: ["backups", "app"] }),
-          resetActiveBackupRunsToFirstPage(queryClient),
+          rereadShownBackupRuns(queryClient),
         ])
         showToast({
           message:

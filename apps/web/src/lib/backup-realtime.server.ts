@@ -1,6 +1,5 @@
+import { targetedBackupChangeLimit } from "@/lib/backup-runs"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
-
-const targetedBackupChangeLimit = 10
 
 export function publishBackupChange(relayId: string, backupId?: string): void {
   publishRealtimeChange({

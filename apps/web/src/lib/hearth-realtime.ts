@@ -15,12 +15,15 @@ import { queryKeys } from "@/lib/query-options"
 import { refreshActivity } from "@/lib/activity-cache"
 import {
   backupRunsInputFromQueryKey,
+  targetedBackupChangeLimit,
   type BackupRunsPage,
 } from "@/lib/backup-runs"
 import {
   patchBackupRunsData,
-  resetBackupRunsToFirstPage,
+  rereadBackupRuns,
+  rereadShownBackupRuns,
 } from "@/lib/backup-runs-cache"
+import { askForBackupRuns } from "@/lib/pending-backup-runs"
 import { getBackupRunForQuery } from "@/server/backups"
 
 interface HearthRealtimeQueryScope {
@@ -384,9 +387,9 @@ export function invalidateNameDependentBackupRuns(
 }
 
 /**
- * Rereads cached backup run lists: with runs, patches those into each shown
- * list; without, restarts shown lists at their first page. Lists not shown
- * are marked stale.
+ * Rereads cached backup run lists: with a few runs, patches those into each
+ * shown list; without, or with many, reads shown lists again as far as they're
+ * loaded. Lists not shown are marked stale.
  */
 export async function refreshBackupRuns(
   queryClient: QueryClient,
@@ -415,10 +418,11 @@ export async function refreshBackupRuns(
         })
         return
       }
-      if (!backupIds) {
-        await resetBackupRunsToFirstPage(queryClient, input)
+      if (!backupIds || backupIds.length > targetedBackupChangeLimit) {
+        await rereadBackupRuns(queryClient, input)
         return
       }
+      const takeAnswer = askForBackupRuns(query, backupIds)
       const changes = await Promise.all(
         backupIds.map(async (backupId) => ({
           backupId,
@@ -435,9 +439,11 @@ export async function refreshBackupRuns(
           () => undefined
         )
       }
+      // Its access changed, and another list took its place.
+      if (queryClient.getQueryCache().get(query.queryHash) !== query) return
       // Patching would pass the rest of a stale list off as current.
       if (query.state.isInvalidated) {
-        await resetBackupRunsToFirstPage(queryClient, input)
+        await rereadBackupRuns(queryClient, input)
         return
       }
       const current = queryClient.getQueryData<
@@ -445,19 +451,34 @@ export async function refreshBackupRuns(
       >(query.queryKey)
       let next = current
       for (const { backupId, replacement } of changes) {
-        const patch = patchBackupRunsData(
-          next,
-          backupId,
-          replacement,
-          input.sort
-        )
-        if (patch.kind === "reset") {
-          await resetBackupRunsToFirstPage(queryClient, input)
+        if (!takeAnswer(backupId)) continue
+        const patch = patchBackupRunsData(next, backupId, replacement, input)
+        if (patch.kind === "reread") {
+          await rereadBackupRuns(queryClient, input)
           return
         }
         if (patch.kind === "update") next = patch.data
       }
       if (next !== current) queryClient.setQueryData(query.queryKey, next)
     })
+  )
+}
+
+/**
+ * Refreshes the backups someone just changed. The change is made either way,
+ * so a list that can't be read says it's out of date rather than failing it.
+ */
+export async function refreshChangedBackupRuns(
+  queryClient: QueryClient,
+  backupIds: ReadonlyArray<string>
+): Promise<void> {
+  const refreshed = await recoverPromise(
+    () => refreshBackupRuns(queryClient, backupIds).then(() => true),
+    () => false
+  )
+  if (refreshed) return
+  await recoverPromise(
+    () => rereadShownBackupRuns(queryClient),
+    () => undefined
   )
 }

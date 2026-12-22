@@ -19,7 +19,7 @@ import {
 import { DataTableToolbar } from "@/components/data-table-workspace"
 import { ensuringPromise, forkPromise } from "@/effect/promise"
 import { backupRunsSearchMaxLength } from "@/lib/backup-runs"
-import { resetActiveBackupRunsToFirstPage } from "@/lib/backup-runs-cache"
+import { rereadShownBackupRuns } from "@/lib/backup-runs-cache"
 import { syncBackupRuns } from "@/server/backups"
 import type {
   BackupDialogStore,
@@ -189,10 +189,7 @@ const BackupSyncButton = React.memo(function BackupSyncButton() {
         ensuringPromise(
           async () => {
             await syncBackupRuns({ signal: controller.signal })
-            await resetActiveBackupRunsToFirstPage(
-              queryClient,
-              controller.signal
-            )
+            await rereadShownBackupRuns(queryClient, controller.signal)
           },
           () => {
             if (syncControllerRef.current === controller) {
