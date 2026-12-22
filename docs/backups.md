@@ -162,8 +162,9 @@ made. A schedule's is made in the Relay's journal
 busy: it is while it has a create queued or running, so a backup that breaks
 leaves nothing to clear.
 
-Someone who starts theirs instead has it reserved first, and only then is the
-running one cancelled, so a refusal never costs them both.
+Someone who starts theirs instead has it made first. The running one is
+cancelled only once the Relay has taken another, so neither a refusal nor a
+Relay that's away costs them both.
 
 A person is given, or told of, only a backup that would do for the one they
 asked for. When Hearth can't be sure, it makes another:
@@ -172,17 +173,18 @@ asked for. When Hearth can't be sure, it makes another:
 - One Hearth made leaves out what the target's settings said then. One from
   before those last changed (`backup_policy.updated_at`) may leave out
   something else.
-- While Hearth isn't connected to the Relay, one the Relay has said it has
-  may have started, or finished, long ago. One it never had is still waiting.
+- One Hearth last knew to be waiting may have started, or finished, long ago.
+  So where there is one to share, Hearth first asks its Relay what it holds,
+  for up to five seconds, and shares only what still waits. While the Relay
+  can't say, only one that came after they asked is shared.
 - One they can't see on the Backups page is never named to them
   (`visibleBackupsSql`).
 
 A Relay makes its schedules' backups itself and Hearth hears of them when it
 next asks. So when Hearth knows of no such backup running, it asks the Relay
-before it says so, for up to two seconds (`hearOfBackupsEffect`). A Relay that
-doesn't answer is taken as Hearth last knew it. Then, or when a person and a
-schedule ask in the same moment, two may be made, which run one after the
-other.
+before it says so, for up to two seconds (`hearOfBackupsEffect`). When the
+Relay doesn't answer, or a person and a schedule ask in the same moment, two
+may be made, which run one after the other.
 
 A backup before a restore or a deletion is never shared, since it has to hold
 what was there at that moment. The backups of a stopped batch are shared, or

@@ -40,8 +40,8 @@ import {
 } from "@/effect/backup-limits"
 import {
   waitingBackups,
-  type OverlapView,
   type SameBackup,
+  type WaitingView,
 } from "@/effect/backup-overlaps"
 import { stillExpired } from "@/effect/backup-retention"
 import {
@@ -500,7 +500,7 @@ export type WaitingBackup = SameBackup & { readonly kind: "waiting" }
 export const reserveBackupBatchEffect = Effect.fn("backups.reserveBatch")(
   function* (
     inputs: ReadonlyArray<BackupCreateReservation>,
-    view: OverlapView
+    view: WaitingView
   ) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis

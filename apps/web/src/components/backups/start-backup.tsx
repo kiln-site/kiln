@@ -59,23 +59,32 @@ export function useStartBackup({
         const found = await getRunningBackups({ data: request })
         if (found.length > 0) return { ask: found }
       }
-      // Made first, so the one running is given up only for one that will
-      // be: it waits in the Relay's queue until that one ends.
       const started = await createBackupRun({ data: request })
-      let uncancelled = 0
-      if (choice === "replace") {
-        const cancelled = await Promise.allSettled(
-          running.map(({ backupId }) => cancelBackup({ data: { backupId } }))
-        )
-        const refused = cancelled.filter(({ status }) => status === "rejected")
-        if (refused.length > 0) {
-          // One that finished by itself couldn't be cancelled either.
-          const ids = new Set(running.map(({ backupId }) => backupId))
-          uncancelled = await getRunningBackups({ data: request }).then(
-            (still) => still.filter(({ backupId }) => ids.has(backupId)).length,
-            // Theirs is made whatever this answers.
-            () => refused.length
-          )
+      if (choice !== "replace") return { started, uncancelled: 0 }
+      // The one running is given up only for another its Relay has taken.
+      // One that waits again, as after its Relay restarted, may be the very
+      // one they were given.
+      const given = new Set(started.backupIds)
+      const replaced = running.filter(({ backupId }) => !given.has(backupId))
+      if (!started.relayAccepted) {
+        return { started, uncancelled: replaced.length }
+      }
+      const cancelled = await Promise.allSettled(
+        replaced.map(({ backupId }) => cancelBackup({ data: { backupId } }))
+      )
+      let uncancelled = cancelled.filter(
+        ({ status }) => status === "rejected"
+      ).length
+      if (uncancelled > 0) {
+        // One that finished by itself couldn't be cancelled either.
+        const ids = new Set(replaced.map(({ backupId }) => backupId))
+        const [still] = await Promise.allSettled([
+          getRunningBackups({ data: request }),
+        ])
+        if (still.status === "fulfilled") {
+          uncancelled = still.value.filter(({ backupId }) =>
+            ids.has(backupId)
+          ).length
         }
       }
       return { started, uncancelled }

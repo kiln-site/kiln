@@ -366,6 +366,45 @@ describeMysql("Backup runs", () => {
         })
     )
 
+    // The Relay can have made it since Hearth last heard: long ago, when it's
+    // been away, or with the answer to being sent it lost on the way.
+    it.effect("makes another where the Relay doesn't say that one waits", () =>
+      Effect.gen(function* () {
+        yield* seed
+        yield* grant(["backup.create"])
+        const runPromise = Effect.runPromiseWith(
+          yield* Effect.context<Database>()
+        )
+        const one = {
+          ...chosen("live"),
+          targets: [{ id: media, kind: "volume" as const, relayId }],
+        }
+        const first = yield* run(one)
+
+        relay.report = () => Promise.reject(new Error("The Relay is away"))
+        const away = yield* run(one)
+        assert.deepStrictEqual(away.waiting, [])
+
+        relay.report = () =>
+          runPromise(
+            Effect.gen(function* () {
+              const database = yield* Database
+              yield* database.execute(
+                "test",
+                `UPDATE ${databaseTable("backup_task")}
+                    SET status = 'succeeded' WHERE backup_id = ?`,
+                [first.backupIds[0]!]
+              )
+            })
+          )
+        const back = yield* run(one)
+        assert.deepStrictEqual(
+          back.waiting.map(({ backupId }) => backupId),
+          away.backupIds
+        )
+      })
+    )
+
     it.effect(
       "says who started what is running, to those who may back it up",
       () =>

@@ -7,7 +7,7 @@ import { vi } from "vite-plus/test"
 
 import {
   runningBackupsEffect,
-  type OverlapView,
+  type WaitingView,
 } from "@/effect/backup-overlaps"
 import {
   reserveBackupBatchEffect,
@@ -58,10 +58,10 @@ const reservation = (
   ...input,
 })
 
-// An administrator, asking while Hearth hears from the Relay.
-const anyone: OverlapView = {
-  connectedRelays: new Set([relayId]),
+// An administrator, once the Relay has said what waits there.
+const anyone: WaitingView = {
   reader: { allowedScopes: [], appScopes: [], isAdmin: true },
+  unconfirmed: new Set(),
 }
 
 const seed = Effect.gen(function* () {
@@ -138,7 +138,7 @@ const stopped = (...volumes: ReadonlyArray<string>) => {
 const reserve = (...inputs: ReadonlyArray<BackupCreateReservation>) =>
   reserveAs(anyone, ...inputs)
 const reserveAs = (
-  view: OverlapView,
+  view: WaitingView,
   ...inputs: ReadonlyArray<BackupCreateReservation>
 ) =>
   reserveBackupBatchEffect(inputs, view).pipe(
@@ -233,14 +233,14 @@ describeMysql("A backup asked for that would keep the same as another", () => {
         const first = reservation(server)
         yield* reserve(first)
         assert.lengthOf(
-          yield* runningBackupsEffect([reservation(server)], anyone),
+          yield* runningBackupsEffect([reservation(server)], anyone.reader),
           0
         )
         yield* start(first.backupId)
 
         const running = yield* runningBackupsEffect(
           [reservation(server), reservation(server, { mode: "full" })],
-          anyone
+          anyone.reader
         )
         assert.deepStrictEqual(
           running.map(({ backupId, startedAt }) => ({ backupId, startedAt })),
@@ -307,7 +307,7 @@ describeMysql("A backup asked for that would keep the same as another", () => {
         assert.deepStrictEqual(yield* reserve(reservation(server)), [null])
         yield* start(deleted.backupId)
         assert.lengthOf(
-          yield* runningBackupsEffect([reservation(server)], anyone),
+          yield* runningBackupsEffect([reservation(server)], anyone.reader),
           0
         )
       })
@@ -340,30 +340,18 @@ describeMysql("A backup asked for that would keep the same as another", () => {
       })
     )
 
-    // Away, the Relay may have made that one hours ago; one it never had is
-    // sent when it's back.
-    it.effect("is its own when the Relay is away and has that one", () =>
+    // Hearth may think it still waits when the Relay made it hours ago. One
+    // that came since holds nothing older, whatever the Relay did with it.
+    it.effect("is its own while the Relay can't say that one still waits", () =>
       Effect.gen(function* () {
         yield* seed
-        const away = { ...anyone, connectedRelays: new Set<string>() }
-        const first = reservation(server)
-        yield* reserveAs(away, first)
-        assert.deepStrictEqual(yield* reserveAs(away, reservation(server)), [
-          first.backupId,
-        ])
+        const [old, since] = [reservation(server), reservation(server)]
+        const unsaid = { ...anyone, unconfirmed: new Set([old.backupId]) }
+        yield* reserve(old)
 
-        const database = yield* Database
-        yield* database.execute(
-          "test",
-          `UPDATE ${databaseTable("backup_task")}
-              SET relay_updated_at_ms = 1 WHERE backup_id = ?`,
-          [first.backupId]
-        )
-        assert.deepStrictEqual(yield* reserve(reservation(server)), [
-          first.backupId,
-        ])
-        assert.deepStrictEqual(yield* reserveAs(away, reservation(server)), [
-          null,
+        assert.deepStrictEqual(yield* reserveAs(unsaid, since), [null])
+        assert.deepStrictEqual(yield* reserveAs(unsaid, reservation(server)), [
+          since.backupId,
         ])
       })
     )
@@ -379,7 +367,7 @@ describeMysql("A backup asked for that would keep the same as another", () => {
             artifactKind: "tar_archive",
             targetKind: "volume",
           })
-        const sees = (reader: Partial<OverlapView["reader"]>): OverlapView => ({
+        const sees = (reader: Partial<WaitingView["reader"]>): WaitingView => ({
           ...anyone,
           reader: {
             allowedScopes: [],
@@ -403,8 +391,14 @@ describeMysql("A backup asked for that would keep the same as another", () => {
         assert.deepStrictEqual(yield* reserveAs(relayBackups, asked()), [null])
 
         yield* start(made.backupId)
-        assert.lengthOf(yield* runningBackupsEffect([asked()], theApp), 1)
-        assert.lengthOf(yield* runningBackupsEffect([asked()], relayBackups), 0)
+        assert.lengthOf(
+          yield* runningBackupsEffect([asked()], theApp.reader),
+          1
+        )
+        assert.lengthOf(
+          yield* runningBackupsEffect([asked()], relayBackups.reader),
+          0
+        )
       })
     )
 
@@ -428,9 +422,12 @@ describeMysql("A backup asked for that would keep the same as another", () => {
 
         // Cancelling one of them to start over would break the rest.
         yield* Effect.forEach(both, ({ backupId }) => start(backupId))
-        assert.lengthOf(yield* runningBackupsEffect(stopped(media), anyone), 0)
         assert.lengthOf(
-          yield* runningBackupsEffect(stopped(media, uploads), anyone),
+          yield* runningBackupsEffect(stopped(media), anyone.reader),
+          0
+        )
+        assert.lengthOf(
+          yield* runningBackupsEffect(stopped(media, uploads), anyone.reader),
           2
         )
       })

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 
-import { Effect } from "effect"
+import { Effect, type Duration } from "effect"
 
 import {
   InvalidRequestError,
@@ -22,8 +22,8 @@ import {
 } from "@/backups/destinations/use"
 import {
   runningBackupsEffect,
+  waitingToConfirmEffect,
   type BackupWork,
-  type OverlapView,
   type SameBackup,
 } from "@/effect/backup-overlaps"
 import {
@@ -44,7 +44,7 @@ import {
   reconcileRelayBackups,
 } from "@/lib/backup-reconciliation"
 import type { BackupAction } from "@/lib/backup-target-permissions"
-import { relayConnected, relayRpc } from "@/lib/relay-connection"
+import { relayRpc } from "@/lib/relay-connection"
 import { activeRelay, type PersistedRelay } from "@/lib/relay-registry"
 import { readRelayVolumes } from "@/lib/volume-reads.server"
 import { backupStarters } from "@/server/backup-starters.server"
@@ -163,35 +163,25 @@ function runWork(data: BackupRunInput, target: BackupRunTarget): BackupWork {
 }
 
 /**
- * Asks each Relay a run is on for the backups Hearth hasn't heard of, as one
- * the Relay's schedule began, so the run isn't made twice. A Relay that's
- * away or slow is taken as Hearth last knew it: at worst the same backup is
- * made again, after that one.
+ * Asks Relays what they hold now, as a backup a Relay's schedule began that
+ * Hearth hasn't heard of. Answers which of them said.
  */
 export const hearOfBackupsEffect = Effect.fn("backups.hearFromRelays")(
-  (targets: ReadonlyArray<Pick<BackupRunTarget, "relayId">>) =>
-    Effect.forEach(
-      new Set(targets.map(({ relayId }) => relayId)),
+  function* (relayIds: Iterable<string>, within: Duration.Input = "2 seconds") {
+    const heard = yield* Effect.filter(
+      new Set(relayIds),
       (relayId) =>
         promiseEffect(async () =>
           reconcileRelayBackups(await activeRelay(relayId))
-        ).pipe(Effect.timeout("2 seconds"), Effect.ignore),
-      { concurrency: "unbounded", discard: true }
+        ).pipe(
+          Effect.timeout(within),
+          Effect.match({ onFailure: () => false, onSuccess: () => true })
+        ),
+      { concurrency: "unbounded" }
     )
-)
-
-// Which backups a run on these targets may be told of, or given.
-async function overlapView(
-  user: AuthenticatedUser,
-  targets: ReadonlyArray<Pick<BackupRunTarget, "relayId">>
-): Promise<OverlapView> {
-  return {
-    connectedRelays: new Set(
-      targets.map(({ relayId }) => relayId).filter(relayConnected)
-    ),
-    reader: await backupReader(user),
+    return new Set(heard)
   }
-}
+)
 
 type Member = BackupWork &
   Pick<BackupCreateReservation, "artifactKind"> & { relay: PersistedRelay }
@@ -291,7 +281,9 @@ async function relayMembers(
  * any of them stops once, and its databases there are dumped within it.
  *
  * One whose same backup already waits to start isn't backed up twice: the
- * run counts that one as its own, and `waiting` says which those are.
+ * run counts that one as its own, and `waiting` says which those are. Its
+ * Relay is asked first whether it still waits; while that can't be asked,
+ * another is made.
  */
 export async function createBackupRunHandler(
   user: AuthenticatedUser,
@@ -330,6 +322,23 @@ export async function createBackupRunHandler(
       (member) =>
         member.relay.id === relayId && member.consistency === "stopped"
     ).length
+  const reader = await backupReader(user)
+  // Worth the wait only when there may be one to share.
+  const unconfirmed = await runAppEffect(
+    "backups.confirmWaiting",
+    Effect.gen(function* () {
+      const waiting = yield* waitingToConfirmEffect(members, reader)
+      const heard = yield* hearOfBackupsEffect(
+        waiting.map(({ relayId }) => relayId),
+        "5 seconds"
+      )
+      return new Set(
+        waiting.flatMap(({ backupId, relayId }) =>
+          heard.has(relayId) ? [] : [backupId]
+        )
+      )
+    })
+  )
   const taken = await runAppEffect(
     "backups.reserveRun",
     reserveBackupBatchEffect(
@@ -343,7 +352,7 @@ export async function createBackupRunHandler(
         requestedMaxBytes: null,
         taskId: randomUUID(),
       })),
-      await overlapView(user, data.targets)
+      { reader, unconfirmed }
     )
   )
   const reserved: Array<{
@@ -392,14 +401,14 @@ export async function getRunningBackupsHandler(
     await requireRunTargetPermission(user, target, "backup.create")
   }
   const work = data.targets.map((target) => runWork(data, target))
-  const view = await overlapView(user, data.targets)
+  const reader = await backupReader(user)
   const running = await runAppEffect(
     "backups.running",
     Effect.gen(function* () {
-      const known = yield* runningBackupsEffect(work, view)
+      const known = yield* runningBackupsEffect(work, reader)
       if (known.length > 0) return known
-      yield* hearOfBackupsEffect(data.targets)
-      return yield* runningBackupsEffect(work, view)
+      yield* hearOfBackupsEffect(data.targets.map(({ relayId }) => relayId))
+      return yield* runningBackupsEffect(work, reader)
     })
   )
   const startedBy = await backupStarters(user, running)

@@ -2787,7 +2787,7 @@ const backups = HttpApiBuilder.group(CliApi, "backups", (handlers) =>
     .handle("create", ({ payload }) =>
       Effect.gen(function* () {
         const targets = yield* requestedTargets(payload)
-        yield* hearOfBackupsEffect(targets)
+        yield* hearOfBackupsEffect(targets.map(({ relayId }) => relayId))
         const run = yield* operationFor(backUpTargets, {
           consistency: payload.consistency ?? "live",
           ...(payload.mode ? { mode: payload.mode } : {}),
