@@ -44,9 +44,14 @@ export const KilnWorkspaceShell = React.memo(function KilnWorkspaceShell({
   children: React.ReactNode
 }) {
   const page = useRouterState({
-    select: (state) =>
-      pages.find((item) => item.to === state.matches.at(-1)?.pathname) ??
-      systemDestination,
+    select: (state) => {
+      const path = state.matches.at(-1)?.pathname
+      return (
+        pages.find(
+          ({ to }) => path === to || path?.startsWith(`${to}/`) === true
+        ) ?? systemDestination
+      )
+    },
   })
   const system = systemPages.some((item) => item.to === page.to)
   const { data: access } = useSuspenseQuery(accessCapabilitiesQueryOptions())

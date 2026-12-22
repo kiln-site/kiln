@@ -58,13 +58,14 @@ const RelayNotifications = React.memo(function RelayNotifications({
     canAccessRelayPermission(capabilities, id, "relay.update")
   return (
     <ResourceNotificationsCard
-      kinds={canUpdate ? resourceNotificationKinds.relay : noKinds}
+      kinds={canUpdate ? resourceNotificationKinds.relay : readerKinds}
       resource={resource}
     />
   )
 })
 
-const noKinds: ReadonlyArray<NotificationKind> = []
+// What reaches everyone who can see the Relay, not only who runs it.
+const readerKinds: ReadonlyArray<NotificationKind> = ["relay.offline"]
 
 // Who owns the Relay; its email only reaches platform admins.
 const RelayOwnerCard = React.memo(function RelayOwnerCard({

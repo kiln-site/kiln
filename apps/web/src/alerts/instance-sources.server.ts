@@ -190,6 +190,7 @@ interface FailedBackupRow extends RowDataPacket {
   error_code: string | null
   /** When it was given up on, or made, for one that never ran. */
   failed_at: number | string
+  name: string
   relay_id: string
   target_id: string
   target_kind: "platform" | "volume" | ResourceType
@@ -211,6 +212,7 @@ const failedBackupsEffect = Effect.fnUntraced(function* (since: number) {
     "alerts.failedBackups",
     `SELECT failed.relay_id, failed.target_kind, failed.target_id,
             COALESCE(failed.completed_at, failed.created_at) AS failed_at,
+            failed.name,
             (SELECT MAX(artifact.error_code)
                FROM ${databaseTable("backup_artifact")} artifact
               WHERE artifact.backup_id = failed.id

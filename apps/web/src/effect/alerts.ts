@@ -19,7 +19,11 @@ import {
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   alertHistoryDays,
+  alertPageSize,
+  alertPermission,
+  alertResource,
   alertScopes,
+  openAlertLimit,
   type AlertScope,
   type AlertSubject,
 } from "@/lib/alerts"
@@ -32,7 +36,7 @@ import {
 } from "@/lib/notifications"
 import { isPlatformAdmin } from "@/lib/permissions"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
-import { notificationAudiencesEffect } from "@/lib/resource-audience.server"
+import { notificationAudienceEffect } from "@/lib/resource-audience.server"
 
 interface AlertRow extends RowDataPacket {
   content: unknown
@@ -92,9 +96,9 @@ export const openAlertEffect = Effect.fn("alerts.open")(function* (
     openedAt,
     resolvedAt: null,
   }
-  const { wanted } = yield* alertAudienceEffect(content)
+  const wanted = yield* alertAudienceEffect(content)
   const { kind, ...data } = subject
-  const resource = "resource" in subject ? subject.resource : null
+  const resource = alertResource(subject)
   const told = yield* database.transaction("alerts.open", (tx) =>
     Effect.gen(function* () {
       const opened = yield* tx.execute(
@@ -168,7 +172,7 @@ export const endAlertEffect = Effect.fn("alerts.end")(function* (
     isAlertContent(content) && content.alertId === alert.alertId
   const hears =
     told.size && recovered && recoveryIsNews.has(alert.kind)
-      ? (yield* alertAudienceEffect(alert)).wanted.filter((id) => told.has(id))
+      ? (yield* alertAudienceEffect(alert)).filter((id) => told.has(id))
       : []
   // Together, or an alert that ended would stay in people's inboxes when
   // Hearth stops in between: nothing looks at one again once it's over.
@@ -205,35 +209,33 @@ export const endAlertEffect = Effect.fn("alerts.end")(function* (
 })
 
 /** A deployment or backup that works again says so for itself. */
-const recoveryIsNews: ReadonlySet<AlertKind> = new Set(["instance.unhealthy"])
+const recoveryIsNews: ReadonlySet<AlertKind> = new Set([
+  "instance.unhealthy",
+  "relay.offline",
+])
 
 // Those who can see what it's about, or who run Kiln, and want to hear.
 const alertAudienceEffect = Effect.fnUntraced(function* (
   content: AlertContent
 ) {
-  if (!("resource" in content)) {
-    const audience = yield* platformAdminIdsEffect()
-    return { audience, wanted: audience }
-  }
-  const { id, relayId, type } = content.resource
+  const resource = alertResource(content)
+  if (!resource) return yield* platformAdminIdsEffect()
+  const { id, relayId, type } = resource
   // An App's deployments have a notification of their own.
-  if (content.kind === "instance.deploy-failed" && type === "app")
-    return { audience: [], wanted: [] }
-  return yield* notificationAudiencesEffect(
+  if (content.kind === "instance.deploy-failed" && type === "app") return []
+  return yield* notificationAudienceEffect(
     { relayId, resourceId: id, resourceType: type },
-    `${type}.read`,
+    alertPermission(content.kind, type),
     content.kind
   )
 })
 
 export interface AlertsQuery {
-  /** Before this, for the next page of ended ones. */
-  before?: number | undefined
+  /** After this one, for the next page of ended ones. */
+  before?: Pick<AlertContent, "alertId" | "openedAt"> | undefined
   scope?: AlertScope | undefined
   state: "open" | "resolved"
 }
-
-const alertPageSize = 50
 
 /** The alerts this person can see, newest first. */
 export const listAlertsEffect = Effect.fn("alerts.list")(function* (
@@ -248,38 +250,72 @@ export const listAlertsEffect = Effect.fn("alerts.list")(function* (
     return []
   const oneOf = (column: string, ids: ReadonlyArray<string>) =>
     ids.length ? [`${column} IN (${ids.map(() => "?").join(", ")})`] : []
-  const where = [
-    state === "open" ? "open_key IS NOT NULL" : "resolved_at IS NOT NULL",
-    ...(scope ? ["scope = ?"] : []),
-    ...(before ? ["opened_at < ?"] : []),
-    ...(readable
-      ? [
-          `(${[
-            ...oneOf("relay_id", readable.relayIds),
-            ...oneOf("resource_id", readable.resourceIds),
-          ].join(" OR ")})`,
-        ]
-      : []),
-  ]
-  const rows = yield* database.queryRows<AlertRow>(
-    "alerts.list",
-    `SELECT id, kind, content, opened_at, resolved_at
-       FROM ${databaseTable("alert")}
-      WHERE ${where.join(" AND ")}
-      ORDER BY opened_at DESC, id DESC
-      LIMIT ${state === "open" ? 500 : alertPageSize}`,
-    [
-      ...(scope ? [scope] : []),
-      ...(before ? [before] : []),
-      ...(readable ? [...readable.relayIds, ...readable.resourceIds] : []),
-    ]
-  )
-  return rows
-    .flatMap((row) => alertContent(row) ?? [])
-    .filter(
-      (content) =>
-        !readable || ("resource" in content && readable.reads(content.resource))
+  const limit = state === "open" ? openAlertLimit : alertPageSize
+  const pageEffect = (
+    after: AlertsQuery["before"],
+    scope: AlertScope | undefined
+  ) =>
+    database.queryRows<AlertRow>(
+      "alerts.list",
+      `SELECT id, kind, content, opened_at, resolved_at
+         FROM ${databaseTable("alert")}
+        WHERE ${[
+          state === "open" ? "open_key IS NOT NULL" : "resolved_at IS NOT NULL",
+          ...(scope ? ["scope = ?"] : []),
+          ...(after ? ["(opened_at < ? OR (opened_at = ? AND id < ?))"] : []),
+          ...(readable
+            ? [
+                `(${[
+                  ...oneOf("relay_id", readable.relayIds),
+                  ...oneOf("resource_id", readable.resourceIds),
+                ].join(" OR ")})`,
+              ]
+            : []),
+        ].join(" AND ")}
+        ORDER BY opened_at DESC, id DESC
+        LIMIT ${limit}`,
+      [
+        ...(scope ? [scope] : []),
+        ...(after ? [after.openedAt, after.openedAt, after.alertId] : []),
+        ...(readable ? [...readable.relayIds, ...readable.resourceIds] : []),
+      ]
     )
+  const visibleEffect = Effect.fnUntraced(function* (
+    scope: AlertScope | undefined
+  ) {
+    const alerts: Array<AlertContent> = []
+    let after = before
+    // A page says there are more by being full, so what this person can't see
+    // doesn't count towards one.
+    while (alerts.length < limit) {
+      const rows = yield* pageEffect(after, scope)
+      for (const row of rows) {
+        const alert = alertContent(row)
+        if (!alert) continue
+        const resource = alertResource(alert)
+        if (
+          !readable ||
+          (resource &&
+            readable.holds(
+              resource,
+              alertPermission(alert.kind, resource.type)
+            ))
+        )
+          alerts.push(alert)
+      }
+      const last = rows.at(-1)
+      if (!last || rows.length < limit) break
+      after = { alertId: last.id, openedAt: Number(last.opened_at) }
+    }
+    return alerts.slice(0, limit)
+  })
+  if (state !== "open" || scope) return yield* visibleEffect(scope)
+  // Each on its own, so many of one scope hide none of the other's.
+  const open = yield* Effect.all([
+    visibleEffect("instance"),
+    visibleEffect("kiln"),
+  ])
+  return open.flat().sort((left, right) => right.openedAt - left.openedAt)
 })
 
 /**

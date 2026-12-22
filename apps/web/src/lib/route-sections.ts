@@ -21,12 +21,13 @@ export function globalSectionFromRouteId(
   return null
 }
 
-// The signed-in home and Variables share Kiln's instance workspace.
+// The signed-in home, Monitoring and Variables share Kiln's instance workspace.
 // Only the routes under /kiln require platform administration.
 export function isKilnRoute(routeId: string | undefined) {
   return (
     routeId === "/_app/dashboard" ||
     routeId === "/_app/variables" ||
+    routeId?.startsWith("/_app/monitoring") === true ||
     routeId?.startsWith("/_app/kiln") === true
   )
 }

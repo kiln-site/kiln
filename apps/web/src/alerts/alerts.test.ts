@@ -1,9 +1,15 @@
+import { randomUUID } from "node:crypto"
+
 import { assert, layer } from "@effect/vitest"
 import { Effect, Ref } from "effect"
 import { TestClock } from "effect/testing"
 import { vi } from "vite-plus/test"
 
-import type { InstanceHealth, RelayVolumes } from "@workspace/contracts"
+import type {
+  InstanceHealth,
+  RelaySystemUpdate,
+  RelayVolumes,
+} from "@workspace/contracts"
 import type {
   AlertCondition,
   AlertOutcome,
@@ -14,11 +20,23 @@ import {
   failedDeploymentsSource,
   instanceHealthSource,
 } from "@/alerts/instance-sources.server"
+import {
+  failedKilnBackupsSource,
+  failedUpdatesSource,
+  offlineRelaysSource,
+  stuckBackupDeletesSource,
+} from "@/alerts/kiln-sources.server"
 import { watchSourceEffect, type AlertSource } from "@/alerts/worker.server"
 import { deleteAlertsEffect, listAlertsEffect } from "@/effect/alerts"
+import { Database } from "@/effect/database"
 import { saveNotificationPreferencesEffect } from "@/effect/notification-preferences"
-import { listNotificationsEffect } from "@/effect/notifications"
+import {
+  listNotificationsEffect,
+  notifyUsersEffect,
+} from "@/effect/notifications"
+import { alertPageSize } from "@/lib/alerts"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTable } from "@/lib/database-config"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertBackup,
@@ -31,10 +49,17 @@ import {
 
 // The Relays are the boundary: what each says of the instances it runs.
 const reported = vi.hoisted(() => new Map<string, Array<InstanceHealth>>())
+const updatesOf = vi.hoisted(() => new Map<string, Array<RelaySystemUpdate>>())
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   relayInstanceHealth: (relayId: string) => reported.get(relayId) ?? null,
+  relayConnectionNode: (relayId: string) => {
+    const version = versionOf.get(relayId)
+    return version === undefined ? null : { version }
+  },
+  relaySystemUpdates: (relayId: string) => updatesOf.get(relayId) ?? null,
 }))
+const versionOf = vi.hoisted(() => new Map<string, string>())
 const volumesOf = vi.hoisted(() => new Map<string, RelayVolumes>())
 vi.mock("@/lib/volume-reads.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/volume-reads.server")>()),
@@ -117,14 +142,14 @@ const inbox = (user: AuthenticatedUser) =>
   Effect.map(listNotificationsEffect(user), (notifications) =>
     notifications.map(({ content }) => ({
       kind: String(content.kind),
-      name: "resource" in content ? content.resource.name : null,
+      name: "resource" in content ? content.resource?.name : null,
       resolved: "resolvedAt" in content && content.resolvedAt !== null,
     }))
   )
 
 const openNames = (user: AuthenticatedUser) =>
   Effect.map(listAlertsEffect(user, { state: "open" }), (alerts) =>
-    alerts.map((alert) => ("resource" in alert ? alert.resource.name : null))
+    alerts.map((alert) => ("resource" in alert ? alert.resource?.name : null))
   )
 
 describeMysql("alerts", () => {
@@ -349,6 +374,215 @@ describeMysql("alerts", () => {
         yield* look(failedBackupsSource)
         assert.deepStrictEqual(yield* openNames(owner), [])
         assert.deepStrictEqual(yield* inbox(admin), [])
+      })
+    )
+
+    it.effect("tells only those who run Kiln about Kiln", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        yield* insertBackup("00000000-0000-4000-8000-0000000000d1", {
+          completed_at: start,
+          created_at: start,
+          relay_id: relayId,
+          status: "failed",
+          target_id: relayId,
+          target_kind: "platform",
+        })
+        yield* look(failedKilnBackupsSource)
+        yield* look(failedBackupsSource)
+        const kinds = (user: AuthenticatedUser) =>
+          Effect.map(listAlertsEffect(user, { state: "open" }), (alerts) =>
+            alerts.map(({ kind }) => String(kind))
+          )
+        assert.deepStrictEqual(yield* kinds(admin), ["kiln.backup-failed"])
+        assert.deepStrictEqual(yield* kinds(owner), [])
+        assert.deepStrictEqual(yield* inbox(owner), [])
+        assert.lengthOf(yield* inbox(admin), 1)
+        assert.deepStrictEqual(
+          yield* listAlertsEffect(admin, { scope: "instance", state: "open" }),
+          []
+        )
+      })
+    )
+
+    it.effect("shows why an update failed only to whoever can update", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        for (const [user, permissions] of [
+          ["reader", ["relay.read"]],
+          ["updater", ["relay.read", "relay.update"]],
+        ] as const) {
+          yield* insertUser(user)
+          const grant = randomUUID()
+          yield* insertGrant({
+            id: grant,
+            relayId,
+            resourceId: relayId,
+            resourceType: "relay",
+            userId: user,
+          })
+          yield* insertRows(
+            "access_selection",
+            permissions.map((permission) => ({
+              access_id: grant,
+              selection_key: permission,
+              selection_kind: "permission",
+            }))
+          )
+        }
+        const row = (at: number, kind: string, content: object) => ({
+          alert_key: `${kind}:${at}`,
+          content: JSON.stringify(content),
+          id: randomUUID(),
+          kind,
+          open_key: null,
+          opened_at: start + at,
+          relay_id: relayId,
+          resolved_at: start + at,
+          resource_id: relayId,
+          scope: "kiln",
+        })
+        const resource = {
+          id: relayId,
+          name: "Home",
+          relayId,
+          type: "relay",
+        }
+        // The one everyone sees is older than a whole page of the others.
+        yield* insertRows("alert", [
+          row(0, "relay.offline", { detail: null, resource }),
+          ...Array.from({ length: alertPageSize }, (_, index) =>
+            row(index + 1, "kiln.update-failed", {
+              detail: "No space left in /srv/kiln",
+              resource,
+              version: "2.0.0",
+            })
+          ),
+        ])
+        // Told while they could update it, or as an administrator who looks
+        // as a person now.
+        for (const id of ["reader", "updater"])
+          yield* notifyUsersEffect([id], `told:${id}`, {
+            alertId: randomUUID(),
+            detail: "No space left in /srv/kiln",
+            kind: "kiln.update-failed",
+            openedAt: start,
+            resolvedAt: null,
+            resource: { ...resource, type: "relay" },
+            version: "2.0.0",
+          })
+        for (const view of [undefined, "personal"] as const) {
+          const seen = (id: string) =>
+            inbox({ ...person(id), ...(view && { adminView: view }) })
+          assert.deepStrictEqual(yield* seen("reader"), [])
+          assert.strictEqual((yield* seen("updater")).length, 1)
+        }
+        const kinds = (id: string) =>
+          Effect.map(
+            listAlertsEffect(person(id), { state: "resolved" }),
+            (alerts) => alerts.map(({ kind }) => String(kind))
+          )
+        assert.deepStrictEqual(yield* kinds("reader"), ["relay.offline"])
+        assert.deepStrictEqual(
+          yield* kinds("updater"),
+          Array.from({ length: alertPageSize }, () => "kiln.update-failed")
+        )
+      })
+    )
+
+    it.effect("tells once of an update that fails again when retried", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const update = (minutes: number, status: RelaySystemUpdate["status"]) =>
+          // A Relay reports only the newest of each component.
+          updatesOf.set(relayId, [
+            {
+              component: "relay",
+              error: status === "failed" ? "No space left" : null,
+              finishedAt: null,
+              id: randomUUID(),
+              startedAt: new Date(start + minutes * 60_000).toISOString(),
+              status,
+              version: "2.0.0",
+            },
+          ])
+        versionOf.set(relayId, "1.0.0")
+        for (const status of ["failed", "running", "failed"] as const) {
+          update(-1, status)
+          yield* look(failedUpdatesSource)
+          assert.deepStrictEqual(
+            (yield* inbox(admin)).map(({ resolved }) => resolved),
+            [false]
+          )
+          assert.strictEqual(
+            (yield* listAlertsEffect(admin, { state: "resolved" })).length,
+            0
+          )
+        }
+        const open = Effect.map(
+          listAlertsEffect(admin, { state: "open" }),
+          (alerts) => alerts.length
+        )
+        // Updated by hand. That holds once it's away and doesn't say.
+        versionOf.set(relayId, "2.0.0")
+        yield* look(failedUpdatesSource)
+        assert.strictEqual(yield* open, 0)
+        versionOf.clear()
+        yield* look(failedUpdatesSource)
+        assert.strictEqual(yield* open, 0)
+        updatesOf.clear()
+      })
+    )
+
+    it.effect("opens for a Relay that stays away, until it's turned off", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const pending = yield* Ref.make<AlertsPending>(new Map())
+        const watch = watchSourceEffect(offlineRelaysSource, pending)
+        yield* watch
+        assert.lengthOf(yield* openNames(admin), 0)
+        yield* TestClock.adjust("2 minutes")
+        yield* watch
+        assert.lengthOf(yield* openNames(admin), 1)
+        const database = yield* Database
+        yield* database.execute(
+          "test.disable",
+          `UPDATE ${databaseTable("relay")} SET enabled = 0`
+        )
+        yield* watch
+        assert.lengthOf(yield* openNames(admin), 0)
+        assert.deepStrictEqual(yield* inbox(admin), [])
+      })
+    )
+
+    it.effect("notices a backup that can't be deleted", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const backup = "00000000-0000-4000-8000-0000000000e0"
+        yield* insertBackup(backup, {
+          relay_id: relayId,
+          status: "available",
+          target_id: lobby,
+        })
+        const failsToDelete = (id: number) =>
+          insertRows("backup_task", {
+            backup_id: backup,
+            created_at: start,
+            id: `00000000-0000-4000-8000-0000000000e${id}`,
+            status: "failed",
+            task_kind: "delete",
+            updated_at: start,
+          })
+        yield* failsToDelete(1)
+        yield* failsToDelete(2)
+        yield* look(stuckBackupDeletesSource)
+        assert.lengthOf(yield* openNames(admin), 0)
+        yield* failsToDelete(3)
+        yield* look(stuckBackupDeletesSource)
+        assert.lengthOf(yield* openNames(admin), 1)
+        yield* TestClock.adjust("25 hours")
+        yield* look(stuckBackupDeletesSource)
+        assert.lengthOf(yield* openNames(admin), 0)
       })
     )
   })

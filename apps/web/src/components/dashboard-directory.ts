@@ -38,6 +38,8 @@ import {
   canAccessActivity,
   canAccessAutomations,
   canAccessBackups,
+  canAccessMonitoring,
+  monitoringDestinations,
   type NavigationAccessCapabilities,
   type NavigationIcon,
 } from "@/lib/navigation-destinations"
@@ -198,6 +200,7 @@ export function recentPages(
   if (access.canAdministerKiln) group("Kiln", kilnDestinations)
   if (canAccessAutomations(access)) group("Automations", automationDestinations)
   if (canAccessBackups(access)) group("Backups", backupDestinations)
+  if (canAccessMonitoring(access)) group("Monitoring", monitoringDestinations)
   group("Settings", settingsDestinations)
   if (canAccessActivity(access))
     group("", [{ icon: Activity, label: "Activity", to: "/activity" }])

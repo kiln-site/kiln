@@ -144,6 +144,7 @@ import {
   accessibleDestinationsForRelay,
   accessibleDestinationsForServer,
   accessibleDestinationsForTunnel,
+  accessibleHomeDestinations,
   accessibleInfrastructureDestinations,
   appDestinations,
   canAccessActivity,
@@ -834,7 +835,7 @@ const SidebarKilnNavigation = React.memo(function SidebarKilnNavigation({
         <SidebarGroupContent>
           <SidebarMenu>
             <KilnInstanceSelector capabilities={capabilities} />
-            {homeDestinations.map((item) => (
+            {accessibleHomeDestinations(capabilities).map((item) => (
               <KilnNavigationItem key={item.to} item={item} />
             ))}
           </SidebarMenu>
@@ -891,7 +892,8 @@ function KilnNavigationItem({
       <SidebarMenuButton asChild tooltip={item.label}>
         <Link
           to={item.to}
-          activeOptions={{ exact: true, includeSearch: false }}
+          // Monitoring's own pages are under it.
+          activeOptions={{ includeSearch: false }}
           activeProps={{ "data-active": true }}
           preload="intent"
         >

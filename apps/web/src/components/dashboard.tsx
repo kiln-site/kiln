@@ -83,7 +83,8 @@ export function Dashboard() {
         Date.parse(deployment.finishedAt ?? deployment.startedAt)
       )
     for (const { content, createdAt } of notifications ?? []) {
-      if ("resource" in content) note(content.resource.id, createdAt)
+      if ("resource" in content && content.resource)
+        note(content.resource.id, createdAt)
     }
     return latest
   }, [visits, rows, notifications])
@@ -326,7 +327,18 @@ const DashboardAlerts = React.memo(function DashboardAlerts() {
     select: selectPlatformAdmin,
   })
   return (
-    <InfoRailCard title="Alerts" icon={<Bell />}>
+    <InfoRailCard
+      title="Alerts"
+      icon={<Bell />}
+      action={
+        <Link
+          to="/monitoring/alerts"
+          className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+        >
+          View all
+        </Link>
+      }
+    >
       <dt className="sr-only">Alerts</dt>
       {alerts?.length ? (
         <dd className="-mx-3 divide-y divide-border/60">

@@ -223,7 +223,7 @@ export const NotificationRow = React.memo(function NotificationRow({
   const Icon = notificationIcons[content.kind]
   const title =
     nested && "resource" in content
-      ? content.resource.name
+      ? content.resource?.name
       : notificationTitle(content)
   const detail = nested
     ? content.kind === "instance.image-update"

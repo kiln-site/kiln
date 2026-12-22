@@ -4,6 +4,7 @@ import type {
   NotificationContent,
   NotificationResource,
 } from "@/lib/notifications"
+import { alertResource } from "@/lib/alerts"
 import { formatBytes } from "@/lib/format-bytes"
 import { formatElapsed } from "@/lib/format-elapsed"
 import { securitySeverityLabels } from "@/lib/security"
@@ -111,6 +112,18 @@ export function notificationTitle(content: NotificationContent): string {
         ? `Your ${type} is down`
         : `Your ${type} is unhealthy`
     }
+    case "relay.offline":
+      return content.resolvedAt === null
+        ? "Your Relay is offline"
+        : "Your Relay is back online"
+    case "kiln.update-failed":
+      return content.resource ? "Relay update failed" : "Hearth update failed"
+    case "kiln.backup-failed":
+      return content.target === "kiln"
+        ? "Kiln backup failed"
+        : "Volume backup failed"
+    case "kiln.backup-cleanup-failed":
+      return "Old backups can't be deleted"
     case "instance.deploy-failed":
       return `${resourceTypeLabels[content.resource.type]} deployment failed`
     case "instance.backup-failed":
@@ -138,18 +151,35 @@ export function alertTitle(alert: AlertContent): {
   subject: string
   title: string
 } {
-  const { detail, resource } = alert
+  const { detail } = alert
+  const subject = alertResource(alert)?.name ?? "Hearth"
   switch (alert.kind) {
     case "instance.unhealthy":
       return {
         detail,
-        subject: resource.name,
-        title: alert.state === "down" ? "Down" : "Failing its health check",
+        subject,
+        title: alert.state === "down" ? "Down" : "Unhealthy",
       }
     case "instance.deploy-failed":
-      return { detail, subject: resource.name, title: "Deployment failed" }
+      return { detail, subject, title: "Deployment failed" }
     case "instance.backup-failed":
-      return { detail, subject: resource.name, title: "Backup failed" }
+      return { detail, subject, title: "Backup failed" }
+    case "relay.offline":
+      return { detail, subject, title: "Offline" }
+    case "kiln.update-failed":
+      return {
+        detail,
+        subject,
+        title: `Update to ${kilnReleaseLabel(alert.version)} failed`,
+      }
+    case "kiln.backup-failed":
+      return {
+        detail,
+        subject: alert.target === "kiln" ? "Kiln" : alert.name,
+        title: "Backup failed",
+      }
+    case "kiln.backup-cleanup-failed":
+      return { detail, subject, title: "Backup cleanup is stuck" }
   }
 }
 
@@ -197,12 +227,20 @@ export function notificationDetail(
       return `${count === 1 ? label : `Up to ${label.toLowerCase()}`} in ${where}${exploited}`
     }
     case "instance.unhealthy":
+    case "relay.offline":
       return content.resolvedAt === null
         ? named(content)
         : `${content.resource.name} - after ${formatElapsed(content.resolvedAt - content.openedAt)}`
     case "instance.deploy-failed":
     case "instance.backup-failed":
+    case "kiln.backup-cleanup-failed":
       return named(content)
+    case "kiln.update-failed":
+      return `${content.resource?.name ?? "Hearth"} - ${kilnReleaseLabel(content.version)}${content.detail ? `: ${content.detail}` : ""}`
+    case "kiln.backup-failed":
+      return content.detail
+        ? `${content.name} - ${content.detail}`
+        : content.name
     case "resource.migration":
       return content.outcome === "failed"
         ? `${content.source.name} - ${content.error ?? "The copy stopped"}`

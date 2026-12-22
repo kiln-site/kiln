@@ -170,6 +170,32 @@ export const notificationContentSchema = z.discriminatedUnion("kind", [
     kind: z.literal("instance.backup-failed"),
     resource: notificationResourceSchema,
   }),
+  // Hearth can't reach a Relay, so nothing on it can be managed.
+  z.object({
+    ...alertFields,
+    kind: z.literal("relay.offline"),
+    resource: notificationResourceSchema,
+  }),
+  // The newest update of a Relay failed, or of Hearth, which names none.
+  z.object({
+    ...alertFields,
+    kind: z.literal("kiln.update-failed"),
+    resource: notificationResourceSchema.optional(),
+    version: z.string(),
+  }),
+  // The newest backup of Kiln itself failed, or of a volume no one App owns.
+  z.object({
+    ...alertFields,
+    kind: z.literal("kiln.backup-failed"),
+    name: z.string(),
+    target: z.enum(["kiln", "volume"]),
+  }),
+  // A Relay's old backups can't be deleted.
+  z.object({
+    ...alertFields,
+    kind: z.literal("kiln.backup-cleanup-failed"),
+    resource: notificationResourceSchema,
+  }),
 ])
 
 export type NotificationContent = z.infer<typeof notificationContentSchema>

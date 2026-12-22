@@ -10,7 +10,9 @@ export type { AccessPermission }
 export const platformRoles = ["admin", "relay_creator", "user"] as const
 export type PlatformRole = (typeof platformRoles)[number]
 
-export function isPlatformAdmin(user: AuthenticatedUser): boolean {
+export function isPlatformAdmin(
+  user: Pick<AuthenticatedUser, "adminView" | "isDevelopmentBypass" | "role">
+): boolean {
   return (
     user.adminView !== "personal" &&
     (user.isDevelopmentBypass || user.role === "admin")

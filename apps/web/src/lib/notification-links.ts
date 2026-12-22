@@ -95,6 +95,15 @@ export function notificationHref(
       return content.status === "failed"
         ? `${notificationResourceHref(content.resource)}/logs?stream=deployment`
         : notificationResourceHref(content.resource)
+    case "kiln.update-failed":
+      return platformAdmin || !content.resource
+        ? "/infra/updates"
+        : notificationResourceHref(content.resource)
+    case "kiln.backup-failed":
+      return `/backups/runs?status=failed${content.target === "kiln" ? "&kind=relay" : ""}`
+    case "kiln.backup-cleanup-failed":
+      return `/backups/runs?relay=${encodeURIComponent(content.resource.id)}`
+    case "relay.offline":
     case "instance.unhealthy":
       return notificationResourceHref(content.resource)
     case "instance.deploy-failed":

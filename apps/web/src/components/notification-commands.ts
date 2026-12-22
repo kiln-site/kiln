@@ -112,10 +112,15 @@ export function notificationCommands(
     case "access.removed":
       return []
     case "instance.unhealthy":
+    case "relay.offline":
       return open(notificationHref(content, platformAdmin))
     case "instance.deploy-failed":
       return open(notificationHref(content, platformAdmin), "Logs")
+    case "kiln.update-failed":
+      return open(notificationHref(content, platformAdmin), "Updates")
     case "instance.backup-failed":
+    case "kiln.backup-failed":
+    case "kiln.backup-cleanup-failed":
       return open(notificationHref(content, platformAdmin), "Backups")
     case "resource.disk-limit":
       return open(notificationHref(content, platformAdmin), "Limits")

@@ -11,6 +11,7 @@ import {
   FolderSync,
   Globe2,
   HardDrive,
+  HeartPulse,
   History,
   LayoutDashboard,
   ListTodo,
@@ -22,6 +23,7 @@ import {
   Settings2,
   ShieldAlert,
   ShieldCheck,
+  Siren,
   SlidersHorizontal,
   SquareChevronRight,
   Table2,
@@ -226,6 +228,10 @@ export const automationDestinations = [
 ] as const satisfies ReadonlyArray<
   NavigationDestination & { group: "automations" | "calendar" | "history" }
 >
+
+export const monitoringDestinations = [
+  { icon: Siren, label: "Alerts", to: "/monitoring/alerts" },
+] as const
 
 export const backupDestinations = [
   { icon: History, label: "Runs", to: "/backups/runs" },
@@ -736,12 +742,27 @@ export const homeDestinations = [
     keywords: ["home", "kiln", "dashboard"],
   },
   {
+    icon: HeartPulse,
+    label: "Monitoring",
+    to: "/monitoring",
+    keywords: ["health", "down", "status"],
+  },
+  {
     icon: Variable,
     label: "Variables",
     to: "/variables",
     keywords: ["environment", "personal", "secrets"],
   },
 ] as const satisfies ReadonlyArray<NavigationDestination>
+
+/** Kiln's pages for everyone, less those this person has nothing on. */
+export function accessibleHomeDestinations(
+  capabilities: NavigationAccessCapabilities
+) {
+  return homeDestinations.filter(
+    ({ to }) => to !== "/monitoring" || canAccessMonitoring(capabilities)
+  )
+}
 
 export const adminPages = [
   {
@@ -981,6 +1002,24 @@ export function canAccessBackups(
   )
 }
 
+/** Alerts and uptime of whatever this person can read. */
+export function canAccessMonitoring(
+  capabilities: NavigationAccessCapabilities
+): boolean {
+  return (
+    capabilities.isPlatformAdmin ||
+    capabilities.isRelayCreator ||
+    capabilities.grants.length > 0
+  )
+}
+
+/** Whether this person hears about Kiln itself, or a Relay of it. */
+export function canAccessKilnAlerts(
+  capabilities: NavigationAccessCapabilities
+): boolean {
+  return hasScopedPermission(capabilities, "relay.read", ["relay"])
+}
+
 export function canAccessActivity(
   capabilities: NavigationAccessCapabilities
 ): boolean {
@@ -1004,6 +1043,7 @@ export function firstAccessibleAppHref(
   if (infrastructure) return infrastructure.to
   if (canAccessAutomations(capabilities)) return "/automations/schedules"
   if (canAccessBackups(capabilities)) return "/backups/runs"
+  if (canAccessMonitoring(capabilities)) return "/monitoring/alerts"
   if (canAccessActivity(capabilities)) return "/activity"
   if (canAccessAccessManagement(capabilities)) return "/access"
   return "/settings/account"

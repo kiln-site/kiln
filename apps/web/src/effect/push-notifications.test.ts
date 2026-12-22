@@ -98,6 +98,12 @@ const subscriptionEndpoints = Effect.map(
   (rows) => rows.map((row) => row.endpoint).sort()
 )
 
+const viewer = (id: string, role: "admin" | "user" = "user") => ({
+  id,
+  isDevelopmentBypass: false,
+  role,
+})
+
 describeMysql("push notifications", () => {
   layer(TestDatabase)((it) => {
     it.effect(
@@ -106,7 +112,7 @@ describeMysql("push notifications", () => {
         Effect.gen(function* () {
           yield* resetDatabase
           yield* TestClock.setTime(1_000_000)
-          const admin = { id: "alice" }
+          const admin = viewer("alice", "admin")
           const personal = { ...admin, adminView: "personal" as const }
           yield* insertMember(admin.id, { role: "admin" })
           yield* notifyUsersEffect([admin.id], "direct", removed)
@@ -160,7 +166,7 @@ describeMysql("push notifications", () => {
           yield* sweep("one", "v1")
           yield* sweep("two", "v1")
           assert.strictEqual(push.sent.length, 1)
-          const rows = yield* listNotificationsEffect({ id: "alice" })
+          const rows = yield* listNotificationsEffect(viewer("alice"))
           assert.strictEqual(rows.length, 2)
           yield* sweep("three", "v2")
           assert.strictEqual(push.sent.length, 2)
@@ -196,7 +202,7 @@ describeMysql("push notifications", () => {
           yield* TestClock.adjust("1 second")
           yield* notifyUsersEffect(["alice"], "two", offer("private"))
           yield* notifyUsersEffect(["alice"], "seen", offer("seen"))
-          const rows = yield* listNotificationsEffect({ id: "alice" })
+          const rows = yield* listNotificationsEffect(viewer("alice"))
           const seen = rows.find(
             (row) =>
               row.content.kind === "instance.image-update" &&
@@ -228,7 +234,7 @@ describeMysql("push notifications", () => {
           assert.include(summary.url, "review=instance.image-update")
           assert.include(summary.body ?? "", "2 databases")
           assert.notInclude(single.body ?? "", "private")
-          const bob = yield* listNotificationsEffect({ id: "bob" })
+          const bob = yield* listNotificationsEffect(viewer("bob"))
           assert.strictEqual(single.url, `/notifications/${bob[0]?.id}`)
           const offers = rows.filter(
             (row) =>

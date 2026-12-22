@@ -9,7 +9,12 @@ import { requireEligibleResourceUser } from "@/server/auth"
 export const getAlerts = createServerFn({ method: "GET" })
   .validator(
     z.strictObject({
-      before: z.number().int().positive().optional(),
+      before: z
+        .strictObject({
+          alertId: z.uuid(),
+          openedAt: z.number().int().positive(),
+        })
+        .optional(),
       scope: z.enum(["instance", "kiln"]).optional(),
       state: z.enum(["open", "resolved"]),
     })
