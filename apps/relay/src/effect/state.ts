@@ -153,6 +153,7 @@ export interface RelayAuditQuery {
     | { readonly id: string | null; readonly occurredAt: number }
     | undefined
   readonly from?: number
+  readonly gameServersOnly?: boolean
   readonly instanceIds?: ReadonlyArray<string>
   readonly limit: number
   readonly to?: number

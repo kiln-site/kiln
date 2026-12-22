@@ -36,7 +36,8 @@ const clockMarginMs = 60_000
 // ran, so a refresh reads the newest rows again too, if they're this recent.
 const recentRows = 40
 const recentMs = 60 * 60_000
-// With more new rows than this, a list starts again from the newest.
+// Once it has read more new rows than this and there are more to come, a
+// list starts again from the newest.
 const maximumNewRows = 200
 
 // The first pages of lists that have to start again before anything is added
@@ -90,8 +91,8 @@ export async function replaceShownActivity(
 
 /**
  * Brings every cached list up to date with something new: one that's shown or
- * being read reads what's new, keeping what was scrolled through, and the
- * others are marked stale for when they're opened.
+ * being read or refreshed reads what's new, keeping what was scrolled through,
+ * and the others are marked stale for when they're opened.
  */
 export async function refreshActivity(
   queryClient: QueryClient,
@@ -103,7 +104,9 @@ export async function refreshActivity(
   })
   await Promise.all(
     queries.map((query) =>
-      query.getObserversCount() > 0 || query.state.fetchStatus === "fetching"
+      query.getObserversCount() > 0 ||
+      query.state.fetchStatus === "fetching" ||
+      refreshes.has(query)
         ? readNewActivity(queryClient, query)
         : queryClient.invalidateQueries({
             exact: true,
@@ -181,7 +184,7 @@ function readNewActivity(
         list &&
         newer &&
         !outdated.has(list.pages[0]!) &&
-        withNewActivity(filters, list, newer)
+        withNewActivity(list, newer)
       if (refreshed) {
         queryClient.setQueryData(queryKeys.activity.page(filters), refreshed)
       } else {
@@ -216,10 +219,10 @@ async function readSince(
   const loaded = list.pages.flatMap(({ items }) => items)
   const known = new Set(loaded.map(({ id }) => id))
   const recent = loaded.at(recentRows - 1)
-  let { relays } = newest
+  let { readFrom } = newest
   while (true) {
     const expected = new Set(
-      relays.flatMap(({ id, unavailable }) => (unavailable ? [] : [id]))
+      readFrom.flatMap(({ id, unavailable }) => (unavailable ? [] : [id]))
     )
     const since = Math.min(
       newest.readAt,
@@ -236,12 +239,12 @@ async function readSince(
     )
     const page = await readAllFrom(filters, from, known)
     if (!page) return null
-    const isOneBack = page.relays.some(
+    const isOneBack = page.readFrom.some(
       ({ id, unavailable }) =>
         !unavailable && !expected.has(id) && readTo.has(id)
     )
     if (!isOneBack) return { from, page }
-    relays = page.relays
+    readFrom = page.readFrom
   }
 }
 
@@ -276,11 +279,11 @@ function loadedTo({ pages }: ActivityPages): number {
 function relaysReadTo(list: ActivityPages): ReadonlyMap<string, number> {
   const [newest, ...older] = list.pages
   return new Map(
-    newest!.relays.flatMap(({ id, unavailable }) => {
+    newest!.readFrom.flatMap(({ id, unavailable }) => {
       const readTo = unavailable ? newest!.leftAt?.[id] : newest!.readAt
       return readTo !== undefined &&
-        older.every(({ relays }) =>
-          relays.some((relay) => relay.id === id && !relay.unavailable)
+        older.every(({ readFrom }) =>
+          readFrom.some((relay) => relay.id === id && !relay.unavailable)
         )
         ? [[id, readTo] as const]
         : []
@@ -291,20 +294,19 @@ function relaysReadTo(list: ActivityPages): ReadonlyMap<string, number> {
 // A list with what's new in it. That's the truth from its start on, but for
 // the Relays that are away: theirs stays as it was, like everything older.
 // Null when it can't go on from what was loaded: some of that is without a
-// Relay that's back, a search found it by names that have changed, there are
-// other Relays now, or nothing is left of it.
+// Relay that's back, something else from before may show in it now, there are
+// other Relays, or nothing is left of it.
 function withNewActivity(
-  filters: ActivityFilters,
   list: ActivityPages,
   { from, page }: NewActivity
 ): ActivityPages | null {
   const readTo = relaysReadTo(list)
-  const { relays } = list.pages[0]!
+  const { readFrom, relays } = list.pages[0]!
   if (
-    (filters.q && list.pages.some(({ names }) => names !== page.names)) ||
-    page.relays.length !== relays.length ||
-    page.relays.some(({ id, unavailable }) =>
-      unavailable ? relays.every((relay) => relay.id !== id) : !readTo.has(id)
+    list.pages.some(({ version }) => version !== page.version) ||
+    page.readFrom.length !== readFrom.length ||
+    page.readFrom.some(({ id, unavailable }) =>
+      unavailable ? readFrom.every((relay) => relay.id !== id) : !readTo.has(id)
     )
   ) {
     return null
@@ -323,13 +325,13 @@ function withNewActivity(
   })
   const read = new Set(current.map(({ id }) => id))
   const away = new Set(
-    page.relays.flatMap(({ id, unavailable }) => (unavailable ? [id] : []))
+    page.readFrom.flatMap(({ id, unavailable }) => (unavailable ? [id] : []))
   )
   const items = [
     ...current,
     ...loaded.filter(
-      ({ id, occurredAt, relay }) =>
-        !read.has(id) && (occurredAt < from || away.has(relay.id))
+      ({ id, occurredAt, recordedBy }) =>
+        !read.has(id) && (occurredAt < from || away.has(recordedBy))
     ),
   ].sort((left, right) => right.occurredAt - left.occurredAt)
   if (items.length === 0 && nextCursor !== null) return null
@@ -339,10 +341,11 @@ function withNewActivity(
       {
         items,
         leftAt: Object.fromEntries([...readTo].filter(([id]) => away.has(id))),
-        names: page.names,
         nextCursor,
         readAt: page.readAt,
+        readFrom: page.readFrom,
         relays: replaceEqualDeep(relays, page.relays),
+        version: page.version,
       },
     ],
   }

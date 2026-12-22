@@ -25,7 +25,8 @@ import {
 // The Relay is the external system: every Relay returns the same audit log
 // and has no live snapshot, so names come from Hearth's instance rows.
 const relayRpc = vi.hoisted(() => vi.fn())
-vi.mock("@/lib/relay-connection", () => ({ relayRpc }))
+const relayConnected = vi.hoisted(() => vi.fn())
+vi.mock("@/lib/relay-connection", () => ({ relayConnected, relayRpc }))
 vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
 
 const user = {
@@ -78,6 +79,7 @@ interface TestGrant {
 const seed = (grants: ReadonlyArray<TestGrant>) =>
   Effect.gen(function* () {
     yield* resetDatabase
+    relayConnected.mockReset().mockReturnValue(true)
     relayRpc.mockReset()
     relayRpc.mockImplementation(async (_relay, operation) => {
       if (operation === "relay.audit.list") return records
@@ -621,6 +623,7 @@ describeMysql("Activity permission boundary", () => {
               relayId: "relay-b",
             },
           ])
+          const { version } = yield* activityFor(user)
           yield* insertRows("resource_migration", {
             id: randomUUID(),
             requested_by: "actor-a",
@@ -668,8 +671,10 @@ describeMysql("Activity permission boundary", () => {
             throw new Error("Snapshot unavailable")
           })
 
-          const { entries } = yield* activityFor(user)
+          const { entries, ...page } = yield* activityFor(user)
 
+          // What was read before the copy finished lacks its history.
+          assert.notStrictEqual(page.version, version)
           assert.deepEqual(
             entries.map((entry) => [entry.id, entry.target?.id]),
             [
@@ -695,12 +700,27 @@ describeMysql("Activity permission boundary", () => {
             relayAuditQuerySchema.parse(query)
             return []
           })
-          const since = yield* activityFor(user, {
-            from: new Date(56).toISOString(),
-          })
+          const since = activityFor(user, { from: new Date(56).toISOString() })
+          const isAway = (list: ReadonlyArray<{ unavailable: boolean }>) =>
+            list.map(({ unavailable }) => unavailable)
+          const whole = yield* since
           assert.deepEqual(
-            [since.entries, since.relays.map(({ unavailable }) => unavailable)],
-            [[], [false]]
+            [whole.entries, isAway(whole.relays), whole.version],
+            [[], [false], page.version]
+          )
+          // It's named as missing all the same while it can't be read, so a
+          // list that went without it isn't taken for whole.
+          relayConnected.mockImplementation((id) => id !== "relay-a")
+          const without = yield* since
+          assert.deepEqual(
+            [isAway(without.relays), without.readFrom],
+            [
+              [true],
+              [
+                { id: "relay-b", unavailable: false },
+                { id: "relay-a", unavailable: true },
+              ],
+            ]
           )
         })
     )
@@ -1036,13 +1056,14 @@ describeMysql("Activity permission boundary", () => {
     it.effect("tells a search that names have changed", () =>
       Effect.gen(function* () {
         yield* seed([{ permissions: ["relay.audit.read"] }])
-        const names = activityFor(user, { q: "orchid" }).pipe(
-          Effect.map((page) => page.names)
-        )
-        const before = yield* names
-        assert.strictEqual(yield* names, before)
+        const version = (query: Partial<ActivityPageQuery>) =>
+          activityFor(user, query).pipe(Effect.map((page) => page.version))
+        const search = version({ q: "orchid" })
+        const [before, unsearched] = [yield* search, yield* version({})]
+        assert.strictEqual(yield* search, before)
         yield* insertInstance("relay-a", "server-c", { display_name: "Orchid" })
-        assert.notStrictEqual(yield* names, before)
+        assert.notStrictEqual(yield* search, before)
+        assert.strictEqual(yield* version({}), unsearched)
       })
     )
 

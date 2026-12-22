@@ -19,6 +19,7 @@ vi.mock("@/server/activity", () => ({
       .map((id, index) => ({
         id,
         occurredAt: index === 0 ? 1_000_000_000 : 1_000 - index,
+        recordedBy: "relay",
         relay: { id: "relay" },
       }))
       .filter(
@@ -26,7 +27,9 @@ vi.mock("@/server/activity", () => ({
       ),
     nextCursor: null,
     readAt: 1_000_000_000,
+    readFrom: [{ id: "relay", unavailable: false }],
     relays: [{ id: "relay", name: "Relay", unavailable: false }],
+    version: "",
   }),
 }))
 

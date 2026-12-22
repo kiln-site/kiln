@@ -139,6 +139,7 @@ export async function getActivityPage(
     state: "unread",
   }))
   const reader = await activityReader()
+  reader.skipOutOfRange(histories)
   const people = new Map<string, UserRow>()
   const heirs = inheritedHeirs(inherited)
 
@@ -197,26 +198,38 @@ export async function getActivityPage(
     if (items.length >= limit || !stopped || isLastTurn || gaveUp) break
   }
 
+  const unread = histories.flatMap(({ history, state }) =>
+    state === "unavailable" ? [history] : []
+  )
+  const away = new Set(unread.map(({ relay }) => relay.id))
+  // A copy whose inherited history couldn't be read shows its Relay as
+  // unavailable, as its own activity would.
   const unavailable = new Set(
-    histories.flatMap(({ history, state }) =>
-      state !== "unavailable"
-        ? []
-        : // A copy whose inherited history couldn't be read shows its Relay
-          // as unavailable, as its own activity would.
-          (history.copies?.map((copy) => copy.relayId) ?? [history.relay.id])
+    unread.flatMap(
+      ({ copies, relay }) => copies?.map(({ relayId }) => relayId) ?? [relay.id]
     )
   )
   return {
     items,
-    // Tells a search whose names have changed since, as what it finds has.
-    names: filters.q ? namesVersion(visibleRelays, names) : null,
     nextCursor: next && encodeActivityCursor(next),
     readAt,
+    /** Every Relay it was read from, those of inherited histories included. */
+    readFrom: [
+      ...new Set([
+        ...visibleRelays.map(({ id }) => id),
+        ...histories.map(({ history }) => history.relay.id),
+      ]),
+    ].map((id) => ({ id, unavailable: away.has(id) })),
     relays: visibleRelays.map((relay) => ({
       id: relay.id,
       name: relay.name,
       unavailable: unavailable.has(relay.id),
     })),
+    /** Changes once what happened before may show that didn't, or no longer. */
+    version: activityVersion(
+      inherited,
+      filters.q ? { names, relays: visibleRelays } : null
+    ),
   }
 }
 
@@ -398,8 +411,7 @@ function activityHistories({
     if (source.visible || !relay) return []
     const cutoffs = new Map<number, Array<ActivityCopy>>()
     for (const { copy, until } of source.copies) {
-      // What's asked for can all be since the copy was made.
-      if (!isWanted(copy) || (from !== undefined && from > until)) continue
+      if (!isWanted(copy)) continue
       cutoffs.set(until, [...(cutoffs.get(until) ?? []), copy])
     }
     const scope = {
@@ -486,7 +498,7 @@ function takeSettled(read: HistoryRead, stopped: ActivityCursor | undefined) {
 }
 
 async function activityReader() {
-  const { relayRpc } = await import("@/lib/relay-connection")
+  const { relayConnected, relayRpc } = await import("@/lib/relay-connection")
   // One request's time in all, connecting included.
   const budget = AbortSignal.timeout(10_000)
 
@@ -640,6 +652,15 @@ async function activityReader() {
     )
 
   return {
+    // What's asked for can all be since a copy was made, so what it inherited
+    // isn't read. A list that went without it still learns if it's back.
+    skipOutOfRange: (reads: ReadonlyArray<HistoryRead>) => {
+      for (const read of reads) {
+        const { from, relay, to } = read.history
+        if (from === undefined || to === undefined || from <= to) continue
+        read.state = relayConnected(relay.id) ? "ended" : "unavailable"
+      }
+    },
     readOn: async (reads: ReadonlyArray<HistoryRead>, limit: number) => {
       const open = reads.filter(
         ({ state }) => state === "unread" || state === "open"
@@ -687,16 +708,25 @@ async function listActivityNames(
   return { app, database, server }
 }
 
-// Changes with any name a search may find something by.
-function namesVersion(
-  relays: ReadonlyArray<PersistedRelay>,
-  { app, database, server }: ActivityNames
+// A copy that finishes brings its history along, and a search finds what
+// happened by what it's named now.
+function activityVersion(
+  inherited: ReadonlyMap<string, InheritedActivity>,
+  search: {
+    readonly names: ActivityNames
+    readonly relays: ReadonlyArray<PersistedRelay>
+  } | null
 ): string {
   return createHash("sha256")
     .update(
       JSON.stringify([
-        relays.map(({ id, name }) => [id, name]),
-        ...[app, database, server].map((names) => [...names]),
+        [...inherited],
+        search && [
+          search.relays.map(({ id, name }) => [id, name]),
+          [...search.names.app],
+          [...search.names.database],
+          [...search.names.server],
+        ],
       ])
     )
     .digest("base64url")
@@ -759,6 +789,7 @@ function activityEntries(context: ActivityEntryContext) {
     databaseId: item.databaseId,
     label: item.label,
     configuration: item.configuration,
+    recordedBy: history.relay.id,
     summary: item.summary ?? null,
     occurredAt: item.occurredAt,
     permission: item.permission,
@@ -1029,7 +1060,8 @@ async function listActivityLineage(): Promise<Array<LineageRow>> {
        FROM ${databaseTable("resource_migration")}
       WHERE kind = 'instance' AND state = 'completed'
         AND finished_at IS NOT NULL
-        AND JSON_UNQUOTE(JSON_EXTRACT(options, '$.keepActivity')) = 'true'`
+        AND JSON_UNQUOTE(JSON_EXTRACT(options, '$.keepActivity')) = 'true'
+      ORDER BY finished_at, id`
   )
   return rows
 }

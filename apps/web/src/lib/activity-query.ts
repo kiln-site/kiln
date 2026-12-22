@@ -72,17 +72,22 @@ export function normalizeActivityFilters(
 export function activityRelays(
   pages: ReadonlyArray<ActivityPage>
 ): ActivityPage["relays"] {
+  return joinAnswers(pages.map(({ relays }) => relays))
+}
+
+// One that didn't answer for a part didn't answer for the whole.
+function joinAnswers<
+  Answer extends { readonly id: string; readonly unavailable: boolean },
+>(parts: ReadonlyArray<Array<Answer>>): Array<Answer> {
   const missing = new Set(
-    pages.flatMap(({ relays }) =>
-      relays.flatMap(({ id, unavailable }) => (unavailable ? [id] : []))
-    )
+    parts.flat().flatMap(({ id, unavailable }) => (unavailable ? [id] : []))
   )
-  const relays = pages[0]?.relays ?? []
-  return relays.every(({ id, unavailable }) => unavailable === missing.has(id))
-    ? relays
-    : relays.map((relay) => ({
-        ...relay,
-        unavailable: missing.has(relay.id),
+  const answers = parts[0] ?? []
+  return answers.every(({ id, unavailable }) => unavailable === missing.has(id))
+    ? answers
+    : answers.map((answer) => ({
+        ...answer,
+        unavailable: missing.has(answer.id),
       }))
 }
 
@@ -93,9 +98,10 @@ export function joinActivityPages(
 ): ActivityPage {
   return {
     items: [...newer.items, ...older.items],
-    names: newer.names,
     nextCursor: older.nextCursor,
     readAt: newer.readAt,
+    readFrom: joinAnswers([newer.readFrom, older.readFrom]),
     relays: activityRelays([newer, older]),
+    version: newer.version,
   }
 }
