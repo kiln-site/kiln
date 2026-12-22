@@ -84,7 +84,8 @@ and doesn't wait for these counts.
 All three go by the instance's ID, and a Relay's state names itself as its
 Relay. Hours are kept for 8 days and days for 400. A moved App's copy takes
 over its settings and history. A deleted App's go, and a removed Relay's with
-those of its Apps.
+those of its Apps. A check that was under way as one was deleted is forgotten
+within a few hours.
 
 ## Limits
 

@@ -55,8 +55,8 @@ export async function listUptimeHandler(
   const [allApps, appRecords, relayRecords, settings, allRelays, grants] =
     await Promise.all([
       runAppEffect("uptime.apps", listAppRecordsEffect()),
-      runAppEffect("uptime.records", uptimeRecordsEffect("apps")),
-      runAppEffect("uptime.records", uptimeRecordsEffect("relays")),
+      runAppEffect("uptime.records", uptimeRecordsEffect("apps", instanceId)),
+      runAppEffect("uptime.records", uptimeRecordsEffect("relays", instanceId)),
       runAppEffect("uptime.settings", uptimeSettingsEffect()),
       listPersistedRelays(),
       isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
@@ -142,10 +142,10 @@ export const changeUptimeSettings = resourceOperation({
   lock: { part: "uptime" },
   doing: "Changing how this App's uptime is checked",
   permission: () => "app.manage",
-  run: async (_user, { appId, settings }) => {
+  run: async (_user, { appId, relayId, settings }) => {
     await runAppEffect(
       "uptime.saveSettings",
-      saveUptimeSettingsEffect(appId, settings)
+      saveUptimeSettingsEffect({ appId, relayId }, settings)
     )
     publishUptimeChange()
   },

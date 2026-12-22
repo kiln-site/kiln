@@ -2,6 +2,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
+import { ResourceNotFoundError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import {
@@ -94,11 +95,25 @@ export const uptimeSettingsEffect = Effect.fnUntraced(function* () {
  * waits, without an address, for the worker to check or forget it.
  */
 export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
-  function* (appId: string, settings: UptimeSettings) {
+  function* (
+    { appId, relayId }: { readonly appId: string; readonly relayId: string },
+    settings: UptimeSettings
+  ) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
     yield* database.transaction("uptime.saveSettings", (tx) =>
       Effect.gen(function* () {
+        // Whoever asks may manage Apps on this Relay, not any App they name.
+        const found = yield* tx.queryRows(
+          `SELECT app_id FROM ${databaseTable("app")}
+            WHERE relay_id = ? AND app_id = ? LOCK IN SHARE MODE`,
+          [relayId, appId]
+        )
+        if (!found.length)
+          return yield* ResourceNotFoundError.make({
+            message: "App not found",
+            resource: "app",
+          })
         yield* tx.execute(
           `INSERT INTO ${monitorTable}
              (instance_id, enabled, path, expected_status, interval_seconds,
@@ -153,9 +168,10 @@ interface StateRow extends RowDataPacket {
 const when = (value: number | string | null) =>
   value === null ? null : Number(value)
 
-/** How every checked App stands, or every Relay, by its ID. */
+/** How every checked App stands, or every Relay, or one of them, by its ID. */
 export const uptimeRecordsEffect = Effect.fnUntraced(function* (
-  of: "apps" | "relays"
+  of: "apps" | "relays",
+  instanceId?: string
 ) {
   const database = yield* Database
   const rows = yield* database.queryRows<StateRow>(
@@ -163,7 +179,10 @@ export const uptimeRecordsEffect = Effect.fnUntraced(function* (
     `SELECT instance_id, relay_id, url, state, detail, since, failures,
             failing_since, up_at, latency_ms, vantages, checked_at
        FROM ${stateTable}
-      WHERE instance_id ${of === "relays" ? "=" : "<>"} relay_id`
+      WHERE instance_id ${of === "relays" ? "=" : "<>"} relay_id${
+        instanceId === undefined ? "" : " AND instance_id = ?"
+      }`,
+    instanceId === undefined ? [] : [instanceId]
   )
   return new Map(
     rows.map((row) => [
@@ -381,5 +400,22 @@ export const pruneUptimeEffect = Effect.fn("uptime.prune")(function* () {
     `DELETE FROM ${bucketTable}
       WHERE (span = 'hour' AND starts_at < ?) OR (span = 'day' AND starts_at < ?)`,
     [now - keepHoursMs, now - keepDaysMs]
+  )
+  // A check that was under way as its App or Relay was deleted is kept after.
+  const orphans = yield* database.queryRows<
+    RowDataPacket & { instance_id: string }
+  >(
+    "uptime.orphans",
+    `SELECT DISTINCT instance_id FROM ${bucketTable} bucket
+      WHERE NOT EXISTS (SELECT 1 FROM ${databaseTable("app")} app
+                         WHERE app.app_id = bucket.instance_id)
+        AND NOT EXISTS (SELECT 1 FROM ${databaseTable("relay")} relay
+                         WHERE relay.id = bucket.instance_id)`
+  )
+  yield* database.transaction("uptime.prune", (transaction) =>
+    removeUptime(
+      transaction,
+      orphans.map((row) => row.instance_id)
+    )
   )
 })

@@ -40,7 +40,7 @@ export const uptimeCheckResultSchema = z
     detail: z.string().min(1).max(200).nullable(),
     id: z.string().min(1).max(64),
     /** From asking to the first of the answer. */
-    latencyMs: z.number().int().nonnegative().nullable(),
+    latencyMs: z.number().int().min(0).max(60_000).nullable(),
     /** `unknown` when this Relay can't tell, as for a private address. */
     state: z.enum(["down", "unknown", "up"]),
     status: z.number().int().nullable(),

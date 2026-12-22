@@ -576,6 +576,13 @@ describeMysql("alerts", () => {
           toldBy: [`instance.unhealthy:${relayId}:${lobby}`],
         }
         yield* insertUser("newcomer", { role: "admin" })
+        // They have it, but never heard of it.
+        const database = yield* Database
+        yield* database.execute(
+          "test.mute",
+          `UPDATE ${databaseTable("notification")}
+              SET dismissed_at = created_at WHERE user_id = 'admin'`
+        )
         yield* openAlertEffect(unreachable)
         const kinds = (user: AuthenticatedUser) =>
           Effect.map(inbox(user), (all) => all.map(({ kind }) => kind))
@@ -583,6 +590,7 @@ describeMysql("alerts", () => {
         assert.deepStrictEqual(yield* kinds(person("newcomer", "admin")), [
           "instance.unreachable",
         ])
+        assert.deepStrictEqual(yield* kinds(admin), ["instance.unreachable"])
         assert.lengthOf(yield* openNames(owner), 2)
       })
     )

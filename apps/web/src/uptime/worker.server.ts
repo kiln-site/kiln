@@ -1,6 +1,7 @@
 import {
   relayProxyConfigurationSchema,
   relayUptimeCheckResultSchema,
+  uptimeCheckSchema,
   uptimeChecksPerRequest,
   type UptimeCheck,
   type UptimeCheckResult,
@@ -110,15 +111,8 @@ const readTargetsEffect = Effect.fnUntraced(function* (
               ),
               primary?.kind === "route" ? primary.ref : null
             )
-            return route
-              ? [
-                  {
-                    appId,
-                    relayId: relay.id,
-                    url: `https://${route.hostname}${route.path ?? ""}`,
-                  },
-                ]
-              : []
+            const url = route && routeUrl(route)
+            return url ? [{ appId, relayId: relay.id, url }] : []
           })
         ),
         Effect.catch(() => Effect.succeed(known))
@@ -128,6 +122,23 @@ const readTargetsEffect = Effect.fnUntraced(function* (
   )
   return found.flat()
 })
+
+/**
+ * A route's address, or null for one nobody can ask for. Its Relay names it,
+ * and one bad address fails every check it's asked for or saved with.
+ */
+function routeUrl({
+  hostname,
+  path,
+}: {
+  readonly hostname: string
+  readonly path: string | null
+}): string | null {
+  const url = uptimeCheckSchema.shape.url.safeParse(
+    `https://${hostname}${path ?? ""}`
+  )
+  return url.success && hostname.length <= 253 ? url.data : null
+}
 
 /** The address to ask for, with the path someone chose. */
 function checkedUrl(url: string, settings: UptimeSettings): string {
@@ -225,18 +236,22 @@ const checkDueEffect = Effect.fnUntraced(function* (
     return
   }
 
-  const stopped = new Set(
-    relays.flatMap(({ id }) =>
-      (relayInstanceHealth(id) ?? []).flatMap((instance) =>
-        instance.type === "app" && instance.state === "stopped"
-          ? [instance.id]
-          : []
-      )
-    )
+  // By Relay, since only an App's own can say that someone stopped it.
+  const stopped = new Map(
+    relays.map(({ id }) => [
+      id,
+      new Set(
+        (relayInstanceHealth(id) ?? []).flatMap((instance) =>
+          instance.type === "app" && instance.state === "stopped"
+            ? [instance.id]
+            : []
+        )
+      ),
+    ])
   )
   // While its Relay is away, one that was stopped still is.
   const isPaused = ({ previous, target }: (typeof due)[number]) =>
-    stopped.has(target.appId) ||
+    stopped.get(target.relayId)?.has(target.appId) ||
     (previous?.state === "paused" &&
       relayInstanceHealth(target.relayId) === null)
 

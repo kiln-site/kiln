@@ -15,9 +15,30 @@ import {
 } from "@/effect/uptime"
 import { dayMs, uptimeDefaults } from "@/lib/uptime"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
+import { insertRelay, insertRows, insertUser } from "@/test/seed"
 
 const start = Date.parse("2026-12-01T12:10:00.000Z")
 const app = "app000000001"
+const copy = "app000000002"
+const relayId = "relay0000001"
+const on = (appId: string) => ({ appId, relayId })
+
+const apps = insertRows(
+  "app",
+  [app, copy].map((appId) => ({
+    app_id: appId,
+    config_ciphertext: "ciphertext",
+    created_at: start,
+    created_by: "owner",
+    name: appId,
+    relay_id: relayId,
+    updated_at: start,
+  }))
+)
+const reset = Effect.andThen(
+  resetDatabase,
+  Effect.all([insertUser("owner"), insertRelay(relayId)])
+).pipe(Effect.andThen(apps))
 
 const checked = (
   at: number,
@@ -52,7 +73,7 @@ describeMysql("uptime", () => {
   layer(TestDatabase, { timeout: "300 seconds" })((it) => {
     it.effect("keeps a round of more Apps than one statement takes", () =>
       Effect.gen(function* () {
-        yield* resetDatabase
+        yield* reset
         yield* recordUptimeEffect(
           Array.from({ length: 6_000 }, (_, index) => ({
             ...checked(start, up(40)),
@@ -65,7 +86,7 @@ describeMysql("uptime", () => {
 
     it.effect("counts checks by the hour and the day", () =>
       Effect.gen(function* () {
-        yield* resetDatabase
+        yield* reset
         yield* TestClock.setTime(start)
         const record = checked(start, up(40))
         yield* recordUptimeEffect([record])
@@ -107,16 +128,44 @@ describeMysql("uptime", () => {
       })
     )
 
+    it.effect("changes only an App of the Relay it was asked on", () =>
+      Effect.gen(function* () {
+        yield* reset
+        const error = yield* Effect.flip(
+          saveUptimeSettingsEffect(
+            { appId: app, relayId: "relay0000002" },
+            { ...uptimeDefaults, enabled: false }
+          )
+        )
+        assert.strictEqual(error._tag, "ResourceNotFoundError")
+        assert.strictEqual((yield* uptimeSettingsEffect()).size, 0)
+      })
+    )
+
+    it.effect("forgets a check kept after its App was deleted", () =>
+      Effect.gen(function* () {
+        yield* reset
+        yield* TestClock.setTime(start)
+        const deleted = "app000000009"
+        yield* recordUptimeEffect([
+          checked(start, up(40)),
+          { ...checked(start, up(40)), instanceId: deleted },
+        ])
+        yield* pruneUptimeEffect()
+        const history = yield* uptimeHistoryEffect([app, deleted])
+        assert.deepStrictEqual([...history.keys()], [app])
+      })
+    )
+
     it.effect(
       "goes with an App that moves, and stops for one that opts out",
       () =>
         Effect.gen(function* () {
-          yield* resetDatabase
+          yield* reset
           yield* TestClock.setTime(start)
           yield* recordUptimeEffect([checked(start, up(40))])
           const settings = { ...uptimeDefaults, path: "/health" }
-          yield* saveUptimeSettingsEffect(app, settings)
-          const copy = "app000000002"
+          yield* saveUptimeSettingsEffect(on(app), settings)
           yield* moveUptimeEffect(app, copy)
           assert.deepStrictEqual(
             (yield* uptimeSettingsEffect()).get(copy),
@@ -129,10 +178,13 @@ describeMysql("uptime", () => {
           yield* recordUptimeEffect([
             { ...checked(start, up(40)), instanceId: copy },
           ])
-          yield* saveUptimeSettingsEffect(copy, { ...settings, enabled: false })
+          yield* saveUptimeSettingsEffect(on(copy), {
+            ...settings,
+            enabled: false,
+          })
           assert.strictEqual((yield* uptimeRecordsEffect("apps")).size, 0)
           // Opted back in, it's there while it waits for a check.
-          yield* saveUptimeSettingsEffect(copy, settings)
+          yield* saveUptimeSettingsEffect(on(copy), settings)
           const waiting = (yield* uptimeRecordsEffect("apps")).get(copy)
           assert.strictEqual(waiting?.state, "unknown")
           assert.strictEqual(waiting?.checkedAt, 0)

@@ -78,7 +78,10 @@ export const openAlertsEffect = Effect.fnUntraced(function* (
   )
 })
 
-/** Whoever was told of any of these alerts that are open, by their keys. */
+/**
+ * Whoever was told of any of these alerts that are open, by their keys. One
+ * who turned the kind off has it too, but cleared from the start.
+ */
 const toldOfEffect = Effect.fnUntraced(function* (keys: ReadonlyArray<string>) {
   if (!keys.length) return new Set<string>()
   const database = yield* Database
@@ -88,7 +91,9 @@ const toldOfEffect = Effect.fnUntraced(function* (keys: ReadonlyArray<string>) {
        FROM ${databaseTable("alert")} alert
        JOIN ${databaseTable("notification")} notification
          ON notification.source_key = CONCAT('alert:', alert.id)
-      WHERE alert.open_key IN (${keys.map(() => "?").join(", ")})`,
+      WHERE alert.open_key IN (${keys.map(() => "?").join(", ")})
+        AND (notification.dismissed_at IS NULL
+          OR notification.dismissed_at > notification.created_at)`,
     [...keys]
   )
   return new Set(rows.map((row) => row.user_id))

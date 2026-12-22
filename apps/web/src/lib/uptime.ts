@@ -28,6 +28,12 @@ export const uptimeSettingsSchema = z.strictObject({
     .trim()
     .max(1_024)
     .regex(/^\/(?!\/)[^\s#\\]*$/u, "Start the path with one slash")
+    // As it's sent, where a letter can take nine characters. A Relay refuses
+    // every check it's asked for with one whose address is too long.
+    .refine(
+      (path) => new URL(path, "https://app").href.length <= 1_024,
+      "Use a shorter path"
+    )
     .nullable(),
 })
 export type UptimeSettings = z.infer<typeof uptimeSettingsSchema>
