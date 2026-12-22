@@ -153,12 +153,14 @@ export const unreachableAppsSource: AlertSource = {
   patience: { opensAfterMs: 0, recoversAfterMs: 0 },
   read: Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis
-    const records = yield* uptimeRecordsEffect()
+    const records = yield* uptimeRecordsEffect("apps")
     const down = [...records.values()].filter(({ state }) => state === "down")
-    const names = yield* instanceNamesEffect(down.map(({ appId }) => appId))
+    const names = yield* instanceNamesEffect(
+      down.map(({ instanceId }) => instanceId)
+    )
     return {
       conditions: down.flatMap((record): Array<AlertCondition> => {
-        const { appId: id, detail, relayId, since, url } = record
+        const { detail, instanceId: id, relayId, since, url } = record
         const name = names.get(id)
         if (name === undefined) return []
         return [

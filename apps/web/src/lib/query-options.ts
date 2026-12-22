@@ -191,7 +191,7 @@ const relayPollHeaders = { "x-kiln-request-purpose": "relay-poll" }
 export const queryKeys = {
   uptime: {
     all: ["uptime"] as const,
-    app: (appId: string) => ["uptime", "app", appId] as const,
+    instance: (id: string) => ["uptime", "instance", id] as const,
     list: ["uptime", "list"] as const,
   },
   alerts: {
@@ -1896,7 +1896,7 @@ export function relayFileActivityQueryOptions(
 // Checks go by every minute, and only a change of state wakes the page.
 const uptimeRefreshMs = 60_000
 
-/** How reachable each App this person can see is. */
+/** How reachable each App and Relay this person can see is. */
 export function uptimeQueryOptions() {
   return queryOptions({
     queryKey: queryKeys.uptime.list,
@@ -1909,8 +1909,20 @@ export function uptimeQueryOptions() {
 /** How reachable one App is, or null when it isn't checked. */
 export function appUptimeQueryOptions(appId: string) {
   return queryOptions({
-    queryKey: queryKeys.uptime.app(appId),
-    queryFn: async () => (await getUptime({ data: { appId } }))[0] ?? null,
+    queryKey: queryKeys.uptime.instance(appId),
+    queryFn: async () =>
+      (await getUptime({ data: { instanceId: appId } })).apps[0] ?? null,
+    refetchInterval: uptimeRefreshMs,
+    staleTime: uptimeRefreshMs,
+  })
+}
+
+/** How reachable one Relay is, or null for someone who can't see it. */
+export function relayUptimeQueryOptions(relayId: string) {
+  return queryOptions({
+    queryKey: queryKeys.uptime.instance(relayId),
+    queryFn: async () =>
+      (await getUptime({ data: { instanceId: relayId } })).relays[0] ?? null,
     refetchInterval: uptimeRefreshMs,
     staleTime: uptimeRefreshMs,
   })

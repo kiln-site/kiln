@@ -5,7 +5,7 @@ import type { UptimeState, UptimeVantage } from "@/lib/uptime"
 // How many Relays check each App, so one's own trouble is outvoted.
 const vantagesPerApp = 3
 
-/** Where an App stands between checks. */
+/** Where an App or a Relay stands between checks. */
 export interface UptimeStanding {
   readonly detail: string | null
   /** Checks that failed in a row, and since when. */
@@ -153,7 +153,7 @@ export function nextStanding(
   }
 }
 
-/** Where an App stands while someone has it stopped: not down. */
+/** Where an App or Relay stands while someone has it stopped: not down. */
 export function pausedStanding(
   previous: UptimeStanding | null,
   now: number
@@ -167,4 +167,27 @@ export function pausedStanding(
     state: "paused",
     upAt: previous?.upAt ?? null,
   }
+}
+
+/** Whether Hearth reaches a Relay now, or someone paused it. */
+export type RelayReading =
+  | { readonly detail: null; readonly state: "paused" }
+  | (UptimeVerdict & { readonly state: "down" | "up" })
+
+/**
+ * Whether to count what Hearth sees of a Relay now. Hearth knows of a change
+ * as it happens, so that's counted at once: the first miss, being back, and
+ * being paused. Whether a miss lasts is for the next regular check, so a
+ * connection that drops and returns in between was never down.
+ */
+export function relayCheckDue(
+  previous: (UptimeStanding & { readonly checkedAt: number }) | null,
+  reading: RelayReading,
+  now: number,
+  intervalMs: number
+): boolean {
+  if (!previous || now - previous.checkedAt >= intervalMs) return true
+  if (reading.state === "down")
+    return previous.state === "up" && previous.failures === 0
+  return reading.state !== previous.state || previous.failures > 0
 }

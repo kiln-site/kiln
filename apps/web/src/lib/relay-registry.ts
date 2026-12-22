@@ -43,6 +43,7 @@ import {
   removePolicyReferences,
   publishPolicyChange,
 } from "@/effect/security-policies"
+import { removeUptime } from "@/effect/uptime"
 import { removeRelayFromInstanceGroups } from "@/effect/instance-groups"
 import {
   mapPairingHttpResponse,
@@ -1465,10 +1466,12 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
         const resources = yield* transaction.queryRows<
           RowDataPacket & { id: string }
         >(`SELECT id FROM (${resourceDirectorySql()}) r WHERE relayId=?`, [id])
-        const changed = yield* removePolicyReferences(transaction, [
+        const removedIds: [string, ...Array<string>] = [
           id,
           ...resources.map((r) => r.id),
-        ])
+        ]
+        const changed = yield* removePolicyReferences(transaction, removedIds)
+        yield* removeUptime(transaction, removedIds)
         // Its instances leave their groups with it.
         yield* removeRelayFromInstanceGroups(transaction, id)
         yield* transaction.execute(

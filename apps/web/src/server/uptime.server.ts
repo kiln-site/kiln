@@ -6,6 +6,7 @@ import {
   uptimeHistoryEffect,
   uptimeRecordsEffect,
   uptimeSettingsEffect,
+  type UptimeRecord,
 } from "@/effect/uptime"
 import { listUserGrants } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -14,39 +15,40 @@ import { listPersistedRelays } from "@/lib/relay-registry"
 import {
   uptimeDefaults,
   type AppUptime,
+  type Uptime,
+  type UptimeOverview,
   type UptimeSettings,
 } from "@/lib/uptime"
 import { hasAppPermission } from "@/server/app-access"
 import { resourceOperation } from "@/server/resource-operation.server"
 
 /**
- * The uptime of every App this person can see that has a public address, or
- * that opted out; or of one of them.
+ * The uptime of what this person can see, or of one instance of it: every
+ * App that has a public address or opted out, and every Relay.
  */
 export async function listUptimeHandler(
   user: AuthenticatedUser,
-  appId?: string
-): Promise<Array<AppUptime>> {
-  const [apps, records, settings, relays, grants] = await Promise.all([
-    runAppEffect("uptime.apps", listAppRecordsEffect()),
-    runAppEffect("uptime.records", uptimeRecordsEffect()),
-    runAppEffect("uptime.settings", uptimeSettingsEffect()),
-    listPersistedRelays(),
-    isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
-  ])
-  const shown = apps.filter(
+  instanceId?: string
+): Promise<UptimeOverview> {
+  const [allApps, appRecords, relayRecords, settings, allRelays, grants] =
+    await Promise.all([
+      runAppEffect("uptime.apps", listAppRecordsEffect()),
+      runAppEffect("uptime.records", uptimeRecordsEffect("apps")),
+      runAppEffect("uptime.records", uptimeRecordsEffect("relays")),
+      runAppEffect("uptime.settings", uptimeSettingsEffect()),
+      listPersistedRelays(),
+      isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
+    ])
+  const asked = (id: string) => instanceId === undefined || id === instanceId
+  const apps = allApps.filter(
     (app) =>
-      (appId === undefined || app.appId === appId) &&
-      (records.has(app.appId) || settings.get(app.appId)?.enabled === false) &&
+      asked(app.appId) &&
+      (appRecords.has(app.appId) ||
+        settings.get(app.appId)?.enabled === false) &&
       hasAppPermission(user, grants, app, "app.read")
   )
-  const history = await runAppEffect(
-    "uptime.history",
-    uptimeHistoryEffect(shown.map((app) => app.appId))
-  )
-  // Checking an App from someone else's Relay doesn't tell its owner whose.
-  const relayNames = new Map(
-    relays.flatMap(({ id, name }) =>
+  const visibleRelays = allRelays.filter(
+    ({ id }) =>
       isPlatformAdmin(user) ||
       grants.some(
         (grant) =>
@@ -54,38 +56,55 @@ export async function listUptimeHandler(
           grant.resourceType === "relay" &&
           grantHasPermission(grant, "relay.read")
       )
-        ? [[id, name] as const]
-        : []
-    )
   )
-  return shown
-    .map((app): AppUptime => {
-      const record = records.get(app.appId)
-      const past = history.get(app.appId)
-      return {
-        app: { id: app.appId, name: app.name, relayId: app.relayId },
-        canManage: hasAppPermission(user, grants, app, "app.manage"),
-        // Neither until its first check.
-        checkedAt: record?.checkedAt || null,
-        days: past?.days ?? [],
-        detail: record?.detail ?? null,
-        hours: past?.hours ?? [],
-        latencyMs: record?.latencyMs ?? null,
-        settings: settings.get(app.appId) ?? uptimeDefaults,
-        since: record?.since ?? null,
-        state: record?.state ?? "unknown",
-        url: record?.url || null,
-        vantages: (record?.vantages ?? []).map((vantage) => {
-          const name = relayNames.get(vantage.relayId) ?? null
-          return {
-            ...vantage,
-            name,
-            relayId: name === null ? "" : vantage.relayId,
-          }
-        }),
-      }
-    })
-    .sort((left, right) => left.app.name.localeCompare(right.app.name))
+  // Checking an App from someone else's Relay doesn't tell its owner whose.
+  const relayNames = new Map(visibleRelays.map(({ id, name }) => [id, name]))
+  const relays = visibleRelays.filter(({ id }) => asked(id))
+  const history = await runAppEffect(
+    "uptime.history",
+    uptimeHistoryEffect([
+      ...apps.map(({ appId }) => appId),
+      ...relays.map(({ id }) => id),
+    ])
+  )
+  const uptimeOf = (id: string, record: UptimeRecord | undefined): Uptime => ({
+    // Neither until its first check.
+    checkedAt: record?.checkedAt || null,
+    days: history.get(id)?.days ?? [],
+    detail: record?.detail ?? null,
+    hours: history.get(id)?.hours ?? [],
+    latencyMs: record?.latencyMs ?? null,
+    since: record?.since ?? null,
+    state: record?.state ?? "unknown",
+  })
+  return {
+    apps: apps
+      .map((app): AppUptime => {
+        const record = appRecords.get(app.appId)
+        return {
+          ...uptimeOf(app.appId, record),
+          app: { id: app.appId, name: app.name, relayId: app.relayId },
+          canManage: hasAppPermission(user, grants, app, "app.manage"),
+          settings: settings.get(app.appId) ?? uptimeDefaults,
+          url: record?.url || null,
+          vantages: (record?.vantages ?? []).map((vantage) => {
+            const name = relayNames.get(vantage.relayId) ?? null
+            return {
+              ...vantage,
+              name,
+              relayId: name === null ? "" : vantage.relayId,
+            }
+          }),
+        }
+      })
+      .sort((left, right) => left.app.name.localeCompare(right.app.name)),
+    relays: relays
+      .map(({ id, name }) => ({
+        ...uptimeOf(id, relayRecords.get(id)),
+        relay: { id, name },
+      }))
+      .sort((left, right) => left.relay.name.localeCompare(right.relay.name)),
+  }
 }
 
 export const changeUptimeSettings = resourceOperation({

@@ -3,27 +3,28 @@ import { SqlClient } from "effect/sql"
 import type { Migration } from "@/effect/migrations"
 import { databaseTable, databaseTableName } from "@/lib/database-config"
 
-// Whether each App answers at its public address. `uptime_monitor` holds only
-// the Apps whose checks someone changed, `uptime_state` how each stands, and
-// `uptime_bucket` its checks counted by the hour and by the day. A Relay's
-// `uptime_checks` is whether it checks the Apps of other Relays.
+// Whether each App answers at its public address, and whether Hearth reaches
+// each Relay. `uptime_monitor` holds only the Apps whose checks someone
+// changed, `uptime_state` how each instance stands, and `uptime_bucket` its
+// checks counted by the hour and by the day. A Relay's `uptime_checks` is
+// whether it checks the Apps of other Relays.
 export const uptime: Migration = {
   id: 141,
   name: "uptime",
   run: Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${databaseTable("uptime_monitor")} (
-      app_id char(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      instance_id char(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       enabled tinyint(1) NOT NULL,
       path varchar(1024) NULL,
       expected_status smallint unsigned NULL,
       interval_seconds smallint unsigned NOT NULL,
       failures tinyint unsigned NOT NULL,
       updated_at bigint unsigned NOT NULL,
-      PRIMARY KEY (app_id)
+      PRIMARY KEY (instance_id)
     )`)
     yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${databaseTable("uptime_state")} (
-      app_id char(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      instance_id char(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       relay_id char(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       url varchar(2048) NOT NULL,
       state enum('up','down','paused','unknown') NOT NULL,
@@ -35,18 +36,18 @@ export const uptime: Migration = {
       latency_ms int unsigned NULL,
       vantages json NOT NULL,
       checked_at bigint unsigned NOT NULL,
-      PRIMARY KEY (app_id),
+      PRIMARY KEY (instance_id),
       KEY kiln_uptime_state_relay_idx (relay_id)
     )`)
     yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${databaseTable("uptime_bucket")} (
-      app_id char(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      instance_id char(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       span enum('hour','day') NOT NULL,
       starts_at bigint unsigned NOT NULL,
       up_checks int unsigned NOT NULL,
       down_checks int unsigned NOT NULL,
       latency_ms_sum bigint unsigned NOT NULL,
       latency_checks int unsigned NOT NULL,
-      PRIMARY KEY (app_id, span, starts_at),
+      PRIMARY KEY (instance_id, span, starts_at),
       KEY kiln_uptime_bucket_age_idx (span, starts_at)
     )`)
     const relay = databaseTableName("relay")

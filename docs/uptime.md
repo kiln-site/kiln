@@ -6,7 +6,8 @@ certificate, the proxy and the network between are all part of the answer. So
 the checks come from outside, from other Relays.
 
 Every App with a web route is checked, unless someone who manages it opts it
-out on its uptime settings.
+out on its uptime settings. Every Relay is too, by [Hearth
+alone](#relays).
 
 ## A check
 
@@ -51,16 +52,35 @@ goes to that one. A name that leads inside is `unknown`, not down.
 
 An App that is `down` opens the [alert](alerts.md) `instance.unreachable`.
 
+For the first half minute after Hearth starts, a Relay that hasn't connected
+yet says nothing, about itself or about Apps.
+
+## Relays
+
+What matters of a Relay is whether Hearth reaches it, so only Hearth checks
+it, and it asks nothing extra: each control connection is pinged every 15
+seconds as it is, and the uptime worker counts, once a minute, whether it
+stands and how long the last ping took. There's nothing to set.
+
+The same rules make a state of it, but Hearth knows of a change as it
+happens, so it counts that at once: a first miss, a Relay that's back, one
+that's paused. It's `down` when it's still away a minute after the miss, so a
+connection that drops and returns is never downtime. One that is `paused`, or updating itself, isn't
+down. The [alert](alerts.md) `relay.offline` watches the connection itself
+and doesn't wait for these counts.
+
 ## What is kept
 
-| Table            | Holds                                                         |
-| ---------------- | ------------------------------------------------------------- |
-| `uptime_monitor` | The settings of the Apps someone changed; the rest have none  |
-| `uptime_state`   | How each App stands, and what each Relay last saw             |
+| Table            | Holds                                                          |
+| ---------------- | -------------------------------------------------------------- |
+| `uptime_monitor` | The settings of the Apps someone changed; the rest have none   |
+| `uptime_state`   | How each App and Relay stands, and what each Relay last saw    |
 | `uptime_bucket`  | Checks passed and failed, and latency, by the hour and the day |
 
-Hours are kept for 8 days and days for 400. A moved App's copy takes over its
-settings and history. A deleted App's go.
+All three go by the instance's ID, and a Relay's state names itself as its
+Relay. Hours are kept for 8 days and days for 400. A moved App's copy takes
+over its settings and history. A deleted App's go, and a removed Relay's with
+those of its Apps.
 
 ## Limits
 

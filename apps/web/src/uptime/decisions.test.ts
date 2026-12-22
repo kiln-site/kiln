@@ -6,6 +6,7 @@ import {
   judgeCheck,
   nextStanding,
   pausedStanding,
+  relayCheckDue,
   type UptimeStanding,
   type UptimeVerdict,
 } from "@/uptime/decisions"
@@ -115,5 +116,37 @@ describe("an App's standing", () => {
       down: 0,
       up: 1,
     })
+  })
+})
+
+describe("when a Relay is checked", () => {
+  const minute = 60_000
+  const up = { detail: null, latencyMs: 5, state: "up" } as const
+  const down = { detail: "gone", latencyMs: null, state: "down" } as const
+  const after = (reading: typeof up | typeof down, times = 1) => {
+    let standing = nextStanding(null, up, 0, 2).standing
+    for (let at = 1; at <= times; at += 1)
+      standing = nextStanding(standing, reading, at * minute, 2).standing
+    return { ...standing, checkedAt: times * minute }
+  }
+
+  it("notes a miss at once, then waits to see whether it lasts", () => {
+    const seen = after(up)
+    expect(relayCheckDue(seen, down, seen.checkedAt + 5_000, minute)).toBe(true)
+    const missed = after(down)
+    expect(missed.state).toBe("up")
+    expect(relayCheckDue(missed, down, missed.checkedAt + 5_000, minute)).toBe(
+      false
+    )
+    expect(relayCheckDue(missed, down, missed.checkedAt + minute, minute)).toBe(
+      true
+    )
+  })
+
+  it("is at once when it's back, even from a drop that wasn't an outage", () => {
+    for (const failures of [1, 2]) {
+      const seen = after(down, failures)
+      expect(relayCheckDue(seen, up, seen.checkedAt + 5_000, minute)).toBe(true)
+    }
   })
 })

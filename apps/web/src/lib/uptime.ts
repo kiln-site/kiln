@@ -2,13 +2,13 @@ import { uptimeStatusSchema } from "@workspace/contracts/uptime"
 import { z } from "zod"
 
 /**
- * An App's uptime: whether its visitors reach it, checked from other Relays
- * at its primary address (docs/uptime.md).
+ * Uptime (docs/uptime.md): whether an App's visitors reach it, checked from
+ * other Relays at its primary address, and whether Hearth reaches a Relay.
  */
 
 /**
  * `unknown` when nothing can tell, as before it was first reached, and
- * `paused` while someone has the App stopped.
+ * `paused` while someone has the App stopped or the Relay paused.
  */
 export type UptimeState = "down" | "paused" | "unknown" | "up"
 
@@ -65,22 +65,35 @@ export const uptimeDays = 30
 export const hourMs = 3_600_000
 export const dayMs = 86_400_000
 
-/** One App on the Uptime page. */
-export interface AppUptime {
-  app: { id: string; name: string; relayId: string }
-  canManage: boolean
+/** How anything that's checked stands, and how it went until now. */
+export interface Uptime {
   checkedAt: number | null
   days: Array<UptimeBucket>
   detail: string | null
   hours: Array<UptimeBucket>
   latencyMs: number | null
-  settings: UptimeSettings
   /** Since when it has been in its state. */
   since: number | null
   state: UptimeState
+}
+
+export interface AppUptime extends Uptime {
+  app: { id: string; name: string; relayId: string }
+  canManage: boolean
+  settings: UptimeSettings
   url: string | null
   /** Named only for those who can see the Relay. */
   vantages: Array<UptimeVantage & { name: string | null }>
+}
+
+/** A Relay's, which only Hearth checks, over its own connection to it. */
+export interface RelayUptime extends Uptime {
+  relay: { id: string; name: string }
+}
+
+export interface UptimeOverview {
+  apps: Array<AppUptime>
+  relays: Array<RelayUptime>
 }
 
 /** The share of checks that passed, or null when there were none. */

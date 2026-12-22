@@ -23,7 +23,10 @@ import {
   type UptimeRecord,
 } from "@/effect/uptime"
 import {
+  activeRelayRoute,
+  isRelayUpdating,
   relayConnected,
+  relayConnectionState,
   relayInstanceHealth,
   relayRpc,
 } from "@/lib/relay-connection"
@@ -41,11 +44,16 @@ import {
   judgeCheck,
   nextStanding,
   pausedStanding,
+  relayCheckDue,
+  type RelayReading,
 } from "@/uptime/decisions"
 
 const tickEvery = "5 seconds"
 const readTargetsEveryMs = 60_000
 const requestTimeoutMs = 30_000
+// Relays take a moment to connect to a Hearth that just started. Until then
+// one that's missing says nothing.
+const relaysConnectWithinMs = 30_000
 
 /** An App with a public address, and where it was last known. */
 interface UptimeTarget {
@@ -56,7 +64,7 @@ interface UptimeTarget {
 
 const checks = Metric.counter("hearth.uptime.checks", {
   attributes: { unit: "{check}" },
-  description: "Checks of Apps' public addresses, by what they found",
+  description: "Checks of Apps and Relays, by what they found",
   incremental: true,
 })
 
@@ -159,15 +167,21 @@ interface UptimeMemory {
 
 /** Checks every App that's due, once. */
 const checkDueEffect = Effect.fnUntraced(function* (
-  memory: Ref.Ref<UptimeMemory>
+  memory: Ref.Ref<UptimeMemory>,
+  hearthStartedAt: number
 ) {
   const startedAt = yield* Clock.currentTimeMillis
   const [persisted, records, settings] = yield* Effect.all([
     listPersistedRelaysEffect(),
-    uptimeRecordsEffect(),
+    uptimeRecordsEffect("apps"),
     uptimeSettingsEffect(),
   ])
   const relays = persisted.filter(({ enabled }) => enabled)
+  if (
+    startedAt - hearthStartedAt < relaysConnectWithinMs &&
+    !relays.every(({ id }) => relayConnected(id))
+  )
+    return
   let { targets, readAt } = yield* Ref.get(memory)
   if (startedAt - readAt >= readTargetsEveryMs) {
     targets = yield* readTargetsEffect(relays, records)
@@ -267,16 +281,16 @@ const checkDueEffect = Effect.fnUntraced(function* (
     changed ||= previous?.state !== standing.state
     found.push({
       ...standing,
-      appId: target.appId,
       // From when it was asked, so a slow answer doesn't put off the next.
       checkedAt: startedAt,
       counts: { ...counts, latencyMs: standing.latencyMs },
+      instanceId: target.appId,
       relayId: target.relayId,
       url: target.url,
       vantages,
     })
     yield* Metric.update(
-      Metric.withAttributes(checks, { state: standing.state }),
+      Metric.withAttributes(checks, { kind: "app", state: standing.state }),
       1
     )
   }
@@ -286,34 +300,131 @@ const checkDueEffect = Effect.fnUntraced(function* (
   if (changed) publishUptimeChange()
 })
 
+/**
+ * What Hearth sees of a Relay, or null while that says nothing: one that
+ * replaces itself is expected to go away.
+ */
+function readRelay({ enabled, id }: PersistedRelay): RelayReading | null {
+  if (!enabled) return { detail: null, state: "paused" }
+  if (relayConnected(id)) {
+    const latencyMs = activeRelayRoute(id)?.latencyMs ?? null
+    return {
+      detail: null,
+      latencyMs: latencyMs === null ? null : Math.round(latencyMs),
+      state: "up",
+    }
+  }
+  if (isRelayUpdating(id)) return null
+  return {
+    detail:
+      relayConnectionState(id).lastError?.slice(0, 200) ||
+      "Hearth can't reach it",
+    latencyMs: null,
+    state: "down",
+  }
+}
+
+/**
+ * Counts whether Hearth reaches each Relay. It asks nothing of them: their
+ * connections are pinged all the time as it is.
+ */
+const checkRelaysEffect = Effect.fnUntraced(function* (
+  hearthStartedAt: number
+) {
+  const now = yield* Clock.currentTimeMillis
+  const [relays, records] = yield* Effect.all([
+    listPersistedRelaysEffect(),
+    uptimeRecordsEffect("relays"),
+  ])
+  let changed = false
+  const found: Array<UptimeRecord & { counts: UptimeCounts }> = []
+  for (const relay of relays) {
+    const previous = records.get(relay.id) ?? null
+    const reading = readRelay(relay)
+    if (
+      !reading ||
+      (reading.state === "down" &&
+        now - hearthStartedAt < relaysConnectWithinMs) ||
+      !relayCheckDue(
+        previous,
+        reading,
+        now,
+        uptimeDefaults.intervalSeconds * 1000 - 2_500
+      )
+    )
+      continue
+    const { counts, standing } =
+      reading.state === "paused"
+        ? {
+            counts: { down: 0, up: 0 },
+            standing: pausedStanding(previous, now),
+          }
+        : nextStanding(previous, reading, now, uptimeDefaults.failures)
+    // A first miss shows too, as reconnecting.
+    changed ||=
+      previous?.state !== standing.state ||
+      previous.failures > 0 !== standing.failures > 0
+    found.push({
+      ...standing,
+      checkedAt: now,
+      counts: { ...counts, latencyMs: standing.latencyMs },
+      instanceId: relay.id,
+      relayId: relay.id,
+      url: "",
+      vantages: [],
+    })
+    yield* Metric.update(
+      Metric.withAttributes(checks, { kind: "relay", state: standing.state }),
+      1
+    )
+  }
+  yield* recordUptimeEffect(found)
+  if (changed) publishUptimeChange()
+})
+
+/** Runs this again and again, whatever becomes of one run. */
+const keepChecking = <TRequirements>(
+  check: Effect.Effect<void, unknown, TRequirements>
+) =>
+  Effect.gen(function* () {
+    const failure = yield* Ref.make(Option.none<string>())
+    yield* check.pipe(
+      // Quiet, so an idle Hearth exports no traces.
+      Effect.withTracerEnabled(false),
+      Effect.andThen(Ref.set(failure, Option.none())),
+      Effect.catchCause((cause) =>
+        Effect.gen(function* () {
+          // It fails again every time while MySQL is down: say so once.
+          const message = String(cause)
+          const last = yield* Ref.getAndSet(failure, Option.some(message))
+          if (Option.getOrNull(last) !== message)
+            yield* Effect.logWarning("Could not check uptime", cause)
+        })
+      ),
+      Effect.repeat(Schedule.spaced(tickEvery))
+    )
+  })
+
 // Process-wide, so a reloaded module doesn't start the worker twice.
 const workerState = globalThis as typeof globalThis & {
   __kilnUptimeStarted?: boolean
 }
 
-/** Starts checking Apps' public addresses, for as long as Hearth runs. */
+/** Starts checking Apps and Relays, for as long as Hearth runs. */
 export function startUptimeChecks(): void {
   if (workerState.__kilnUptimeStarted) return
   workerState.__kilnUptimeStarted = true
   forkAppWorker(
     Effect.gen(function* () {
       const memory = yield* Ref.make<UptimeMemory>({ readAt: 0, targets: [] })
-      const failure = yield* Ref.make(Option.none<string>())
-      yield* checkDueEffect(memory).pipe(
-        // Quiet, so an idle Hearth exports no traces.
-        Effect.withTracerEnabled(false),
-        Effect.andThen(Ref.set(failure, Option.none())),
-        Effect.catchCause((cause) =>
-          Effect.gen(function* () {
-            // It fails again every time while MySQL is down: say so once.
-            const message = String(cause)
-            const last = yield* Ref.getAndSet(failure, Option.some(message))
-            if (Option.getOrNull(last) !== message)
-              yield* Effect.logWarning("Could not check uptime", cause)
-          })
-        ),
-        Effect.repeat(Schedule.spaced(tickEvery))
-      )
+      const startedAt = yield* Clock.currentTimeMillis
+      yield* keepChecking(checkDueEffect(memory, startedAt))
+    }).pipe(Effect.asVoid)
+  )
+  forkAppWorker(
+    Effect.gen(function* () {
+      const startedAt = yield* Clock.currentTimeMillis
+      yield* keepChecking(checkRelaysEffect(startedAt))
     }).pipe(Effect.asVoid)
   )
   forkAppWorker(

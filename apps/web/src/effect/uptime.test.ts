@@ -23,12 +23,12 @@ const checked = (
   at: number,
   counts: UptimeCounts
 ): UptimeRecord & { counts: UptimeCounts } => ({
-  appId: app,
   checkedAt: at,
   counts,
   detail: null,
   failingSince: null,
   failures: 0,
+  instanceId: app,
   latencyMs: counts.latencyMs,
   relayId: "relay0000001",
   since: start,
@@ -66,7 +66,10 @@ describeMysql("uptime", () => {
           latencyMs: null,
           up: 0,
         })
-        assert.deepStrictEqual((yield* uptimeRecordsEffect()).get(app), kept)
+        assert.deepStrictEqual(
+          (yield* uptimeRecordsEffect("apps")).get(app),
+          kept
+        )
         const history = (yield* uptimeHistoryEffect([app])).get(app)
         const hour = Date.parse("2026-12-01T12:00:00.000Z")
         assert.deepStrictEqual(history?.hours, [
@@ -111,13 +114,13 @@ describeMysql("uptime", () => {
             1
           )
           yield* recordUptimeEffect([
-            { ...checked(start, up(40)), appId: copy },
+            { ...checked(start, up(40)), instanceId: copy },
           ])
           yield* saveUptimeSettingsEffect(copy, { ...settings, enabled: false })
-          assert.strictEqual((yield* uptimeRecordsEffect()).size, 0)
+          assert.strictEqual((yield* uptimeRecordsEffect("apps")).size, 0)
           // Opted back in, it's there while it waits for a check.
           yield* saveUptimeSettingsEffect(copy, settings)
-          const waiting = (yield* uptimeRecordsEffect()).get(copy)
+          const waiting = (yield* uptimeRecordsEffect("apps")).get(copy)
           assert.strictEqual(waiting?.state, "unknown")
           assert.strictEqual(waiting?.checkedAt, 0)
         })
