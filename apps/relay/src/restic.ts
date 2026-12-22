@@ -4,6 +4,7 @@ import { createWriteStream } from "node:fs"
 import { lstat, mkdir, mkdtemp, opendir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve, sep } from "node:path"
+import { createInterface } from "node:readline"
 import { Transform, type Readable, type Writable } from "node:stream"
 import { finished, pipeline } from "node:stream/promises"
 import { createGzip, createZstdCompress } from "node:zlib"
@@ -418,6 +419,29 @@ export function createResticDriver(options?: {
     })
   }
 
+  // Reads the list as it comes: what `run` keeps of a command's output is cut
+  // to its end, and one cut from a long list would pass for one that's gone.
+  const holdsSnapshot = async (input: {
+    location: ResticDriverLocation
+    password: string
+    signal: AbortSignal
+    snapshotId: string
+  }) => {
+    let held = false
+    await run(["list", "snapshots"], {
+      location: input.location,
+      password: input.password,
+      readOnly: true,
+      signal: input.signal,
+      stdoutPipe: async (stdout) => {
+        for await (const id of createInterface({ input: stdout })) {
+          if (id.startsWith(input.snapshotId)) held = true
+        }
+      },
+    })
+    return held
+  }
+
   // The repositories this process has seen hold their passwords.
   const passwordsHeld = new Map<string, string>()
 
@@ -610,7 +634,12 @@ export function createResticDriver(options?: {
         })
       )
       if (Result.isSuccess(result)) return
-      if (isMissingSnapshotError(result.failure)) return
+      // One already gone is as good as deleted, as when someone removed it
+      // from the bucket, or an earlier try did and its answer was lost. How
+      // restic says so changes between its releases, so the repository's own
+      // list settles it.
+      const held = await resultOf(() => holdsSnapshot(input))
+      if (Result.isSuccess(held) && !held.success) return
       throw result.failure
     },
     prune: async (input) => {
@@ -1106,11 +1135,6 @@ function isLockRefusedByStorage(cause: unknown): boolean {
     code === "storage_limit_reached" ||
     code === "storage_access_denied"
   )
-}
-
-function isMissingSnapshotError(cause: unknown): boolean {
-  const message = cause instanceof Error ? cause.message : String(cause)
-  return /no matching ID found/iu.test(message)
 }
 
 function resultOf<T>(run: () => Promise<T>) {

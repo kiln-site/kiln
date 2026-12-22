@@ -209,6 +209,48 @@ describe("a backup read from a stream", () => {
   })
 })
 
+// A delete that can't end is asked for again every ten minutes, for good.
+describe("deleting a snapshot restic can't load", () => {
+  const snapshotId = "8f8a54c4".padEnd(64, "0")
+  const others = Array.from({ length: 2_000 }, (_, index) =>
+    index.toString(16).padStart(64, "f")
+  )
+  /** As restic 0.20 answers, with a repository that lists these. */
+  const forget = (listed: ReadonlyArray<string> | null) => {
+    const { spawn } = fakeRestic((restic) =>
+      restic.args.includes("forget")
+        ? restic.respond({
+            exitCode: 1,
+            stderr: `failed to load snapshot 8f8a54c4: <snapshot/8f8a54c4f5> does not exist`,
+          })
+        : listed
+          ? restic.respond({ stdout: `${listed.join("\n")}\n` })
+          : restic.respond({ exitCode: 1, stderr: "Fatal: unable to list" })
+    )
+    return createResticDriver({ spawn }).forget({
+      location: s3Location,
+      password: "repo-secret",
+      signal: new AbortController().signal,
+      snapshotId,
+    })
+  }
+
+  it("is done when the repository no longer holds it", async () => {
+    await expect(forget(others)).resolves.toBeUndefined()
+    await expect(forget([])).resolves.toBeUndefined()
+  })
+
+  it("fails while the repository holds it, however many more it holds", async () => {
+    await expect(forget([snapshotId, ...others])).rejects.toThrow(
+      "failed to load snapshot"
+    )
+  })
+
+  it("fails when the repository can't say", async () => {
+    await expect(forget(null)).rejects.toThrow("failed to load snapshot")
+  })
+})
+
 /** A fake restic process at the child-process boundary. */
 class FakeResticProcess {
   readonly child: ReturnType<ResticSpawn>
