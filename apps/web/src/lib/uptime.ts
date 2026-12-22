@@ -90,6 +90,11 @@ export function uptimeTiming(
   }
 }
 
+/** The address to ask for, with the path someone chose. */
+export function checkedUrl(url: string, { path }: UptimeSettings): string {
+  return path === null ? url : new URL(path, url).href
+}
+
 /** What one Relay saw in the newest check. */
 export interface UptimeVantage {
   detail: string | null

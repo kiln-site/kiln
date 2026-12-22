@@ -28,9 +28,9 @@ export function RelayUptimeToggle({
       >
         <p>
           Relays check for each other whether Apps can be reached. About once a
-          minute, this one opens the public address of a few Apps on other
-          Relays, including other people's. It never connects to private
-          addresses.
+          minute, this one opens the public addresses of its share of the Apps
+          on other Relays, including other people's. It never connects to
+          private addresses.
         </p>
         <p>
           When this is off, it only checks its own Apps, and only if no other

@@ -114,7 +114,10 @@ export function UptimeSettingsDialog({
               !draft.enabled && "opacity-50"
             )}
           >
-            <Field label="Path" hint="Blank asks for its primary address.">
+            <Field
+              label="Path"
+              hint="Blank asks for its primary address. Relay owners can see it, so keep secrets out."
+            >
               <Input
                 className="font-mono"
                 placeholder={url ? new URL(url).pathname : "/"}

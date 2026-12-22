@@ -22,6 +22,7 @@ import { StatusIndicator } from "@/components/status-indicator"
 import { formatElapsed } from "@/lib/format-elapsed"
 import { uptimeQueryOptions } from "@/lib/query-options"
 import {
+  checkedUrl,
   formatLatency,
   formatUptimeShare,
   uptimeShare,
@@ -220,7 +221,9 @@ const AppUptimeRow = React.memo(function AppUptimeRow({
           ? downFor(uptime)
           : state === "unknown" && detail
             ? detail
-            : (url?.replace("https://", "") ?? "Not checked")
+            : url
+              ? checkedUrl(url, settings).replace("https://", "")
+              : "Not checked"
       }
       off={!settings.enabled}
       uptime={uptime}
