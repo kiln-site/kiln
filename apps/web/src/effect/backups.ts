@@ -39,6 +39,7 @@ import {
   type LimitRow,
 } from "@/effect/backup-limits"
 import {
+  backupsSinceDue,
   waitingBackups,
   type SameBackup,
   type WaitingView,
@@ -508,9 +509,7 @@ export const reserveBackupBatchEffect = Effect.fn("backups.reserveBatch")(
     // every member's policy first, in one order, so it never holds a
     // destination while waiting for a policy another reservation holds
     // while it waits for that destination.
-    const ordered = [...inputs].sort((left, right) =>
-      policyOrder(left).localeCompare(policyOrder(right))
-    )
+    const ordered = inPolicyOrder(inputs)
     const reserve = database.transaction(
       "backup_reserve_batch",
       (transaction) =>
@@ -543,8 +542,15 @@ export const reserveBackupBatchEffect = Effect.fn("backups.reserveBatch")(
   }
 )
 
-function policyOrder(input: BackupCreateReservation): string {
-  return [input.relayId, input.targetKind, input.targetId].join("\u0000")
+function inPolicyOrder<
+  TWork extends Pick<
+    BackupCreateReservation,
+    "relayId" | "targetId" | "targetKind"
+  >,
+>(work: ReadonlyArray<TWork>): ReadonlyArray<TWork> {
+  const key = ({ relayId, targetId, targetKind }: TWork) =>
+    [relayId, targetKind, targetId].join("\u0000")
+  return [...work].sort((left, right) => key(left).localeCompare(key(right)))
 }
 
 // A target's backup policy, made if it's missing, locked for the rest of
@@ -1248,9 +1254,11 @@ const catalogScheduledBackup = Effect.fnUntraced(function* (
  * for Hearth to send their tasks as it sends a manual backup's: it holds
  * the bucket's keys, so the Relay asks it to take them rather than making
  * them itself. Where each goes is Hearth's to say, from the destination its
- * schedule names. Asked again for the same run, as each target of a batch
- * asks, it changes nothing. Answers the backups it made, which only the ask
- * that made them sends.
+ * schedule names. One whose same backup already waits, or started since the
+ * step was due, is given that one instead, unless it's to share none. Asked
+ * again for the same run, as each target of a batch asks, it changes nothing.
+ * Answers the backups it made, which only the ask that made them sends, and
+ * for each asked for the one it shares, or null.
  */
 export const reserveScheduledBucketBackupsEffect = Effect.fn(
   "backups.reserveScheduledBucket"
@@ -1269,14 +1277,30 @@ export const reserveScheduledBucketBackupsEffect = Effect.fn(
   }>
   relayId: string
   scheduleId: string
+  /** When the step was due, or null to share none. */
+  shareSince: number | null
   storageId: string
 }) {
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
-  return yield* database.transaction(
+  const asked = input.backups.map((backup) => ({
+    consistency: backup.consistency ?? undefined,
+    exclude: [],
+    mode: "full" as const,
+    relayId: input.relayId,
+    storageIds: [input.storageId],
+    targetId: backup.targetId,
+    targetKind: backup.targetKind,
+  }))
+  const reserve = database.transaction(
     "backup_reserve_scheduled_bucket",
     (transaction) =>
       Effect.gen(function* () {
+        // As a manual run's are locked (`reserveBackupBatchEffect`), so of
+        // two asked for at once, the second finds the first.
+        for (const work of inPolicyOrder(asked)) {
+          yield* lockBackupPolicy(transaction, work, now)
+        }
         const storage = (yield* lockBackupStorageRows(transaction, [
           input.storageId,
         ])).get(input.storageId)
@@ -1287,8 +1311,19 @@ export const reserveScheduledBucketBackupsEffect = Effect.fn(
             reason: "The backup destination is unavailable",
           })
         }
+        const [taken] = yield* transaction.queryRows<RowDataPacket>(
+          `SELECT id FROM ${databaseTable("backup")}
+            WHERE id IN (${input.backups.map(() => "?").join(", ")})
+            LIMIT 1`,
+          input.backups.map(({ backupId }) => backupId)
+        )
+        const shared =
+          taken || input.shareSince === null
+            ? asked.map(() => null)
+            : yield* backupsSinceDue(transaction, asked, input.shareSince)
         const made: Array<string> = []
-        for (const backup of input.backups) {
+        for (const [index, backup] of input.backups.entries()) {
+          if (shared[index]) continue
           const objectKey = backupObjectKey({
             artifactKind: backup.artifactKind,
             backupId: backup.backupId,
@@ -1379,9 +1414,10 @@ export const reserveScheduledBucketBackupsEffect = Effect.fn(
             })
           }
         }
-        return made
+        return { made, shared }
       })
   )
+  return yield* reserve.pipe(retryDeadlocks)
 })
 
 // One artifact's part in a delete the Relay reported: gone, or kept as

@@ -776,7 +776,11 @@ export class RelayStateStore extends Context.Service<
     readonly claimNextBackupTask: (
       now: number
     ) => Effect.Effect<RelayBackupTask | null, RelayStateError>
-    /** Puts back a claimed task that never started, as when a pause withdrew it. */
+    /**
+     * Puts back a claimed task that never started, as when a pause withdrew
+     * it. `startedAt` stays, as it does over a restart: it is when a task may
+     * first have begun, and so how old what it has already taken may be.
+     */
     readonly returnBackupTask: (
       taskId: string,
       now: number
@@ -3892,7 +3896,6 @@ const makeRelayStateStore = Effect.gen(function* () {
         sql<{ taskId: string }>`
           UPDATE relay_backup_tasks
           SET status = 'queued',
-              started_at = NULL,
               phase = NULL,
               updated_at = ${now}
           WHERE task_id = ${taskId} AND status = 'running'
@@ -4198,7 +4201,6 @@ const makeRelayStateStore = Effect.gen(function* () {
                     THEN 1
                     ELSE 0
                   END,
-                  started_at = NULL,
                   finished_at = NULL,
                   result_json = NULL,
                   bytes_completed = 0,

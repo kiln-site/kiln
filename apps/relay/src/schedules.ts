@@ -1,7 +1,7 @@
 import { access, readFile, rename, unlink } from "node:fs/promises"
 import { resolve } from "node:path"
 
-import { Data, Effect, Option, Result, Schedule, Semaphore } from "effect"
+import { Data, Effect, Result, Schedule, Semaphore } from "effect"
 import type { Fiber } from "effect"
 import { z } from "zod"
 
@@ -169,14 +169,6 @@ export class ScheduleManager {
   readonly #options: ScheduleManagerOptions
   readonly #semaphore = Semaphore.makeUnsafe(1)
   readonly #bootAt = Date.now()
-  /** Bucket backups schedules have asked Hearth for, by what they back up. */
-  readonly #bucketBackups = new Map<
-    string,
-    {
-      readonly scheduleId: string
-      readonly taken: Promise<ReadonlyArray<TakenBucketBackup>>
-    }
-  >()
   /** Occurrences a restart cut short, to carry on once the Relay is up. */
   #unfinished: ReadonlyArray<ScheduleOccurrence> = []
   #nextRunAt: number | null | undefined
@@ -997,16 +989,15 @@ export class ScheduleManager {
       if (backupExecution(action, target)?.destination?.kind === "s3") {
         const member = { targetId: target.id, targetKind: target.kind }
         await this.#backUpToBucket(
-          action,
           {
             actionId: action.id,
+            dueAt,
             members: [member],
             revision: schedule.revision,
             scheduledAt,
             scheduleId: schedule.id,
           },
           [member],
-          dueAt,
           signal
         )
         return
@@ -1222,9 +1213,9 @@ export class ScheduleManager {
         })),
       ]
       await this.#backUpToBucket(
-        action,
         {
           actionId: action.id,
+          dueAt,
           members: asked,
           revision: schedule.revision,
           scheduledAt,
@@ -1232,7 +1223,6 @@ export class ScheduleManager {
           together: true,
         },
         asked.filter(own),
-        dueAt,
         signal
       )
       return
@@ -1340,73 +1330,48 @@ export class ScheduleManager {
     )
   }
 
-  // As `#backUp`, for full backups to a bucket. Hearth makes those, so what
-  // this Relay knows of another schedule's is that it asked for them.
+  // As `#backUp`, for full backups to a bucket. Hearth makes those, so it is
+  // Hearth that says which one the step shares; whether that one will do is
+  // still this Relay's to check, against its own journal, once it is here.
   async #backUpToBucket(
-    action: Extract<TargetScheduleAction, { type: "backup" }>,
     request: ScheduledBucketBackupRequest,
     own: ReadonlyArray<ScheduledBucketBackupRequest["members"][number]>,
-    dueAt: number,
     signal?: AbortSignal
   ) {
-    const work = JSON.stringify([
-      action.destination,
-      action.consistency ?? "live",
-      request.members
-        .map(({ targetId, targetKind }) => `${targetKind}:${targetId}`)
-        .sort(),
-    ])
-    const waitForOwn = (
-      taken: ReadonlyArray<TakenBucketBackup>,
-      shared: boolean
-    ) =>
-      Effect.all(
-        own.map((member) =>
-          this.#bucketBackupArrival(takenTaskId(taken, member)).pipe(
-            Effect.flatMap((task) =>
-              shared && task.startedAt !== null && task.startedAt < dueAt
-                ? Effect.fail(
-                    new SharedBackupUnfitError({ taskId: task.taskId })
-                  )
-                : this.#waitForBackup(task, shared)
+    const attempt = Effect.fnUntraced(
+      { self: this },
+      function* (asked: ScheduledBucketBackupRequest) {
+        const taken = yield* promiseEffect(() => this.#takeBucketBackups(asked))
+        yield* Effect.all(
+          own.map((member) => {
+            const { shared, taskId } = takenFor(taken, member)
+            const arrival = this.#bucketBackupArrival(taskId)
+            if (!shared) {
+              return arrival.pipe(
+                Effect.flatMap((task) => this.#waitForBackup(task, false))
+              )
+            }
+            const unfit = new SharedBackupUnfitError({ taskId })
+            return arrival.pipe(
+              Effect.mapError(() => unfit),
+              Effect.filterOrFail(
+                ({ startedAt }) =>
+                  startedAt === null || startedAt >= asked.dueAt,
+                () => unfit
+              ),
+              Effect.flatMap((task) => this.#waitForBackup(task, true))
             )
-          )
-        ),
-        { concurrency: "unbounded", discard: true }
-      )
-    // Others share it only while it's under way, and until it proves unfit.
-    const forget = (entry: { readonly taken: Promise<unknown> }) =>
-      Effect.sync(() => {
-        if (this.#bucketBackups.get(work) === entry) {
-          this.#bucketBackups.delete(work)
-        }
-      })
-    const attempt = Effect.gen({ self: this }, function* () {
-      const other = this.#bucketBackups.get(work)
-      if (other && other.scheduleId !== request.scheduleId) {
-        // One Hearth refused that schedule may still be this one's to take.
-        const taken = yield* Effect.option(promiseEffect(() => other.taken))
-        if (Option.isSome(taken)) {
-          return yield* waitForOwn(taken.value, true).pipe(
-            Effect.tapErrorTag("SharedBackupUnfitError", () => forget(other))
-          )
-        }
+          }),
+          { concurrency: "unbounded", discard: true }
+        )
       }
-      const asked = {
-        scheduleId: request.scheduleId,
-        taken: this.#takeBucketBackups(request),
-      }
-      this.#bucketBackups.set(work, asked)
-      return yield* promiseEffect(() => asked.taken).pipe(
-        Effect.flatMap((taken) => waitForOwn(taken, false)),
-        Effect.ensuring(forget(asked))
-      )
-    })
+    )
     await Effect.runPromise(
-      attempt.pipe(
-        Effect.retry({
-          while: (cause) => cause instanceof SharedBackupUnfitError,
-        })
+      attempt(request).pipe(
+        Effect.catchIf(
+          (cause) => cause instanceof SharedBackupUnfitError,
+          () => attempt({ ...request, shareNone: true })
+        )
       ),
       signal ? { signal } : undefined
     )
@@ -1482,7 +1447,12 @@ export class ScheduleManager {
           })
         }
       }
-      if (shared && task.status === "cancelled") {
+      if (
+        shared &&
+        task.status === "cancelled" &&
+        // One that ran out of time would again.
+        task.errorCode !== "timed_out"
+      ) {
         return yield* new SharedBackupUnfitError({ taskId: initial.taskId })
       }
       if (task.status !== "succeeded") {
@@ -1852,9 +1822,9 @@ export type TakenBucketBackup = Extract<
   { taken: true }
 >["backups"][number]
 
-// The task Hearth gave the backup of one thing the Relay asked for. One it
-// didn't answer for fails that thing's step.
-function takenTaskId(
+// The backup Hearth gave of one thing the Relay asked for. One it didn't
+// answer for fails that thing's step.
+function takenFor(
   taken: ReadonlyArray<TakenBucketBackup>,
   member: { targetId: string; targetKind: string }
 ) {
@@ -1863,7 +1833,7 @@ function takenTaskId(
       targetId === member.targetId && targetKind === member.targetKind
   )
   if (!backup) throw new Error("Hearth took the step but not this backup")
-  return backup.taskId
+  return backup
 }
 
 /**

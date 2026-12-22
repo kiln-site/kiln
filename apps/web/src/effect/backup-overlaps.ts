@@ -19,7 +19,8 @@ import { databaseTable } from "@/lib/database-config"
 // A backup is the same as another that takes the same thing the same way to
 // the same places. Someone who asks for one that is already waiting to start
 // is given that one, and is told of one already running before they start
-// another (docs/backups.md). A Relay does the same for its schedules
+// another (docs/backups.md). So is a schedule that asks Hearth for its full
+// backups to a bucket; a Relay does the same for those it makes itself
 // (apps/relay/src/backup-sharing.ts).
 
 /** What a backup takes, how, and where to. */
@@ -46,6 +47,7 @@ export interface SameBackup {
   readonly startedAt: number | null
   readonly targetId: string
   readonly targetKind: BackupTargetKind
+  readonly taskId: string
 }
 
 /** Which backups waiting to start someone asking for one can be given. */
@@ -75,6 +77,7 @@ interface SameBackupRow extends RowDataPacket {
   storage_ids: string | null
   target_id: string
   target_kind: BackupTargetKind
+  task_id: string
 }
 
 const targetKey = (work: {
@@ -85,6 +88,20 @@ const targetKey = (work: {
 
 const storageKey = (storageIds: ReadonlyArray<string>) =>
   [...new Set(storageIds)].sort().join(",")
+
+// Which of them, by where their Relay has got with them. One that has begun
+// and waits again, as after a Relay's restart, may keep what it took then, so
+// it isn't one that waits.
+const waiting = {
+  sql: "task.status = 'queued' AND task.started_at IS NULL",
+  values: [],
+}
+const running = { sql: "task.status = 'running'", values: [] }
+const startedSince = (dueAt: number) => ({
+  sql: `task.status IN ('queued', 'running')
+        AND (task.started_at IS NULL OR task.started_at >= ?)`,
+  values: [dueAt],
+})
 
 // For each asked for, the same one there is, or null. It must hold what the
 // one asked for would:
@@ -99,7 +116,7 @@ const sameBackups = Effect.fnUntraced(function* (
   transaction: Pick<DatabaseTransaction, "queryRows">,
   asked: ReadonlyArray<BackupWork>,
   reader: BackupReader,
-  status: "queued" | "running"
+  which: { readonly sql: string; readonly values: ReadonlyArray<number> }
 ) {
   const visible = visibleBackupsSql(reader)
   const rows = yield* transaction.queryRows<SameBackupRow>(
@@ -115,14 +132,14 @@ const sameBackups = Effect.fnUntraced(function* (
               WHERE sibling.relay_id = backup.relay_id
                 AND sibling.batch_id = backup.batch_id
                 AND sibling.consistency = 'stopped') AS stopped_together,
-            task.started_at
+            task.id AS task_id, task.started_at
        FROM ${databaseTable("backup_task")} task
        JOIN ${databaseTable("backup")} backup ON backup.id = task.backup_id
        LEFT JOIN ${databaseTable("backup_policy")} policy
          ON policy.relay_id = backup.relay_id
         AND policy.target_kind = backup.target_kind
         AND policy.target_id = backup.target_id
-      WHERE task.task_kind = 'create' AND task.status = ?
+      WHERE task.task_kind = 'create' AND ${which.sql}
         AND backup.status IN ('queued', 'running')
         AND (((backup.reason = 'manual'
               OR (backup.reason = 'scheduled'
@@ -142,7 +159,7 @@ const sameBackups = Effect.fnUntraced(function* (
           .join(" OR ")})
       ORDER BY task.created_at, task.id`,
     [
-      status,
+      ...which.values,
       ...visible.values,
       ...asked.flatMap((work) => [
         work.relayId,
@@ -209,6 +226,7 @@ const sameBackup = (row: SameBackupRow): SameBackup => ({
   startedAt: row.started_at === null ? null : Number(row.started_at),
   targetId: row.target_id,
   targetKind: row.target_kind,
+  taskId: row.task_id,
 })
 
 /** For each asked for, the same backup already waiting to start, or null. */
@@ -217,7 +235,7 @@ export const waitingBackups = Effect.fn("backups.findWaiting")(function* (
   asked: ReadonlyArray<BackupWork>,
   { reader, unconfirmed }: WaitingView
 ) {
-  const same = yield* sameBackups(transaction, asked, reader, "queued")
+  const same = yield* sameBackups(transaction, asked, reader, waiting)
   return firstOfEach(
     asked,
     same.map((rows) => rows.filter(({ id }) => !unconfirmed.has(id)))
@@ -231,10 +249,27 @@ export const waitingBackups = Effect.fn("backups.findWaiting")(function* (
 export const waitingToConfirmEffect = Effect.fn("backups.findToConfirm")(
   function* (asked: ReadonlyArray<BackupWork>, reader: BackupReader) {
     const reads = yield* queries("backup_waiting_select")
-    const same = yield* sameBackups(reads, asked, reader, "queued")
+    const same = yield* sameBackups(reads, asked, reader, waiting)
     return same.flat().map(sameBackup)
   }
 )
+
+/**
+ * For each a schedule's step is due to take, the same backup already waiting,
+ * or started since the step was due, or null. Its Relay checks the answer
+ * against its own journal, so what Hearth last knew will do here.
+ */
+export const backupsSinceDue = Effect.fn("backups.findSinceDue")(function* (
+  transaction: Pick<DatabaseTransaction, "queryRows">,
+  asked: ReadonlyArray<BackupWork>,
+  dueAt: number
+) {
+  const everyBackup = { allowedScopes: [], appScopes: [], isAdmin: true }
+  return firstOfEach(
+    asked,
+    yield* sameBackups(transaction, asked, everyBackup, startedSince(dueAt))
+  )
+})
 
 /** The same backups as those asked for that are being made now. */
 export const runningBackupsEffect = Effect.fn("backups.findRunning")(function* (
@@ -242,7 +277,7 @@ export const runningBackupsEffect = Effect.fn("backups.findRunning")(function* (
   reader: BackupReader
 ) {
   const reads = yield* queries("backup_running_select")
-  const same = yield* sameBackups(reads, asked, reader, "running")
+  const same = yield* sameBackups(reads, asked, reader, running)
   return firstOfEach(asked, same).filter((backup) => backup !== null)
 })
 

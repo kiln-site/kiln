@@ -131,27 +131,31 @@ function startedToast(
   uncancelled: number
 ): Parameters<typeof showToast>[0] {
   const [first] = waiting
+  const uncancelledNote =
+    uncancelled === 0
+      ? []
+      : [
+          uncancelled === 1
+            ? "The running backup couldn’t be cancelled, so yours starts after it."
+            : `${uncancelled} running backups couldn’t be cancelled, so yours start after them.`,
+        ]
   if (first && waiting.length === backupIds.length) {
-    return waiting.length === 1
-      ? {
-          message: `“${first.name}” is already waiting to start`,
-          description: "It’s the same backup, so no second one was added.",
-          type: "info",
-        }
-      : {
-          message: "These backups are already waiting to start",
-          description: "They’re the same backups, so none were added again.",
-          type: "info",
-        }
+    const one = waiting.length === 1
+    return {
+      message: one
+        ? `“${first.name}” is already waiting to start`
+        : "These backups are already waiting to start",
+      description: [
+        one
+          ? "It’s the same backup, so no second one was added."
+          : "They’re the same backups, so none were added again.",
+        ...uncancelledNote,
+      ].join(" "),
+      type: uncancelled > 0 ? "warning" : "info",
+    }
   }
   const notes = [
-    ...(uncancelled > 0
-      ? [
-          uncancelled === 1
-            ? "A running backup couldn’t be cancelled, so this one starts after it."
-            : `${uncancelled} running backups couldn’t be cancelled, so these start after them.`,
-        ]
-      : []),
+    ...uncancelledNote,
     ...(waiting.length > 0
       ? [
           `${waiting.length} of ${backupIds.length} were already waiting to start, so they weren’t added again.`,

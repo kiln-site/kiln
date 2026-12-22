@@ -154,17 +154,26 @@ one waiting is shared rather than made twice:
 | Waiting to start | Given that one | Waits for that one |
 | Running | Asked first: back up after it, or cancel it and start theirs | Waits for that one if it started once the step was due; otherwise takes its own after it |
 
-A different backup of the same target runs after the one running. A person's
-check is made with the policy row locked (`waitingBackups` in
-`apps/web/src/effect/backup-overlaps.ts`), so of two asked for at once, one is
-made. A schedule's is made in the Relay's journal
-([Schedules](schedules.md#how-an-occurrence-runs)). Nothing marks a target as
-busy: it is while it has a create queued or running, so a backup that breaks
-leaves nothing to clear.
+A different backup of the same target runs after the one running. Nothing
+marks a target as busy: it is while it has a create queued or running, so a
+backup that breaks leaves nothing to clear.
+
+Whoever makes a backup decides which one is shared. Hearth makes a person's,
+and a schedule's full ones to a bucket, and looks in its catalog with the
+target's policy row locked (`apps/web/src/effect/backup-overlaps.ts`), so of
+two asked for at once, one is made. A Relay makes the rest of its schedules',
+and looks in its journal (`apps/relay/src/backup-sharing.ts`). It also checks
+what Hearth gives a schedule to share: one that had started before the step
+was due, was cancelled, or never arrives won't do, and it asks for the step's
+own instead. See [Schedules](schedules.md#how-an-occurrence-runs).
+
+When a Relay first started a backup is kept while it waits again, as after a
+restart. Such a backup may keep the snapshot it had already taken, so it's as
+old as that and isn't one that waits to start.
 
 Someone who starts theirs instead has it made first. The running one is
-cancelled only once the Relay has taken another, so neither a refusal nor a
-Relay that's away costs them both.
+cancelled only once the Relay itself has said it has theirs, so neither a
+refusal nor a Relay that's away costs them both.
 
 A person is given, or told of, only a backup that would do for the one they
 asked for. When Hearth can't be sure, it makes another:
@@ -174,9 +183,9 @@ asked for. When Hearth can't be sure, it makes another:
   before those last changed (`backup_policy.updated_at`) may leave out
   something else.
 - One Hearth last knew to be waiting may have started, or finished, long ago.
-  So where there is one to share, Hearth first asks its Relay what it holds,
-  for up to five seconds, and shares only what still waits. While the Relay
-  can't say, only one that came after they asked is shared.
+  So where there is one to share, Hearth first asks its Relay, for up to five
+  seconds, and shares only one the Relay says still waits, or one that came
+  after they asked.
 - One they can't see on the Backups page is never named to them
   (`visibleBackupsSql`).
 

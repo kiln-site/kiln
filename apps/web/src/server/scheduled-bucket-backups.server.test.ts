@@ -18,6 +18,7 @@ import { Database } from "@/effect/database"
 import { reconcileBackupTaskEffect } from "@/effect/backups"
 import { disposeAppRuntime } from "@/effect/runtime"
 import { reconcileRelayBackups } from "@/lib/backup-reconciliation"
+import { databaseTable } from "@/lib/database-config"
 import { listPersistedRelays } from "@/lib/relay-registry"
 import {
   deployScheduleToRelay,
@@ -153,6 +154,8 @@ const storageId = "d".repeat(12)
 const volume = "3".repeat(40)
 const database = "4".repeat(12)
 const scheduleId = "33333333-3333-4333-8333-333333333333"
+const weeklyId = "66666666-6666-4666-8666-666666666666"
+const weeklyToBucket = "77777777-7777-4777-8777-777777777777"
 const toBucket = "22222222-2222-4222-8222-222222222222"
 const toDisk = "44444444-4444-4444-8444-444444444444"
 const stoppedToBucket = "55555555-5555-4555-8555-555555555555"
@@ -254,19 +257,24 @@ const ask = (
   from: string,
   asked: Partial<{
     actionId: string
+    dueAt: number
     members: Array<Member>
     revision: number
+    scheduleId: string
     scheduledAt: number
+    shareNone: true
     together: true
   }> = {}
 ) =>
   Effect.promise(() =>
     takeScheduledBucketBackups(from, {
       actionId: asked.actionId ?? toBucket,
+      dueAt: asked.dueAt ?? asked.scheduledAt ?? at,
       members: asked.members ?? [{ targetId: server, targetKind: "instance" }],
       revision: asked.revision ?? schedule.revision,
       scheduledAt: asked.scheduledAt ?? at,
-      scheduleId,
+      scheduleId: asked.scheduleId ?? scheduleId,
+      ...(asked.shareNone ? { shareNone: true as const } : {}),
       ...(asked.together ? { together: true as const } : {}),
     })
   )
@@ -423,6 +431,85 @@ describeMysql("A schedule's backups to a bucket", () => {
             target_kind: "platform",
           })
           assert.strictEqual(cataloged.size, 3)
+        }),
+      60_000
+    )
+
+    it.effect(
+      "gives a schedule the backup another took of the same, while that holds what its own would",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const weekly: ScheduleDefinition = {
+            ...schedule,
+            actions: [{ ...schedule.actions[0]!, id: weeklyToBucket }],
+            id: weeklyId,
+            name: "Weekly",
+          }
+          const database = yield* Database
+          yield* database.transaction("test.schedule", (transaction) =>
+            insertSchedule(transaction, weekly, "owner", at)
+          )
+          const persisted = (yield* Effect.promise(listPersistedRelays)).find(
+            ({ id }) => id === relayId
+          )
+          yield* Effect.promise(async () => {
+            await upsertDeployment(weeklyId, relayId, 1, "pending")
+            await deployScheduleToRelay(weekly, weekly.targets, persisted)
+          })
+          const member: Member = { targetId: server, targetKind: "instance" }
+          const alone: Member = { targetId: volume, targetKind: "volume" }
+          const asWeekly = (asked: Parameters<typeof ask>[1] = {}) =>
+            ask(relayId, {
+              ...asked,
+              actionId: weeklyToBucket,
+              scheduleId: weeklyId,
+            })
+
+          // Due together, they ask at once: one is taken, for both.
+          const [first, second] = yield* Effect.all(
+            [ask(relayId), asWeekly()],
+            {
+              concurrency: "unbounded",
+            }
+          )
+          const { backupId, taskId } = takenOf(first, member)
+          assert.deepInclude(takenOf(second, member), { backupId, taskId })
+          assert.sameMembers(
+            [takenOf(first, member).shared, takenOf(second, member).shared],
+            [false, true]
+          )
+          // Unless the Relay says that one won't do. Either may be first.
+          const sharing = takenOf(second, member).shared
+            ? asWeekly({ shareNone: true })
+            : ask(relayId, { shareNone: true })
+          const own = takenOf(yield* sharing, member)
+          assert.isFalse(own.shared)
+          assert.notStrictEqual(own.backupId, backupId)
+
+          // One of a volume is another's too, whatever that one takes beside.
+          const beside = yield* ask(relayId, {
+            members: [alone],
+            together: true,
+          })
+          const shared = yield* asWeekly({ members: [alone], together: true })
+          assert.strictEqual(
+            takenOf(shared, alone).backupId,
+            takenOf(beside, alone).backupId
+          )
+
+          // A night later that one still waits, made to leave out what is now
+          // to be kept.
+          const later = at + 86_400_000
+          yield* ask(relayId, { scheduledAt: later })
+          yield* database.execute(
+            "test",
+            `UPDATE ${databaseTable("backup_policy")} SET updated_at = ?`,
+            [Date.now() + 60_000]
+          )
+          assert.isFalse(
+            takenOf(yield* asWeekly({ scheduledAt: later }), member).shared
+          )
         }),
       60_000
     )

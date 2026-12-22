@@ -109,7 +109,7 @@ vi.mock("@/lib/backup-reconciliation", () => ({
     relay.dispatched.push(input)
     throw new Error("Relay is offline")
   },
-  reconcileRelayBackups: async () => undefined,
+  reconcileRelayBackups: async () => new Set(),
 }))
 
 // App configurations are kept encrypted.

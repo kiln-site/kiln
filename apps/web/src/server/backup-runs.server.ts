@@ -164,22 +164,23 @@ function runWork(data: BackupRunInput, target: BackupRunTarget): BackupWork {
 
 /**
  * Asks Relays what they hold now, as a backup a Relay's schedule began that
- * Hearth hasn't heard of. Answers which of them said.
+ * Hearth hasn't heard of. Answers the backups they say wait there; one that
+ * doesn't answer in time says none do.
  */
 export const hearOfBackupsEffect = Effect.fn("backups.hearFromRelays")(
   function* (relayIds: Iterable<string>, within: Duration.Input = "2 seconds") {
-    const heard = yield* Effect.filter(
+    const waiting = yield* Effect.forEach(
       new Set(relayIds),
       (relayId) =>
         promiseEffect(async () =>
           reconcileRelayBackups(await activeRelay(relayId))
         ).pipe(
           Effect.timeout(within),
-          Effect.match({ onFailure: () => false, onSuccess: () => true })
+          Effect.orElseSucceed((): ReadonlySet<string> => new Set())
         ),
       { concurrency: "unbounded" }
     )
-    return new Set(heard)
+    return new Set(waiting.flatMap((backupIds) => [...backupIds]))
   }
 )
 
@@ -324,19 +325,22 @@ export async function createBackupRunHandler(
     ).length
   const reader = await backupReader(user)
   // Worth the wait only when there may be one to share.
-  const unconfirmed = await runAppEffect(
+  const { confirmed, unconfirmed } = await runAppEffect(
     "backups.confirmWaiting",
     Effect.gen(function* () {
       const waiting = yield* waitingToConfirmEffect(members, reader)
-      const heard = yield* hearOfBackupsEffect(
+      const confirmed = yield* hearOfBackupsEffect(
         waiting.map(({ relayId }) => relayId),
         "5 seconds"
       )
-      return new Set(
-        waiting.flatMap(({ backupId, relayId }) =>
-          heard.has(relayId) ? [] : [backupId]
-        )
-      )
+      return {
+        confirmed,
+        unconfirmed: new Set(
+          waiting.flatMap(({ backupId }) =>
+            confirmed.has(backupId) ? [] : [backupId]
+          )
+        ),
+      }
     })
   )
   const taken = await runAppEffect(
@@ -375,7 +379,11 @@ export async function createBackupRunHandler(
   return {
     backupIds: taken.map(({ backupId }) => backupId),
     batchId: batchId ?? null,
-    relayAccepted: dispatched.every((result) => result.status === "fulfilled"),
+    // Each by its Relay's own word, as a running one may be cancelled for it.
+    relayAccepted:
+      dispatched.every(
+        (result) => result.status === "fulfilled" && result.value
+      ) && waiting.every(({ backupId }) => confirmed.has(backupId)),
     waiting: waiting.map(({ backupId, name }) => ({ backupId, name })),
   }
 }
@@ -383,7 +391,7 @@ export async function createBackupRunHandler(
 /** A backup being made now, the same as one of those a run would make. */
 export interface RunningBackup extends Omit<
   SameBackup,
-  "createdBy" | "scheduleName"
+  "createdBy" | "scheduleName" | "taskId"
 > {
   /** Who or which schedule started it, where known. */
   startedBy: string | null
@@ -413,7 +421,12 @@ export async function getRunningBackupsHandler(
   )
   const startedBy = await backupStarters(user, running)
   return running.map((found, index) => {
-    const { createdBy: _createdBy, scheduleName: _name, ...backup } = found
+    const {
+      createdBy: _createdBy,
+      scheduleName: _name,
+      taskId: _taskId,
+      ...backup
+    } = found
     return { ...backup, startedBy: startedBy[index] ?? null }
   })
 }

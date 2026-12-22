@@ -356,6 +356,26 @@ describeMysql("A backup asked for that would keep the same as another", () => {
       })
     )
 
+    // After a restart its Relay makes it again, but keeps the snapshot it had
+    // already taken, from before this one was asked for.
+    it.effect("is its own when that one had begun and waits again", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const interrupted = reservation(server)
+        yield* reserve(interrupted)
+        yield* start(interrupted.backupId)
+        const database = yield* Database
+        yield* database.execute(
+          "test",
+          `UPDATE ${databaseTable("backup_task")}
+              SET status = 'queued' WHERE backup_id = ?`,
+          [interrupted.backupId]
+        )
+
+        assert.deepStrictEqual(yield* reserve(reservation(server)), [null])
+      })
+    )
+
     // Whoever may back up everything on a Relay needn't be able to see its
     // Apps, and their backups with them.
     it.effect("is its own for someone who can't see that one", () =>

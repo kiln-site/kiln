@@ -139,13 +139,18 @@ async function manager(
     filename,
     /** Runs what the Relay's queue holds, as its one worker does. */
     queue: {
-      cancel: ({ taskId }: RelayBackupTask) =>
-        queue.run(queue.store.cancelBackupTask(taskId, Date.now())),
+      cancel: ({ taskId }: RelayBackupTask, code?: "timed_out") =>
+        queue.run(
+          queue.store.cancelBackupTask(taskId, Date.now(), undefined, code)
+        ),
       finish: ({ taskId }: RelayBackupTask) =>
         queue.run(
           queue.store.completeBackupTask(taskId, { warnings: [] }, Date.now())
         ),
       next: () => queue.run(queue.store.claimNextBackupTask(Date.now())),
+      /** A restart, with whatever it was doing cut short. */
+      interrupt: () =>
+        queue.run(queue.store.requeueInterruptedBackupTasks(Date.now())),
       put: (input: BackupTaskInput) =>
         queue.run(queue.store.enqueueBackupTask(input, Date.now())),
     },
@@ -723,6 +728,46 @@ describe("Relay scheduled backups that overlap", () => {
     )
   })
 
+  // Another would only take as long, with everything else kept waiting.
+  it("fail together when the one they share runs out of time", async () => {
+    const { queue, schedules } = await manager({
+      findInstance: async () => ({}),
+    })
+    const nightly = { ...projection, actions: [localBackup] }
+    await schedules.apply(nightly)
+    await schedules.apply(other)
+    await run(schedules, nightly)
+    await run(schedules, other)
+    await settle()
+
+    await queue.cancel(await nextBackup(queue), "timed_out")
+
+    await advanceUntil(async () => {
+      expect(await targetStatus(schedules, nightly)).toBe("failed")
+      expect(await targetStatus(schedules, other)).toBe("failed")
+    }, 500)
+    expect(await queue.next()).toBeNull()
+  })
+
+  // It may keep the snapshot it had taken before the restart.
+  it("don't take one that waits again after a restart, having begun before", async () => {
+    const { queue, schedules } = await manager({
+      findInstance: async () => ({}),
+    })
+    await queue.put(manual)
+    await queue.next()
+    await vi.advanceTimersByTimeAsync(minuteMs)
+    await queue.interrupt()
+    await schedules.apply(other)
+    await run(schedules, other)
+    await settle()
+
+    expect((await nextBackup(queue)).taskId).toBe(manual.taskId)
+    expect((await nextBackup(queue)).input).toMatchObject({
+      reason: "scheduled",
+    })
+  })
+
   // It holds the server as it was before the stop, still being written to.
   it("don't take one that started before their stop step for one after it", async () => {
     const { queue, schedules } = await manager({
@@ -805,8 +850,6 @@ describe("Relay scheduled backups to a bucket", () => {
     const own: Array<string> = []
     return {
       asked,
-      /** When what it takes started, or null while it waits. */
-      startsAt: null as number | null,
       options: {
         takeBackups: async (inputs) =>
           inputs.map(({ taskId }) => {
@@ -824,11 +867,15 @@ describe("Relay scheduled backups to a bucket", () => {
       own,
       // Hearth takes it, giving each backup IDs of its own, and sends its
       // task after `sendAfterMs`, or never.
-      take(request: ScheduledBucketBackupRequest, sendAfterMs?: number) {
-        const { startsAt } = this
+      take(
+        request: ScheduledBucketBackupRequest,
+        sendAfterMs?: number,
+        as: Partial<RelayBackupTask> = {}
+      ) {
         const backups = request.members.map((member) => ({
           ...member,
           backupId: randomUUID(),
+          shared: false,
           taskId: randomUUID(),
         }))
         if (sendAfterMs !== undefined) {
@@ -836,9 +883,10 @@ describe("Relay scheduled backups to a bucket", () => {
             for (const { backupId, taskId } of backups) {
               sent.set(taskId, {
                 backupId,
-                startedAt: startsAt,
+                startedAt: null,
                 status: "succeeded",
                 taskId,
+                ...as,
               } as unknown as RelayBackupTask)
             }
           }, sendAfterMs)
@@ -913,32 +961,51 @@ describe("Relay scheduled backups to a bucket", () => {
     }
   })
 
-  it("asks once for two schedules due together, unless what the first took had already started", async () => {
-    const hearth = hearths((request) => [hearth.take(request, 5_000)])
+  it("waits for one Hearth says it shares, and asks for its own when that won't do", async () => {
+    // Another schedule's, sent as Hearth answers.
+    let other: Partial<RelayBackupTask> = {}
+    const hearth = hearths((request) => {
+      if (request.shareNone) return [hearth.take(request, 5_000)]
+      const taken = hearth.take(request, 5_000, other)
+      return [
+        {
+          ...taken,
+          backups: taken.backups.map((backup) => ({ ...backup, shared: true })),
+        },
+      ]
+    })
     const { schedules } = await manager(hearth.options)
-    const weekly = { ...nightly, id: "2b1c7e3a-64f0-4a55-9a0e-5b8f7c6d1e22" }
-    const statuses = async () =>
-      (await schedules.overview([nightly.id, weekly.id])).runs.map(
-        ({ status }) => status
-      )
     await schedules.apply(nightly)
-    await schedules.apply(weekly)
-    await runNow(schedules)
-    await schedules.runNow({ revision: 1, scheduleId: weekly.id })
-    await advanceUntil(
-      async () => expect(await statuses()).toEqual(["succeeded", "succeeded"]),
-      1_000
-    )
+    const succeeds = async (times: number) => {
+      await runNow(schedules)
+      await advanceUntil(async () => {
+        const { runs } = await schedules.overview([nightly.id], {
+          history: true,
+        })
+        expect(
+          runs.filter(({ status }) => status === "succeeded")
+        ).toHaveLength(times)
+      }, 1_000)
+    }
+
+    await succeeds(1)
     expect(hearth.asked).toHaveLength(1)
 
-    // This time the first's is under way when the second falls due.
-    hearth.startsAt = Date.now()
-    await runNow(schedules)
-    await advanceUntil(() => expect(hearth.asked).toHaveLength(2))
+    // Hearth hadn't heard that it began before this step was due.
+    other = { startedAt: Date.now() }
     await vi.advanceTimersByTimeAsync(1_000)
-    await schedules.runNow({ revision: 1, scheduleId: weekly.id })
-    await advanceUntil(() => expect(hearth.asked).toHaveLength(3), 1_000)
-    expect(hearth.asked[2]?.scheduleId).toBe(weekly.id)
+    await succeeds(2)
+    // Or someone cancelled it.
+    other = { status: "cancelled" }
+    await vi.advanceTimersByTimeAsync(1_000)
+    await succeeds(3)
+    expect(hearth.asked.map(({ shareNone }) => shareNone ?? false)).toEqual([
+      false,
+      false,
+      true,
+      false,
+      true,
+    ])
   })
 
   it("fails the step, rather than wait for good, when the task Hearth took never arrives", async () => {

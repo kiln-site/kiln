@@ -38,11 +38,12 @@ const at = Date.UTC(2026, 10, 1)
 // Apps that use each, and takes the backups it is sent.
 const relay = vi.hoisted(() => ({
   dispatched: [] as Array<{
+    backupId: string
     batch?: { id: string; size: number }
     target: { id: string; kind: string }
   }>,
-  // What Hearth finds when it asks after its backups.
-  report: async () => {},
+  // What Hearth finds when it asks after its backups: those that wait there.
+  report: async (): Promise<ReadonlySet<string>> => new Set(),
   // The game servers it has.
   snapshot: null as unknown,
 }))
@@ -94,6 +95,7 @@ vi.mock("@/lib/backup-reconciliation", () => ({
     input: (typeof relay.dispatched)[number]
   ) => {
     relay.dispatched.push(input)
+    return true
   },
   reconcileRelayBackups: () => relay.report(),
 }))
@@ -190,7 +192,9 @@ const seed = Effect.gen(function* () {
     username: "site",
   })
   relay.dispatched = []
-  relay.report = async () => {}
+  // Everything it was sent.
+  const sent = relay.dispatched
+  relay.report = async () => new Set(sent.map(({ backupId }) => backupId))
 })
 
 // Two volumes and a database, chosen together.
@@ -367,41 +371,29 @@ describeMysql("Backup runs", () => {
     )
 
     // The Relay can have made it since Hearth last heard: long ago, when it's
-    // been away, or with the answer to being sent it lost on the way.
+    // been away, or with the answer to being sent it lost on the way. And one
+    // it never got may not be made at all.
     it.effect("makes another where the Relay doesn't say that one waits", () =>
       Effect.gen(function* () {
         yield* seed
         yield* grant(["backup.create"])
-        const runPromise = Effect.runPromiseWith(
-          yield* Effect.context<Database>()
-        )
         const one = {
           ...chosen("live"),
           targets: [{ id: media, kind: "volume" as const, relayId }],
         }
-        const first = yield* run(one)
+        yield* run(one)
 
         relay.report = () => Promise.reject(new Error("The Relay is away"))
         const away = yield* run(one)
         assert.deepStrictEqual(away.waiting, [])
 
-        relay.report = () =>
-          runPromise(
-            Effect.gen(function* () {
-              const database = yield* Database
-              yield* database.execute(
-                "test",
-                `UPDATE ${databaseTable("backup_task")}
-                    SET status = 'succeeded' WHERE backup_id = ?`,
-                [first.backupIds[0]!]
-              )
-            })
-          )
+        relay.report = async () => new Set(away.backupIds)
         const back = yield* run(one)
-        assert.deepStrictEqual(
-          back.waiting.map(({ backupId }) => backupId),
-          away.backupIds
-        )
+        assert.deepStrictEqual(back.backupIds, away.backupIds)
+        assert.isTrue(back.relayAccepted)
+
+        relay.report = async () => new Set()
+        assert.deepStrictEqual((yield* run(one)).waiting, [])
       })
     )
 
@@ -486,6 +478,7 @@ describeMysql("Backup runs", () => {
                 task_kind: "create",
                 updated_at: at,
               })
+              return new Set<string>()
             })
           )
 
