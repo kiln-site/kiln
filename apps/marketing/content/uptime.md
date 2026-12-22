@@ -10,13 +10,15 @@ Nothing needs setting up. Once a minute, Hearth notes whether each Relay is conn
 
 A Relay is down when Hearth couldn't reach it twice in a row. An App is down when more than half of those Relays can't reach it, twice in a row. One Relay with network trouble of its own doesn't alert you.
 
+The percentages are the share of checks that passed. A single failed check doesn't count, and neither does time when Hearth wasn't running.
+
 With a single Relay, Kiln checks from that one. It then can't tell you about trouble between your host and the internet, so add a second Relay on another network when that matters.
 
 ## Change how an App is checked
 
 Open the App's settings from **Monitoring → Uptime** or its **Uptime** card on **Info**:
 
-- **Path**: check a page that proves the App works, such as `/healthz`.
+- **Path**: check a page that proves the App works, such as `/healthz`. Whoever runs a Relay that checks it can see the path, so don't put a secret in it.
 - **Expected status**: accept only this one. Otherwise any answer below 500 passes.
 - **How often**, and how many failed checks in a row count as down.
 
@@ -24,7 +26,7 @@ Turn checks off there to opt an App out. A stopped App is paused, which doesn't 
 
 ## Choose which Relays check
 
-Relays check for each other, whoever owns them. **Use this Relay for uptime checks** is on when you add a Relay. Turn it off while you confirm the Relay, or later with **Configure** on its **Info** page.
+Relays check for each other, whoever owns them. Where they can, the three that check an App belong to different people. **Use this Relay for uptime checks** is on when you add a Relay. Turn it off while you confirm the Relay, or later with **Configure** on its **Info** page.
 
 The Relay then stops checking other Relays' Apps. It checks its own only if no other Relay can.
 

@@ -26,7 +26,11 @@ export function relayReconnecting({
 
 // With a word for what someone stopped.
 function uptimeStatus(
-  { checkedAt, state }: Pick<Uptime, "checkedAt" | "state">,
+  {
+    checkedAt,
+    reached,
+    state,
+  }: Pick<Uptime, "checkedAt" | "reached" | "state">,
   pausedLabel: string
 ): IdentityStatusPresentation {
   switch (state) {
@@ -37,9 +41,12 @@ function uptimeStatus(
     case "paused":
       return { label: pausedLabel, tone: "neutral" }
     case "unknown":
-      return checkedAt === null
-        ? { label: "Waiting for a check", tone: "neutral" }
-        : { label: "Not reached yet", tone: "warning" }
+      if (checkedAt === null)
+        return { label: "Waiting for a check", tone: "neutral" }
+      return {
+        label: reached ? "Can't tell" : "Not reached yet",
+        tone: "warning",
+      }
   }
 }
 
