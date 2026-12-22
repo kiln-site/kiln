@@ -1272,7 +1272,9 @@ minutes and are swept on Relay startup, as is a folder a stopped Relay left.
 Delete runs `restic forget` for the cataloged snapshot, or — when a failed
 create never recorded a snapshot ID — forgets snapshots tagged
 `task:<createTaskId>`. A missing snapshot, or a repository that's gone, is
-treated as a successful forget, and the latter queues no prune.
+treated as a successful forget, and the latter queues no prune. A snapshot is
+missing when the repository's own list leaves it out, not by how restic words
+its failure, which changes between releases.
 The delete completes once the snapshot is forgotten, and in the same journal
 transaction Relay queues an internal `prune` task that Hearth never lists,
 unless one for that repository is already waiting. A prune waits while
