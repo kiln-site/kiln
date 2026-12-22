@@ -12,28 +12,17 @@ import {
   DialogTitle,
 } from "@workspace/ui/components/dialog"
 import { Input } from "@workspace/ui/components/input"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
 import { showToast } from "@workspace/ui/components/sonner"
 import { Switch } from "@workspace/ui/components/switch"
 import { cn } from "@workspace/ui/lib/utils"
 
-import { uptimeIntervalLabels } from "@/components/monitoring/uptime-presentation"
 import { queryKeys } from "@/lib/query-options"
 import {
-  uptimeIntervals,
+  uptimeLimits,
   uptimeSettingsSchema,
   type AppUptime,
 } from "@/lib/uptime"
 import { saveUptimeSettings } from "@/server/uptime"
-
-// What its owner prefers, which a Select can't have as nothing.
-const preferredInterval = "preferred"
 
 /** How an App is checked from outside, or that it isn't. */
 export function UptimeSettingsDialog({
@@ -48,7 +37,7 @@ export function UptimeSettingsDialog({
     enabled: saved.enabled,
     expectedStatus: saved.expectedStatus?.toString() ?? "",
     failures: saved.failures?.toString() ?? "",
-    intervalSeconds: saved.intervalSeconds?.toString() ?? preferredInterval,
+    intervalSeconds: saved.intervalSeconds?.toString() ?? "",
     path: saved.path ?? "",
   }))
   const update = (change: Partial<typeof draft>) =>
@@ -59,10 +48,9 @@ export function UptimeSettingsDialog({
       ? Number(draft.expectedStatus)
       : null,
     failures: draft.failures.trim() ? Number(draft.failures) : null,
-    intervalSeconds:
-      draft.intervalSeconds === preferredInterval
-        ? null
-        : Number(draft.intervalSeconds),
+    intervalSeconds: draft.intervalSeconds.trim()
+      ? Number(draft.intervalSeconds)
+      : null,
     path: draft.path.trim() || null,
   })
   // Turned off, the rest can't be put right, and needn't be.
@@ -139,30 +127,16 @@ export function UptimeSettingsDialog({
                 }
               />
             </Field>
-            <Field label="Every">
-              <Select
-                disabled={!draft.enabled}
+            <Field label="Every" hint="Seconds between checks.">
+              <Input
+                className="font-mono"
+                inputMode="numeric"
+                placeholder={String(preferred.intervalSeconds)}
                 value={draft.intervalSeconds}
-                onValueChange={(intervalSeconds) => update({ intervalSeconds })}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={preferredInterval}>
-                    Default (
-                    {uptimeIntervalLabels[
-                      preferred.intervalSeconds
-                    ].toLowerCase()}
-                    )
-                  </SelectItem>
-                  {uptimeIntervals.map((seconds) => (
-                    <SelectItem key={seconds} value={String(seconds)}>
-                      {uptimeIntervalLabels[seconds]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                onChange={(event) =>
+                  update({ intervalSeconds: event.target.value })
+                }
+              />
             </Field>
             <Field label="Down after" hint="Failed checks in a row.">
               <Input
@@ -204,8 +178,10 @@ function problemOf(field: PropertyKey | undefined): string {
       return "Start the path with one slash"
     case "expectedStatus":
       return "Enter a status from 100 to 599"
+    case "intervalSeconds":
+      return `Enter ${uptimeLimits.intervalSeconds.min} to ${uptimeLimits.intervalSeconds.max} seconds`
     default:
-      return "Enter 1 to 10 failed checks"
+      return `Enter ${uptimeLimits.failures.min} to ${uptimeLimits.failures.max} failed checks`
   }
 }
 

@@ -1,3 +1,4 @@
+import * as React from "react"
 import {
   useMutation,
   useQueryClient,
@@ -5,42 +6,15 @@ import {
 } from "@tanstack/react-query"
 import { RadioTower, Timer } from "lucide-react"
 
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
+import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 import { Switch } from "@workspace/ui/components/switch"
 
 import { InfoHint } from "@/components/info-page"
-import { uptimeIntervalLabels } from "@/components/monitoring/uptime-presentation"
 import { SettingsPanel, SettingsRow } from "@/components/settings-panel"
 import { queryKeys, uptimePreferencesQueryOptions } from "@/lib/query-options"
-import {
-  mostUptimeRelays,
-  uptimeIntervals,
-  type UptimePreferences,
-} from "@/lib/uptime"
+import { uptimeLimits, type UptimePreferences } from "@/lib/uptime"
 import { saveUptimePreferences } from "@/server/uptime"
-
-const upTo = (most: number) =>
-  Array.from({ length: most }, (_, index) => index + 1)
-
-const relayCounts = upTo(mostUptimeRelays).map((count) => ({
-  label: count === 1 ? "1 Relay" : `${count} Relays`,
-  value: count,
-}))
-const intervals = uptimeIntervals.map((seconds) => ({
-  label: uptimeIntervalLabels[seconds],
-  value: seconds,
-}))
-const failureCounts = upTo(10).map((count) => ({
-  label: count === 1 ? "1 failed check" : `${count} failed checks`,
-  value: count,
-}))
 
 /** How someone wants the Apps they own checked, saved as they change it. */
 export function MonitoringSettingsPage() {
@@ -84,8 +58,8 @@ export function MonitoringSettingsPage() {
               title="Other Relays per App"
             >
               <p>
-                How many Relays besides an App's own open its address. Yours are
-                used first, and other people's never are.
+                How many Relays besides an App's own open its address, up to
+                five. Yours are used first, and other people's never are.
               </p>
               <p>
                 An App is down when more than half of them can't reach it, so
@@ -94,9 +68,9 @@ export function MonitoringSettingsPage() {
             </InfoHint>
           }
         >
-          <Choice
+          <NumberSetting
             label="Other Relays per App"
-            options={relayCounts}
+            limits={uptimeLimits.relays}
             value={preferences.relays}
             onChange={(relays) => update({ relays })}
           />
@@ -141,23 +115,26 @@ export function MonitoringSettingsPage() {
               title="Defaults for your Apps"
             >
               <p>
-                These apply to every App you own that doesn't have its own. Set
-                an App's own from its row on the Uptime page.
+                From every 30 seconds to once an hour. This and how many failed
+                checks mean down apply to every App you own that doesn't have
+                its own. Set an App's own from its row on the Uptime page.
               </p>
             </InfoHint>
           }
         >
-          <Choice
+          <NumberSetting
             label="Check every"
-            options={intervals}
+            limits={uptimeLimits.intervalSeconds}
+            unit="seconds"
             value={preferences.intervalSeconds}
             onChange={(intervalSeconds) => update({ intervalSeconds })}
           />
         </SettingsRow>
         <SettingsRow label="Down after">
-          <Choice
+          <NumberSetting
             label="Down after"
-            options={failureCounts}
+            limits={uptimeLimits.failures}
+            unit="failed checks"
             value={preferences.failures}
             onChange={(failures) => update({ failures })}
           />
@@ -167,35 +144,53 @@ export function MonitoringSettingsPage() {
   )
 }
 
-function Choice<Value extends number>({
+/** Saved once it's typed, not at each key: on leaving it, or on Enter. */
+function NumberSetting({
   label,
+  limits: { max, min },
   onChange,
-  options,
+  unit,
   value,
 }: {
   label: string
-  onChange: (value: Value) => void
-  options: ReadonlyArray<{ readonly label: string; readonly value: Value }>
-  value: Value
+  limits: { readonly max: number; readonly min: number }
+  onChange: (value: number) => void
+  /** Left out when the label says it. */
+  unit?: string
+  value: number
 }) {
+  const unitId = React.useId()
+  const [draft, setDraft] = React.useState<string | null>(null)
+  const commit = () => {
+    if (draft === null) return
+    setDraft(null)
+    if (!draft.trim() || !Number.isFinite(Number(draft))) return
+    const next = Math.min(max, Math.max(min, Math.round(Number(draft))))
+    if (next !== value) onChange(next)
+  }
   return (
-    <Select
-      value={String(value)}
-      onValueChange={(chosen) => {
-        const option = options.find((each) => String(each.value) === chosen)
-        if (option) onChange(option.value)
-      }}
-    >
-      <SelectTrigger aria-label={label} className="w-40">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {options.map((option) => (
-          <SelectItem key={option.value} value={String(option.value)}>
-            {option.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <>
+      <Input
+        type="number"
+        aria-label={label}
+        aria-describedby={unit && unitId}
+        className="w-20 font-mono"
+        max={max}
+        min={min}
+        step={1}
+        value={draft ?? String(value)}
+        onBlur={commit}
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") commit()
+          if (event.key === "Escape") setDraft(null)
+        }}
+      />
+      {unit ? (
+        <span id={unitId} className="w-24 text-xs text-muted-foreground">
+          {unit}
+        </span>
+      ) : null}
+    </>
   )
 }
