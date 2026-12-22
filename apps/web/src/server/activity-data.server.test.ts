@@ -676,12 +676,14 @@ describeMysql("Activity permission boundary", () => {
           // What was read before the copy finished lacks its history.
           assert.notStrictEqual(page.version, version)
           assert.deepEqual(
-            entries.map((entry) => [entry.id, entry.target?.id]),
+            entries.map((entry) => [hearthIds([entry]), entry.target?.id]),
             [
-              ["relay-a:hearth:source-40:relay-b:server-c", "server-c"],
-              ["relay-a:hearth:source-30:relay-b:server-c", "server-c"],
+              [["source-40"], "server-c"],
+              [["source-30"], "server-c"],
             ]
           )
+          // Nor does it say where the server they can't see is.
+          assert.notInclude(JSON.stringify([entries, page]), "relay-a")
 
           // A page's cursor says where it ended, not which server that was.
           const first = yield* activityFor(user, { limit: 1 })
@@ -713,14 +715,12 @@ describeMysql("Activity permission boundary", () => {
           relayConnected.mockImplementation((id) => id !== "relay-a")
           const without = yield* since
           assert.deepEqual(
-            [isAway(without.relays), without.readFrom],
-            [
-              [true],
-              [
-                { id: "relay-b", unavailable: false },
-                { id: "relay-a", unavailable: true },
-              ],
-            ]
+            [isAway(without.relays), isAway(without.readFrom)],
+            [[true], [false, true]]
+          )
+          assert.deepEqual(
+            without.readFrom.map(({ id }) => id),
+            page.readFrom.map(({ id }) => id)
           )
         })
     )
@@ -905,10 +905,7 @@ describeMysql("Activity permission boundary", () => {
 
           const { entries } = yield* activityFor(user, { limit: 1 })
 
-          assert.deepEqual(
-            entries.map((entry) => entry.id),
-            ["relay-a:hearth:source-skewed:relay-b:server-c"]
-          )
+          assert.deepEqual(hearthIds(entries), ["source-skewed"])
         })
     )
 

@@ -201,7 +201,7 @@ export async function getActivityPage(
   const unread = histories.flatMap(({ history, state }) =>
     state === "unavailable" ? [history] : []
   )
-  const away = new Set(unread.map(({ relay }) => relay.id))
+  const away = new Set(unread.map(({ recordedBy }) => recordedBy))
   // A copy whose inherited history couldn't be read shows its Relay as
   // unavailable, as its own activity would.
   const unavailable = new Set(
@@ -217,7 +217,7 @@ export async function getActivityPage(
     readFrom: [
       ...new Set([
         ...visibleRelays.map(({ id }) => id),
-        ...histories.map(({ history }) => history.relay.id),
+        ...histories.map(({ history }) => history.recordedBy),
       ]),
     ].map((id) => ({ id, unavailable: away.has(id) })),
     relays: visibleRelays.map((relay) => ({
@@ -340,6 +340,8 @@ interface ActivityHistory {
   readonly key: string
   readonly kind: "hearth" | "relay"
   readonly relay: PersistedRelay
+  /** What the person knows its Relay by: its ID, if they can see it there. */
+  readonly recordedBy: string
   readonly copies: ReadonlyArray<ActivityCopy> | null
   readonly from: number | undefined
   readonly to: number | undefined
@@ -368,12 +370,19 @@ function activityHistories({
   const isWanted = (copy: ActivityCopy) =>
     (!filters.relay || copy.relayId === filters.relay) &&
     (!filters.server || copy.instanceId === filters.server)
-  const both = (history: Omit<ActivityHistory, "key" | "kind">, key: string) =>
-    (["hearth", "relay"] as const).map((kind) => ({
+  const both = (
+    history: Omit<ActivityHistory, "key" | "kind" | "recordedBy">,
+    key: string
+  ) => {
+    const { copies, relay } = history
+    const recordedBy = copies ? hiddenRelayId(relay.id) : relay.id
+    return (["hearth", "relay"] as const).map((kind) => ({
       ...history,
       key: `${key}/${kind}`,
       kind,
+      recordedBy,
     }))
+  }
 
   const ownHistories = visibleRelays.flatMap((relay) => {
     const scope = scopes.get(relay.id)
@@ -434,6 +443,15 @@ function activityHistories({
     )
   })
   return [...ownHistories, ...inheritedHistories]
+}
+
+// Stands for the Relay of a server someone can't see, always the same one,
+// without telling them which it is.
+function hiddenRelayId(relayId: string): string {
+  return createHash("sha256")
+    .update(`hidden-relay:${relayId}`)
+    .digest("base64url")
+    .slice(0, 16)
 }
 
 interface HistoryRecord {
@@ -789,7 +807,7 @@ function activityEntries(context: ActivityEntryContext) {
     databaseId: item.databaseId,
     label: item.label,
     configuration: item.configuration,
-    recordedBy: history.relay.id,
+    recordedBy: history.recordedBy,
     summary: item.summary ?? null,
     occurredAt: item.occurredAt,
     permission: item.permission,
@@ -797,7 +815,7 @@ function activityEntries(context: ActivityEntryContext) {
     source: item.source,
     type: item.type,
   }
-  const id = `${history.relay.id}:${item.key}`
+  const id = `${history.recordedBy}:${item.key}`
   if (!history.copies) {
     const copies = item.instanceId
       ? heirs.get(instanceKey(history.relay.id, item.instanceId))

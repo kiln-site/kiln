@@ -42,6 +42,7 @@ import {
   TooltipContent,
 } from "@workspace/ui/components/tooltip"
 import { showToast } from "@workspace/ui/components/sonner"
+import { forkPromise } from "@/effect/promise"
 import { refreshActivity } from "@/lib/activity-cache"
 import {
   changeValue,
@@ -473,7 +474,12 @@ function RestoreDialog({
       showToast({ type: "error", message: error.message })
     },
     onSuccess: () => {
-      void refreshActivity(client)
+      forkPromise(
+        () => refreshActivity(client),
+        (cause) => {
+          console.warn("[Kiln activity] Could not read the restore", { cause })
+        }
+      )
       const keys = [
         ["configuration-history", target],
         target.kind === "server"
