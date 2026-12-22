@@ -42,7 +42,7 @@ export const AppUptimeCard = React.memo(function AppUptimeCard({
         ) : null
       }
     >
-      {changing ? (
+      {changing && uptime.canManage ? (
         <UptimeSettingsDialog uptime={uptime} onOpenChange={setChanging} />
       ) : null}
     </UptimeCard>
