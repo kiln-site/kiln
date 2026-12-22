@@ -41,6 +41,10 @@ it("takes only an HTTPS address without credentials", () => {
     "http://shop.example.com",
     "file:///etc/passwd",
     "https://user:secret@shop.example.com",
+    // Hearth reads these from a Relay, so they mustn't throw.
+    "https://",
+    "https://shop example",
+    "https://[::zz]/",
   ]) {
     expect(takes(url), url).toBe(false)
   }

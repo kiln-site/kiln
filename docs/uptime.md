@@ -54,6 +54,10 @@ a Relay can see the addresses it's asked for, so a path must not hold a secret.
   `unknown`, and says why.
 - One that someone stopped is `paused`. That isn't downtime.
 
+Changing the path or the expected status starts this over, since what one
+address answered says nothing of another. A check that was under way then isn't
+kept.
+
 An App that is `down` opens the [alert](alerts.md) `instance.unreachable`.
 
 For the first half minute after Hearth starts, a Relay that hasn't connected
@@ -83,7 +87,7 @@ and doesn't wait for these counts.
 
 All three go by the instance's ID, and a Relay's state names itself as its
 Relay. Hours are kept for 8 days and days for 400. A moved App's copy takes
-over its settings and history. A deleted App's go, and a removed Relay's with
+over its settings and history, and isn't checked until the move is over. A deleted App's go, and a removed Relay's with
 those of its Apps. A check that was under way as one was deleted is forgotten
 within a few hours.
 

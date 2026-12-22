@@ -8,11 +8,8 @@ import {
 } from "@workspace/contracts"
 import { Effect } from "effect"
 
-import {
-  NO_PUBLIC_ADDRESS,
-  isPublicAddress,
-  publicLookup,
-} from "./web-reach.js"
+import { isPublicRemoteAddress } from "./source-policy.js"
+import { NO_PUBLIC_ADDRESS, publicLookup } from "./web-reach.js"
 import { webRouteAnswer } from "./web-route-check.js"
 
 const CHECK_TIMEOUT_MS = 10_000
@@ -52,7 +49,7 @@ const ask = ({
     const url = new URL(address)
     // Node looks up no name for an address, so `publicLookup` never sees one.
     const host = url.hostname.replace(/^\[|\]$/gu, "")
-    if (isIP(host) !== 0 && !isPublicAddress(host)) {
+    if (isIP(host) !== 0 && !isPublicRemoteAddress(host)) {
       resume(Effect.succeed(notPublic))
       return
     }

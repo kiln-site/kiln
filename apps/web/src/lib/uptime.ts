@@ -31,7 +31,9 @@ export const uptimeSettingsSchema = z.strictObject({
     // As it's sent, where a letter can take nine characters. A Relay refuses
     // every check it's asked for with one whose address is too long.
     .refine(
-      (path) => new URL(path, "https://app").href.length <= 1_024,
+      (path) =>
+        URL.canParse(path, "https://app") &&
+        new URL(path, "https://app").href.length <= 1_024,
       "Use a shorter path"
     )
     .nullable(),

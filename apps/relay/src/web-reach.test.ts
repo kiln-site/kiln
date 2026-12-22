@@ -1,6 +1,7 @@
 import { expect, it } from "vite-plus/test"
 
-import { isPublicAddress, webReachable } from "./web-reach.js"
+import { isPublicRemoteAddress } from "./source-policy.js"
+import { webReachable } from "./web-reach.js"
 
 // A host comes from another Relay, so asking about one must never open a
 // connection into this Relay's own network.
@@ -17,11 +18,12 @@ it("never asks an address inside its own network", async () => {
     "fd00::1",
     "fe80::1",
     "::ffff:127.0.0.1",
+    "64:ff9b::10.0.0.5",
     "::ffff:169.254.169.254",
   ]) {
-    expect(isPublicAddress(address), address).toBe(false)
+    expect(isPublicRemoteAddress(address), address).toBe(false)
   }
-  expect(isPublicAddress("51.81.86.11")).toBe(true)
+  expect(isPublicRemoteAddress("51.81.86.11")).toBe(true)
   expect(await webReachable("127.0.0.1")).toBe(false)
   expect(await webReachable("localhost")).toBe(false)
 })

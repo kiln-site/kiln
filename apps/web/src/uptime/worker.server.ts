@@ -14,6 +14,7 @@ import { loadPrimaryAddressesEffect } from "@/effect/primary-addresses"
 import { promiseEffect } from "@/effect/promise"
 import { forkAppWorker } from "@/effect/runtime"
 import {
+  appsBeingCopiedEffect,
   forgetUptimeRecordsEffect,
   pruneUptimeEffect,
   publishUptimeChange,
@@ -81,10 +82,13 @@ const readTargetsEffect = Effect.fnUntraced(function* (
   relays: ReadonlyArray<PersistedRelay>,
   records: ReadonlyMap<string, UptimeRecord>
 ) {
-  const [apps, primaries] = yield* Effect.all([
+  const [listed, primaries] = yield* Effect.all([
     listAppRecordsEffect(),
     loadPrimaryAddressesEffect("app"),
   ])
+  // Read after the Apps: a copy's move is recorded before the copy is.
+  const copies = yield* appsBeingCopiedEffect()
+  const apps = listed.filter(({ appId }) => !copies.has(appId))
   const found = yield* Effect.forEach(
     relays,
     (relay) => {
@@ -292,7 +296,7 @@ const checkDueEffect = Effect.fnUntraced(function* (
 
   const checkedAt = yield* Clock.currentTimeMillis
   let changed = gone.length > 0
-  const found: Array<UptimeRecord & { counts: UptimeCounts }> = []
+  const found: Array<Parameters<typeof recordUptimeEffect>[0][number]> = []
   for (const app of due) {
     const { previous, target } = app
     const vantages = answers.get(target.appId) ?? []
@@ -310,6 +314,7 @@ const checkDueEffect = Effect.fnUntraced(function* (
     changed ||= previous?.state !== standing.state
     found.push({
       ...standing,
+      asked: settingsOf(target.appId),
       // From when it was asked, so a slow answer doesn't put off the next.
       checkedAt: startedAt,
       counts: { ...counts, latencyMs: standing.latencyMs },

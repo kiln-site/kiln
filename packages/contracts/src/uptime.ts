@@ -20,7 +20,9 @@ export const uptimeCheckSchema = z
     url: z
       .url({ protocol: /^https$/u })
       .max(2_048)
+      // Asked even of what isn't an address, which mustn't throw.
       .refine((value) => {
+        if (!URL.canParse(value)) return false
         const url = new URL(value)
         return !url.username && !url.password
       }, "An address can't carry credentials"),

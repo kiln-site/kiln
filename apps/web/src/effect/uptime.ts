@@ -90,9 +90,26 @@ export const uptimeSettingsEffect = Effect.fnUntraced(function* () {
   )
 })
 
+/** What a check asks for and expects. */
+export type UptimeAsked = Pick<UptimeSettings, "expectedStatus" | "path">
+
+type AskedRow = Pick<
+  MonitorRow,
+  "enabled" | "expected_status" | "instance_id" | "path"
+> &
+  RowDataPacket
+
+const asksTheSame = (
+  saved: AskedRow | undefined,
+  { expectedStatus, path }: UptimeAsked
+) =>
+  (saved?.path ?? null) === path &&
+  (saved?.expected_status ?? null) === expectedStatus
+
 /**
  * Saves how an App is checked. Turned off, it stands nowhere. Turned on, it
- * waits, without an address, for the worker to check or forget it.
+ * waits, without an address, for the worker to check or forget it. Asked for
+ * something else, it waits too: what one path answered says nothing of another.
  */
 export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
   function* (
@@ -114,6 +131,20 @@ export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
             message: "App not found",
             resource: "app",
           })
+        const [saved] = yield* tx.queryRows<AskedRow>(
+          `SELECT instance_id, enabled, path, expected_status
+             FROM ${monitorTable} WHERE instance_id = ?`,
+          [appId]
+        )
+        if (!asksTheSame(saved, settings))
+          yield* tx.execute(
+            `UPDATE ${stateTable}
+                SET state = 'unknown', detail = NULL, since = ?, failures = 0,
+                    failing_since = NULL, up_at = NULL, latency_ms = NULL,
+                    vantages = '[]', checked_at = 0
+              WHERE instance_id = ?`,
+            [now, appId]
+          )
         yield* tx.execute(
           `INSERT INTO ${monitorTable}
              (instance_id, enabled, path, expected_status, interval_seconds,
@@ -212,9 +243,18 @@ export const uptimeRecordsEffect = Effect.fnUntraced(function* (
 // MySQL takes 65,535 values in a statement, which a few thousand Apps exceed.
 const recordsPerStatement = 500
 
-/** Keeps what one round of checks found, all of it or none. */
+type FoundUptime = UptimeRecord & {
+  /** What was asked of an App. A Relay is asked nothing. */
+  readonly asked?: UptimeAsked
+  readonly counts: UptimeCounts
+}
+
+/**
+ * Keeps what one round of checks found, all of it or none, other than of Apps
+ * whose settings ask for something else since.
+ */
 export const recordUptimeEffect = Effect.fnUntraced(function* (
-  records: ReadonlyArray<UptimeRecord & { readonly counts: UptimeCounts }>
+  records: ReadonlyArray<FoundUptime>
 ) {
   if (!records.length) return
   const database = yield* Database
@@ -228,8 +268,22 @@ export const recordUptimeEffect = Effect.fnUntraced(function* (
 
 const recordSome = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
-  records: ReadonlyArray<UptimeRecord & { readonly counts: UptimeCounts }>
+  found: ReadonlyArray<FoundUptime>
 ) {
+  // Held until this commits, so settings saved meanwhile come after it.
+  const settings = new Map(
+    (yield* tx.queryRows<AskedRow>(
+      `SELECT instance_id, enabled, path, expected_status FROM ${monitorTable}
+        WHERE instance_id IN (${found.map(() => "?").join(", ")})
+        LOCK IN SHARE MODE`,
+      found.map(({ instanceId }) => instanceId)
+    )).map((row) => [row.instance_id, row])
+  )
+  const records = found.filter(({ asked, instanceId }) => {
+    const saved = settings.get(instanceId)
+    return !asked || (saved?.enabled !== 0 && asksTheSame(saved, asked))
+  })
+  if (!records.length) return
   yield* tx.execute(
     `INSERT INTO ${stateTable}
        (instance_id, relay_id, url, state, detail, since, failures,
@@ -369,6 +423,23 @@ export const deleteUptimeEffect = Effect.fn("uptime.delete")(function* (
   yield* database.transaction("uptime.delete", (transaction) =>
     removeUptime(transaction, [appId])
   )
+})
+
+/**
+ * Apps that are the copy a move or a copy is making. Such a one has web routes
+ * before its visitors, and before the settings and history of the one it
+ * replaces.
+ */
+export const appsBeingCopiedEffect = Effect.fnUntraced(function* () {
+  const database = yield* Database
+  const rows = yield* database.queryRows<
+    RowDataPacket & { destination_id: string }
+  >(
+    "uptime.copies",
+    `SELECT destination_id FROM ${databaseTable("resource_migration")}
+      WHERE state = 'running' AND kind = 'app'`
+  )
+  return new Set(rows.map((row) => row.destination_id))
 })
 
 /** Gives a moved App's copy the uptime of the App it replaces. */

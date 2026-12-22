@@ -59,6 +59,7 @@ const accessFilteredLists = [
   prefix(queryKeys.appDeployments.all({})),
   prefix(queryKeys.sharedValues),
   exact(queryKeys.tunnels),
+  prefix(queryKeys.uptime.all),
 ]
 
 const hearthRealtimeQueryScopes = {

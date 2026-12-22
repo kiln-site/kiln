@@ -142,6 +142,34 @@ describeMysql("uptime", () => {
       })
     )
 
+    it.effect("starts over when an App is asked for something else", () =>
+      Effect.gen(function* () {
+        yield* reset
+        yield* TestClock.setTime(start)
+        const before = { ...checked(start, up(40)), asked: uptimeDefaults }
+        yield* recordUptimeEffect([before])
+        const settings = { ...uptimeDefaults, path: "/health" }
+        yield* saveUptimeSettingsEffect(on(app), settings)
+        // One that was under way as the settings changed.
+        yield* recordUptimeEffect([before])
+        const standing = Effect.map(uptimeRecordsEffect("apps"), (records) => {
+          const { state, upAt, url } = records.get(app)!
+          return { state, upAt, url }
+        })
+        assert.deepStrictEqual(yield* standing, {
+          state: "unknown",
+          upAt: null,
+          url: "https://shop.example.com",
+        })
+        yield* recordUptimeEffect([{ ...before, asked: settings }])
+        yield* saveUptimeSettingsEffect(on(app), {
+          ...settings,
+          intervalSeconds: 300,
+        })
+        assert.strictEqual((yield* standing).state, "up")
+      })
+    )
+
     it.effect("forgets a check kept after its App was deleted", () =>
       Effect.gen(function* () {
         yield* reset
