@@ -125,9 +125,11 @@ export function AppHealthCheckDialog({
   port: number | undefined
   service: string
 }) {
-  const saved = compose
-    ? config.serviceHealthchecks[service]
-    : config.healthcheck
+  const saved = !compose
+    ? config.healthcheck
+    : Object.hasOwn(config.serviceHealthchecks, service)
+      ? config.serviceHealthchecks[service]
+      : undefined
   const [draft, setDraft] = React.useState(() => draftOf(saved, port))
   const [pending, setPending] = React.useState<SaveNext | null>(null)
   const save = useAppConfigSave(app)

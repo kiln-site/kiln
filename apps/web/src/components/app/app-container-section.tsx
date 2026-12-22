@@ -120,7 +120,7 @@ export function AppContainerSection({
           <Gauge />
         </SectionIconButton>
       ) : null}
-      {config && limitService !== null ? (
+      {config && compose !== null && limitService !== null ? (
         <SectionIconButton
           label="Health check"
           onClick={() => setDialog("health")}
@@ -158,11 +158,15 @@ export function AppContainerSection({
       {dialog === "labels" && container ? (
         <AppContainerLabelsDialog container={container} onOpenChange={close} />
       ) : null}
-      {dialog === "health" && config && limitService !== null ? (
+      {dialog === "health" &&
+      config &&
+      compose !== null &&
+      limitService !== null ? (
         <React.Suspense fallback={null}>
           <AppHealthCheckDialog
-            // Its service can go while it's open, and another's be shown.
-            key={limitService}
+            // Its service can go while it's open, and another's be shown, and a
+            // deployment can change which of its checks this is.
+            key={`${compose}:${limitService}`}
             app={app}
             compose={compose}
             config={config}

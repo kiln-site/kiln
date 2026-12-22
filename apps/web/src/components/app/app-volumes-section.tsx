@@ -265,7 +265,7 @@ export function AppVolumesSection({
   config: EditableAppConfig
 }) {
   const [dialog, setDialog] = React.useState<Dialog>(null)
-  const compose = useAppRunsCompose(app)
+  const compose = useAppRunsCompose(app) === true
   const { mounts } = config
   const composeFile = useAppComposeMounts(app, config)
   const held = useAppHeld(app)

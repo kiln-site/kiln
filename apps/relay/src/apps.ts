@@ -2948,7 +2948,10 @@ export class AppDriver {
           }),
         ...composeLimits(service, options.serviceLimits[name]),
         ...composeHealthcheck(
-          options.serviceHealthchecks[name],
+          // A service may be named like something every object has.
+          Object.hasOwn(options.serviceHealthchecks, name)
+            ? options.serviceHealthchecks[name]
+            : undefined,
           options.startInterval
         ),
         ...placement,
