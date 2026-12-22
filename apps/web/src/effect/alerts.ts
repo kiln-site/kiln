@@ -301,31 +301,29 @@ export const deleteAlertsEffect = Effect.fn("alerts.delete")(function* (
     "id" in gone
       ? ["relay_id = ? AND resource_id = ?", [gone.relayId, gone.id]]
       : ["relay_id = ?", [gone.relayId]]
-  const rows = yield* database.queryRows<
-    RowDataPacket & { id: string; kind: AlertKind }
-  >(
-    "alerts.delete.find",
-    `SELECT id, kind FROM ${table} WHERE ${where}`,
-    values
-  )
-  if (!rows.length) return
-  yield* database.execute(
-    "alerts.delete",
-    `DELETE FROM ${table} WHERE ${where}`,
-    values
-  )
-  const told = yield* Effect.forEach(
-    [...new Set(rows.map(({ kind }) => kind))],
-    (kind) =>
-      resolveNotificationsEffect(
-        kind,
-        rows.flatMap((row) =>
-          row.kind === kind
-            ? [sourceKey(row.id), `${sourceKey(row.id)}:resolved`]
-            : []
-        )
+  // Together: without its alert, nothing finds a notification to clear.
+  const told = yield* database.transaction("alerts.delete", (tx) =>
+    Effect.gen(function* () {
+      const rows = yield* tx.queryRows<
+        RowDataPacket & { id: string; kind: AlertKind }
+      >(`SELECT id, kind FROM ${table} WHERE ${where} FOR UPDATE`, values)
+      if (!rows.length) return null
+      yield* tx.execute(`DELETE FROM ${table} WHERE ${where}`, values)
+      return yield* Effect.forEach(
+        [...new Set(rows.map(({ kind }) => kind))],
+        (kind) =>
+          resolveNotificationsEffect(
+            kind,
+            rows.flatMap((row) =>
+              row.kind === kind
+                ? [sourceKey(row.id), `${sourceKey(row.id)}:resolved`]
+                : []
+            )
+          )
       )
+    })
   )
+  if (!told) return
   publishAlertChange()
   publishNotificationChange(told.flat())
 })

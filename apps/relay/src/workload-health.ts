@@ -202,9 +202,9 @@ export class WorkloadHealth {
       labels[type === "app" ? "kiln.app.id" : "kiln.database.id"]
     )
     // One a change to its database set aside is on its way out.
-    const replaced = container.Names.some((name) =>
-      name.includes(DATABASE_REPLACED_MARKER)
-    )
+    const replaced =
+      type === "database" &&
+      container.Names.some((name) => name.includes(DATABASE_REPLACED_MARKER))
     if (!id || replaced) return null
     return {
       id,
