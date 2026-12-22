@@ -5273,13 +5273,13 @@ const insertLinkedBackup = Effect.fnUntraced(function* (
     `INSERT INTO ${databaseTable("backup")}
        (id, relay_id, target_kind, target_id, storage_id, artifact_kind,
         backup_mode, reason, status, name, filename, object_key, bytes,
-        checksum_sha256, warnings, created_by, started_at, completed_at,
-        created_at, updated_at, linked_from_backup_id,
+        checksum_sha256, warnings, created_by, schedule_id, started_at,
+        completed_at, created_at, updated_at, linked_from_backup_id,
         linked_from_target_id, repository_id, restic_snapshot_id)
      SELECT ?, ?, target_kind, ?, ?, artifact_kind, backup_mode, reason,
             'available', name, ?, ?, bytes, checksum_sha256, warnings,
-            created_by, started_at, completed_at, created_at, ?, ?, ?,
-            repository_id, restic_snapshot_id
+            created_by, schedule_id, started_at, completed_at, created_at, ?,
+            ?, ?, repository_id, restic_snapshot_id
        FROM ${databaseTable("backup")} WHERE id = ?`,
     [
       id,
