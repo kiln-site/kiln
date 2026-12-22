@@ -636,6 +636,8 @@ export const CliBackup = Schema.Struct({
   createdAt: Timestamp,
   completedAt: Schema.NullOr(Timestamp),
   reason: Schema.String,
+  // The schedule that took it, or the person who asked for it, when known.
+  startedBy: Schema.optionalKey(Schema.String),
   destinations: Schema.Array(Schema.Literals(["local", "s3"])),
   taskKind: Schema.String,
   taskStatus: Schema.String,

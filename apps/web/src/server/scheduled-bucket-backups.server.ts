@@ -249,6 +249,7 @@ const takeBackups = operation<Ask>()({
       const made = yield* reserveScheduledBucketBackupsEffect({
         backups: context.backups,
         relayId: input.relayId,
+        scheduleId: input.request.scheduleId,
         storageId: context.storageId,
       })
       return {

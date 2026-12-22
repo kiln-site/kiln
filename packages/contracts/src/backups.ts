@@ -446,6 +446,9 @@ const backupCreateTaskInputObjectSchema = z
         batchId: z.uuid().optional(),
         // The repository an incremental scheduled backup goes to.
         repositoryId: z.uuid().optional(),
+        // The schedule that took it. A Relay keeps the backups it made, and
+        // those from before it said so are still read.
+        scheduleId: z.uuid().optional(),
         storageId: instanceIdSchema.nullable(),
       })
       .strict()

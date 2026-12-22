@@ -45,6 +45,7 @@ const backup = {
   reason: "manual",
   relayId: "relay-1",
   resticSnapshotId: null,
+  scheduleName: null,
   status: "available",
   storageId: null,
   targetId: "instance-1",

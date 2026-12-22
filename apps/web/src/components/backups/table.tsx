@@ -34,6 +34,7 @@ import {
   BackupAvailabilityTags,
   BackupCreatedTime,
   BackupNameEditor,
+  BackupOrigin,
   BackupRowActions,
   BackupSizeDetails,
   BackupTargetLink,
@@ -325,14 +326,24 @@ const BackupDesktopTable = React.memo(function BackupDesktopTable({
                   nameStore={nameStore}
                   name={backup.name}
                 />
-                {backup.status === "available" ? (
-                  <TagButton
-                    compact
-                    subjects={[
-                      { id: backup.id, kind: "backup", tagIds: backup.tagIds },
-                    ]}
+                <div className="flex min-w-0 items-center gap-1">
+                  <BackupOrigin
+                    reason={backup.reason}
+                    startedBy={backup.startedBy}
                   />
-                ) : null}
+                  {backup.status === "available" ? (
+                    <TagButton
+                      compact
+                      subjects={[
+                        {
+                          id: backup.id,
+                          kind: "backup",
+                          tagIds: backup.tagIds,
+                        },
+                      ]}
+                    />
+                  ) : null}
+                </div>
                 <BackupAvailabilityTags
                   backup={backup}
                   canCopy={canDownload(backup)}
@@ -776,14 +787,17 @@ const BackupMobileRow = React.memo(function BackupMobileRow({
             nameStore={nameStore}
             name={backup.name}
           />
-          {backup.status === "available" ? (
-            <TagButton
-              compact
-              subjects={[
-                { id: backup.id, kind: "backup", tagIds: backup.tagIds },
-              ]}
-            />
-          ) : null}
+          <div className="flex min-w-0 items-center gap-1">
+            <BackupOrigin reason={backup.reason} startedBy={backup.startedBy} />
+            {backup.status === "available" ? (
+              <TagButton
+                compact
+                subjects={[
+                  { id: backup.id, kind: "backup", tagIds: backup.tagIds },
+                ]}
+              />
+            ) : null}
+          </div>
         </div>
       </div>
       <div className="mt-2.5 overflow-hidden rounded-lg border bg-background/45 px-3 py-2.5">

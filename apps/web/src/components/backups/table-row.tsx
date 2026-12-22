@@ -2,6 +2,7 @@ import * as React from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
+  CalendarClock,
   Check,
   CircleAlert,
   CircleOff,
@@ -14,6 +15,7 @@ import {
   History as RotateCcwClock,
   Trash2,
   TriangleAlert,
+  UserRound,
   X,
 } from "lucide-react"
 
@@ -42,6 +44,7 @@ import {
   backupLatestFailure,
   type BackupFailure,
 } from "@/lib/backup-failure-presentation"
+import { backupOriginLabel } from "@/lib/backup-origin"
 import {
   backupShowsArchivedLocalArtifact,
   backupTaskUploadProgressPercent,
@@ -1051,6 +1054,24 @@ const BackupTargetAnchor = React.memo(function BackupTargetAnchor({
     <Link className={className} preload="intent" to="/kiln/system">
       {children}
     </Link>
+  )
+})
+
+/** What started a backup: a schedule, a person, a restore or a deletion. */
+export const BackupOrigin = React.memo(function BackupOrigin({
+  reason,
+  startedBy,
+}: Pick<Backup, "reason" | "startedBy">) {
+  const label = backupOriginLabel({ reason, startedBy })
+  const Icon = reason === "scheduled" ? CalendarClock : UserRound
+  return (
+    <p
+      className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+      title={label}
+    >
+      <Icon aria-hidden className="size-3 shrink-0" />
+      <span className="truncate">{label}</span>
+    </p>
   )
 })
 

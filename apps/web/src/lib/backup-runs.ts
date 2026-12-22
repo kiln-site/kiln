@@ -92,6 +92,12 @@ export interface BackupRun {
   relayId: string
   relayPresent: boolean
   resticSnapshotId: string | null
+  /**
+   * What `reason` leaves out: the schedule that took it, or the person who
+   * asked for it. Null when neither is known, as for a schedule's backup
+   * from before Kiln kept which.
+   */
+  startedBy: string | null
   status: "available" | "deleted" | "deleting" | "failed" | "queued" | "running"
   storageId: string | null
   targetId: string

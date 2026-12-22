@@ -173,6 +173,7 @@ interface BackupRow extends RowDataPacket {
   object_key: string | null
   repository_id: string | null
   restic_snapshot_id: string | null
+  schedule_name: string | null
   storage_id: string | null
   status: "available" | "deleted" | "deleting" | "failed" | "queued" | "running"
   target_id: string
@@ -326,6 +327,8 @@ export interface BackupCatalogRecord {
   reason: BackupRow["reason"]
   relayId: string
   resticSnapshotId: string | null
+  /** The schedule that took it, by its name now; null when none is known. */
+  scheduleName: string | null
   status: BackupRow["status"]
   storageId: string | null
   targetId: string
@@ -1106,6 +1109,7 @@ const adoptScheduledBackupTask = Effect.fnUntraced(function* (
     objectKey: null,
     relayId,
     repositoryId,
+    scheduleId: catalog.scheduleId ?? null,
     // A full one is on the Relay's disk, whatever the Relay says.
     storageId: input.mode === "full" ? null : catalog.storageId,
     targetId: input.target.id,
@@ -1142,6 +1146,7 @@ const catalogScheduledBackup = Effect.fnUntraced(function* (
     objectKey: string | null
     relayId: string
     repositoryId: string | null
+    scheduleId: string | null
     storageId: string | null
     targetId: string
     targetKind: BackupTargetKind
@@ -1153,8 +1158,9 @@ const catalogScheduledBackup = Effect.fnUntraced(function* (
     `INSERT IGNORE INTO ${databaseTable("backup")}
       (id, relay_id, target_kind, target_id, storage_id, artifact_kind,
        backup_mode, reason, status, name, object_key, repository_id,
-       consistency, batch_id, warnings, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?,
+       consistency, batch_id, schedule_id, warnings, created_by, created_at,
+       updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?, ?,
              JSON_ARRAY(), NULL, ?, ?)`,
     [
       backup.backupId,
@@ -1170,6 +1176,7 @@ const catalogScheduledBackup = Effect.fnUntraced(function* (
       backup.repositoryId,
       backup.consistency,
       backup.batchId,
+      backup.scheduleId,
       backup.createdAt,
       backup.now,
     ]
@@ -1240,6 +1247,7 @@ export const reserveScheduledBucketBackupsEffect = Effect.fn(
     taskId: string
   }>
   relayId: string
+  scheduleId: string
   storageId: string
 }) {
   const database = yield* Database
@@ -1278,6 +1286,7 @@ export const reserveScheduledBucketBackupsEffect = Effect.fn(
             objectKey,
             relayId: input.relayId,
             repositoryId: null,
+            scheduleId: input.scheduleId,
             storageId: input.storageId,
           })
           if (cataloged === "new") made.push(backup.backupId)
@@ -1950,6 +1959,7 @@ const backupCatalogColumns = `backup.id, backup.relay_id, backup.target_kind, ba
             backup.linked_from_backup_id, backup.linked_from_target_id,
             (SELECT legacy.legacy_id FROM ${databaseTable("instance_id")} legacy WHERE legacy.id = backup.linked_from_target_id) AS linked_from_legacy_id,
             backup.consistency, backup.batch_id,
+            (SELECT schedule.name FROM ${databaseTable("schedule")} schedule WHERE schedule.id = backup.schedule_id) AS schedule_name,
             backup.completed_at AS completed_at_ms,
             backup.created_at AS created_at_ms,
             task.id AS task_id, task.task_kind AS task_kind,
@@ -2040,6 +2050,7 @@ function backupCatalogRecordFromRow(
     reason: row.reason,
     relayId: row.relay_id,
     resticSnapshotId: row.restic_snapshot_id,
+    scheduleName: row.schedule_name,
     status: row.status,
     storageId: row.storage_id,
     targetId: row.target_id,

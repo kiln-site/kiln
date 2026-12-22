@@ -41,6 +41,7 @@ import {
   backupExportStateEffect,
 } from "@/effect/backups"
 import { listManagedDatabaseRecordsEffect } from "@/effect/managed-databases"
+import { attachRelayOwnersEffect } from "@/effect/relay-owners"
 import { loadBackupStorageEffect } from "@/backups/destinations/s3"
 import {
   backupDestinationRefusal,
@@ -147,7 +148,7 @@ export async function getBackupRunsPageHandler(
     }),
     { signal }
   )
-  const items = page.items.map(publicBackupRun)
+  const items = await publicBackupRuns(user, page.items)
   const last = items.at(-1)
   return {
     items,
@@ -188,8 +189,8 @@ export async function getBackupRunForQueryHandler(
     }),
     { signal }
   )
-  const item = page.items[0]
-  return item ? publicBackupRun(item) : null
+  const [item] = await publicBackupRuns(user, page.items)
+  return item ?? null
 }
 
 export async function syncBackupRunsHandler(
@@ -214,17 +215,34 @@ export async function syncBackupRunsHandler(
   return { synced: true as const }
 }
 
-function publicBackupRun(item: BackupCatalogPageRecord): BackupRun {
-  const { createdBy: _, objectKey: __, ...record } = item.record
-  return {
-    ...record,
-    artifacts: record.artifacts.map(
-      ({ objectKey: ___, ...artifact }) => artifact
-    ),
-    orderKey: { id: record.id, value: item.orderValue },
-    relayPresent: item.relayPresent,
-    tagIds: item.tagIds,
-  }
+async function publicBackupRuns(
+  user: AuthenticatedUser,
+  items: ReadonlyArray<BackupCatalogPageRecord>
+): Promise<Array<BackupRun>> {
+  const people = await runAppEffect(
+    "backups.people",
+    attachRelayOwnersEffect(
+      items.map(({ record }) => ({ createdBy: record.createdBy })),
+      false
+    )
+  )
+  return items.map((item, index) => {
+    const { createdBy, objectKey: _, scheduleName, ...record } = item.record
+    const person =
+      createdBy === user.id
+        ? (user.name ?? user.email)
+        : (people[index]?.ownerName ?? "Deleted user")
+    return {
+      ...record,
+      artifacts: record.artifacts.map(
+        ({ objectKey: __, ...artifact }) => artifact
+      ),
+      orderKey: { id: record.id, value: item.orderValue },
+      relayPresent: item.relayPresent,
+      startedBy: createdBy ? person : scheduleName,
+      tagIds: item.tagIds,
+    }
+  })
 }
 
 export async function getBackupPolicyHandler(

@@ -147,6 +147,11 @@ let go, and the database would end one. `hearth.database.deadlocks`, by
 
 A backup records its Relay, target kind and ID, artifact kind, reason, storage
 destination, byte size, SHA-256 digest, warnings, and lifecycle timestamps.
+It also records where it came from: the schedule that took it
+(`schedule_id`), which a Relay names in the `catalog` of a backup it made on
+its own, or the person who asked for it (`created_by`). The Backups page and
+`kiln backups list` name them; a schedule's backup from before Kiln kept
+which says only that it was scheduled.
 Backup tasks separately record create, restore, and delete execution. This
 keeps a successful artifact available while a later restore attempt is running
 or has failed.

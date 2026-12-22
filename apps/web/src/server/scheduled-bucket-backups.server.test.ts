@@ -305,6 +305,7 @@ const backups = () =>
     object_key: string | null
     reason: string
     relay_id: string
+    schedule_id: string | null
     storage_id: string | null
     target_id: string
     target_kind: string
@@ -335,6 +336,7 @@ describeMysql("A schedule's backups to a bucket", () => {
             id: backupId,
             reason: "scheduled",
             relay_id: relayId,
+            schedule_id: scheduleId,
             storage_id: storageId,
             target_id: server,
           })

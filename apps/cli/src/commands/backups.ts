@@ -128,7 +128,17 @@ const list = Command.make(
       return answer(found, ({ backups }) => {
         const listed = tableOr(
           "No backups found.",
-          ["CREATED", "STATUS", "MODE", "NAME", "TARGET", "DEST", "SIZE", "ID"],
+          [
+            "CREATED",
+            "STATUS",
+            "MODE",
+            "NAME",
+            "TARGET",
+            "DEST",
+            "SIZE",
+            "STARTED BY",
+            "ID",
+          ],
           backups.map((backup) => [
             backup.createdAt,
             status(backup),
@@ -137,6 +147,7 @@ const list = Command.make(
             `${backup.targetKind}:${backup.targetId}`,
             backup.destinations.join("+"),
             backup.bytes === null ? "-" : formatBytes(backup.bytes),
+            startedBy(backup),
             backup.id,
           ])
         )
@@ -190,6 +201,19 @@ function status(backup: (typeof CliBackups.Type)["backups"][number]): string {
     (backup.taskStatus === "queued" || backup.taskStatus === "running")
     ? "restoring"
     : backup.status
+}
+
+// "Nightly (schedule)", or whose restore or deletion it was taken before.
+const startedByKind: Record<string, string> = {
+  final_delete: "before deletion",
+  pre_restore: "before a restore",
+  scheduled: "schedule",
+}
+
+function startedBy(backup: (typeof CliBackups.Type)["backups"][number]): string {
+  const kind = startedByKind[backup.reason]
+  if (!kind) return backup.startedBy ?? "-"
+  return backup.startedBy ? `${backup.startedBy} (${kind})` : kind
 }
 
 const targets = Command.make(
