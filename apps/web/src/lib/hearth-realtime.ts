@@ -5,6 +5,7 @@ import type {
   QueryKey,
 } from "@tanstack/react-query"
 
+import { recoverPromise } from "@/effect/promise"
 import type {
   HearthRealtimeScope,
   HearthRealtimeTopic,
@@ -323,10 +324,12 @@ export async function refreshHearthRealtimeTopics(
   topics: ReadonlyArray<HearthRealtimeTopic>,
   scope?: HearthRealtimeScope,
   /** Reads the caller has already refreshed itself. */
-  skip?: (query: Query) => boolean
+  skip?: (query: Query) => boolean,
+  /** The backups that changed, when several did at once. */
+  backupIds = scope?.backupId ? [scope.backupId] : undefined
 ): Promise<void> {
   if (topics.includes("backups") || topics.includes("relays")) {
-    await refreshBackupRuns(queryClient, scope?.backupId)
+    await refreshBackupRuns(queryClient, backupIds)
   } else if (topics.includes("database-directory")) {
     await invalidateNameDependentBackupRuns(queryClient)
   }
@@ -380,13 +383,13 @@ export function invalidateNameDependentBackupRuns(
 }
 
 /**
- * Rereads cached backup run lists: with a run, patches that run into each
- * shown list; without one, restarts shown lists at their first page. Lists
- * not shown are marked stale.
+ * Rereads cached backup run lists: with runs, patches those into each shown
+ * list; without, restarts shown lists at their first page. Lists not shown
+ * are marked stale.
  */
 export async function refreshBackupRuns(
   queryClient: QueryClient,
-  backupId: string | undefined,
+  backupIds: ReadonlyArray<string> | undefined,
   predicate?: (query: Query) => boolean
 ): Promise<void> {
   const queries = queryClient.getQueryCache().findAll({
@@ -411,29 +414,44 @@ export async function refreshBackupRuns(
         })
         return
       }
-      if (!backupId) {
+      if (!backupIds) {
         await resetBackupRunsToFirstPage(queryClient, input)
         return
       }
-      const replacement = await getBackupRunForQuery({
-        data: { ...input, backupId },
-      })
+      const changes = await Promise.all(
+        backupIds.map(async (backupId) => ({
+          backupId,
+          replacement: await getBackupRunForQuery({
+            data: { ...input, backupId },
+          }),
+        }))
+      )
+      // A read under way, of the first page or the next, may have missed these
+      // changes and would write over them. `fetch` joins it.
+      while (query.state.fetchStatus === "fetching") {
+        await recoverPromise(
+          () => query.fetch(),
+          () => undefined
+        )
+      }
       const current = queryClient.getQueryData<
         InfiniteData<BackupRunsPage, string | null>
       >(query.queryKey)
-      const patch = patchBackupRunsData(
-        current,
-        backupId,
-        replacement,
-        input.sort
-      )
-      if (patch.kind === "reset") {
-        await resetBackupRunsToFirstPage(queryClient, input)
-        return
+      let next = current
+      for (const { backupId, replacement } of changes) {
+        const patch = patchBackupRunsData(
+          next,
+          backupId,
+          replacement,
+          input.sort
+        )
+        if (patch.kind === "reset") {
+          await resetBackupRunsToFirstPage(queryClient, input)
+          return
+        }
+        if (patch.kind === "update") next = patch.data
       }
-      if (patch.kind === "update") {
-        queryClient.setQueryData(query.queryKey, patch.data)
-      }
+      if (next !== current) queryClient.setQueryData(query.queryKey, next)
     })
   )
 }

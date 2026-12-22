@@ -16,18 +16,22 @@ const hearth = vi.hoisted(() => ({
   statuses: new Map<string, string>(),
   reading: Promise.resolve(),
 }))
-const run = (id: string) => ({
-  artifacts: [],
-  id,
-  orderKey: { id, value: id },
-  status: hearth.statuses.get(id),
-})
+type Filter = { data: { status?: "active" | null } }
+// The run as a list with this filter shows it, or null if it leaves it out.
+const run = (id: string, { data }: Filter) => {
+  const status = hearth.statuses.get(id)
+  return data.status === "active" && status !== "running"
+    ? null
+    : { artifacts: [], id, orderKey: { id, value: id }, status }
+}
 vi.mock("@/server/backups", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  getBackupRunForQuery: async ({ data }: { data: { backupId: string } }) =>
-    run(data.backupId),
-  getBackupRunsPage: async () => {
-    const page = { items: ids.map(run), nextCursor: null }
+  getBackupRunForQuery: async (
+    query: Filter & { data: { backupId: string } }
+  ) => run(query.data.backupId, query),
+  getBackupRunsPage: async (query: Filter) => {
+    const items = ids.flatMap((id) => run(id, query) ?? [])
+    const page = { items, nextCursor: null }
     await hearth.reading
     return page
   },
@@ -39,7 +43,7 @@ beforeEach(() => {
 })
 
 /** A page's list, and the stream that tells it a backup finished. */
-function openList() {
+function openList(status?: "active") {
   const stream = new EventTarget()
   class Source {
     addEventListener = stream.addEventListener.bind(stream)
@@ -52,6 +56,7 @@ function openList() {
     direction: "desc",
     search: "",
     sort: "createdAt",
+    status,
   })
   const list = new InfiniteQueryObserver(queryClient, options)
   const epoch = crypto.randomUUID()
@@ -138,6 +143,26 @@ test("a backup that finishes while its page loads shows as finished", async () =
         "running",
         "running",
       ])
+    )
+  } finally {
+    page.close()
+  }
+})
+
+test("a backup that finishes while the Active list loads leaves it", async () => {
+  const page = openList("active")
+  let respond = () => {}
+  hearth.reading = new Promise((resolve) => {
+    respond = resolve
+  })
+  try {
+    // The page has opened, and its table waits for the first rows.
+    page.show()
+    page.finish(second)
+    await new Promise((resolve) => setTimeout(resolve))
+    respond()
+    await vi.waitFor(() =>
+      expect(page.statuses()).toEqual(["running", "running", "running"])
     )
   } finally {
     page.close()

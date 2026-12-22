@@ -75,10 +75,9 @@ interface RunningRealtimeSync {
 
 let runningSync: RunningRealtimeSync | null = null
 
-// Changes to the same thing share one refresh. Each backup is its own, since
-// only that backup is reread.
-const scopeKey = (scope: HearthRealtimeScope) =>
-  [scope.relayId, scope.instanceId, scope.databaseId, scope.backupId]
+// Changes to the same thing share one refresh.
+const scopeKey = (scope: HearthRealtimeScope, backup = scope.backupId) =>
+  [scope.relayId, scope.instanceId, scope.databaseId, backup]
     .map((id) => id ?? "*")
     .join(":")
 
@@ -231,14 +230,18 @@ export function startRealtimeSync(
       const grouped = new Map<
         string,
         {
+          backupIds?: Array<string>
           recovery: boolean
           scope?: HearthRealtimeScope
           topics: Array<(typeof hearthRealtimeTopics)[number]>
         }
       >()
       for (const refresh of next) {
+        const backupId = refresh.scope?.backupId
+        // Backups that changed together are patched in one refresh, so what
+        // else they touch is reread once.
         const key = refresh.scope
-          ? scopeKey(refresh.scope)
+          ? scopeKey(refresh.scope, backupId && "each")
           : refresh.recovery
             ? "recovery"
             : "*"
@@ -248,18 +251,20 @@ export function startRealtimeSync(
           topics: [],
         }
         group.topics.push(refresh.topic)
+        if (backupId) (group.backupIds ??= []).push(backupId)
         grouped.set(key, group)
       }
       return recoverPromise(
         () =>
           Promise.all(
             [...grouped.values()].map(
-              ({ recovery: recovered, scope: nextScope, topics }) =>
+              ({ backupIds, recovery: recovered, scope: nextScope, topics }) =>
                 refreshHearthRealtimeTopics(
                   queryClient,
                   topics,
                   nextScope,
-                  recovered ? skipStreamRecoveryReads : undefined
+                  recovered ? skipStreamRecoveryReads : undefined,
+                  backupIds
                 )
             )
           ).then(() => {
