@@ -19,7 +19,7 @@ import type {
 import { Effect } from "effect"
 
 import type { RelayConfig } from "./config.js"
-import type { DockerEngine } from "./docker-engine.js"
+import type { DockerContainerSummary, DockerEngine } from "./docker-engine.js"
 import { instanceIdFrom } from "./instance-keys.js"
 import { APP_SERVICE, relayOwnsLabels } from "./relay-resources.js"
 import { containerResourceLimits } from "./resource-limits.js"
@@ -60,6 +60,7 @@ const NO_STORAGE: RelayInstanceResources["storage"] = {
 export class WorkloadResources {
   readonly #config: Pick<RelayConfig, "resourceNamespace">
   readonly #engine: DockerEngine
+  readonly #listed: (listed: ReadonlyArray<DockerContainerSummary>) => void
   #containers: ReadonlyArray<WorkloadContainer> = []
   #listing = false
   readonly #limits = new Map<
@@ -73,10 +74,13 @@ export class WorkloadResources {
 
   constructor(
     config: Pick<RelayConfig, "resourceNamespace">,
-    engine: DockerEngine
+    engine: DockerEngine,
+    /** Hears of each listing, for what else follows these containers. */
+    listed: (listed: ReadonlyArray<DockerContainerSummary>) => void
   ) {
     this.#config = config
     this.#engine = engine
+    this.#listed = listed
   }
 
   /**
@@ -97,6 +101,7 @@ export class WorkloadResources {
             this.#containers = listed.flatMap((container) =>
               this.#workloadContainer(container)
             )
+            this.#listed(listed)
             this.#sample()
           }),
           // Observational: Docker being away keeps the last samples.

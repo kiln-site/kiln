@@ -40,14 +40,26 @@ export const notificationScopeLabels = {
 
 /** What a person can turn off about one resource, by what it can send. */
 export const resourceNotificationKinds = {
-  app: ["app.deployed", "instance.image-update", "security.report"],
+  app: [
+    "instance.unhealthy",
+    "app.deployed",
+    "instance.backup-failed",
+    "instance.image-update",
+    "security.report",
+  ],
   database: [
+    "instance.unhealthy",
+    "instance.deploy-failed",
+    "instance.backup-failed",
     "resource.disk-limit",
     "instance.image-update",
     "instance.brick-update",
     "security.report",
   ],
   instance: [
+    "instance.unhealthy",
+    "instance.deploy-failed",
+    "instance.backup-failed",
     "instance.image-update",
     "instance.brick-update",
     "security.report",
@@ -100,9 +112,24 @@ export const notificationPreferenceGroups = [
     id: "instances",
     kinds: [
       {
+        description: "An instance is down or fails its health check.",
+        kind: "instance.unhealthy",
+        label: "Health",
+      },
+      {
         description: "Someone else or Kiln deployed an App.",
         kind: "app.deployed",
         label: "Deployments",
+      },
+      {
+        description: "A game server or database couldn't be deployed.",
+        kind: "instance.deploy-failed",
+        label: "Failed deployments",
+      },
+      {
+        description: "An instance's backup, or a copy of it, failed.",
+        kind: "instance.backup-failed",
+        label: "Failed backups",
       },
       {
         description: "An instance's image has a newer version.",
@@ -219,6 +246,9 @@ const allKinds: ReadonlyArray<NotificationKind> = [
   "app.deployed",
   "security.report",
   "resource.migration",
+  "instance.unhealthy",
+  "instance.deploy-failed",
+  "instance.backup-failed",
 ] satisfies ReadonlyArray<NotificationKind>
 
 const storedKindSchema = z.object({

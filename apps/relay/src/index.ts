@@ -342,6 +342,7 @@ import type { RelayAction } from "./permissions.js"
 import { normalizeSourceCidrs } from "./source-policy.js"
 import { withRemoteFileSource } from "./remote-file-source.js"
 import { RelaySnapshotHub } from "./snapshot-hub.js"
+import { WorkloadHealth } from "./workload-health.js"
 import { WorkloadResources } from "./workload-resources.js"
 import { retainProvisioningInstances } from "./instance-mutation-snapshot.js"
 import { readRecoveryCode } from "./recovery-code-input.js"
@@ -1162,7 +1163,12 @@ const snapshotHub = new RelaySnapshotHub(relaySnapshot)
 snapshotHub.subscribe(reportRelayMemoryMetrics, false)
 // Apps' and databases' usage, sampled as game servers' are, on the same
 // loop, so their history covers the same minutes.
-const workloadResources = new WorkloadResources(config, relayEngine)
+const workloadHealth = new WorkloadHealth(config, relayEngine, (appId) =>
+  apps.deploying(appId)
+)
+const workloadResources = new WorkloadResources(config, relayEngine, (listed) =>
+  workloadHealth.observe(listed)
+)
 snapshotHub.subscribe(() => workloadResources.tick(), false)
 const provisioningManager = await runRelayEffect(
   "relay.startup.provisioning",
@@ -2493,7 +2499,9 @@ async function relaySnapshot() {
       status: placeholder.status,
     }
   })
+  const health = workloadHealth.current()
   return {
+    ...(health && { health: [...health] }),
     node: { ...node, updates },
     instances: retainProvisioningInstances(
       [...instancesWithProvisioning, ...provisioningById.values()],
@@ -2716,9 +2724,9 @@ async function executeControlRequest(
       return { tls: activeTls !== null }
     }
     case "relay.snapshot": {
-      // Hearth reads updates from the pushed snapshots and keeps them from
-      // browsers; this read is passed on as is.
-      const { node, ...snapshot } = await snapshotHub.read()
+      // Hearth reads updates and health from the pushed snapshots and keeps
+      // them from browsers; this read is passed on as is.
+      const { health: _health, node, ...snapshot } = await snapshotHub.read()
       const { updates: _updates, ...readable } = node
       return { ...snapshot, node: readable }
     }

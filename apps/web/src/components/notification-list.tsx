@@ -2,21 +2,7 @@ import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { QueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import {
-  ArrowRightLeft,
-  Bell,
-  ChevronDown,
-  CloudUpload,
-  DatabaseBackup,
-  HardDrive,
-  PackageCheck,
-  PackagePlus,
-  Rocket,
-  ShieldAlert,
-  UserMinus,
-  UserPlus,
-  X,
-} from "lucide-react"
+import { Bell, ChevronDown, PackagePlus, X } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -27,6 +13,7 @@ import {
 } from "@workspace/ui/components/dropdown-menu"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { notificationIcons } from "@/components/notification-icons"
 import { RelativeTime } from "@/components/relative-time"
 import {
   notificationGroupKey,
@@ -47,7 +34,6 @@ import {
 import { showNotificationFailure } from "@/components/use-notifications"
 import type {
   KilnNotification,
-  NotificationContent,
   NotificationResource,
 } from "@/lib/notifications"
 import {
@@ -496,23 +482,6 @@ function OpenResourceMenu({
 function selectPlatformAdmin(capabilities: { isPlatformAdmin: boolean }) {
   return capabilities.isPlatformAdmin
 }
-
-const notificationIcons = {
-  "access.invited": UserPlus,
-  "access.removed": UserMinus,
-  "kiln.release": Rocket,
-  "kiln.updated": PackageCheck,
-  "kiln.backup-overdue": DatabaseBackup,
-  "resource.disk-limit": HardDrive,
-  "instance.image-update": PackagePlus,
-  "instance.brick-update": PackagePlus,
-  "app.deployed": CloudUpload,
-  "security.report": ShieldAlert,
-  "resource.migration": ArrowRightLeft,
-} satisfies Record<
-  NotificationContent["kind"],
-  React.ComponentType<{ className?: string }>
->
 
 export function NotificationsEmptyState({ retry }: { retry?: () => void }) {
   return (

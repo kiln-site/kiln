@@ -44,6 +44,12 @@ import {
   startIconDetection,
   stopIconDetection,
 } from "./lib/icon-detection.server"
+import {
+  failedBackupsSource,
+  failedDeploymentsSource,
+  instanceHealthSource,
+} from "./alerts/instance-sources.server"
+import { startAlerts } from "./alerts/worker.server"
 import { startDiskLimitWarnings } from "./lib/disk-limit-warnings.server"
 import { startNotificationPushes } from "./lib/notification-pushes.server"
 import { startDnsWorker } from "./lib/dns-worker.server"
@@ -213,6 +219,11 @@ forkAppEffect(
 )
 startKilnUpdateNotifications()
 startDiskLimitWarnings()
+startAlerts([
+  instanceHealthSource,
+  failedDeploymentsSource,
+  failedBackupsSource,
+])
 startNotificationPushes()
 startBackupMaintenance()
 startDnsWorker()

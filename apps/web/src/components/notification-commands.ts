@@ -111,6 +111,12 @@ export function notificationCommands(
     }
     case "access.removed":
       return []
+    case "instance.unhealthy":
+      return open(notificationHref(content, platformAdmin))
+    case "instance.deploy-failed":
+      return open(notificationHref(content, platformAdmin), "Logs")
+    case "instance.backup-failed":
+      return open(notificationHref(content, platformAdmin), "Backups")
     case "resource.disk-limit":
       return open(notificationHref(content, platformAdmin), "Limits")
     // Taken or passed over from its page, which shows what it would change.

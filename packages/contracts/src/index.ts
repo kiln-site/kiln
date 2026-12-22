@@ -85,6 +85,7 @@ import {
   serviceResourceLimitsSchema,
 } from "./resource-limits.js"
 import { healthCheckSchema } from "./health-check.js"
+import { instanceHealthSchema } from "./instance-health.js"
 import {
   databaseReadRequestSchema,
   databaseWriteRequestSchema,
@@ -141,6 +142,7 @@ export * from "./database-engines.js"
 export * from "./instance-limits.js"
 export * from "./resource-limits.js"
 export * from "./health-check.js"
+export * from "./instance-health.js"
 export * from "./relay-capacity.js"
 export * from "./database-login.js"
 export * from "./app-bricks.js"
@@ -2331,6 +2333,13 @@ const relaySnapshotRelaySchema = z.object({
 })
 
 export const relaySnapshotSchema = z.object({
+  /**
+   * Its Apps' and databases' health, once it has looked. A game server's is
+   * read from its own entry (`gameServerHealth`). Hearth keeps these from
+   * browsers. Optional too so an outdated Relay's snapshot parses while it
+   * updates.
+   */
+  health: z.array(instanceHealthSchema).optional(),
   node: relayNodeSchema,
   instances: z.array(relayInstanceSchema),
   relay: relaySnapshotRelaySchema.optional(),
@@ -2344,6 +2353,8 @@ export const relaySnapshotSchema = z.object({
  */
 export const relaySnapshotDeltaSchema = z.object({
   deletedInstanceIds: z.array(relayInstanceSchema.shape.id),
+  /** All of it, when any changed. */
+  health: z.array(instanceHealthSchema).optional(),
   instances: z.array(relayInstanceSchema),
   node: relayNodeSchema.optional(),
   relay: relaySnapshotRelaySchema.optional(),
@@ -2953,10 +2964,14 @@ export function createRelaySnapshotDelta(
   const relay = jsonValueEqual(previous.relay, next.relay)
     ? undefined
     : next.relay
+  const health = jsonValueEqual(previous.health, next.health)
+    ? undefined
+    : next.health
 
   if (
     instances.length === 0 &&
     deletedInstanceIds.length === 0 &&
+    !health &&
     !node &&
     !relay
   ) {
@@ -2964,6 +2979,7 @@ export function createRelaySnapshotDelta(
   }
   return {
     deletedInstanceIds,
+    ...(health ? { health } : {}),
     instances,
     ...(node ? { node } : {}),
     ...(relay ? { relay } : {}),

@@ -1,3 +1,5 @@
+import { instanceKind } from "@workspace/contracts/instance-kind"
+
 import type {
   KilnNotification,
   MigratedNotificationResource,
@@ -42,6 +44,16 @@ export function deploymentsHref(resource: NotificationResource) {
   return `/infra/deployments?${search}`
 }
 
+function failedBackupsHref({ id, relayId, type }: NotificationResource) {
+  const search = new URLSearchParams({
+    kind: instanceKind(type),
+    relay: relayId,
+    server: id,
+    status: "failed",
+  })
+  return `/backups/runs?${search}`
+}
+
 export function securityReportHref(
   resources: ReadonlyArray<NotificationResource>,
   platformAdmin: boolean
@@ -83,6 +95,12 @@ export function notificationHref(
       return content.status === "failed"
         ? `${notificationResourceHref(content.resource)}/logs?stream=deployment`
         : notificationResourceHref(content.resource)
+    case "instance.unhealthy":
+      return notificationResourceHref(content.resource)
+    case "instance.deploy-failed":
+      return `${notificationResourceHref(content.resource)}/logs${content.resource.type === "instance" ? "" : "?stream=deployment"}`
+    case "instance.backup-failed":
+      return failedBackupsHref(content.resource)
     case "security.report":
       return securityReportHref(content.resources, platformAdmin)
     case "resource.migration":

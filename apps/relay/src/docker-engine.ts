@@ -68,6 +68,8 @@ export interface DockerContainerSummary {
     readonly Type: string
   }> | null
   readonly State: string
+  /** As `docker ps` says it: `Up 5 minutes (healthy)`, `Exited (1) …`. */
+  readonly Status?: string
   readonly Mounts?: ReadonlyArray<DockerMount>
 }
 

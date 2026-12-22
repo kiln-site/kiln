@@ -494,6 +494,32 @@ export function publishNotificationChange(userIds: ReadonlyArray<string>) {
 
 type InboxViewer = Pick<AuthenticatedUser, "id" | "adminView">
 
+/**
+ * What the user can read by their own grants, whatever their role: on whole
+ * Relays, and single resources elsewhere. `reads` decides for one.
+ */
+export const readableResourcesEffect = Effect.fnUntraced(function* (
+  userId: string
+) {
+  const grants = yield* loadResourceGrantsEffect(userId)
+  return {
+    reads: ({ type, relayId, id }: NotificationResource) =>
+      grants.some(
+        (grant) =>
+          grant.relayId === relayId &&
+          (grant.resourceType === "relay" ||
+            (grant.resourceType === type && grant.resourceId === id)) &&
+          grant.permissions.includes(`${type}.read`)
+      ),
+    relayIds: grants.flatMap((grant) =>
+      grant.resourceType === "relay" ? [grant.relayId] : []
+    ),
+    resourceIds: grants.flatMap((grant) =>
+      grant.resourceType === "relay" ? [] : [grant.resourceId]
+    ),
+  }
+})
+
 // Invitations, removals and transfers are addressed to the person. Other
 // alerts may have arrived solely because they administer the platform.
 const personalInbox = Effect.fnUntraced(function* (
@@ -501,15 +527,7 @@ const personalInbox = Effect.fnUntraced(function* (
   rows: KilnNotification[]
 ) {
   if (!rows.length) return rows
-  const grants = yield* loadResourceGrantsEffect(userId)
-  const readable = ({ type, relayId, id }: NotificationResource) =>
-    grants.some(
-      (grant) =>
-        grant.relayId === relayId &&
-        (grant.resourceType === "relay" ||
-          (grant.resourceType === type && grant.resourceId === id)) &&
-        grant.permissions.includes(`${type}.read`)
-    )
+  const { reads: readable } = yield* readableResourcesEffect(userId)
   return rows.filter(({ content }) => {
     switch (content.kind) {
       case "access.invited":

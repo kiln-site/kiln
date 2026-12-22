@@ -1,0 +1,296 @@
+import {
+  describeBackupFailure,
+  knownBackupFailureCode,
+  scopeType,
+  type InstanceHealth,
+  type ResourceType,
+} from "@workspace/contracts"
+import type { RowDataPacket } from "mysql2/promise"
+import { Clock, Effect } from "effect"
+
+import type { AlertCondition } from "@/alerts/decisions"
+import type { AlertSource } from "@/alerts/worker.server"
+import { Database } from "@/effect/database"
+import { databaseTable } from "@/lib/database-config"
+import type { NotificationResource } from "@/lib/notifications"
+import { relayInstanceHealth } from "@/lib/relay-connection"
+import { listPersistedRelaysEffect } from "@/lib/relay-registry"
+
+const minute = 60_000
+const day = 86_400_000
+
+// How far back a failure still counts, and how recent it must be to open an
+// alert, so a Hearth that starts watching doesn't tell of old ones.
+const failureWindow = 30 * day
+export const backupFailureWindow = failureWindow
+const failureIsNews = 3 * day
+
+interface NamedRow extends RowDataPacket {
+  id: string
+  name: string
+}
+
+/** The names of these instances, of any kind. One Hearth lacks is left out. */
+export const instanceNamesEffect = Effect.fnUntraced(function* (
+  ids: ReadonlyArray<string>
+) {
+  if (!ids.length) return new Map<string, string>()
+  const database = yield* Database
+  const list = ids.map(() => "?").join(", ")
+  const rows = yield* database.queryRows<NamedRow>(
+    "alerts.instanceNames",
+    `SELECT app_id AS id, name FROM ${databaseTable("app")}
+      WHERE app_id IN (${list})
+     UNION ALL
+     SELECT database_id, name FROM ${databaseTable("database")}
+      WHERE database_id IN (${list})
+     UNION ALL
+     SELECT instance_id, COALESCE(display_name, source_name, instance_id)
+       FROM ${databaseTable("instance")}
+      WHERE instance_id IN (${list})`,
+    [...ids, ...ids, ...ids]
+  )
+  return new Map(rows.map(({ id, name }) => [id, name]))
+})
+
+const unhealthyKey = (relayId: string, id: string) =>
+  `instance.unhealthy:${relayId}:${id}`
+
+/** Instances failing their health check, or down when nobody stopped them. */
+export const instanceHealthSource: AlertSource = {
+  every: "15 seconds",
+  kinds: ["instance.unhealthy"],
+  name: "instance health",
+  patience: { opensAfterMs: minute, recoversAfterMs: minute },
+  read: Effect.gen(function* () {
+    const relays = (yield* listPersistedRelaysEffect()).filter(
+      ({ enabled }) => enabled
+    )
+    const health = new Map<string, InstanceHealth["state"]>()
+    const silent = new Set<string>()
+    const wrong: Array<InstanceHealth & { relayId: string }> = []
+    for (const { id: relayId } of relays) {
+      const reported = relayInstanceHealth(relayId)
+      if (!reported) silent.add(relayId)
+      for (const instance of reported ?? []) {
+        health.set(unhealthyKey(relayId, instance.id), instance.state)
+        if (instance.state === "down" || instance.state === "unhealthy")
+          wrong.push({ ...instance, relayId })
+      }
+    }
+    const names = yield* instanceNamesEffect(wrong.map(({ id }) => id))
+    return {
+      conditions: wrong.flatMap((instance): Array<AlertCondition> => {
+        const { id, reason, relayId, service, state, type } = instance
+        const name = names.get(id)
+        // Not one of Hearth's, such as an App whose delete didn't finish.
+        if (name === undefined) return []
+        return [
+          {
+            key: unhealthyKey(relayId, id),
+            news: true,
+            subject: {
+              detail: service && reason ? `${service}: ${reason}` : reason,
+              kind: "instance.unhealthy",
+              resource: { id, name, relayId, type },
+              state: state === "down" ? "down" : "unhealthy",
+            },
+          },
+        ]
+      }),
+      outcome: (key) => {
+        if (silent.has(key.split(":")[1] ?? "")) return "unknown"
+        switch (health.get(key)) {
+          case "healthy":
+            return "recovered"
+          case "starting":
+            return "unknown"
+          default:
+            return "ended"
+        }
+      },
+    }
+  }),
+}
+
+interface FailedDeploymentRow extends RowDataPacket {
+  finished_at: number | string | null
+  instance_id: string
+  instance_kind: "app" | "database" | "server"
+  relay_id: string
+  triggered_by: string | null
+}
+
+/** Instances whose newest deployment failed. */
+export const failedDeploymentsSource: AlertSource = {
+  every: "30 seconds",
+  kinds: ["instance.deploy-failed"],
+  name: "deployments",
+  patience: { opensAfterMs: 0, recoversAfterMs: 0 },
+  read: Effect.gen(function* () {
+    const database = yield* Database
+    const now = yield* Clock.currentTimeMillis
+    const table = databaseTable("deployment")
+    const rows = yield* database.queryRows<FailedDeploymentRow>(
+      "alerts.failedDeployments",
+      `SELECT failed.instance_kind, failed.instance_id, failed.relay_id,
+              failed.triggered_by, failed.finished_at
+         FROM ${table} failed
+        WHERE failed.status = 'failed'
+          AND failed.instance_kind IN ('app', 'database', 'server')
+          AND failed.started_at > ?
+          AND NOT EXISTS (
+            SELECT 1 FROM ${table} newer
+             WHERE newer.instance_kind = failed.instance_kind
+               AND newer.instance_id = failed.instance_id
+               AND newer.started_at > failed.started_at
+               AND newer.status IN ('succeeded', 'failed')
+          )`,
+      [now - failureWindow]
+    )
+    return yield* failuresReading(
+      "instance.deploy-failed",
+      rows.map((row) => ({
+        actorUserId: row.triggered_by,
+        at: Number(row.finished_at ?? 0),
+        detail: null,
+        id: row.instance_id,
+        relayId: row.relay_id,
+        type: scopeType(row.instance_kind),
+      })),
+      now
+    )
+  }),
+}
+
+interface FailedBackupRow extends RowDataPacket {
+  completed_at: number | string | null
+  error_code: string | null
+  relay_id: string
+  target_id: string
+  target_kind: "platform" | "volume" | ResourceType
+}
+
+/**
+ * The newest finished backup of everything backed up, where it or one of its
+ * copies failed, newest first. One somebody cancelled says nothing either
+ * way.
+ */
+export const failedBackupsEffect = Effect.fnUntraced(function* (since: number) {
+  const database = yield* Database
+  const backup = databaseTable("backup")
+  const cancelled = (alias: string) => `EXISTS (
+    SELECT 1 FROM ${databaseTable("backup_task")} task
+     WHERE task.backup_id = ${alias}.id AND task.task_kind = 'create'
+       AND task.status = 'cancelled')`
+  return yield* database.queryRows<FailedBackupRow>(
+    "alerts.failedBackups",
+    `SELECT failed.relay_id, failed.target_kind, failed.target_id,
+            failed.completed_at,
+            (SELECT MAX(artifact.error_code)
+               FROM ${databaseTable("backup_artifact")} artifact
+              WHERE artifact.backup_id = failed.id
+                AND artifact.status = 'failed') AS error_code
+       FROM ${backup} failed
+      WHERE failed.created_at > ?
+        AND failed.status IN ('available', 'failed')
+        AND (failed.status = 'failed' OR EXISTS (
+          SELECT 1 FROM ${databaseTable("backup_artifact")} copy
+           WHERE copy.backup_id = failed.id AND copy.status = 'failed'))
+        AND NOT ${cancelled("failed")}
+        AND NOT EXISTS (
+          SELECT 1 FROM ${backup} newer
+           WHERE newer.relay_id = failed.relay_id
+             AND newer.target_kind = failed.target_kind
+             AND newer.target_id = failed.target_id
+             AND newer.created_at > failed.created_at
+             AND newer.status NOT IN ('queued', 'running')
+             AND NOT ${cancelled("newer")}
+        )
+      ORDER BY failed.created_at DESC`,
+    [since]
+  )
+})
+
+/**
+ * The instance a backup is of. An App's are of the volumes it owns, whose
+ * IDs start with its own; any other volume, and Kiln itself, are of none.
+ */
+export function backedUpInstance({
+  target_id: id,
+  target_kind: kind,
+}: Pick<FailedBackupRow, "target_id" | "target_kind">) {
+  if (kind === "platform") return null
+  if (kind !== "volume") return { id, type: kind }
+  const [appId, key] = id.split("/")
+  return appId && key ? ({ id: appId, type: "app" } as const) : null
+}
+
+/** Why a backup failed, in a few words, when Kiln knows. */
+export function backupFailureTitle(errorCode: string | null) {
+  const code = knownBackupFailureCode(errorCode)
+  return code && describeBackupFailure(code, null).title
+}
+
+/** Instances whose newest backup failed, or one of its copies did. */
+export const failedBackupsSource: AlertSource = {
+  every: "1 minute",
+  kinds: ["instance.backup-failed"],
+  name: "instance backups",
+  patience: { opensAfterMs: 0, recoversAfterMs: 0 },
+  read: Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis
+    const rows = yield* failedBackupsEffect(now - backupFailureWindow)
+    return yield* failuresReading(
+      "instance.backup-failed",
+      rows.flatMap((row) => {
+        const target = backedUpInstance(row)
+        return target
+          ? [
+              {
+                ...target,
+                at: Number(row.completed_at ?? 0),
+                detail: backupFailureTitle(row.error_code),
+                relayId: row.relay_id,
+              },
+            ]
+          : []
+      }),
+      now
+    )
+  }),
+}
+
+// What's wrong with instances whose newest of something failed. It's over
+// once a newer one works.
+const failuresReading = Effect.fnUntraced(function* (
+  kind: "instance.backup-failed" | "instance.deploy-failed",
+  failures: ReadonlyArray<{
+    actorUserId?: string | null
+    at: number
+    detail: string | null
+    id: string
+    relayId: string
+    type: ResourceType
+  }>,
+  now: number
+) {
+  const names = yield* instanceNamesEffect(failures.map(({ id }) => id))
+  return {
+    conditions: failures.flatMap((failure): Array<AlertCondition> => {
+      const { actorUserId, at, detail, id, relayId, type } = failure
+      const name = names.get(id)
+      if (name === undefined) return []
+      const resource: NotificationResource = { id, name, relayId, type }
+      return [
+        {
+          actorUserId,
+          key: `${kind}:${relayId}:${id}`,
+          news: now - at < failureIsNews,
+          subject: { detail, kind, resource },
+        },
+      ]
+    }),
+    outcome: () => "recovered" as const,
+  }
+})

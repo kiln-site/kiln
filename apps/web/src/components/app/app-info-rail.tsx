@@ -134,7 +134,9 @@ export function AppInfoRail({ app }: { app: App }) {
         kinds={
           app.permissions.includes("app.manage")
             ? resourceNotificationKinds.app
-            : noNotificationKinds
+            : app.permissions.includes("app.read")
+              ? readerNotificationKinds
+              : noNotificationKinds
         }
         resource={notificationResource}
       />
@@ -143,6 +145,11 @@ export function AppInfoRail({ app }: { app: App }) {
 }
 
 const noNotificationKinds: ReadonlyArray<NotificationKind> = []
+// Its deployments, updates and vulnerabilities are for those who manage it.
+const readerNotificationKinds: ReadonlyArray<NotificationKind> = [
+  "instance.unhealthy",
+  "instance.backup-failed",
+]
 
 // The app's variables, counted, opening the .env editor. Only those who
 // manage the app get its environment at all.
