@@ -1,0 +1,145 @@
+import { InfiniteQueryObserver } from "@tanstack/react-query"
+import { beforeEach, expect, test, vi } from "vite-plus/test"
+
+import { getRelayInstancesCollection } from "@/lib/collections/relay-instances"
+import { createAppClients } from "@/lib/query-client"
+import { backupRunsInfiniteQueryOptions } from "@/lib/query-options"
+import { startRealtimeSync } from "@/lib/realtime-sync"
+
+const relayId = "a".repeat(12)
+const ids = Array.from({ length: 4 }, () => crypto.randomUUID())
+const [first, second, ...others] = ids
+
+// Hearth's own records, read as its server functions would. `reading` holds
+// back a list page after it was read, like a slow response.
+const hearth = vi.hoisted(() => ({
+  statuses: new Map<string, string>(),
+  reading: Promise.resolve(),
+}))
+const run = (id: string) => ({
+  artifacts: [],
+  id,
+  orderKey: { id, value: id },
+  status: hearth.statuses.get(id),
+})
+vi.mock("@/server/backups", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getBackupRunForQuery: async ({ data }: { data: { backupId: string } }) =>
+    run(data.backupId),
+  getBackupRunsPage: async () => {
+    const page = { items: ids.map(run), nextCursor: null }
+    await hearth.reading
+    return page
+  },
+}))
+
+beforeEach(() => {
+  hearth.reading = Promise.resolve()
+  hearth.statuses = new Map(ids.map((id) => [id, "running"]))
+})
+
+/** A page's list, and the stream that tells it a backup finished. */
+function openList() {
+  const stream = new EventTarget()
+  class Source {
+    addEventListener = stream.addEventListener.bind(stream)
+    removeEventListener = stream.removeEventListener.bind(stream)
+    close() {}
+  }
+  vi.stubGlobal("EventSource", Source)
+  const { dbClient, queryClient } = createAppClients()
+  const options = backupRunsInfiniteQueryOptions({
+    direction: "desc",
+    search: "",
+    sort: "createdAt",
+  })
+  const list = new InfiniteQueryObserver(queryClient, options)
+  const epoch = crypto.randomUUID()
+  const stopSync = startRealtimeSync(
+    queryClient,
+    getRelayInstancesCollection(dbClient),
+    { renderCursor: { epoch, sequence: 0 } }
+  )
+  let sequence = 0
+  const send = (event: object) =>
+    stream.dispatchEvent(
+      new MessageEvent("kiln", {
+        data: JSON.stringify({ epoch, sequence: ++sequence, ...event }),
+      })
+    )
+  send({ type: "reset", clear: false, hearth: true })
+  let stopList = () => {}
+  return {
+    close() {
+      stopList()
+      stopSync()
+      vi.unstubAllGlobals()
+      queryClient.clear()
+    },
+    finish(id: string) {
+      hearth.statuses.set(id, "available")
+      send({
+        type: "collections.invalidate",
+        scope: { backupId: id, relayId },
+        topics: ["backups"],
+      })
+    },
+    options,
+    queryClient,
+    show() {
+      stopList = list.subscribe(() => {})
+    },
+    statuses: () =>
+      list
+        .getCurrentResult()
+        .data?.pages.flatMap((page) => page.items.map(({ status }) => status)),
+  }
+}
+
+test("backups that finish together all show as finished", async () => {
+  const page = openList()
+  try {
+    page.show()
+    await vi.waitFor(() =>
+      expect(page.statuses()).toEqual(ids.map(() => "running"))
+    )
+    // Seen once the stream has settled, so the rest arrive as live changes.
+    page.finish(first)
+    await vi.waitFor(() => expect(page.statuses()).toContain("available"))
+    for (const id of [second, ...others]) page.finish(id)
+    await vi.waitFor(() =>
+      expect(page.statuses()).toEqual(ids.map(() => "available"))
+    )
+  } finally {
+    page.close()
+  }
+})
+
+test("a backup that finishes while its page loads shows as finished", async () => {
+  const page = openList()
+  let respond = () => {}
+  hearth.reading = new Promise((resolve) => {
+    respond = resolve
+  })
+  try {
+    // As hovering or clicking the link does, before the table is there.
+    const loading = page.queryClient.prefetchInfiniteQuery(page.options)
+    page.finish(second)
+    hearth.reading = Promise.resolve()
+    // The change is handled before the first read's old answer arrives.
+    await new Promise((resolve) => setTimeout(resolve))
+    respond()
+    await loading
+    page.show()
+    await vi.waitFor(() =>
+      expect(page.statuses()).toEqual([
+        "running",
+        "available",
+        "running",
+        "running",
+      ])
+    )
+  } finally {
+    page.close()
+  }
+})

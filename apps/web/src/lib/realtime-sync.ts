@@ -75,6 +75,13 @@ interface RunningRealtimeSync {
 
 let runningSync: RunningRealtimeSync | null = null
 
+// Changes to the same thing share one refresh. Each backup is its own, since
+// only that backup is reread.
+const scopeKey = (scope: HearthRealtimeScope) =>
+  [scope.relayId, scope.instanceId, scope.databaseId, scope.backupId]
+    .map((id) => id ?? "*")
+    .join(":")
+
 const skipStreamRecoveryReads = (query: Query) =>
   rereadByStreamRecovery(query.queryKey)
 
@@ -207,10 +214,11 @@ export function startRealtimeSync(
         unscoped.recovery = false
         continue
       }
-      pendingHearthRefreshes.set(
-        `${topic}:${scope.relayId}:${scope.instanceId ?? "*"}:${scope.databaseId ?? "*"}`,
-        { recovery: false, scope, topic }
-      )
+      pendingHearthRefreshes.set(`${topic}:${scopeKey(scope)}`, {
+        recovery: false,
+        scope,
+        topic,
+      })
     }
     if (refreshingHearth) return refreshingHearth
     if (hearthRefreshRetry) return Promise.resolve()
@@ -230,7 +238,7 @@ export function startRealtimeSync(
       >()
       for (const refresh of next) {
         const key = refresh.scope
-          ? `${refresh.scope.relayId}:${refresh.scope.instanceId ?? "*"}:${refresh.scope.databaseId ?? "*"}`
+          ? scopeKey(refresh.scope)
           : refresh.recovery
             ? "recovery"
             : "*"

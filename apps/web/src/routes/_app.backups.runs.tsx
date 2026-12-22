@@ -76,15 +76,15 @@ export const Route = createFileRoute("/_app/backups/runs")({
     }
     // Once open, the table reads for its own search, sorting and filters.
     const starting = cause === "stay" ? undefined : startRuns()
+    // Every row's tag button depends on these.
+    const tags = openWithQuery(queryClient, tagsQuery)
     await Promise.all([
       ...Object.values(directories),
       queryClient.ensureQueryData(backupStorageQueryOptions()),
-      // Every row's tag button depends on these.
-      openWithQuery(queryClient, tagsQuery),
       starting,
     ])
     const runs = await starting
-    if (runs?.read) await openWith(runs.read)
+    await openWith(Promise.all([tags, runs?.read]))
   },
   head: () => ({ meta: [{ title: pageTitle("Backup Runs") }] }),
   component: BackupRunsRoute,

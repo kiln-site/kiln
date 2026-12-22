@@ -398,6 +398,12 @@ export async function refreshBackupRuns(
       const input = backupRunsInputFromQueryKey(query.queryKey)
       if (!input) return
       if (query.getObserversCount() === 0) {
+        // A page being opened may be reading this list already. That read can
+        // miss this change, and finishing it would clear the mark.
+        await queryClient.cancelQueries({
+          exact: true,
+          queryKey: query.queryKey,
+        })
         await queryClient.invalidateQueries({
           exact: true,
           queryKey: query.queryKey,
