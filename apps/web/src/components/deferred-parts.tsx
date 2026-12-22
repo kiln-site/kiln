@@ -37,7 +37,7 @@ function deferredPart<Props extends object>(
     onUnavailable,
     ...props
   }: Props & { fallback?: React.ReactNode; onUnavailable: () => void }) {
-    const [, showLoaded] = React.useReducer((count: number) => count + 1, 0)
+    const [Shown, setShown] = React.useState(() => Loaded)
     const giveUp = React.useEffectEvent(() => {
       showToast({
         type: "error",
@@ -47,12 +47,12 @@ function deferredPart<Props extends object>(
       onUnavailable()
     })
     React.useEffect(() => {
-      if (Loaded) return
+      if (Shown) return
       let wanted = true
       forkPromise(
         async () => {
           await download()
-          if (wanted) showLoaded()
+          if (wanted) setShown(() => Loaded)
         },
         () => {
           if (wanted) giveUp()
@@ -61,8 +61,8 @@ function deferredPart<Props extends object>(
       return () => {
         wanted = false
       }
-    }, [])
-    return Loaded ? <Loaded {...(props as unknown as Props)} /> : fallback
+    }, [Shown])
+    return Shown ? <Shown {...(props as unknown as Props)} /> : fallback
   }
   return Object.assign(Part, {
     preload: () => recoverPromise(download, () => undefined),
