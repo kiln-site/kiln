@@ -97,6 +97,11 @@ export const failedUpdatesSource: AlertSource = {
           component === "relay"
             ? relayConnectionNode(relayId)?.version
             : import.meta.env.VITE_KILN_VERSION
+        // Its report outlives its connection, which says what it runs.
+        if (component === "relay" && running === undefined) {
+          unsure.add(key)
+          continue
+        }
         // It got there another way since.
         if (running === newest.version) continue
         const failedAt = Date.parse(newest.finishedAt ?? newest.startedAt)

@@ -53,8 +53,13 @@ const updatesOf = vi.hoisted(() => new Map<string, Array<RelaySystemUpdate>>())
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   relayInstanceHealth: (relayId: string) => reported.get(relayId) ?? null,
+  relayConnectionNode: (relayId: string) => {
+    const version = versionOf.get(relayId)
+    return version === undefined ? null : { version }
+  },
   relaySystemUpdates: (relayId: string) => updatesOf.get(relayId) ?? null,
 }))
+const versionOf = vi.hoisted(() => new Map<string, string>())
 const volumesOf = vi.hoisted(() => new Map<string, RelayVolumes>())
 vi.mock("@/lib/volume-reads.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/volume-reads.server")>()),
@@ -498,6 +503,7 @@ describeMysql("alerts", () => {
               version: "2.0.0",
             },
           ])
+        versionOf.set(relayId, "1.0.0")
         for (const status of ["failed", "running", "failed"] as const) {
           update(-1, status)
           yield* look(failedUpdatesSource)
@@ -510,12 +516,17 @@ describeMysql("alerts", () => {
             0
           )
         }
-        update(0, "succeeded")
-        yield* look(failedUpdatesSource)
-        assert.strictEqual(
-          (yield* listAlertsEffect(admin, { state: "open" })).length,
-          0
+        const open = Effect.map(
+          listAlertsEffect(admin, { state: "open" }),
+          (alerts) => alerts.length
         )
+        // Updated by hand. That holds once it's away and doesn't say.
+        versionOf.set(relayId, "2.0.0")
+        yield* look(failedUpdatesSource)
+        assert.strictEqual(yield* open, 0)
+        versionOf.clear()
+        yield* look(failedUpdatesSource)
+        assert.strictEqual(yield* open, 0)
         updatesOf.clear()
       })
     )
