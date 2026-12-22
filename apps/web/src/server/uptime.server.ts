@@ -61,7 +61,7 @@ export async function listUptimeHandler(
   const apps = allApps.filter(
     (app) =>
       asked(app.appId) &&
-      (appRecords.has(app.appId) || !settingsOf(app.appId).enabled) &&
+      (appRecords.get(app.appId)?.routed || !settingsOf(app.appId).enabled) &&
       hasAppPermission(user, grants, app, "app.read")
   )
   const visibleRelays = allRelays.filter(

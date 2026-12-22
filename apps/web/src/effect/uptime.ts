@@ -34,6 +34,8 @@ export interface UptimeRecord extends UptimeStanding {
   readonly instanceId: string
   /** An App's Relay, or the Relay itself. */
   readonly relayId: string
+  /** Whether an App has a web route to check. */
+  readonly routed: boolean
   /** Empty for a Relay, which Hearth checks over its own connection. */
   readonly url: string
   readonly vantages: ReadonlyArray<UptimeVantage>
@@ -171,9 +173,9 @@ export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
         if (settings.enabled)
           yield* tx.execute(
             `INSERT IGNORE INTO ${stateTable}
-               (instance_id, relay_id, url, state, since, failures, vantages,
-                checked_at)
-             VALUES (?, '', '', 'unknown', ?, 0, '[]', 0)`,
+               (instance_id, relay_id, routed, url, state, since, failures,
+                vantages, checked_at)
+             VALUES (?, '', 1, '', 'unknown', ?, 0, '[]', 0)`,
             [appId, now]
           )
         else
@@ -194,6 +196,7 @@ interface StateRow extends RowDataPacket {
   failures: number
   latency_ms: number | null
   relay_id: string
+  routed: number
   since: number | string
   state: UptimeState
   up_at: number | string | null
@@ -212,7 +215,7 @@ export const uptimeRecordsEffect = Effect.fnUntraced(function* (
   const database = yield* Database
   const rows = yield* database.queryRows<StateRow>(
     "uptime.records",
-    `SELECT instance_id, relay_id, url, state, detail, since, failures,
+    `SELECT instance_id, relay_id, routed, url, state, detail, since, failures,
             failing_since, up_at, latency_ms, vantages, checked_at
        FROM ${stateTable}
       WHERE instance_id ${of === "relays" ? "=" : "<>"} relay_id${
@@ -231,6 +234,7 @@ export const uptimeRecordsEffect = Effect.fnUntraced(function* (
         instanceId: row.instance_id,
         latencyMs: row.latency_ms,
         relayId: row.relay_id,
+        routed: Boolean(row.routed),
         since: Number(row.since),
         state: row.state,
         upAt: when(row.up_at),
@@ -307,10 +311,11 @@ const recordSome = Effect.fnUntraced(function* (
   if (!records.length) return
   yield* tx.execute(
     `INSERT INTO ${stateTable}
-       (instance_id, relay_id, url, state, detail, since, failures,
+       (instance_id, relay_id, routed, url, state, detail, since, failures,
         failing_since, up_at, latency_ms, vantages, checked_at)
-     VALUES ${records.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}
+     VALUES ${records.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}
      ON DUPLICATE KEY UPDATE relay_id = VALUES(relay_id),
+       routed = VALUES(routed),
        url = VALUES(url), state = VALUES(state), detail = VALUES(detail),
        since = VALUES(since), failures = VALUES(failures),
        failing_since = VALUES(failing_since), up_at = VALUES(up_at),
@@ -319,6 +324,7 @@ const recordSome = Effect.fnUntraced(function* (
     records.flatMap((record) => [
       record.instanceId,
       record.relayId,
+      record.routed ? 1 : 0,
       record.url,
       record.state,
       record.detail,
@@ -382,7 +388,7 @@ const recordSome = Effect.fnUntraced(function* (
   }
 })
 
-/** Instances no longer checked, as an App whose last web route went. */
+/** Forgets how Apps stood that opted out. */
 export const forgetUptimeRecordsEffect = Effect.fnUntraced(function* (
   instanceIds: ReadonlyArray<string>
 ) {
@@ -466,24 +472,17 @@ export const deleteUptimeEffect = Effect.fn("uptime.delete")(function* (
   )
 })
 
-/**
- * Apps being moved or copied, and those that are the copy. Such a one has web
- * routes before its visitors, and the one it replaces loses its own before it
- * hands over how it stood.
- */
-export const appsBeingCopiedEffect = Effect.fnUntraced(function* () {
+/** Apps that are the copy a move or a copy is making. */
+export const copiesBeingMadeEffect = Effect.fnUntraced(function* () {
   const database = yield* Database
   const rows = yield* database.queryRows<
-    RowDataPacket & { destination_id: string; source_id: string }
+    RowDataPacket & { destination_id: string }
   >(
     "uptime.copies",
-    `SELECT source_id, destination_id FROM ${databaseTable("resource_migration")}
+    `SELECT destination_id FROM ${databaseTable("resource_migration")}
       WHERE state IN ('running', 'cancelling') AND kind = 'app'`
   )
-  return {
-    copies: new Set(rows.map((row) => row.destination_id)),
-    sources: new Set(rows.map((row) => row.source_id)),
-  }
+  return new Set(rows.map((row) => row.destination_id))
 })
 
 /**
@@ -560,11 +559,13 @@ export const pruneUptimeEffect = Effect.fn("uptime.prune")(function* () {
     RowDataPacket & { instance_id: string }
   >(
     "uptime.orphans",
-    `SELECT DISTINCT instance_id FROM ${bucketTable} bucket
+    `SELECT kept.instance_id
+       FROM (SELECT instance_id FROM ${bucketTable}
+              UNION SELECT instance_id FROM ${stateTable}) kept
       WHERE NOT EXISTS (SELECT 1 FROM ${databaseTable("app")} app
-                         WHERE app.app_id = bucket.instance_id)
+                         WHERE app.app_id = kept.instance_id)
         AND NOT EXISTS (SELECT 1 FROM ${databaseTable("relay")} relay
-                         WHERE relay.id = bucket.instance_id)`
+                         WHERE relay.id = kept.instance_id)`
   )
   yield* database.transaction("uptime.prune", (transaction) =>
     removeUptime(

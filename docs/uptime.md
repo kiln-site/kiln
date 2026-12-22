@@ -12,7 +12,7 @@ alone](#relays).
 ## A check
 
 Hearth decides what is due and asks; a Relay only asks the address it's given
-(`apps/web/src/uptime/worker.server.ts`, `relay.uptime.check`,
+(`apps/web/src/uptime/app-checks.server.ts`, `relay.uptime.check`,
 `apps/relay/src/uptime-check.ts`).
 
 - **What:** the App's primary web route, over HTTPS, with its certificate
@@ -51,8 +51,12 @@ a Relay can see the addresses it's asked for, so a path must not hold a secret.
 - It isn't down before its address answered once. DNS may not be there yet, or
   a network with one Relay may not reach its own public address. It is
   `unknown`, and says why.
-- One that someone stopped is `paused`, as are the Apps of a paused Relay. That
-  isn't downtime, and it still counts as having answered before.
+- One that someone stopped is `paused`, as are the Apps of a paused Relay and
+  one without a domain, which isn't shown. That isn't downtime.
+- Only deleting an App, or opting it out, forgets how it stood. Not finding it
+  among those to check says nothing: it may be moving, or its domain be back
+  in a minute, and an address that's forgotten can't go down until it answers
+  again.
 
 A check belongs to the settings it was made by. Every change of them gets a new
 number (`uptime_monitor.revision`, 0 for an App nobody changed), and an answer

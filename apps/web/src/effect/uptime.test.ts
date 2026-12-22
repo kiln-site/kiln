@@ -54,6 +54,7 @@ const checked = (
   instanceId: app,
   latencyMs: counts.latencyMs,
   relayId: "relay0000001",
+  routed: true,
   since: start,
   state: "up",
   upAt: at,
@@ -207,6 +208,8 @@ describeMysql("uptime", () => {
         yield* pruneUptimeEffect()
         const history = yield* uptimeHistoryEffect([app, deleted])
         assert.deepStrictEqual([...history.keys()], [app])
+        const records = yield* uptimeRecordsEffect("apps")
+        assert.deepStrictEqual([...records.keys()], [app])
       })
     )
 

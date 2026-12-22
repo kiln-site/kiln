@@ -623,6 +623,7 @@ describeMysql("alerts", () => {
               instanceId: appId,
               latencyMs: null,
               relayId,
+              routed: true,
               since: start,
               state: "down",
               upAt: start - minutes,

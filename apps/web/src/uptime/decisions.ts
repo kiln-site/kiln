@@ -1,6 +1,18 @@
 import { createHash } from "node:crypto"
 
+import { Metric } from "effect"
+
 import type { UptimeState, UptimeVantage } from "@/lib/uptime"
+
+export const uptimeChecks = Metric.counter("hearth.uptime.checks", {
+  attributes: { unit: "{check}" },
+  description: "Checks of Apps and Relays, by what they found",
+  incremental: true,
+})
+
+// Relays take a moment to connect to a Hearth that just started. Until then
+// one that's missing says nothing.
+export const relaysConnectWithinMs = 30_000
 
 // How many Relays check each App, so one's own trouble is outvoted.
 const vantagesPerApp = 3

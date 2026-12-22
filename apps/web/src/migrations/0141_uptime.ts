@@ -27,6 +27,7 @@ export const uptime: Migration = {
     yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${databaseTable("uptime_state")} (
       instance_id char(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       relay_id char(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      routed tinyint(1) NOT NULL,
       url varchar(2048) NOT NULL,
       state enum('up','down','paused','unknown') NOT NULL,
       detail varchar(200) NULL,
