@@ -48,7 +48,7 @@ const appOrder = ({ settings, state }: AppUptime) =>
  */
 export function UptimePage() {
   const { data, isError } = useQuery(uptimeQueryOptions())
-  const [changing, setChanging] = React.useState<AppUptime | null>(null)
+  const [changingId, setChangingId] = React.useState<string | null>(null)
   const relays = React.useMemo(
     () =>
       [...(data?.relays ?? [])].sort(
@@ -62,6 +62,10 @@ export function UptimePage() {
       [...data.apps].sort((left, right) => appOrder(left) - appOrder(right)),
     [data]
   )
+  // Gone, dialog and all, once someone may no longer change it.
+  const changing =
+    apps?.find(({ app, canManage }) => canManage && app.id === changingId) ??
+    null
   return (
     <div className="flex flex-col gap-4">
       {relays.length ? (
@@ -96,7 +100,7 @@ export function UptimePage() {
               <AppUptimeRow
                 key={uptime.app.id}
                 uptime={uptime}
-                onChange={setChanging}
+                onChange={setChangingId}
               />
             ))}
           </div>
@@ -110,7 +114,7 @@ export function UptimePage() {
         <UptimeSettingsDialog
           uptime={changing}
           onOpenChange={(open) => {
-            if (!open) setChanging(null)
+            if (!open) setChangingId(null)
           }}
         />
       ) : null}
@@ -198,7 +202,7 @@ const AppUptimeRow = React.memo(function AppUptimeRow({
   onChange,
   uptime,
 }: {
-  onChange: (uptime: AppUptime) => void
+  onChange: (appId: string) => void
   uptime: AppUptime
 }) {
   const { app, canManage, detail, settings, state, url, vantages } = uptime
@@ -240,7 +244,7 @@ const AppUptimeRow = React.memo(function AppUptimeRow({
             variant="ghost"
             aria-label={`Change how ${app.name} is checked`}
             title="Change how it's checked"
-            onClick={() => onChange(uptime)}
+            onClick={() => onChange(app.id)}
           >
             <Settings2 />
           </Button>
