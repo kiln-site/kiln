@@ -311,7 +311,11 @@ const ActiveBackupTaskState = React.memo(function ActiveBackupTaskState({
             <BackupCurrentPath path={backup.taskCurrentPath} />
           ) : null}
         </div>
-        <BackupElapsedTimer startedAt={backup.taskStartedAt} />
+        <BackupElapsedTimer
+          startedAt={
+            backup.taskStatus === "running" ? backup.taskStartedAt : null
+          }
+        />
       </div>
     </div>
   )

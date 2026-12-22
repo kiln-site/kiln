@@ -80,6 +80,7 @@ const confirmedCliDeletions = [
 const readsOverPost: Record<string, string> = {
   "access.ts:getInvitationPreview":
     "Its token or key can set up the invited account, kept out of URLs",
+  "backups.ts:getRunningBackups": "Up to 64 targets, too many for a URL",
   "bricks.ts:loadBrickRecipe": "Its source URL may be signed, kept out of URLs",
   "databases.ts:getManagedDatabaseRows":
     "Its filters carry row values, kept out of URLs",

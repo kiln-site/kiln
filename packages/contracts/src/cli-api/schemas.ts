@@ -1905,6 +1905,11 @@ export const CliBackupStarted = Schema.Struct({
   // Each backup the request started: one, or one for each of an App's
   // volumes.
   backupIds: Schema.Array(Schema.String),
+  // Those among them that were already waiting to start, the same backups as
+  // asked for, so no second ones were added.
+  waiting: Schema.Array(
+    Schema.Struct({ backupId: Schema.String, name: Schema.String })
+  ),
   // False when the Relay is away: it takes the backup once it's back.
   relayAccepted: Schema.Boolean,
 })

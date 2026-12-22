@@ -6,10 +6,16 @@ import { relayBackupTaskReportSchema } from "@workspace/contracts"
 
 import type { AuthenticatedUser } from "@/lib/auth-session"
 
-import { reconcileBackupTaskEffect } from "@/effect/backups"
+import {
+  listDispatchableBackupTasksEffect,
+  reconcileBackupTaskEffect,
+} from "@/effect/backups"
 import { RelayUnavailableError } from "@/effect/errors"
 import { disposeAppRuntime, runAppEffect } from "@/effect/runtime"
-import { reconcileRelayBackups } from "@/lib/backup-reconciliation"
+import {
+  dispatchBackupTask,
+  reconcileRelayBackups,
+} from "@/lib/backup-reconciliation"
 import { listPersistedRelays } from "@/lib/relay-registry"
 import { cancelBackupHandler } from "@/server/backups.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -117,11 +123,20 @@ vi.mock("@/lib/realtime-source.server", () => ({
   publishRealtimeChange: () => undefined,
 }))
 
-afterAll(() => disposeAppRuntime())
+afterAll(() => {
+  vi.useRealTimers()
+  return disposeAppRuntime()
+})
 
 // Two manual backups on the Relay, each with its create.
 const seed = (status: "queued" | "running") =>
   Effect.gen(function* () {
+    // Hearth goes over a Relay's backups again a second after a pass, which
+    // here would be during another test, so the clock that starts those
+    // stands still.
+    if (!vi.isFakeTimers()) {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    }
     yield* resetDatabase
     yield* insertRelay(relayId, { enabled: 1 })
     for (const [index, ids] of [first, second].entries()) {
@@ -196,6 +211,64 @@ const states = Effect.map(
 const cancelFirst = Effect.promise(() =>
   cancelBackupHandler(admin, { backupId: first.backupId }, admin.id)
 )
+
+describeMysql("A pass over a Relay's backups", () => {
+  layer(TestDatabase)((it) => {
+    // Someone's running backup can be cancelled for one that waits there.
+    it.effect("answers only those the Relay has, however well it ends", () =>
+      Effect.gen(function* () {
+        const persisted = yield* seed("queued")
+        const pass = Effect.promise(() => reconcileRelayBackups(persisted))
+        let sends = false
+        relay.answer = (operation, payload) => {
+          if (operation === "backup.task.list") {
+            return relayBackupTaskPage([createTask(first, "queued")], payload)
+          }
+          if (operation === "backup.task.enqueue" && sends) {
+            return createTask(second, "queued")
+          }
+          throw new Error("It was lost on the way")
+        }
+
+        assert.deepStrictEqual([...(yield* pass)], [first.backupId])
+        sends = true
+        assert.sameMembers(
+          [...(yield* pass)],
+          [first.backupId, second.backupId]
+        )
+      })
+    )
+
+    it.effect("says one cancelled before it was sent isn't there", () =>
+      Effect.gen(function* () {
+        const persisted = yield* seed("queued")
+        const tasks = (yield* listDispatchableBackupTasksEffect(
+          relayId
+        )).filter((task) => task.kind !== "undispatchable")
+        relay.answer = () => null
+        yield* cancelFirst
+        relay.answer = (_operation, payload) =>
+          createTask(
+            (payload as { taskId: string }).taskId === first.taskId
+              ? first
+              : second,
+            "queued"
+          )
+
+        const there = yield* Effect.promise(() =>
+          Promise.all(tasks.map((task) => dispatchBackupTask(persisted, task)))
+        )
+        assert.deepStrictEqual(
+          new Map(tasks.map(({ backupId }, index) => [backupId, there[index]])),
+          new Map([
+            [first.backupId, false],
+            [second.backupId, true],
+          ])
+        )
+      })
+    )
+  })
+})
 
 // A Relay that holds `held`, and stops what it's told to.
 const holding = (

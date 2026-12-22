@@ -94,6 +94,7 @@ import {
   type BackupStatusFilterStore,
   type BackupTargetIdentity,
 } from "@/components/backups/state"
+import { useStartBackup } from "@/components/backups/start-backup"
 import { BackupBulkActions, BackupTable } from "@/components/backups/table"
 import { DataTableWorkspace } from "@/components/data-table-workspace"
 import {
@@ -126,7 +127,6 @@ import {
   relayVolumesQueryOptions,
 } from "@/lib/query-options"
 import {
-  createBackupRun,
   deleteBackup,
   getBackupDownloadUrl,
   getBackupExportState,
@@ -1703,58 +1703,56 @@ function CreateBackupDialog({
   storage: Array<BackupStorage>
   targets: Array<CreateTarget>
 }) {
-  const queryClient = useQueryClient()
-  const create = useMutation({
-    mutationFn: async (configuration: BackupConfiguration) => {
-      const keys = new Set(configuration.targetKeys)
-      const chosen = targets.filter((target) => keys.has(target.key))
-      if (chosen.length === 0) throw new Error("Choose what to back up")
-      // Each chosen is a backup of its own; together they are one run.
-      return createBackupRun({
-        data: {
-          consistency: configuration.consistency,
-          mode: configuration.mode,
-          name: configuration.name,
-          storageIds: configuration.destinationKeys.map((destination) =>
-            destination === "local" ? null : destination
-          ),
-          targets: chosen.flatMap((target) =>
-            target.kind === "app" ||
-            target.kind === "relay" ||
-            target.kind === "all"
-              ? []
-              : [{ id: target.id, kind: target.kind, relayId: target.relayId }]
-          ),
-        },
-      })
-    },
-    onSuccess: async (result, configuration) => {
-      await refreshChangedBackupRuns(queryClient, result.backupIds)
-      showToast({
-        message: result.relayAccepted
-          ? `${configuration.name} queued`
-          : `${configuration.name} saved and will resume when Relay reconnects`,
-        type: result.relayAccepted ? "success" : "warning",
-      })
-      onOpenChange(false)
-    },
+  const { dialog, error, pending, start } = useStartBackup({
+    onStarted: () => onOpenChange(false),
+    targetName: ({ relayId, targetId, targetKind }) =>
+      targets.find(
+        (target) =>
+          target.key === targetKey(targetKind, relayId, targetId) ||
+          // Kiln's own is one target on a Relay, whatever it is called.
+          (targetKind === "platform" &&
+            target.kind === "platform" &&
+            target.relayId === relayId)
+      )?.name ?? "This",
   })
+  const submit = (configuration: BackupConfiguration) => {
+    const keys = new Set(configuration.targetKeys)
+    // Each chosen is a backup of its own; together they are one run.
+    start({
+      consistency: configuration.consistency,
+      mode: configuration.mode,
+      name: configuration.name,
+      storageIds: configuration.destinationKeys.map((destination) =>
+        destination === "local" ? null : destination
+      ),
+      targets: targets.flatMap((target) =>
+        !keys.has(target.key) ||
+        target.kind === "app" ||
+        target.kind === "relay" ||
+        target.kind === "all"
+          ? []
+          : [{ id: target.id, kind: target.kind, relayId: target.relayId }]
+      ),
+    })
+  }
 
   return (
     <BackupConfigurationDialog
       description="Choose what to back up and where to keep it. The Relay queues the backup durably."
-      error={create.error?.message}
+      error={error}
       groups={groups}
       initialTargetKeys={initialTargetKeys}
       onOpenChange={onOpenChange}
-      onSubmit={(configuration) => create.mutate(configuration)}
+      onSubmit={submit}
       open={open}
-      pending={create.isPending}
+      pending={pending}
       storage={storage}
-      submitLabel={create.isPending ? "Creating backup…" : "Create backup"}
+      submitLabel={pending ? "Creating backup…" : "Create backup"}
       targets={targets}
       title="Create backup"
-    />
+    >
+      {dialog}
+    </BackupConfigurationDialog>
   )
 }
 

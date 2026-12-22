@@ -143,6 +143,65 @@ plain read first would let two hold it shared, each waiting for the other to
 let go, and the database would end one. `hearth.database.deadlocks`, by
 `db.operation`, counts any it ends.
 
+### Backups that overlap
+
+Two backups are the same when they take the same target, the same way (full or
+incremental, live or stopped) and to the same destinations. One is enough, so
+one waiting is shared rather than made twice:
+
+| The same backup is | Asked for by a person | Due on a schedule |
+| --- | --- | --- |
+| Waiting to start | Given that one | Waits for that one |
+| Running | Asked first: back up after it, or cancel it and start theirs | Waits for that one if it started once the step was due; otherwise takes its own after it |
+
+A different backup of the same target runs after the one running. Nothing
+marks a target as busy: it is while it has a create queued or running, so a
+backup that breaks leaves nothing to clear.
+
+Whoever makes a backup decides which one is shared. Hearth makes a person's,
+and a schedule's full ones to a bucket, and looks in its catalog with the
+target's policy row locked (`apps/web/src/effect/backup-overlaps.ts`), so of
+two asked for at once, one is made. A Relay makes the rest of its schedules',
+and looks in its journal (`apps/relay/src/backup-sharing.ts`). It also checks
+what Hearth gives a schedule to share: one that had started before the step
+was due, was cancelled, or never arrives won't do, and it asks for the step's
+own instead. See [Schedules](schedules.md#how-an-occurrence-runs).
+
+When a Relay first started a backup is kept while it waits again, as after a
+restart. Such a backup may keep the snapshot it had already taken, so it's as
+old as that and isn't one that waits to start.
+
+Someone who starts theirs instead has it made first. The running one is
+cancelled only once the Relay itself has said it has theirs, so neither a
+refusal nor a Relay that's away costs them both.
+
+A person is given, or told of, only a backup that would do for the one they
+asked for. When Hearth can't be sure, it makes another:
+
+- One being deleted won't be kept.
+- One Hearth made leaves out what the target's settings said then. One from
+  before those last changed (`backup_policy.updated_at`) may leave out
+  something else.
+- One Hearth last knew to be waiting may have started, or finished, long ago.
+  So where there is one to share, Hearth first asks its Relay, for up to five
+  seconds, and shares only one the Relay says still waits, or one that came
+  after they asked.
+- One they can't see on the Backups page is never named to them
+  (`visibleBackupsSql`).
+
+A Relay makes its schedules' backups itself and Hearth hears of them when it
+next asks. So when Hearth knows of no such backup running, it asks the Relay
+before it says so, for up to two seconds (`hearOfBackupsEffect`). When the
+Relay doesn't answer, or a person and a schedule ask in the same moment, two
+may be made, which run one after the other.
+
+A backup before a restore or a deletion is never shared, since it has to hold
+what was there at that moment. The backups of a stopped batch are shared, or
+offered to be cancelled, only when another batch of the Relay takes exactly
+the same ones, since they agree with each other only within one stopped
+window. A backup the Relay makes for a schedule leaves nothing out, so where
+the target has exclusions, a person's is a different backup.
+
 ## Catalog and policy
 
 A backup records its Relay, target kind and ID, artifact kind, reason, storage

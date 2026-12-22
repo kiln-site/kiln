@@ -168,9 +168,26 @@ Start can't undo a Stop someone made during its Wait. A step is also
 `not_run` while the Relay is paused, when the target is being deleted, or
 when Hearth refused the backup as it would a manual one.
 
-A target is reserved for the whole occurrence, Waits included. When it's
-still running another occurrence, of this schedule or any other, it's
-recorded as `skipped_overlap` for this one and the other targets run.
+A schedule that sends commands or changes power reserves its targets for the
+whole occurrence, Waits included. When a target is still running another such
+occurrence, of this schedule or any other, it's recorded as `skipped_overlap`
+for this one and the other targets run. A schedule of only backups and Waits
+changes nothing on its targets, so it skips one only while its own last
+occurrence is still running there; the backups take their turns in the queue.
+
+When two schedules ask for the same backup, one is made and both report how it
+went ([Backups that overlap](backups.md#backups-that-overlap)). A step waits
+for one already queued, or already running if it started once the step was
+due: when the occurrence was scheduled, or when the step before it ended, if
+that wasn't a backup. So a schedule that stops a game server before backing it
+up never reports a backup begun while it was running. If someone cancels a
+backup two schedules wait for, the one that queued it reports it cancelled and
+the other makes its own. One that runs out of time fails both.
+
+Backups taken together while Apps are stopped agree only with each other, so a
+step shares all of them or none, for all its targets. It takes them as shared
+only once every one has ended, and makes a whole batch of its own if any was
+cancelled.
 
 A failed step stops that target's later steps, which are recorded as
 `not_run`. With **Continue on failure** on, they run anyway, and the target

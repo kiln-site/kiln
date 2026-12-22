@@ -34,6 +34,7 @@ import {
   restoreResource,
   syncBackups,
 } from "@/server/backup-operations.server"
+import type { RunningBackup } from "@/server/backup-runs.server"
 import {
   getBackupExportStateHandler,
   getBackupPolicyHandler,
@@ -161,6 +162,7 @@ const backupExportStateInputSchema = backupIdInputSchema.extend({
   format: backupDownloadFormatSchema,
 })
 
+export type BackupRunRequest = z.input<typeof backupRunInputSchema>
 export type BackupExportStateInput = z.infer<
   typeof backupExportStateInputSchema
 >
@@ -196,6 +198,17 @@ export const createBackupRun = createServerFn({ method: "POST" })
       user: await requireEligibleResourceUser(),
     })
   )
+
+// What of a run is being backed up already, to ask before it's backed up
+// again. A read, posted because a run's targets can outgrow a URL.
+export const getRunningBackups = createServerFn({ method: "POST" })
+  .validator(backupRunInputSchema)
+  .handler(async ({ data }): Promise<Array<RunningBackup>> => {
+    const user = await requireEligibleResourceUser()
+    const { getRunningBackupsHandler } =
+      await import("@/server/backup-runs.server")
+    return getRunningBackupsHandler(user, data)
+  })
 
 // Restores whose swap didn't finish, which fence their targets.
 export const getUnfinishedRestores = createServerFn({ method: "GET" }).handler(

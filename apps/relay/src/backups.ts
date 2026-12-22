@@ -70,6 +70,7 @@ import {
   type ResticRepositoryLocation,
 } from "@workspace/contracts"
 
+import type { ScheduledBackupInput } from "./backup-sharing.js"
 import type { RelayConfig, RelayInstanceConfig } from "./config.js"
 import { brickSnapshotDirectory, readRecordedBrickSnapshot } from "./bricks.js"
 import type { DatabaseDriver } from "./databases.js"
@@ -394,6 +395,30 @@ export class BackupManager {
       const task = yield* this.#state.enqueueBackupTask(input, Date.now())
       yield* Queue.offer(this.#wake, undefined)
       return task
+    })
+  }
+
+  /**
+   * The backups one step of a schedule waits for: its own, queued, or in
+   * place of one the same backup, waiting or taken since the step was due.
+   */
+  takeScheduled(inputs: ReadonlyArray<ScheduledBackupInput>, dueAt: number) {
+    return Effect.gen({ self: this }, function* () {
+      const tasks = yield* this.#state.takeScheduledBackups(
+        inputs,
+        dueAt,
+        Date.now()
+      )
+      yield* Queue.offer(this.#wake, undefined)
+      const shared = tasks.filter(
+        ({ taskId }, index) => taskId !== inputs[index]?.taskId
+      )
+      yield* Effect.annotateCurrentSpan({
+        "kiln.backup.count": tasks.length,
+        "kiln.backup.shared": shared.length,
+        "kiln.backup.shared_ids": shared.map(({ backupId }) => backupId),
+      })
+      return tasks
     })
   }
 

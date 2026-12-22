@@ -1339,10 +1339,10 @@ const containerCommands = new ContainerCommands({
   lanes,
 })
 const scheduleManager = await ScheduleManager.make({
-  enqueueBackup: (input) =>
+  takeBackups: (inputs, dueAt) =>
     runRelayEffect(
       "relay.schedules.backup.enqueue",
-      backupManager.enqueue(input)
+      backupManager.takeScheduled(inputs, dueAt)
     ),
   findInstance: (instanceId) => docker.findInstance(instanceId),
   findVolume: (volumeId) =>

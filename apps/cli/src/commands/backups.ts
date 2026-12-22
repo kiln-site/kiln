@@ -329,15 +329,26 @@ const create = Command.make(
         })
         .pipe(Effect.provideService(RequestTimeout, longRequest))
       return answer(started, (result) => {
+        const waiting = new Set(result.waiting.map(({ backupId }) => backupId))
+        const added = result.backupIds.filter((id) => !waiting.has(id))
         const queued =
           result.backupIds.length === 1
             ? `backup ${result.backupId}`
-            : `${result.backupIds.length} backups, one for each volume: ${result.backupIds.join(", ")}`
-        return line(
-          result.relayAccepted
-            ? `Queued ${queued}.`
-            : `Saved ${queued}; Relay will resume when connected.`
-        )
+            : `${added.length} ${added.length === 1 ? "backup" : "backups"}, one for each volume: ${added.join(", ")}`
+        return lines([
+          ...(added.length > 0
+            ? [
+                result.relayAccepted
+                  ? `Queued ${queued}.`
+                  : `Saved ${queued}; Relay will resume when connected.`,
+              ]
+            : []),
+          // The same backup, asked for already by a schedule or a person.
+          ...result.waiting.map(
+            ({ backupId, name }) =>
+              `"${name}" (${backupId}) is already waiting to start. It's the same backup, so no second one was added.`
+          ),
+        ])
       })
     })
   )
@@ -346,7 +357,7 @@ const create = Command.make(
     "Back up a game server, a database, Kiln, a volume or an App"
   ),
   Command.withDescription(
-    "Back up a game server, a database, a Relay's Kiln platform, one volume, or an App, which is a backup of each volume it uses, as its scheduled backup takes them. Hearth refuses an ID of another kind than the one named, and an App while a volume it mounts is missing."
+    "Back up a game server, a database, a Relay's Kiln platform, one volume, or an App, which is a backup of each volume it uses, as its scheduled backup takes them. Hearth refuses an ID of another kind than the one named, and an App while a volume it mounts is missing. A backup that's the same as one already waiting to start isn't added again: the answer names that one."
   ),
   Command.withExamples([
     {

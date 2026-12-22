@@ -763,6 +763,11 @@ export function scheduledBackupArtifactId(backupId: string) {
 export const scheduledBucketBackupRequestSchema = z
   .object({
     actionId: scheduleActionIdSchema,
+    /**
+     * When the step was due, by the Relay's clock. The same backup already
+     * waiting, or started since, is answered in place of a new one.
+     */
+    dueAt: z.number().int().nonnegative(),
     members: z
       .array(
         z
@@ -783,6 +788,8 @@ export const scheduledBucketBackupRequestSchema = z
     // A time a `Date` holds, which names the backup.
     scheduledAt: z.number().int().nonnegative().max(8_640_000_000_000_000),
     scheduleId: z.uuid(),
+    /** One it was given to share can't stand for the step's: share none. */
+    shareNone: z.literal(true).optional(),
     /**
      * Asked together, as one batch: volumes, and what stops with them.
      * Hearth names the batch.
@@ -807,6 +814,8 @@ export const scheduledBucketBackupReplySchema = z.discriminatedUnion("taken", [
           z
             .object({
               backupId: z.uuid(),
+              /** Something else asked for it, and it serves this step too. */
+              shared: z.boolean(),
               targetId: z.string().min(1).max(120),
               targetKind: z.enum(["instance", "database", "relay", "volume"]),
               taskId: z.uuid(),

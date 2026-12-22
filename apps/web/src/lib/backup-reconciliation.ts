@@ -48,25 +48,37 @@ export async function reconcileBackupsAfterRelayConnect(
   if (relay) await reconcileRelayBackups(relay)
 }
 
+/** Answers which backups the Relay itself says it has waiting to be made. */
 export function reconcileRelayBackups(
   relay: PersistedRelay,
   subject?: string,
   options?: ReconcileOptions
-): Promise<void> {
+): Promise<ReadonlySet<string>> {
   return runAppEffect(
     "Backups.reconcileRelay",
     reconcileRelayBackupsEffect(relay, subject, options)
   )
 }
 
+/**
+ * Sends a Relay a task, and answers whether it will be done there, or has
+ * been: not when it's cancelled before it's sent, or the Relay won't.
+ */
 export function dispatchBackupTask(
   relay: PersistedRelay,
   input: BackupDispatch,
   subject?: string
-): Promise<void> {
+): Promise<boolean> {
   return runAppEffect(
     "Backups.dispatch",
-    dispatchBackupTaskEffect(relay, input, subject)
+    dispatchBackupTaskEffect(relay, input, subject).pipe(
+      Effect.map(
+        (task) =>
+          task !== null &&
+          task.status !== "cancelled" &&
+          task.status !== "failed"
+      )
+    )
   )
 }
 
@@ -88,7 +100,8 @@ export function cancelCreateForDelete(
         reconcileRelayBackupsEffect(relay, subject).pipe(
           Effect.withSpan("Backups.reconcileRelay")
         )
-      )
+      ),
+      Effect.asVoid
     )
   )
 }
@@ -111,7 +124,8 @@ type ReconcileOptions = {
  * tasks interrupted there can be refreshed and sent again in the same pass;
  * creates of backups cancelled or being deleted are stopped; then every
  * queued task is sent, each on its own, so one Hearth can't send never holds
- * up the rest.
+ * up the rest. Answers the backups the Relay says it has waiting to be made:
+ * a pass can end well without one of them, as when sending it fails again.
  */
 // Untraced: each caller runs it in a `Backups.reconcileRelay` span of its own.
 const reconcileRelayBackupsEffect = Effect.fnUntraced(function* (
@@ -203,18 +217,20 @@ const reconcileRelayBackupsEffect = Effect.fnUntraced(function* (
     pending += 1
     // Each on its own: one that fails is logged and tried again on the
     // next pass, or settled if it never can be sent.
-    yield* dispatchBackupTaskEffect(relay, task, subject).pipe(
+    const sent = yield* dispatchBackupTaskEffect(relay, task, subject).pipe(
       Effect.withSpan("Backups.dispatch"),
       Effect.catch((cause) =>
         // Settled already, with a warning saying so.
-        isSettled(cause)
+        (isSettled(cause)
           ? Effect.void
           : logException(cause, {
               operation: "Backups.dispatch",
               attributes: dispatchAttributes(relay, task),
             })
+        ).pipe(Effect.as(null))
       )
     )
+    if (sent) relayTasksById.set(sent.taskId, sent)
   }
   yield* Effect.annotateCurrentSpan({
     "backup.tasks.read": read,
@@ -233,6 +249,11 @@ const reconcileRelayBackupsEffect = Effect.fnUntraced(function* (
   ) {
     scheduleBackupReconciliation(relay, subject)
   }
+  return new Set(
+    [...relayTasksById.values()].flatMap((task) =>
+      task.kind === "create" && task.status === "queued" ? [task.backupId] : []
+    )
+  )
 })
 
 // Applies a page of what a Relay reports, and follows up on what changed
@@ -444,7 +465,9 @@ const cancelCreateEffect = Effect.fn("Backups.cancelCreate")(function* (
   }
 })
 
-// Untraced: run in a `Backups.dispatch` span by each caller.
+// Answers what the Relay says of the task, or null for one not sent, as it
+// was cancelled first. Untraced: run in a `Backups.dispatch` span by each
+// caller.
 const dispatchBackupTaskEffect = Effect.fnUntraced(function* (
   relay: PersistedRelay,
   input: BackupDispatch,
@@ -472,7 +495,7 @@ const dispatchBackupTaskEffect = Effect.fnUntraced(function* (
     input.kind === "create" &&
     !(yield* createStillWantedEffect(input.taskId))
   ) {
-    return
+    return null
   }
   const reply = yield* promiseEffect(() =>
     relayRpc(relay, "backup.task.enqueue", relayInput, 15_000, subject)
@@ -490,6 +513,7 @@ const dispatchBackupTaskEffect = Effect.fnUntraced(function* (
       requestBucketCopyChecks()
     }
   }
+  return task
 })
 
 const settleUndispatchable = (

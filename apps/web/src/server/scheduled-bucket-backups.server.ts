@@ -246,20 +246,20 @@ const takeBackups = operation<Ask>()({
       if (schedule?.revision !== input.request.revision) {
         return yield* refuse(stalePlan)
       }
-      const made = yield* reserveScheduledBucketBackupsEffect({
+      const { made, shared } = yield* reserveScheduledBucketBackupsEffect({
         backups: context.backups,
         relayId: input.relayId,
         scheduleId: input.request.scheduleId,
+        shareSince: input.request.shareNone ? null : input.request.dueAt,
         storageId: context.storageId,
       })
       return {
         backupIds: made,
         relay: context.relay,
-        taken: context.backups.map(({ backupId, member, taskId }) => ({
-          ...member,
-          backupId,
-          taskId,
-        })),
+        taken: context.backups.map(({ member, ...own }, index) => {
+          const { backupId, taskId } = shared[index] ?? own
+          return { ...member, backupId, shared: !!shared[index], taskId }
+        }),
       }
     }),
   publish: ({ context, input }) =>
@@ -324,7 +324,8 @@ const turnsOf = (relayId: string) => {
 /**
  * Answers a Relay that asked Hearth to take a step's bucket backups: taken,
  * all of them, each by the IDs Hearth gave it, and on their way to it as
- * tasks; or none, and why.
+ * tasks; or none, and why. One the same backup already serves is that one's,
+ * and says so.
  */
 export function takeScheduledBucketBackups(
   relayId: string,
@@ -368,7 +369,8 @@ export function takeScheduledBucketBackups(
         ).pipe(
           Effect.onError(() => release),
           Effect.flatMap(({ backupIds, relay, taken }) => {
-            // Asked again for a run it already took: nothing new to send.
+            // Asked again for a run it already took, or all of it shared:
+            // nothing new to send.
             if (backupIds.length === 0) {
               return release.pipe(
                 Effect.as<ScheduledBucketBackupReply>({
