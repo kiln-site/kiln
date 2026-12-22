@@ -77,6 +77,7 @@ export const navigation = [
       "/hosts",
       "/terminal",
       "/desktop",
+      "/uptime",
       "/monitoring",
       "/observability",
       "/updates",

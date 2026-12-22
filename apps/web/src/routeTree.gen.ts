@@ -82,6 +82,7 @@ import { Route as AppKilnViewerRouteImport } from './routes/_app/kiln.viewer'
 import { Route as AppKilnInfoRouteImport } from './routes/_app/kiln_.info'
 import { Route as AppMonitoringIndexRouteImport } from './routes/_app.monitoring.index'
 import { Route as AppMonitoringAlertsRouteImport } from './routes/_app.monitoring.alerts'
+import { Route as AppMonitoringUptimeRouteImport } from './routes/_app.monitoring.uptime'
 import { Route as AppNotificationsNotificationIdRouteImport } from './routes/_app.notifications_.$notificationId'
 import { Route as AppRelayRelayIdRouteImport } from './routes/_app/relay/$relayId'
 import { Route as AppServerServerIdRouteImport } from './routes/_app/server/$serverId'
@@ -522,6 +523,11 @@ const AppMonitoringIndexRoute = AppMonitoringIndexRouteImport.update({
 const AppMonitoringAlertsRoute = AppMonitoringAlertsRouteImport.update({
   id: '/alerts',
   path: '/alerts',
+  getParentRoute: () => AppMonitoringRoute,
+} as any)
+const AppMonitoringUptimeRoute = AppMonitoringUptimeRouteImport.update({
+  id: '/uptime',
+  path: '/uptime',
   getParentRoute: () => AppMonitoringRoute,
 } as any)
 const AppNotificationsNotificationIdRoute =
@@ -993,6 +999,7 @@ export interface FileRoutesByFullPath {
   '/kiln/viewer': typeof AppKilnViewerRoute
   '/kiln/info': typeof AppKilnInfoRouteWithChildren
   '/monitoring/alerts': typeof AppMonitoringAlertsRoute
+  '/monitoring/uptime': typeof AppMonitoringUptimeRoute
   '/notifications/$notificationId': typeof AppNotificationsNotificationIdRoute
   '/relay/$relayId': typeof AppRelayRelayIdRouteWithChildren
   '/server/$serverId': typeof AppServerServerIdRouteWithChildren
@@ -1136,6 +1143,7 @@ export interface FileRoutesByTo {
   '/kiln/viewer': typeof AppKilnViewerRoute
   '/kiln/info': typeof AppKilnInfoRouteWithChildren
   '/monitoring/alerts': typeof AppMonitoringAlertsRoute
+  '/monitoring/uptime': typeof AppMonitoringUptimeRoute
   '/notifications/$notificationId': typeof AppNotificationsNotificationIdRoute
   '/settings/account': typeof AppSettingsAccountRoute
   '/settings/appearance': typeof AppSettingsAppearanceRoute
@@ -1286,6 +1294,7 @@ export interface FileRoutesById {
   '/_app/kiln/viewer': typeof AppKilnViewerRoute
   '/_app/kiln_/info': typeof AppKilnInfoRouteWithChildren
   '/_app/monitoring/alerts': typeof AppMonitoringAlertsRoute
+  '/_app/monitoring/uptime': typeof AppMonitoringUptimeRoute
   '/_app/notifications_/$notificationId': typeof AppNotificationsNotificationIdRoute
   '/_app/relay/$relayId': typeof AppRelayRelayIdRouteWithChildren
   '/_app/server/$serverId': typeof AppServerServerIdRouteWithChildren
@@ -1439,6 +1448,7 @@ export interface FileRouteTypes {
     | '/kiln/viewer'
     | '/kiln/info'
     | '/monitoring/alerts'
+    | '/monitoring/uptime'
     | '/notifications/$notificationId'
     | '/relay/$relayId'
     | '/server/$serverId'
@@ -1582,6 +1592,7 @@ export interface FileRouteTypes {
     | '/kiln/viewer'
     | '/kiln/info'
     | '/monitoring/alerts'
+    | '/monitoring/uptime'
     | '/notifications/$notificationId'
     | '/settings/account'
     | '/settings/appearance'
@@ -1731,6 +1742,7 @@ export interface FileRouteTypes {
     | '/_app/kiln/viewer'
     | '/_app/kiln_/info'
     | '/_app/monitoring/alerts'
+    | '/_app/monitoring/uptime'
     | '/_app/notifications_/$notificationId'
     | '/_app/relay/$relayId'
     | '/_app/server/$serverId'
@@ -2370,6 +2382,13 @@ declare module '@tanstack/react-router' {
       path: '/alerts'
       fullPath: '/monitoring/alerts'
       preLoaderRoute: typeof AppMonitoringAlertsRouteImport
+      parentRoute: typeof AppMonitoringRoute
+    }
+    '/_app/monitoring/uptime': {
+      id: '/_app/monitoring/uptime'
+      path: '/uptime'
+      fullPath: '/monitoring/uptime'
+      preLoaderRoute: typeof AppMonitoringUptimeRouteImport
       parentRoute: typeof AppMonitoringRoute
     }
     '/_app/notifications_/$notificationId': {
@@ -3033,11 +3052,13 @@ const AppKilnRouteWithChildren =
 
 interface AppMonitoringRouteChildren {
   AppMonitoringAlertsRoute: typeof AppMonitoringAlertsRoute
+  AppMonitoringUptimeRoute: typeof AppMonitoringUptimeRoute
   AppMonitoringIndexRoute: typeof AppMonitoringIndexRoute
 }
 
 const AppMonitoringRouteChildren: AppMonitoringRouteChildren = {
   AppMonitoringAlertsRoute: AppMonitoringAlertsRoute,
+  AppMonitoringUptimeRoute: AppMonitoringUptimeRoute,
   AppMonitoringIndexRoute: AppMonitoringIndexRoute,
 }
 

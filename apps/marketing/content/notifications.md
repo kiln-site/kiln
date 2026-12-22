@@ -13,6 +13,7 @@ For example, choose **In Kiln** for **Deployments** and enable **Push** for **Vu
 Kiln opens an alert when an instance needs you, and closes it when it's over:
 
 - **Health**: an App or database fails its health check, or an instance is down and nobody stopped it. It has to last a minute, so a quick restart doesn't alert you.
+- **Uptime**: an App's public address stopped answering [other Relays](/uptime).
 - **Failed deployments**: its newest deployment failed.
 - **Failed backups**: its newest backup, or one of its copies, failed.
 
