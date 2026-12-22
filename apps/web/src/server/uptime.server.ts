@@ -22,6 +22,28 @@ import {
 import { hasAppPermission } from "@/server/app-access"
 import { resourceOperation } from "@/server/resource-operation.server"
 
+// Checks this much overdue say that Hearth stopped checking, not how things
+// stand.
+const overdueMs = 5 * 60_000
+
+/** How something stands, unless it's too long ago to tell. */
+function currentState(
+  record: UptimeRecord,
+  intervalMs: number
+): Pick<Uptime, "detail" | "latencyMs" | "since" | "state"> {
+  const lost =
+    (record.state === "up" || record.state === "down") &&
+    Date.now() - record.checkedAt > intervalMs + overdueMs
+  return lost
+    ? {
+        detail: "Hearth hasn't checked it lately",
+        latencyMs: null,
+        since: record.checkedAt,
+        state: "unknown",
+      }
+    : record
+}
+
 /**
  * The uptime of what this person can see, or of one instance of it: every
  * App that has a public address or opted out, and every Relay.
@@ -67,16 +89,21 @@ export async function listUptimeHandler(
       ...relays.map(({ id }) => id),
     ])
   )
-  const uptimeOf = (id: string, record: UptimeRecord | undefined): Uptime => ({
-    // Neither until its first check.
-    checkedAt: record?.checkedAt || null,
-    days: history.get(id)?.days ?? [],
-    detail: record?.detail ?? null,
-    hours: history.get(id)?.hours ?? [],
-    latencyMs: record?.latencyMs ?? null,
-    since: record?.since ?? null,
-    state: record?.state ?? "unknown",
-  })
+  const uptimeOf = (id: string, record: UptimeRecord | undefined): Uptime => {
+    const { intervalSeconds } = settings.get(id) ?? uptimeDefaults
+    const current = record && currentState(record, intervalSeconds * 1000)
+    return {
+      // Neither until its first check.
+      checkedAt: record?.checkedAt || null,
+      days: history.get(id)?.days ?? [],
+      detail: current?.detail ?? null,
+      hours: history.get(id)?.hours ?? [],
+      latencyMs: current?.latencyMs ?? null,
+      reached: record !== undefined && record.upAt !== null,
+      since: current?.since ?? null,
+      state: current?.state ?? "unknown",
+    }
+  }
   return {
     apps: apps
       .map((app): AppUptime => {

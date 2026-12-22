@@ -1,7 +1,11 @@
 import { request } from "node:https"
 import { isIP } from "node:net"
 
-import type { UptimeCheck, UptimeCheckResult } from "@workspace/contracts"
+import {
+  uptimeChecksPerRequest,
+  type UptimeCheck,
+  type UptimeCheckResult,
+} from "@workspace/contracts"
 import { Effect } from "effect"
 
 import {
@@ -14,14 +18,14 @@ import { webRouteAnswer } from "./web-route-check.js"
 const CHECK_TIMEOUT_MS = 10_000
 // More than any of the proxy's own answers.
 const MAX_ANSWER_BYTES = 256
-const CONCURRENT_CHECKS = 20
 
 type Outcome = Omit<UptimeCheckResult, "id">
 
 /**
  * Asks each address as a visitor would, from this Relay's network: over the
  * internet only, with its certificate checked. A redirect is an answer, and
- * isn't followed.
+ * isn't followed. All at once, so many that don't answer take no longer than
+ * one.
  */
 export const checkUptime = (checks: ReadonlyArray<UptimeCheck>) =>
   Effect.forEach(
@@ -31,7 +35,7 @@ export const checkUptime = (checks: ReadonlyArray<UptimeCheck>) =>
         ...outcome,
         id: check.id,
       })),
-    { concurrency: CONCURRENT_CHECKS }
+    { concurrency: uptimeChecksPerRequest }
   )
 
 const outcome = (

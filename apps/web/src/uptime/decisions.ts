@@ -26,12 +26,17 @@ export interface UptimeVerdict {
 
 /**
  * The connected Relays to ask about an App: others than its own that check
- * uptime, the same few each time so its latency compares, spread evenly
- * over all Apps. Only when there is none does its own Relay check it, even
- * one that checks nobody else's.
+ * uptime, the same few each time so its latency compares, spread over all
+ * Apps. Relays of different people go first, so nobody with several of them
+ * decides alone while others could tell. Only when there is none does its own
+ * Relay check it, even one that checks nobody else's.
  */
 export function chooseVantages<
-  Relay extends { readonly id: string; readonly uptimeChecks: boolean },
+  Relay extends {
+    readonly createdBy: string | null
+    readonly id: string
+    readonly uptimeChecks: boolean
+  },
 >(
   app: { readonly appId: string; readonly relayId: string },
   connected: ReadonlyArray<Relay>
@@ -42,11 +47,18 @@ export function chooseVantages<
   if (!others.length) return connected.filter(({ id }) => id === app.relayId)
   const rank = ({ id }: Relay) =>
     createHash("sha1").update(`${app.appId}:${id}`).digest("hex")
-  return others
+  const ranked = others
     .map((relay) => [rank(relay), relay] as const)
     .sort(([left], [right]) => (left < right ? -1 : 1))
-    .slice(0, vantagesPerApp)
     .map(([, relay]) => relay)
+  const owners = new Set<string | null>()
+  const first: Array<Relay> = []
+  const more: Array<Relay> = []
+  for (const relay of ranked) {
+    ;(owners.has(relay.createdBy) ? more : first).push(relay)
+    owners.add(relay.createdBy)
+  }
+  return [...first, ...more].slice(0, vantagesPerApp)
 }
 
 /**

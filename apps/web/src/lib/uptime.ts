@@ -72,6 +72,8 @@ export interface Uptime {
   detail: string | null
   hours: Array<UptimeBucket>
   latencyMs: number | null
+  /** Whether it was ever reached at this address. */
+  reached: boolean
   /** Since when it has been in its state. */
   since: number | null
   state: UptimeState

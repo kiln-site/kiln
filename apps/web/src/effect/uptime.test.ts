@@ -50,6 +50,19 @@ const up = (latencyMs: number) => ({ down: 0, latencyMs, up: 1 })
 
 describeMysql("uptime", () => {
   layer(TestDatabase, { timeout: "300 seconds" })((it) => {
+    it.effect("keeps a round of more Apps than one statement takes", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* recordUptimeEffect(
+          Array.from({ length: 6_000 }, (_, index) => ({
+            ...checked(start, up(40)),
+            instanceId: `app${String(index).padStart(9, "0")}`,
+          }))
+        )
+        assert.strictEqual((yield* uptimeRecordsEffect("apps")).size, 6_000)
+      })
+    )
+
     it.effect("counts checks by the hour and the day", () =>
       Effect.gen(function* () {
         yield* resetDatabase

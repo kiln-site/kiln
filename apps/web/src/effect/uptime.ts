@@ -190,70 +190,81 @@ export const uptimeRecordsEffect = Effect.fnUntraced(function* (
   )
 })
 
+// MySQL takes 65,535 values in a statement, which a few thousand Apps exceed.
+const recordsPerStatement = 500
+
 /** Keeps what one round of checks found, all of it or none. */
 export const recordUptimeEffect = Effect.fnUntraced(function* (
   records: ReadonlyArray<UptimeRecord & { readonly counts: UptimeCounts }>
 ) {
   if (!records.length) return
   const database = yield* Database
-  const counted = records.filter(({ counts }) => counts.up || counts.down)
   yield* database.transaction("uptime.record", (tx) =>
     Effect.gen(function* () {
-      yield* tx.execute(
-        `INSERT INTO ${stateTable}
-           (instance_id, relay_id, url, state, detail, since, failures,
-            failing_since, up_at, latency_ms, vantages, checked_at)
-         VALUES ${records.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}
-         ON DUPLICATE KEY UPDATE relay_id = VALUES(relay_id),
-           url = VALUES(url), state = VALUES(state), detail = VALUES(detail),
-           since = VALUES(since), failures = VALUES(failures),
-           failing_since = VALUES(failing_since), up_at = VALUES(up_at),
-           latency_ms = VALUES(latency_ms), vantages = VALUES(vantages),
-           checked_at = VALUES(checked_at)`,
-        records.flatMap((record) => [
-          record.instanceId,
-          record.relayId,
-          record.url,
-          record.state,
-          record.detail,
-          record.since,
-          record.failures,
-          record.failingSince,
-          record.upAt,
-          record.latencyMs,
-          JSON.stringify(record.vantages),
-          record.checkedAt,
-        ])
-      )
-      if (!counted.length) return
-      const buckets = counted.flatMap(({ checkedAt, counts, instanceId }) =>
-        (
-          [
-            ["hour", hourMs],
-            ["day", dayMs],
-          ] as const
-        ).map(([span, length]) => [
-          instanceId,
-          span,
-          checkedAt - (checkedAt % length),
-          counts.up,
-          counts.down,
-          counts.latencyMs ?? 0,
-          counts.latencyMs === null ? 0 : 1,
-        ])
-      )
-      yield* tx.execute(
-        `INSERT INTO ${bucketTable}
-           (instance_id, span, starts_at, up_checks, down_checks, latency_ms_sum,
-            latency_checks)
-         VALUES ${buckets.map(() => "(?, ?, ?, ?, ?, ?, ?)").join(", ")}
-         ON DUPLICATE KEY UPDATE up_checks = up_checks + VALUES(up_checks),
-           down_checks = down_checks + VALUES(down_checks),
-           latency_ms_sum = latency_ms_sum + VALUES(latency_ms_sum),
-           latency_checks = latency_checks + VALUES(latency_checks)`,
-        buckets.flat()
-      )
+      for (let at = 0; at < records.length; at += recordsPerStatement)
+        yield* recordSome(tx, records.slice(at, at + recordsPerStatement))
     })
+  )
+})
+
+const recordSome = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  records: ReadonlyArray<UptimeRecord & { readonly counts: UptimeCounts }>
+) {
+  yield* tx.execute(
+    `INSERT INTO ${stateTable}
+       (instance_id, relay_id, url, state, detail, since, failures,
+        failing_since, up_at, latency_ms, vantages, checked_at)
+     VALUES ${records.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}
+     ON DUPLICATE KEY UPDATE relay_id = VALUES(relay_id),
+       url = VALUES(url), state = VALUES(state), detail = VALUES(detail),
+       since = VALUES(since), failures = VALUES(failures),
+       failing_since = VALUES(failing_since), up_at = VALUES(up_at),
+       latency_ms = VALUES(latency_ms), vantages = VALUES(vantages),
+       checked_at = VALUES(checked_at)`,
+    records.flatMap((record) => [
+      record.instanceId,
+      record.relayId,
+      record.url,
+      record.state,
+      record.detail,
+      record.since,
+      record.failures,
+      record.failingSince,
+      record.upAt,
+      record.latencyMs,
+      JSON.stringify(record.vantages),
+      record.checkedAt,
+    ])
+  )
+  const counted = records.filter(({ counts }) => counts.up || counts.down)
+  if (!counted.length) return
+  const buckets = counted.flatMap(({ checkedAt, counts, instanceId }) =>
+    (
+      [
+        ["hour", hourMs],
+        ["day", dayMs],
+      ] as const
+    ).map(([span, length]) => [
+      instanceId,
+      span,
+      checkedAt - (checkedAt % length),
+      counts.up,
+      counts.down,
+      counts.latencyMs ?? 0,
+      counts.latencyMs === null ? 0 : 1,
+    ])
+  )
+  yield* tx.execute(
+    `INSERT INTO ${bucketTable}
+       (instance_id, span, starts_at, up_checks, down_checks, latency_ms_sum,
+        latency_checks)
+     VALUES ${buckets.map(() => "(?, ?, ?, ?, ?, ?, ?)").join(", ")}
+     ON DUPLICATE KEY UPDATE up_checks = up_checks + VALUES(up_checks),
+       down_checks = down_checks + VALUES(down_checks),
+       latency_ms_sum = latency_ms_sum + VALUES(latency_ms_sum),
+       latency_checks = latency_checks + VALUES(latency_checks)`,
+    buckets.flat()
   )
 })
 

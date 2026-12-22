@@ -20,7 +20,11 @@ const saw = (state: UptimeVantage["state"], latencyMs = 40): UptimeVantage => ({
 })
 
 describe("which Relays check an App", () => {
-  const relay = (id: string, uptimeChecks = true) => ({ id, uptimeChecks })
+  const relay = (id: string, uptimeChecks = true, createdBy = "someone") => ({
+    createdBy,
+    id,
+    uptimeChecks,
+  })
   const asked = (...connected: Array<ReturnType<typeof relay>>) =>
     chooseVantages({ appId: "app", relayId: "home" }, connected)
       .map(({ id }) => id)
@@ -29,6 +33,15 @@ describe("which Relays check an App", () => {
   it("never asks one that was opted out about another Relay's App", () => {
     expect(asked(relay("home"), relay("a"), relay("b", false))).toEqual(["a"])
     expect(asked(relay("a", false), relay("b", false))).toEqual([])
+  })
+
+  it("gives nobody a second say while others could tell", () => {
+    const many = ["a", "b", "c", "d", "e"].map((id) => relay(id))
+    const others = [relay("x", true, "x"), relay("y", true, "y")]
+    const chosen = asked(...many, ...others)
+    expect(chosen).toHaveLength(3)
+    expect(chosen).toEqual(expect.arrayContaining(["x", "y"]))
+    expect(asked(...many)).toHaveLength(3)
   })
 
   it("asks its own only when no other checks uptime", () => {

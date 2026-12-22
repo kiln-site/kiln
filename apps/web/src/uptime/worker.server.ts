@@ -50,7 +50,10 @@ import {
 
 const tickEvery = "5 seconds"
 const readTargetsEveryMs = 60_000
-const requestTimeoutMs = 30_000
+// Longer than a Relay gives an address to answer. It checks all of a request at
+// once, so only one that hangs takes this long.
+const requestTimeoutMs = 15_000
+const requestsAtOnce = 4
 // Relays take a moment to connect to a Hearth that just started. Until then
 // one that's missing says nothing.
 const relaysConnectWithinMs = 30_000
@@ -131,11 +134,16 @@ function checkedUrl(url: string, settings: UptimeSettings): string {
   return settings.path === null ? url : new URL(settings.path, url).href
 }
 
-/** Asks one Relay about all of these, or answers none if it can't. */
+/**
+ * Asks one Relay about all of these. The rest isn't asked of one that fails to
+ * answer, so a Relay that hangs holds up everyone's checks only once. It has
+ * one say about each App it was asked about, and none about others.
+ */
 const askRelayEffect = (
   relay: PersistedRelay,
   asked: ReadonlyArray<UptimeCheck>
 ): Effect.Effect<ReadonlyArray<UptimeCheckResult>> => {
+  const answers = new Map<string, UptimeCheckResult>()
   const requests: Array<ReadonlyArray<UptimeCheck>> = []
   for (let at = 0; at < asked.length; at += uptimeChecksPerRequest)
     requests.push(asked.slice(at, at + uptimeChecksPerRequest))
@@ -152,12 +160,18 @@ const askRelayEffect = (
           )
         )
       ).pipe(
-        Effect.map(({ results }) => results),
-        // It went away meanwhile. The others still tell.
-        Effect.catch(() => Effect.succeed([]))
+        Effect.map(({ results }) => {
+          const ids = new Set(some.map(({ id }) => id))
+          for (const result of results)
+            if (ids.has(result.id)) answers.set(result.id, result)
+        })
       ),
-    { concurrency: 2 }
-  ).pipe(Effect.map((results) => results.flat()))
+    { concurrency: requestsAtOnce, discard: true }
+  ).pipe(
+    // The others still tell.
+    Effect.ignore,
+    Effect.map(() => [...answers.values()])
+  )
 }
 
 interface UptimeMemory {
