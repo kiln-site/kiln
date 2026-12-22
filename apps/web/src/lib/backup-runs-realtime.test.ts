@@ -1,10 +1,16 @@
 import { InfiniteQueryObserver } from "@tanstack/react-query"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, expect, test, vi } from "vite-plus/test"
 
 import { getRelayInstancesCollection } from "@/lib/collections/relay-instances"
 import { resetBackupRunsToFirstPage } from "@/lib/backup-runs-cache"
 import { createAppClients } from "@/lib/query-client"
-import type { BackupRunsQuery } from "@/lib/backup-runs"
+import type { BackupRun, BackupRunsQuery } from "@/lib/backup-runs"
+import {
+  useCursorDataTableSource,
+  type DataTableSource,
+} from "@/lib/data-table-source"
 import { backupRunsInfiniteQueryOptions } from "@/lib/query-options"
 import { startRealtimeSync } from "@/lib/realtime-sync"
 
@@ -17,8 +23,9 @@ const [first, second, ...others] = ids
 const hearth = vi.hoisted(() => ({
   statuses: new Map<string, string>(),
   reading: Promise.resolve(),
+  nextCursor: null as string | null,
 }))
-type Filter = { data: { status?: "active" | null } }
+type Filter = { data: { cursor?: string | null; status?: "active" | null } }
 // The run as a list with this filter shows it, or null if it leaves it out.
 const run = (id: string, { data }: Filter) => {
   const status = hearth.statuses.get(id)
@@ -32,8 +39,12 @@ vi.mock("@/server/backups", async (importOriginal) => ({
     query: Filter & { data: { backupId: string } }
   ) => run(query.data.backupId, query),
   getBackupRunsPage: async (query: Filter) => {
-    const items = ids.flatMap((id) => run(id, query) ?? [])
-    const page = { items, nextCursor: null }
+    const page = query.data.cursor
+      ? { items: [], nextCursor: null }
+      : {
+          items: ids.flatMap((id) => run(id, query) ?? []),
+          nextCursor: hearth.nextCursor,
+        }
     await hearth.reading
     return page
   },
@@ -41,6 +52,7 @@ vi.mock("@/server/backups", async (importOriginal) => ({
 
 beforeEach(() => {
   hearth.reading = Promise.resolve()
+  hearth.nextCursor = null
   hearth.statuses = new Map(ids.map((id) => [id, "running"]))
 })
 
@@ -98,6 +110,21 @@ function openList(status?: "active") {
     reset: () => resetBackupRunsToFirstPage(queryClient, input),
     show() {
       stopList = list.subscribe(() => {})
+    },
+    /** What the page's table is given to show. */
+    table() {
+      let source: DataTableSource<BackupRun> | undefined
+      renderToStaticMarkup(
+        createElement(function Table() {
+          source = useCursorDataTableSource({
+            getRowKey: ({ id }: BackupRun) => id,
+            query: list.getCurrentResult(),
+            resetKey: "",
+          })
+          return null
+        })
+      )
+      return source!
     },
     statuses: () =>
       list
@@ -208,6 +235,46 @@ test("a backup that finishes while a reopened list catches up shows as finished"
         "running",
       ])
     )
+  } finally {
+    page.close()
+  }
+})
+
+test("scrolling a list that couldn't catch up doesn't pass old rows off as current", async () => {
+  hearth.nextCursor = "more"
+  const page = openList()
+  try {
+    page.show()
+    await vi.waitFor(() =>
+      expect(page.statuses()).toEqual(ids.map(() => "running"))
+    )
+    page.hide()
+    page.finish(first)
+    await vi.waitFor(() =>
+      expect(
+        page.queryClient.getQueryState(page.options.queryKey)?.isInvalidated
+      ).toBe(true)
+    )
+    // Reopening rereads the list, and Hearth can't be reached.
+    hearth.reading = Promise.reject(new Error("Offline"))
+    page.show()
+    await expect(page.reset()).rejects.toThrow("Offline")
+    hearth.reading = Promise.resolve()
+
+    const { loadMore } = page.table()
+    if (loadMore?.hasMore) await loadMore.loadMore()
+
+    expect(page.table().notice?.kind).toBe("stale")
+    page.table().notice?.retry?.()
+    await vi.waitFor(() =>
+      expect(page.statuses()).toEqual([
+        "available",
+        "running",
+        "running",
+        "running",
+      ])
+    )
+    expect(page.table().loadMore?.hasMore).toBe(true)
   } finally {
     page.close()
   }

@@ -103,8 +103,11 @@ export function useCursorDataTableSource<TItem, TCursor>({
     refetch,
   } = query
   const refreshing = isPlaceholderData && isFetching
-  // Loading more would cancel a read that's replacing these rows.
-  const hasMore = hasNextPage && (isFetchingNextPage || !isFetching)
+  // Loading more would cancel a read that's replacing these rows. After one
+  // that failed, it would pass them off as current.
+  const replacing = isFetching && !isFetchingNextPage
+  const outdated = isError && !isFetchNextPageError
+  const hasMore = hasNextPage && !replacing && !outdated
   const pageCount = data?.pages.length ?? 0
   const rows = React.useMemo(
     () => (data ? flattenCursorPages(data.pages, getRowKey) : []),
