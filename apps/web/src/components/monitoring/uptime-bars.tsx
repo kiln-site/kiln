@@ -4,6 +4,7 @@ import { cn } from "@workspace/ui/lib/utils"
 
 import {
   dayMs,
+  formatLatency,
   formatUptimeShare,
   hourMs,
   uptimeDays,
@@ -32,7 +33,7 @@ const hourFormat = new Intl.DateTimeFormat(undefined, {
 })
 
 /**
- * An App's uptime as a bar for each day or hour, oldest first. Pointing at
+ * Uptime as a bar for each day or hour, oldest first. Pointing at
  * one says how it went, below the bars.
  */
 export const UptimeBars = React.memo(function UptimeBars({
@@ -115,6 +116,7 @@ function barColor(bucket: UptimeBucket | undefined): string {
 function describe(bucket: UptimeBucket | undefined): string {
   const share = bucket ? uptimeShare([bucket]) : null
   if (!bucket || share === null) return "Not checked"
-  const latency = bucket.latencyMs === null ? "" : ` · ${bucket.latencyMs} ms`
+  const latency =
+    bucket.latencyMs === null ? "" : ` · ${formatLatency(bucket.latencyMs)}`
   return `${formatUptimeShare(share)}${latency}`
 }

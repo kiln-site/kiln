@@ -1,14 +1,14 @@
 # Uptime
 
-See whether visitors can reach your Apps, checked from other Relays.
+See whether visitors can reach your Apps, checked from other Relays, and whether Hearth reaches each Relay.
 
 ## See what is up
 
-Open **Monitoring → Uptime**. Every App with a domain is there, with its state, its uptime over 24 hours, 7 days and 30 days, and how fast it answers. An App's own **Info** page shows the same for that App.
+Open **Monitoring**, under **Dashboard** when Kiln is selected in the sidebar, and choose **Uptime**. Every Relay is there, and every App with a domain, with its state, its uptime over the last 24 hours and 30 days, and how fast it answers. Each one's own **Info** page shows the same for it.
 
-Nothing needs setting up. Once a minute, up to three other Relays in this Kiln open the App's primary domain over HTTPS. This covers what a health check can't see from the inside: DNS, the certificate, the proxy and the network.
+Nothing needs setting up. Once a minute, Hearth notes whether each Relay is connected, and up to three other Relays in this Kiln open the App's primary domain over HTTPS. This covers what a health check can't see from the inside: DNS, the certificate, the proxy and the network.
 
-An App is down when more than half of those Relays can't reach it, twice in a row. One Relay with network trouble of its own doesn't alert you.
+A Relay is down when Hearth couldn't reach it twice in a row. An App is down when more than half of those Relays can't reach it, twice in a row. One Relay with network trouble of its own doesn't alert you.
 
 With a single Relay, Kiln checks from that one. It then can't tell you about trouble between your host and the internet, so add a second Relay on another network when that matters.
 
@@ -30,6 +30,6 @@ The Relay then stops checking other Relays' Apps. It checks its own only if no o
 
 ## Hear about it
 
-When an App goes down, Kiln [opens an alert](/notifications) and tells you, and again when it's back. Choose channels under **Settings → Notifications**, or for one App under **Info → Notifications**.
+When an App or a Relay goes down, Kiln [opens an alert](/notifications) and tells you, and again when it's back. Choose channels under **Settings → Notifications**, or for just one under its **Info → Notifications**.
 
 Hearth starts the checks, so nothing is checked while Hearth itself is down. Point a monitor outside your network at Hearth to hear about that.

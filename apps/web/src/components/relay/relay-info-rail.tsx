@@ -2,6 +2,7 @@ import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 
 import { InfoRailGroup } from "@/components/info-page"
+import { RelayUptimeCard } from "@/components/monitoring/relay-uptime-card"
 import { OwnerCard } from "@/components/owner-card"
 import {
   RelayNodeCard,
@@ -35,6 +36,7 @@ export function RelayInfoRail({ relay }: { relay: RelayDirectoryEntry }) {
         ownerEmail={relay.ownerEmail}
         ownerName={relay.ownerName}
       />
+      <RelayUptimeCard relay={relay} />
       <RelayNodeCard facts={node} relay={relay} />
       <RelayNotifications relay={relay} />
     </>

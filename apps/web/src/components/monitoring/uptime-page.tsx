@@ -1,24 +1,33 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { ChevronRight, Globe, Settings2 } from "lucide-react"
+import { ChevronRight, Settings2 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { cn } from "@workspace/ui/lib/utils"
 
+import type { IdentityStatusPresentation } from "@/components/identity-name"
 import { InfoSection } from "@/components/info-page"
+import { AppKindIcon, RelayKindIcon } from "@/components/instance-kind-icon"
 import { UptimeBars } from "@/components/monitoring/uptime-bars"
-import { uptimeStatus } from "@/components/monitoring/uptime-presentation"
+import {
+  appUptimeStatus,
+  relayReconnecting,
+  relayUptimeStatus,
+} from "@/components/monitoring/uptime-presentation"
 import { UptimeSettingsDialog } from "@/components/monitoring/uptime-settings-dialog"
 import { RelativeTime } from "@/components/relative-time"
 import { StatusIndicator } from "@/components/status-indicator"
 import { formatElapsed } from "@/lib/format-elapsed"
 import { uptimeQueryOptions } from "@/lib/query-options"
 import {
+  formatLatency,
   formatUptimeShare,
   uptimeShare,
   type AppUptime,
+  type RelayUptime,
+  type Uptime,
   type UptimeState,
 } from "@/lib/uptime"
 
@@ -29,27 +38,50 @@ const stateOrder: Record<UptimeState, number> = {
   paused: 3,
 }
 
-const order = ({ settings, state }: AppUptime) =>
+const appOrder = ({ settings, state }: AppUptime) =>
   settings.enabled ? stateOrder[state] : 4
 
 /**
- * Whether each App's visitors reach it, as other Relays see it: what's down
- * first.
+ * Whether Hearth reaches each Relay, and visitors each App, as other Relays
+ * see it: what's down first.
  */
 export function UptimePage() {
   const { data, isError } = useQuery(uptimeQueryOptions())
   const [changing, setChanging] = React.useState<AppUptime | null>(null)
+  const relays = React.useMemo(
+    () =>
+      [...(data?.relays ?? [])].sort(
+        (left, right) => stateOrder[left.state] - stateOrder[right.state]
+      ),
+    [data?.relays]
+  )
   const apps = React.useMemo(
-    () => data && [...data].sort((left, right) => order(left) - order(right)),
+    () =>
+      data &&
+      [...data.apps].sort((left, right) => appOrder(left) - appOrder(right)),
     [data]
   )
   return (
-    <>
+    <div className="flex flex-col gap-4">
+      {relays.length ? (
+        <InfoSection
+          title="Relays"
+          icon={<RelayKindIcon />}
+          content="flush"
+          status={<Summary all={relays} />}
+        >
+          <div className="divide-y divide-border/60">
+            {relays.map((uptime) => (
+              <RelayUptimeRow key={uptime.relay.id} uptime={uptime} />
+            ))}
+          </div>
+        </InfoSection>
+      ) : null}
       <InfoSection
-        title="Uptime"
-        icon={<Globe />}
+        title="Apps"
+        icon={<AppKindIcon />}
         content="flush"
-        status={apps ? <Summary apps={apps} /> : null}
+        status={apps ? <Summary all={apps} /> : null}
       >
         {!apps ? (
           isError ? (
@@ -60,7 +92,7 @@ export function UptimePage() {
         ) : apps.length ? (
           <div className="divide-y divide-border/60">
             {apps.map((uptime) => (
-              <UptimeRow
+              <AppUptimeRow
                 key={uptime.app.id}
                 uptime={uptime}
                 onChange={setChanging}
@@ -81,7 +113,7 @@ export function UptimePage() {
           }}
         />
       ) : null}
-    </>
+    </div>
   )
 }
 
@@ -89,9 +121,9 @@ function Message({ children }: { children: React.ReactNode }) {
   return <p className="px-4 py-6 text-sm text-muted-foreground">{children}</p>
 }
 
-function Summary({ apps }: { apps: ReadonlyArray<AppUptime> }) {
-  const down = apps.filter(({ state }) => state === "down").length
-  const up = apps.filter(({ state }) => state === "up").length
+function Summary({ all }: { all: ReadonlyArray<Uptime> }) {
+  const down = all.filter(({ state }) => state === "down").length
+  const up = all.filter(({ state }) => state === "up").length
   if (!down && !up) return null
   return (
     <span
@@ -105,27 +137,166 @@ function Summary({ apps }: { apps: ReadonlyArray<AppUptime> }) {
   )
 }
 
-const UptimeRow = React.memo(function UptimeRow({
+const downFor = ({ detail, since }: Uptime) =>
+  since === null
+    ? detail
+    : `${detail ?? "It can't be reached"} · for ${formatElapsed(Date.now() - since)}`
+
+// Only Hearth checks a Relay, so its latency is what Hearth measured.
+const RelayUptimeRow = React.memo(function RelayUptimeRow({
+  uptime,
+}: {
+  uptime: RelayUptime
+}) {
+  const { detail, latencyMs, relay, since, state } = uptime
+  const reconnecting = relayReconnecting(uptime)
+  return (
+    <UptimeRow
+      id={relay.id}
+      name={relay.name}
+      link={
+        <Link
+          to="/relay/$relayId/info"
+          params={{ relayId: relay.id }}
+          className={nameClassName}
+        >
+          {relay.name}
+        </Link>
+      }
+      status={relayUptimeStatus(uptime)}
+      line={
+        state === "down"
+          ? downFor(uptime)
+          : state === "up" && !reconnecting && since !== null
+            ? `Up for ${formatElapsed(Date.now() - since)}`
+            : detail
+      }
+      uptime={uptime}
+      seen={
+        state === "paused" || uptime.checkedAt === null
+          ? []
+          : [
+              {
+                detail,
+                latencyMs,
+                name: "Hearth",
+                state: reconnecting ? "down" : state,
+              },
+            ]
+      }
+      unseen={
+        state === "paused"
+          ? "Hearth doesn't check it while it's paused."
+          : "Hearth hasn't checked it yet."
+      }
+    />
+  )
+})
+
+const AppUptimeRow = React.memo(function AppUptimeRow({
   onChange,
   uptime,
 }: {
   onChange: (uptime: AppUptime) => void
   uptime: AppUptime
 }) {
-  const [open, setOpen] = React.useState(false)
-  const { app, canManage, days, detail, latencyMs, settings, since, state } =
-    uptime
-  const share = uptimeShare(days)
-  const detailsId = `uptime-${app.id}`
+  const { app, canManage, detail, settings, state, url, vantages } = uptime
   return (
-    <div className={cn(!settings.enabled && "opacity-60")}>
+    <UptimeRow
+      id={app.id}
+      name={app.name}
+      link={
+        <Link
+          to="/app/$appId/info"
+          params={{ appId: app.id }}
+          className={nameClassName}
+        >
+          {app.name}
+        </Link>
+      }
+      status={appUptimeStatus(uptime)}
+      line={
+        state === "down"
+          ? downFor(uptime)
+          : state === "unknown" && detail
+            ? detail
+            : (url?.replace("https://", "") ?? "Not checked")
+      }
+      off={!settings.enabled}
+      uptime={uptime}
+      seen={vantages.map((vantage) => ({
+        ...vantage,
+        name: vantage.name ?? "Another Relay",
+        note: vantage.self ? "(its own, for want of another)" : undefined,
+      }))}
+      unseen="No Relay can check it right now."
+      action={
+        canManage ? (
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={`Change how ${app.name} is checked`}
+            title="Change how it's checked"
+            onClick={() => onChange(uptime)}
+          >
+            <Settings2 />
+          </Button>
+        ) : null
+      }
+    />
+  )
+})
+
+const nameClassName =
+  "truncate text-[0.8125rem] font-medium hover:text-primary-ink"
+
+/** What one that checks saw in the newest check. */
+interface Seen {
+  detail: string | null
+  latencyMs: number | null
+  name: string
+  note?: string | undefined
+  state: UptimeState
+}
+
+function UptimeRow({
+  action,
+  id,
+  line,
+  link,
+  name,
+  off = false,
+  seen,
+  status,
+  unseen,
+  uptime,
+}: {
+  action?: React.ReactNode
+  id: string
+  line: string | null
+  link: React.ReactNode
+  name: string
+  /** Opted out, so there's nothing to open. */
+  off?: boolean
+  seen: ReadonlyArray<Seen>
+  status: IdentityStatusPresentation
+  /** Said when nothing checked it. */
+  unseen: string
+  uptime: Uptime
+}) {
+  const [open, setOpen] = React.useState(false)
+  const { days, latencyMs } = uptime
+  const share = uptimeShare(days)
+  const detailsId = `uptime-${id}`
+  return (
+    <div className={cn(off && "opacity-60")}>
       <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3 px-4 py-3 md:grid-cols-[1.5rem_minmax(0,1fr)_minmax(0,1.6fr)_5rem_4.5rem_2rem]">
         <button
           type="button"
           aria-controls={detailsId}
           aria-expanded={open}
-          aria-label={`Checks of ${app.name}`}
-          disabled={!settings.enabled}
+          aria-label={`Checks of ${name}`}
+          disabled={off}
           className="grid size-6 place-items-center text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:invisible"
           onClick={() => setOpen(!open)}
         >
@@ -135,22 +306,12 @@ const UptimeRow = React.memo(function UptimeRow({
         </button>
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-2.5">
-            <Link
-              to="/app/$appId/info"
-              params={{ appId: app.id }}
-              className="truncate text-[0.8125rem] font-medium hover:text-primary-ink"
-            >
-              {app.name}
-            </Link>
-            <StatusIndicator status={uptimeStatus(uptime)} />
+            {link}
+            <StatusIndicator status={status} />
           </div>
-          <p className="truncate text-xs text-muted-foreground">
-            {state === "down" && since !== null
-              ? `${detail ?? "It can't be reached"} · for ${formatElapsed(Date.now() - since)}`
-              : state === "unknown" && detail
-                ? detail
-                : (uptime.url?.replace("https://", "") ?? "Not checked")}
-          </p>
+          {line ? (
+            <p className="truncate text-xs text-muted-foreground">{line}</p>
+          ) : null}
         </div>
         <UptimeBars
           buckets={days}
@@ -161,28 +322,21 @@ const UptimeRow = React.memo(function UptimeRow({
           {share === null ? "–" : formatUptimeShare(share)}
         </Figure>
         <Figure label="Latency" className="max-md:hidden">
-          {latencyMs === null ? "–" : `${latencyMs} ms`}
+          {latencyMs === null ? "–" : formatLatency(latencyMs)}
         </Figure>
-        <div>
-          {canManage ? (
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={`Change how ${app.name} is checked`}
-              title="Change how it's checked"
-              onClick={() => onChange(uptime)}
-            >
-              <Settings2 />
-            </Button>
-          ) : null}
-        </div>
+        <div>{action}</div>
       </div>
-      {open && settings.enabled ? (
-        <UptimeDetails id={detailsId} uptime={uptime} />
+      {open && !off ? (
+        <UptimeDetails
+          id={detailsId}
+          seen={seen}
+          unseen={unseen}
+          uptime={uptime}
+        />
       ) : null}
     </div>
   )
-})
+}
 
 function Figure({
   children,
@@ -203,9 +357,18 @@ function Figure({
   )
 }
 
-// The last day by the hour, and what each Relay saw in the newest check.
-function UptimeDetails({ id, uptime }: { id: string; uptime: AppUptime }) {
-  const { checkedAt, hours, vantages } = uptime
+// The last day by the hour, and what was seen from where in the newest check.
+function UptimeDetails({
+  id,
+  seen,
+  unseen,
+  uptime: { checkedAt, hours },
+}: {
+  id: string
+  seen: ReadonlyArray<Seen>
+  unseen: string
+  uptime: Uptime
+}) {
   return (
     <div
       id={id}
@@ -227,41 +390,38 @@ function UptimeDetails({ id, uptime }: { id: string; uptime: AppUptime }) {
             />
           )}
         </h4>
-        {vantages.length ? (
+        {seen.length ? (
           <ul className="divide-y divide-border/60">
-            {vantages.map((vantage, index) => (
+            {seen.map(({ detail, latencyMs, name, note, state }, index) => (
               <li
-                key={vantage.relayId || index}
+                key={index}
                 className="flex min-h-8 items-center gap-3 py-1 text-xs"
               >
                 <span className="min-w-0 truncate">
-                  {vantage.name ?? "Another Relay"}
-                  {vantage.self ? (
-                    <span className="text-muted-foreground">
-                      {" "}
-                      (its own, for want of another)
-                    </span>
+                  {name}
+                  {note ? (
+                    <span className="text-muted-foreground"> {note}</span>
                   ) : null}
                 </span>
                 <span
                   className={cn(
                     "ml-auto shrink-0 text-right tabular-nums",
-                    vantage.state === "down"
+                    state === "down"
                       ? "text-destructive"
                       : "text-muted-foreground"
                   )}
                 >
-                  {vantage.state === "up"
-                    ? `${vantage.latencyMs ?? 0} ms`
-                    : vantage.detail}
+                  {state !== "up"
+                    ? detail
+                    : latencyMs === null
+                      ? "Reached"
+                      : formatLatency(latencyMs)}
                 </span>
               </li>
             ))}
           </ul>
         ) : (
-          <p className="text-xs text-muted-foreground">
-            No Relay can check it right now.
-          </p>
+          <p className="text-xs text-muted-foreground">{unseen}</p>
         )}
       </div>
     </div>
