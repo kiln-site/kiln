@@ -40,6 +40,18 @@ const run = (id: string, { data }: Filter) => {
       : [...hearth.statuses.keys()].indexOf(id)
   return { artifacts: [], id, orderKey: { id, value }, status }
 }
+// Hearth's order: by value, those without one last, then by ID.
+const inOrder =
+  (direction: string) =>
+  (left: { id: string; value: number | null }, right: typeof left) => {
+    if (left.value !== right.value) {
+      if (left.value === null) return 1
+      if (right.value === null) return -1
+    }
+    const ascending =
+      (left.value ?? 0) - (right.value ?? 0) || (left.id < right.id ? -1 : 1)
+    return direction === "asc" ? ascending : -ascending
+  }
 vi.mock("@/server/backups", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getBackupRunForQuery: async (
@@ -47,20 +59,23 @@ vi.mock("@/server/backups", async (importOriginal) => ({
   ) => run(query.data.backupId, query),
   getBackupRunsPage: async (query: Filter) => {
     const { cursor, direction } = query.data
-    const all = [...hearth.statuses.keys()]
+    const compare = inOrder(direction)
+    const after = cursor ? JSON.parse(cursor) : null
+    const rest = [...hearth.statuses.keys()]
       .flatMap((id) => run(id, query) ?? [])
-      .sort(({ orderKey: left }, { orderKey: right }) => {
-        if (left.value === null || right.value === null) {
-          return Number(left.value === null) - Number(right.value === null)
-        }
-        return (left.value - right.value) * (direction === "asc" ? 1 : -1)
-      })
-    const start = cursor ? all.findIndex(({ id }) => id === cursor) + 1 : 0
-    const items = all.slice(start, start + hearth.pageSize)
+      .sort((left, right) => compare(left.orderKey, right.orderKey))
+      .filter(
+        ({ id, orderKey }) =>
+          !after || (id !== after.id && compare(orderKey, after) > 0)
+      )
+    const items = rest.slice(0, hearth.pageSize)
     const page = {
       items,
+      // Where its last row was when it was read, as Hearth's cursor is.
       nextCursor:
-        start + hearth.pageSize < all.length ? items.at(-1)!.id : null,
+        rest.length > hearth.pageSize
+          ? JSON.stringify(items.at(-1)!.orderKey)
+          : null,
     }
     await hearth.reading
     return page
@@ -106,6 +121,12 @@ function openList(
         data: JSON.stringify({ epoch, sequence: ++sequence, ...event }),
       })
     )
+  const changed = (backupId: string) =>
+    send({
+      type: "collections.invalidate",
+      scope: { backupId, relayId },
+      topics: ["backups"],
+    })
   send({ type: "reset", clear: false, hearth: true })
   let stopList = () => {}
   return {
@@ -118,14 +139,14 @@ function openList(
     /** One that's new, unless it's there already. */
     record(id: string, status = "running") {
       hearth.statuses.set(id, status)
-      send({
-        type: "collections.invalidate",
-        scope: { backupId: id, relayId },
-        topics: ["backups"],
-      })
+      changed(id)
     },
     finish(id: string) {
       this.record(id, "available")
+    },
+    remove(id: string) {
+      hearth.statuses.delete(id)
+      changed(id)
     },
     hide: () => stopList(),
     ids: () =>
@@ -358,7 +379,12 @@ test("a backup sorted by size moves to its place once it finishes", async () => 
     // Its size isn't known yet, so it's last.
     expect(page.ids()).toEqual([second, ...others, first])
 
+    // It stays there while its size grows, up to what it ends with.
     hearth.sizes.set(first, 25)
+    const shown = page.table()
+    page.record(first)
+    await vi.waitFor(() => expect(page.table()).not.toEqual(shown))
+    expect(page.ids()).toEqual([second, ...others, first])
     page.finish(first)
 
     await vi.waitFor(() =>
@@ -386,6 +412,31 @@ test("the last loaded backup stays in the list when its place changes", async ()
     await page.loadMore()
     expect(page.ids()).toHaveLength(ids.length)
     expect(page.ids()?.slice(0, 2)).toEqual([first, last])
+  } finally {
+    page.close()
+  }
+})
+
+test("a backup that belongs where the last loaded one was isn't missed", async () => {
+  hearth.pageSize = 2
+  hearth.sizes = new Map(ids.map((id, index) => [id, 40 - index * 10]))
+  const page = openList({ sort: "size" })
+  try {
+    page.show()
+    await vi.waitFor(() => expect(page.ids()).toEqual([first, second]))
+
+    // Seen once the stream has settled, so the rest arrive as live changes.
+    page.finish(first)
+    await vi.waitFor(() => expect(page.statuses()).toContain("available"))
+    page.remove(second)
+    await vi.waitFor(() => expect(page.ids()).not.toContain(second))
+    const added = crypto.randomUUID()
+    hearth.sizes.set(added, 35)
+    page.finish(added)
+
+    await vi.waitFor(() => expect(page.ids()).toContain(added))
+    await page.loadMore()
+    expect(page.ids()).toEqual([first, added, ...others])
   } finally {
     page.close()
   }

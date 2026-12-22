@@ -53,71 +53,48 @@ export function patchBackupRunsData(
   replacement: BackupRun | null,
   { direction, sort }: Pick<BackupRunsQuery, "direction" | "sort">
 ): BackupRunPatch {
-  if (!data || data.pages.length === 0) {
-    return replacement ? { kind: "reread" } : { kind: "noop" }
-  }
+  const last = data?.pages.at(-1)
+  if (!data || !last) return { kind: replacement ? "reread" : "noop" }
   const existing = findBackupRun(data.pages, backupId)
-  if (!existing) {
-    return replacement
-      ? placeBackupRun(data, replacement, direction)
-      : { kind: "noop" }
-  }
-  if (!replacement) {
+  if (!existing && !replacement) return { kind: "noop" }
+
+  if (
+    existing &&
+    replacement &&
+    (existing.orderKey.value === replacement.orderKey.value ||
+      // One that's still running would move with every size it reports.
+      (sort === "size" && backupRunIsActive(replacement)))
+  ) {
     const pages = data.pages.map((page) => ({
       ...page,
-      items: page.items.filter((backup) => backup.id !== backupId),
+      // Its order stays the one it's placed by, so it moves once it finishes.
+      items: page.items.map((run) =>
+        run.id === backupId ? { ...replacement, orderKey: run.orderKey } : run
+      ),
     }))
-    const pageParams = [...data.pageParams]
-    while (pages.length > 1 && pages.at(-1)?.items.length === 0) {
-      pages.pop()
-      pageParams.pop()
-    }
-    if (
-      pages.every((page) => page.items.length === 0) &&
-      pages.some((page) => page.nextCursor !== null)
-    ) {
-      return { kind: "reread" }
-    }
-    return { data: { pageParams, pages }, kind: "update" }
+    return { data: { ...data, pages }, kind: "update" }
   }
-  const orderChanged = existing.orderKey.value !== replacement.orderKey.value
-  // One that's still running would move with every size it reports.
-  const staysInPlace = sort === "size" && backupRunIsActive(replacement)
-  if (orderChanged && !staysInPlace) {
-    return placeBackupRun(data, replacement, direction)
-  }
-  return {
-    data: {
-      ...data,
-      pages: data.pages.map((page) => ({
-        ...page,
-        items: page.items.map((backup) =>
-          backup.id === replacement.id ? replacement : backup
-        ),
-      })),
-    },
-    kind: "update",
-  }
-}
 
-// Where its order puts it among the rows that are loaded. A new one past them
-// comes with the next page.
-function placeBackupRun(
-  data: InfiniteData<BackupRunsPage, string | null>,
-  run: BackupRun,
-  direction: BackupRunsQuery["direction"]
-): BackupRunPatch {
+  // The next page starts after the last row that's loaded. Without that row,
+  // what belongs around it could be missed.
+  if (last.nextCursor !== null && last.items.at(-1)?.id === backupId) {
+    return { kind: "reread" }
+  }
   const pages = data.pages.map((page) => ({
     ...page,
-    items: page.items.filter(({ id }) => id !== run.id),
+    items: page.items.filter(({ id }) => id !== backupId),
   }))
-  const comesFirst = (other: BackupRun) =>
-    compareBackupRuns(run, other, direction) < 0
-  const page = pages.find(({ items }) => items.some(comesFirst))
-  if (page) page.items.splice(page.items.findIndex(comesFirst), 0, run)
-  else if (pages.at(-1)?.nextCursor === null) pages.at(-1)?.items.push(run)
-  // The next page starts after where the last row was, so it could miss this.
-  else if (findBackupRun(data.pages, run.id)) return { kind: "reread" }
+  if (replacement) {
+    const comesFirst = (other: BackupRun) =>
+      compareBackupRuns(replacement, other, direction) < 0
+    const page = pages.find(({ items }) => items.some(comesFirst))
+    if (page) {
+      page.items.splice(page.items.findIndex(comesFirst), 0, replacement)
+    } else if (last.nextCursor === null) {
+      pages.at(-1)?.items.push(replacement)
+    }
+    // Past what's loaded, it comes with the next page.
+  }
   return { data: { ...data, pages }, kind: "update" }
 }
 

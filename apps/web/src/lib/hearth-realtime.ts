@@ -15,6 +15,7 @@ import { queryKeys } from "@/lib/query-options"
 import { refreshActivity } from "@/lib/activity-cache"
 import {
   backupRunsInputFromQueryKey,
+  targetedBackupChangeLimit,
   type BackupRunsPage,
 } from "@/lib/backup-runs"
 import { patchBackupRunsData, rereadBackupRuns } from "@/lib/backup-runs-cache"
@@ -381,9 +382,9 @@ export function invalidateNameDependentBackupRuns(
 }
 
 /**
- * Rereads cached backup run lists: with runs, patches those into each shown
- * list; without, reads shown lists again as far as they're loaded. Lists not
- * shown are marked stale.
+ * Rereads cached backup run lists: with a few runs, patches those into each
+ * shown list; without, or with many, reads shown lists again as far as they're
+ * loaded. Lists not shown are marked stale.
  */
 export async function refreshBackupRuns(
   queryClient: QueryClient,
@@ -412,7 +413,7 @@ export async function refreshBackupRuns(
         })
         return
       }
-      if (!backupIds) {
+      if (!backupIds || backupIds.length > targetedBackupChangeLimit) {
         await rereadBackupRuns(queryClient, input)
         return
       }

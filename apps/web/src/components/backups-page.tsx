@@ -160,10 +160,7 @@ import type {
   BackupRunSort,
   BackupRunSortDirection,
 } from "@/lib/backup-runs"
-import {
-  rereadShownBackupRuns,
-  rereadBackupRuns,
-} from "@/lib/backup-runs-cache"
+import { rereadBackupRuns } from "@/lib/backup-runs-cache"
 import { refreshBackupRuns } from "@/lib/hearth-realtime"
 import { forkPromise } from "@/effect/promise"
 import { reportBrowserError } from "@/lib/browser-telemetry"
@@ -1732,7 +1729,7 @@ function CreateBackupDialog({
       })
     },
     onSuccess: async (result, configuration) => {
-      await rereadShownBackupRuns(queryClient)
+      await refreshBackupRuns(queryClient, result.backupIds)
       showToast({
         message: result.relayAccepted
           ? `${configuration.name} queued`
@@ -2200,7 +2197,10 @@ function RestoreBackupDialog({
         : restoreInstanceBackup({ data })
     },
     onSuccess: async (result) => {
-      await rereadShownBackupRuns(queryClient)
+      await refreshBackupRuns(queryClient, [
+        backup.id,
+        ...(result.safetyBackupId ? [result.safetyBackupId] : []),
+      ])
       showToast({
         message: result.relayAccepted
           ? `Restore of ${targetName} queued`

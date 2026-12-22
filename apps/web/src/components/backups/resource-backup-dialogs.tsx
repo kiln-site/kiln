@@ -32,6 +32,7 @@ import {
   type RestoreDestination,
 } from "@/components/backups/restore-destination"
 import { rereadShownBackupRuns } from "@/lib/backup-runs-cache"
+import { refreshBackupRuns } from "@/lib/hearth-realtime"
 import {
   appDirectoryQueryOptions,
   backupStorageQueryOptions,
@@ -75,9 +76,7 @@ export function ResourceBackupDialog({
   const queryClient = useQueryClient()
   const storage = useQuery(backupStorageQueryOptions())
   const create = useMutation({
-    mutationFn: (
-      configuration: BackupConfiguration
-    ): Promise<{ relayAccepted: boolean }> =>
+    mutationFn: (configuration: BackupConfiguration) =>
       createBackupRun({
         data: {
           consistency: configuration.consistency,
@@ -89,7 +88,7 @@ export function ResourceBackupDialog({
       }),
     onSuccess: async (result, configuration) => {
       await Promise.all([
-        rereadShownBackupRuns(queryClient),
+        refreshBackupRuns(queryClient, result.backupIds),
         queryClient.invalidateQueries({ queryKey: ["backups", "app"] }),
       ])
       showToast({
@@ -208,7 +207,10 @@ export function ResourceRestoreDialog({
       }),
     onSuccess: async (result) => {
       await Promise.all([
-        rereadShownBackupRuns(queryClient),
+        refreshBackupRuns(queryClient, [
+          backup.id,
+          ...(result.safetyBackupId ? [result.safetyBackupId] : []),
+        ]),
         queryClient.invalidateQueries({ queryKey: ["backups", "app"] }),
       ])
       showToast({
