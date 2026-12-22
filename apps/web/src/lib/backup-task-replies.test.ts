@@ -264,6 +264,38 @@ describeMysql("Cancelling a backup its Relay can't be asked about", () => {
       })
     )
 
+    it.effect("isn't undone by a pass that had already listed it to send", () =>
+      Effect.gen(function* () {
+        const persisted = yield* seed("queued")
+        const sent: Array<string> = []
+        // The Relay has neither. The other is cancelled as the first is sent.
+        relay.answer = async (operation, payload) => {
+          if (operation === "backup.task.list") {
+            return relayBackupTaskPage([], payload)
+          }
+          if (operation === "backup.task.cancel") return null
+          if (operation === "backup.task.enqueue") {
+            const { taskId } = payload as { taskId: string }
+            sent.push(taskId)
+            if (taskId === first.taskId) {
+              await cancelBackupHandler(
+                admin,
+                { backupId: second.backupId },
+                admin.id
+              )
+            }
+            return createTask(taskId === first.taskId ? first : second, "queued")
+          }
+          throw new Error(`Unexpected Relay request ${operation}`)
+        }
+
+        yield* Effect.promise(() => reconcileRelayBackups(persisted))
+
+        assert.deepStrictEqual(sent, [first.taskId])
+        assert.strictEqual((yield* states)[second.backupId], "failed")
+      })
+    )
+
     // Its data is there and whole; losing track of it would leave files no
     // one could restore or delete.
     it.effect("keeps one the Relay had finished before it was cancelled", () =>

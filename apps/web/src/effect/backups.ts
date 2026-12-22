@@ -3803,6 +3803,27 @@ export const createTaskIdentityEffect = Effect.fn("backups.createIdentity")(
 )
 
 /**
+ * Whether a create is still to be made. A pass sends the creates it listed
+ * one after another, so one can be cancelled, or its backup deleted, before
+ * its turn comes.
+ */
+export const createStillWantedEffect = Effect.fn("backups.createStillWanted")(
+  function* (taskId: string) {
+    const database = yield* Database
+    const rows = yield* database.queryRows(
+      "backup_create_still_wanted",
+      `SELECT task.id
+         FROM ${databaseTable("backup_task")} task
+         JOIN ${databaseTable("backup")} backup ON backup.id = task.backup_id
+        WHERE task.id = ? AND task.status IN ('queued', 'running')
+          AND backup.status NOT IN ('deleting', 'deleted')`,
+      [taskId]
+    )
+    return rows.length > 0
+  }
+)
+
+/**
  * A create Hearth still counts as queued for a backup being deleted, which
  * its Relay says it never received: it's cancelled here, so the delete
  * waiting on it can go.

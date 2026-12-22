@@ -11,6 +11,7 @@ import {
 import {
   backupTasksReadAtEffect,
   cancelUnsentCreateEffect,
+  createStillWantedEffect,
   createTaskIdentityEffect,
   createsToStopEffect,
   listDispatchableBackupTasksEffect,
@@ -108,8 +109,9 @@ type ReconcileOptions = {
  * Brings Hearth's catalog in line with what a Relay holds: the tasks that
  * changed there since the last pass are read in first, a page at a time, so
  * tasks interrupted there can be refreshed and sent again in the same pass;
- * creates of backups cancelled or being deleted are stopped; then every queued task is
- * sent, each on its own, so one Hearth can't send never holds up the rest.
+ * creates of backups cancelled or being deleted are stopped; then every
+ * queued task is sent, each on its own, so one Hearth can't send never holds
+ * up the rest.
  */
 // Untraced: each caller runs it in a `Backups.reconcileRelay` span of its own.
 const reconcileRelayBackupsEffect = Effect.fnUntraced(function* (
@@ -464,6 +466,14 @@ const dispatchBackupTaskEffect = Effect.fnUntraced(function* (
         : Effect.void
     )
   )
+  // Asked last, so a cancel is missed only if it comes as this is sent: the
+  // next pass then has the Relay stop it.
+  if (
+    input.kind === "create" &&
+    !(yield* createStillWantedEffect(input.taskId))
+  ) {
+    return
+  }
   const reply = yield* promiseEffect(() =>
     relayRpc(relay, "backup.task.enqueue", relayInput, 15_000, subject)
   )
