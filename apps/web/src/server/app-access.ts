@@ -12,6 +12,7 @@ import {
   appEnvironmentHolds,
   appEnvironmentVariables,
   appEnvironmentReserved,
+  appServiceHealthchecksSchema,
   changeAppEnvironment,
   permissionRelayReach,
   sameHealthCheck,
@@ -112,9 +113,11 @@ export async function authorizedAppFor(
 // applies them to running containers, databases through the network,
 // which the Relay keeps, and mounts one at a time (`AppMountChange`);
 // everything else waits for the next deployment. A host port is published
-// once for each protocol: a second couldn't deploy.
+// once for each protocol: a second couldn't deploy. A field with a default is
+// left out or named anew: `partial` keeps the default, which would empty it in
+// every edit of something else.
 export const appConfigPatchSchema = appConfigSchema
-  .omit({ mounts: true, serviceLimits: true })
+  .omit({ mounts: true, serviceHealthchecks: true, serviceLimits: true })
   .partial()
   .extend({
     ports: appConfigSchema.shape.ports
@@ -132,6 +135,7 @@ export const appConfigPatchSchema = appConfigSchema
         }
       })
       .optional(),
+    serviceHealthchecks: appServiceHealthchecksSchema.optional(),
   })
 
 // The app's configuration. Its environment and the files it mounts carry

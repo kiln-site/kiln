@@ -551,6 +551,29 @@ describeMysql("app config", () => {
         })
     )
 
+    it.effect(
+      "keeps a service's health check when something else changes",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const serviceHealthchecks = { web: { http: "/health", port: 80 } }
+          for (const config of [{ serviceHealthchecks }, { command: "serve" }])
+            yield* Effect.promise(() =>
+              updateAppConfigHandler(sessionUser("manager"), {
+                ...target,
+                config,
+              })
+            )
+
+          const config = yield* saved
+          assert.strictEqual(config.command, "serve")
+          assert.deepStrictEqual(
+            config.serviceHealthchecks,
+            serviceHealthchecks
+          )
+        })
+    )
+
     it.effect("refuses a mount whose ID would name a path", () =>
       Effect.gen(function* () {
         yield* seed

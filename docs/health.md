@@ -31,7 +31,8 @@ A check saved in Kiln (`packages/contracts/src/health-check.ts`) is one of:
   any answer under 400 passes. It becomes a command that uses `curl` or
   `wget`, whichever the image has, because Docker checks a container only
   from inside. An image with neither fails it, and the deployment log says
-  why.
+  why. A redirect passes with `curl`; `wget` can't be told to stop at one, so
+  it follows it. Choose a path that doesn't redirect.
 
 Either takes these, in seconds:
 
