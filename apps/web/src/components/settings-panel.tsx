@@ -75,14 +75,20 @@ export function SettingsPanel({
 /** A label beside its control; the control wraps below on narrow panels. */
 export function SettingsRow({
   children,
+  hint,
   label,
 }: {
   children: React.ReactNode
+  /** Beside the label, such as an `InfoHint`. */
+  hint?: React.ReactNode
   label: string
 }) {
   return (
     <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b px-4 py-3 last:border-b-0">
-      <p className="min-w-0 flex-1 basis-32 text-sm font-medium">{label}</p>
+      <div className="flex min-w-0 flex-1 basis-32 items-center gap-1.5">
+        <p className="min-w-0 text-sm font-medium">{label}</p>
+        {hint}
+      </div>
       <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
         {children}
       </div>

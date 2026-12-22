@@ -234,7 +234,9 @@ const AppUptimeRow = React.memo(function AppUptimeRow({
       uptime={uptime}
       seen={vantages.map((vantage) => ({
         ...vantage,
-        name: vantage.name ?? "Another Relay",
+        name:
+          vantage.name ??
+          (vantage.kiln ? "One of Kiln's Relays" : "Another Relay"),
         note: vantage.self ? "(its own, for want of another)" : undefined,
       }))}
       unseen="No Relay can check it right now."

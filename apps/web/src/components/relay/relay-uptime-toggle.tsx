@@ -4,21 +4,60 @@ import { Switch } from "@workspace/ui/components/switch"
 
 import { InfoHint } from "@/components/info-page"
 
-/** Whether a Relay checks the uptime of Apps on other Relays. */
-export function RelayUptimeToggle({
-  checked,
-  disabled,
-  onChange,
-}: {
+/** Whether a Relay checks the uptime of its owner's Apps on other Relays. */
+export function RelayUptimeToggle(props: ToggleProps) {
+  return (
+    <UptimeToggle {...props} label="Use this Relay for uptime checks">
+      <p>
+        Your Relays check for each other whether your Apps can be reached. About
+        once a minute, this one opens the public addresses of Apps on your other
+        Relays. It never checks other people's Apps or connects to private
+        addresses.
+      </p>
+      <p>
+        When this is off, it only checks its own Apps, and only if no other
+        Relay can.
+      </p>
+    </UptimeToggle>
+  )
+}
+
+/** Whether one of Kiln's own Relays also checks other people's Apps. */
+export function RelayUptimePoolToggle(props: ToggleProps) {
+  return (
+    <UptimeToggle {...props} label="Check other people's Apps too">
+      <p>
+        When someone has fewer Relays than they want their Apps checked from,
+        this one fills in. It opens those Apps' public addresses, never private
+        ones.
+      </p>
+      <p>
+        Only administrators can turn this on, and only for a Relay of theirs.
+        Anyone can keep Kiln's Relays from checking their Apps in their
+        monitoring settings.
+      </p>
+    </UptimeToggle>
+  )
+}
+
+interface ToggleProps {
   checked: boolean
   disabled?: boolean
   onChange: (checked: boolean) => void
-}) {
+}
+
+function UptimeToggle({
+  checked,
+  children,
+  disabled,
+  label,
+  onChange,
+}: ToggleProps & { children: React.ReactNode; label: string }) {
   const id = React.useId()
   return (
     <div className="flex items-center gap-1.5 border border-border/70 bg-background/35 px-3 py-2.5">
       <label htmlFor={id} className="text-[0.8125rem] font-medium">
-        Use this Relay for uptime checks
+        {label}
       </label>
       <InfoHint
         openOnHover
@@ -26,16 +65,7 @@ export function RelayUptimeToggle({
         label="About uptime checks"
         title="Checking Apps from outside"
       >
-        <p>
-          Relays check for each other whether Apps can be reached. About once a
-          minute, this one opens the public addresses of its share of the Apps
-          on other Relays, including other people's. It never connects to
-          private addresses.
-        </p>
-        <p>
-          When this is off, it only checks its own Apps, and only if no other
-          Relay can.
-        </p>
+        {children}
       </InfoHint>
       <Switch
         id={id}

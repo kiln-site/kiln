@@ -75,7 +75,10 @@ import {
   DialogFeedback,
   Field,
 } from "@/components/relay/add-relay-dialog"
-import { RelayUptimeToggle } from "@/components/relay/relay-uptime-toggle"
+import {
+  RelayUptimePoolToggle,
+  RelayUptimeToggle,
+} from "@/components/relay/relay-uptime-toggle"
 import {
   RelayDeleteButton,
   RelayPauseButton,
@@ -194,6 +197,7 @@ interface RelayEditView {
   name: string
   port: number
   uptimeChecks: boolean
+  uptimePool: boolean
   useTls: boolean
 }
 
@@ -371,6 +375,7 @@ const RelayDialogHost = React.memo(function RelayDialogHost({
             name: relay.name,
             port: relay.port,
             uptimeChecks: relay.uptimeChecks,
+            uptimePool: relay.uptimePool,
             useTls: relay.useTls,
           }
         : null
@@ -952,6 +957,12 @@ export function EditRelayDialog({
   const [pending, setPending] = React.useState(false)
   const [feedback, setFeedback] = React.useState<string | null>(null)
   const [uptimeChecks, setUptimeChecks] = React.useState(relay.uptimeChecks)
+  const [uptimePool, setUptimePool] = React.useState(relay.uptimePool)
+  const { data: canPoolUptime = false } = useQuery({
+    ...relaysQueryOptions(),
+    select: (relays) =>
+      relays.find(({ id }) => id === relay.id)?.canPoolUptime ?? false,
+  })
   const updateConnection = useMutation({
     mutationFn: updateRelay,
     onSuccess: async (updatedRelay) => {
@@ -1027,6 +1038,7 @@ export function EditRelayDialog({
               id: relay.id,
               ...parsedConnection.data,
               ...(uptimeChecks !== relay.uptimeChecks && { uptimeChecks }),
+              ...(uptimePool !== relay.uptimePool && { uptimePool }),
             },
           })
           if (parsedProxy?.success) {
@@ -1119,11 +1131,20 @@ export function EditRelayDialog({
             <RelayProxyFields relayEnabled={relay.enabled} relayId={relay.id} />
           </div>
 
-          <RelayUptimeToggle
-            checked={uptimeChecks}
-            disabled={pending}
-            onChange={setUptimeChecks}
-          />
+          <div className="space-y-2">
+            <RelayUptimeToggle
+              checked={uptimeChecks}
+              disabled={pending}
+              onChange={setUptimeChecks}
+            />
+            {canPoolUptime ? (
+              <RelayUptimePoolToggle
+                checked={uptimeChecks && uptimePool}
+                disabled={pending || !uptimeChecks}
+                onChange={setUptimePool}
+              />
+            ) : null}
+          </div>
 
           {feedback ? <DialogFeedback message={feedback} /> : null}
 

@@ -23,36 +23,32 @@ import { showToast } from "@workspace/ui/components/sonner"
 import { Switch } from "@workspace/ui/components/switch"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { uptimeIntervalLabels } from "@/components/monitoring/uptime-presentation"
 import { queryKeys } from "@/lib/query-options"
 import {
-  uptimeDefaults,
   uptimeIntervals,
   uptimeSettingsSchema,
   type AppUptime,
 } from "@/lib/uptime"
 import { saveUptimeSettings } from "@/server/uptime"
 
-const intervalLabels: Record<(typeof uptimeIntervals)[number], string> = {
-  30: "30 seconds",
-  60: "Minute",
-  300: "5 minutes",
-  900: "15 minutes",
-}
+// What its owner prefers, which a Select can't have as nothing.
+const preferredInterval = "preferred"
 
 /** How an App is checked from outside, or that it isn't. */
 export function UptimeSettingsDialog({
   onOpenChange,
-  uptime: { app, settings: saved, url },
+  uptime: { app, preferred, settings: saved, url },
 }: {
   onOpenChange: (open: boolean) => void
-  uptime: Pick<AppUptime, "app" | "settings" | "url">
+  uptime: Pick<AppUptime, "app" | "preferred" | "settings" | "url">
 }) {
   const queryClient = useQueryClient()
   const [draft, setDraft] = React.useState(() => ({
     enabled: saved.enabled,
     expectedStatus: saved.expectedStatus?.toString() ?? "",
-    failures: saved.failures.toString(),
-    intervalSeconds: saved.intervalSeconds.toString(),
+    failures: saved.failures?.toString() ?? "",
+    intervalSeconds: saved.intervalSeconds?.toString() ?? preferredInterval,
     path: saved.path ?? "",
   }))
   const update = (change: Partial<typeof draft>) =>
@@ -62,10 +58,11 @@ export function UptimeSettingsDialog({
     expectedStatus: draft.expectedStatus.trim()
       ? Number(draft.expectedStatus)
       : null,
-    failures: draft.failures.trim()
-      ? Number(draft.failures)
-      : uptimeDefaults.failures,
-    intervalSeconds: Number(draft.intervalSeconds),
+    failures: draft.failures.trim() ? Number(draft.failures) : null,
+    intervalSeconds:
+      draft.intervalSeconds === preferredInterval
+        ? null
+        : Number(draft.intervalSeconds),
     path: draft.path.trim() || null,
   })
   // Turned off, the rest can't be put right, and needn't be.
@@ -121,7 +118,7 @@ export function UptimeSettingsDialog({
           >
             <Field
               label="Path"
-              hint="Blank asks for its primary address. Relay owners can see it, so keep secrets out."
+              hint="Blank asks for its primary address. Whoever runs a Relay that checks it can see it, so keep secrets out."
             >
               <Input
                 className="font-mono"
@@ -152,9 +149,16 @@ export function UptimeSettingsDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
+                  <SelectItem value={preferredInterval}>
+                    Default (
+                    {uptimeIntervalLabels[
+                      preferred.intervalSeconds
+                    ].toLowerCase()}
+                    )
+                  </SelectItem>
                   {uptimeIntervals.map((seconds) => (
                     <SelectItem key={seconds} value={String(seconds)}>
-                      {intervalLabels[seconds]}
+                      {uptimeIntervalLabels[seconds]}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -164,7 +168,7 @@ export function UptimeSettingsDialog({
               <Input
                 className="font-mono"
                 inputMode="numeric"
-                placeholder={String(uptimeDefaults.failures)}
+                placeholder={String(preferred.failures)}
                 value={draft.failures}
                 onChange={(event) => update({ failures: event.target.value })}
               />

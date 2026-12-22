@@ -1,5 +1,20 @@
 import type { IdentityStatusPresentation } from "@/components/identity-name"
-import type { AppUptime, RelayUptime, Uptime } from "@/lib/uptime"
+import type {
+  AppUptime,
+  RelayUptime,
+  Uptime,
+  UptimePreferences,
+} from "@/lib/uptime"
+
+export const uptimeIntervalLabels: Record<
+  UptimePreferences["intervalSeconds"],
+  string
+> = {
+  30: "30 seconds",
+  60: "Minute",
+  300: "5 minutes",
+  900: "15 minutes",
+}
 
 /** How an App's uptime reads as a status. */
 export function appUptimeStatus(uptime: AppUptime): IdentityStatusPresentation {
