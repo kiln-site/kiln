@@ -554,6 +554,17 @@ export function listS3RepositoryFolder(
         { abortSignal: signal }
       )
     ).pipe(
+      // The Relay takes a snapshot the list leaves out for one that's gone, so
+      // a page that says there is more, but not where, can't end the list.
+      Effect.filterOrFail(
+        (page) => !page.IsTruncated || Boolean(page.NextContinuationToken),
+        () =>
+          backupStorageError(
+            "s3_list_incomplete",
+            "storage.listRepository",
+            "The bucket cut its list of files short without saying how to read the rest"
+          )
+      ),
       Effect.map((page): BackupRepositoryAccessReply => ({
         files: (page.Contents ?? []).flatMap((entry) => {
           const name = resticRepositoryFileNameSchema.safeParse(

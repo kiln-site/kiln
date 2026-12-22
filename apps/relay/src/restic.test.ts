@@ -216,7 +216,10 @@ describe("deleting a snapshot restic can't load", () => {
     index.toString(16).padStart(64, "f")
   )
   /** As restic 0.20 answers, with a repository that lists these. */
-  const forget = (listed: ReadonlyArray<string> | null) => {
+  const forget = (
+    listed: ReadonlyArray<string> | null,
+    asked: string = snapshotId
+  ) => {
     const { spawn } = fakeRestic((restic) =>
       restic.args.includes("forget")
         ? restic.respond({
@@ -231,7 +234,7 @@ describe("deleting a snapshot restic can't load", () => {
       location: s3Location,
       password: "repo-secret",
       signal: new AbortController().signal,
-      snapshotId,
+      snapshotId: asked,
     })
   }
 
@@ -244,6 +247,12 @@ describe("deleting a snapshot restic can't load", () => {
     await expect(forget([snapshotId, ...others])).rejects.toThrow(
       "failed to load snapshot"
     )
+  })
+
+  it("fails while the repository holds one asked for by a short ID", async () => {
+    await expect(
+      forget([snapshotId, ...others], snapshotId.slice(0, 8))
+    ).rejects.toThrow("failed to load snapshot")
   })
 
   it("fails when the repository can't say", async () => {

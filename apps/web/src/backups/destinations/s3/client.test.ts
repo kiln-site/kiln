@@ -1,10 +1,14 @@
+import { Readable } from "node:stream"
+
+import { NodeHttpHandler } from "@smithy/node-http-handler"
 import { Effect } from "effect"
-import { describe, expect, it } from "vite-plus/test"
+import { afterEach, describe, expect, it, vi } from "vite-plus/test"
 
 import {
   backupObjectKey,
   isPublicS3Address,
   isSafeResticObjectPrefix,
+  listS3RepositoryFolder,
   resticPrefixSegment,
   resticRepositoryObjectPrefix,
   signS3BackupUpload,
@@ -102,5 +106,54 @@ describe("signed S3 uploads", () => {
     const signed = [...new URL(upload.uploadUrl).searchParams.keys()]
     expect(signed).toContain("X-Amz-Signature")
     expect(signed.filter((name) => /checksum/iu.test(name))).toEqual([])
+  })
+})
+
+// A Relay takes a snapshot the list leaves out for one that's gone, and its
+// backup for deleted.
+describe("the files of a restic repository", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  /** What Hearth makes of one page a bucket answers with. */
+  const list = (more: string) => {
+    vi.spyOn(NodeHttpHandler.prototype, "handle").mockResolvedValue({
+      response: {
+        body: Readable.from([
+          `<?xml version="1.0"?><ListBucketResult><Contents><Key>repo/snapshots/${"a".repeat(64)}</Key><Size>1</Size></Contents>${more}</ListBucketResult>`,
+        ]),
+        headers: { "content-type": "application/xml" },
+        statusCode: 200,
+      },
+    } as unknown as Awaited<ReturnType<NodeHttpHandler["handle"]>>)
+    return Effect.runPromise(
+      listS3RepositoryFolder(
+        {
+          accessKeyId: "AKIAEXAMPLE",
+          allowPrivateNetwork: true,
+          bucket: "kiln-backups",
+          endpoint: "https://s3.example.com",
+          forcePathStyle: true,
+          objectPrefix: "",
+          region: "us-east-1",
+          secretAccessKey: "s3-secret",
+        },
+        { after: undefined, folder: "snapshots", repositoryPrefix: "repo" }
+      )
+    )
+  }
+
+  it("aren't all listed until the bucket says so", async () => {
+    const truncated = "<IsTruncated>true</IsTruncated>"
+    await expect(
+      list("<IsTruncated>false</IsTruncated>")
+    ).resolves.toMatchObject({ next: null, status: "listed" })
+    await expect(
+      list(`${truncated}<NextContinuationToken>more</NextContinuationToken>`)
+    ).resolves.toMatchObject({ next: "more", status: "listed" })
+    await expect(list(truncated)).rejects.toMatchObject({
+      code: "s3_list_incomplete",
+    })
   })
 })
