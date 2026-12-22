@@ -63,7 +63,7 @@ interface NotificationsPopoverStore {
 
 const noHighlights: ReadonlySet<string> = new Set()
 
-const warmPanel = () => void NotificationsPopoverPanel.preload?.()
+const warmPanel = () => void NotificationsPopoverPanel.preload()
 
 // The panel marks the inbox read once it's on screen, since it may still be
 // downloading when the popover opens. What was new stays highlighted.
@@ -637,9 +637,11 @@ function NotificationsPopoverContent({ align }: { align: "start" | "end" }) {
       className="flex w-[min(30rem,calc(100vw-1rem))] flex-col p-0"
       onCloseAutoFocus={handleCloseAutoFocus}
     >
-      <React.Suspense fallback={<NotificationsPopoverLoading />}>
-        <NotificationsPopoverPanel onNavigate={navigate} />
-      </React.Suspense>
+      <NotificationsPopoverPanel
+        fallback={<NotificationsPopoverLoading />}
+        onNavigate={navigate}
+        onUnavailable={store.close}
+      />
     </DrawerPopoverContent>
   )
 }

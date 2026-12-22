@@ -75,7 +75,8 @@ export async function switchToAccount(account: BrowserAccount) {
 /** Signs every account out of this browser. */
 export async function signOutAllAccounts() {
   const { authClient } = await loadAuthClient()
-  await authClient.signOut()
+  const { error } = await authClient.signOut()
+  if (error) throw error
   announceActiveAccount(null)
   clearAppearanceCache()
   window.location.assign("/")

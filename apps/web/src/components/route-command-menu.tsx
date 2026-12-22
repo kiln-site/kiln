@@ -20,7 +20,7 @@ interface RouteCommandMenuProviderProps {
 
 const RouteCommandMenuContext = React.createContext<(() => void) | null>(null)
 
-const warmMenu = () => void RouteCommandDialog.preload?.()
+const warmMenu = () => void RouteCommandDialog.preload()
 
 function subscribeToPlatform() {
   return () => undefined
@@ -76,7 +76,11 @@ export function RouteCommandMenuProvider({
     setOpen(true)
   }, [])
 
-  const closeMenu = React.useCallback(() => setOpen(false), [])
+  // Before the dialog is there to animate, closing also takes it away.
+  const dismissMenu = React.useCallback(() => {
+    setOpen(false)
+    setOpened(false)
+  }, [])
 
   React.useEffect(() => {
     const openFromKeyboard = (event: KeyboardEvent) => {
@@ -101,17 +105,17 @@ export function RouteCommandMenuProvider({
     <RouteCommandMenuContext.Provider value={openMenu}>
       {children}
       {opened ? (
-        <React.Suspense
-          fallback={open ? <RouteCommandMenuLoading close={closeMenu} /> : null}
-        >
-          <RouteCommandDialog
-            capabilities={capabilities}
-            initialSelectedInstance={initialSelectedInstance}
-            open={open}
-            relayConfigured={relayConfigured}
-            setOpen={setOpen}
-          />
-        </React.Suspense>
+        <RouteCommandDialog
+          capabilities={capabilities}
+          fallback={
+            open ? <RouteCommandMenuLoading close={dismissMenu} /> : null
+          }
+          initialSelectedInstance={initialSelectedInstance}
+          open={open}
+          relayConfigured={relayConfigured}
+          setOpen={setOpen}
+          onUnavailable={dismissMenu}
+        />
       ) : null}
     </RouteCommandMenuContext.Provider>
   )

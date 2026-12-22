@@ -1333,6 +1333,7 @@ const InstanceSelector = React.memo(function InstanceSelector({
     navigatedRef.current = true
     setOpen(false)
   }, [])
+  const dismissPicker = React.useCallback(() => setOpen(false), [])
   const handleCloseAutoFocus = React.useCallback((event: Event) => {
     if (navigatedRef.current) event.preventDefault()
     navigatedRef.current = false
@@ -1340,7 +1341,7 @@ const InstanceSelector = React.memo(function InstanceSelector({
   // The picker lists every instance; fetch the lists as the pointer arrives
   // so it opens filled.
   const warmPicker = React.useCallback(() => {
-    void SidebarInstancePicker.preload?.()
+    void SidebarInstancePicker.preload()
     void queryClient.prefetchQuery(serverDirectoryQueryOptions())
     if (capabilities.isPlatformAdmin) {
       void queryClient.prefetchQuery({
@@ -1575,14 +1576,14 @@ const InstanceSelector = React.memo(function InstanceSelector({
           className="w-72 max-w-[calc(100vw-1rem)] overflow-hidden p-0"
           onCloseAutoFocus={handleCloseAutoFocus}
         >
-          <React.Suspense fallback={<div className="h-72" aria-busy />}>
-            <SidebarInstancePicker
-              capabilities={capabilities}
-              selectedKeys={selectedKeys}
-              onNavigate={closePicker}
-              onSelect={selectInstance}
-            />
-          </React.Suspense>
+          <SidebarInstancePicker
+            capabilities={capabilities}
+            fallback={<div className="h-72" aria-busy />}
+            selectedKeys={selectedKeys}
+            onNavigate={closePicker}
+            onSelect={selectInstance}
+            onUnavailable={dismissPicker}
+          />
         </DrawerPopoverContent>
       </DrawerPopover>
     </SidebarMenuItem>

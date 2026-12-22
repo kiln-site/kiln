@@ -44,10 +44,10 @@ export function NotificationsPopoverPanel({
     store.getHighlighted
   )
   const open = useNotificationsPopoverOpen(store)
-  React.useLayoutEffect(() => {
-    if (open) store.markSeen()
-  }, [open, store])
   const { isLoading, notifications } = useNotificationInbox()
+  React.useLayoutEffect(() => {
+    if (open && !isLoading) store.markSeen()
+  }, [isLoading, open, store])
   const { items, toggle } = useNotificationList(notifications, {
     limit: notificationsPopoverLimit,
   })
