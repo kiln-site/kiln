@@ -76,19 +76,17 @@ const checks = Metric.counter("hearth.uptime.checks", {
 /**
  * The Apps with a web route, and the primary one's address, and those checked
  * before that have none now. A Relay that's away keeps those it had: whether
- * its Apps can still be reached is the question then.
+ * its Apps can still be reached is the question then. So does one that's
+ * paused, for once it's back.
  */
 const readTargetsEffect = Effect.fnUntraced(function* (
   relays: ReadonlyArray<PersistedRelay>
 ) {
-  const [listed, primaries, records] = yield* Effect.all([
+  const [apps, primaries, records] = yield* Effect.all([
     listAppRecordsEffect(),
     loadPrimaryAddressesEffect("app"),
     uptimeRecordsEffect("apps"),
   ])
-  // Read after the Apps: a copy's move is recorded before the copy is.
-  const copies = yield* appsBeingCopiedEffect()
-  const apps = listed.filter(({ appId }) => !copies.has(appId))
   const found = yield* Effect.forEach(
     relays,
     (relay) => {
@@ -100,7 +98,8 @@ const readTargetsEffect = Effect.fnUntraced(function* (
           ? [{ appId, relayId: relay.id, url: record.url }]
           : []
       })
-      if (!relayConnected(relay.id)) return Effect.succeed(known)
+      if (!relay.enabled || !relayConnected(relay.id))
+        return Effect.succeed(known)
       return promiseEffect(async () =>
         relayProxyConfigurationSchema.parse(
           await relayRpc(relay, "relay.proxy.config.read", {}, 15_000)
@@ -124,13 +123,18 @@ const readTargetsEffect = Effect.fnUntraced(function* (
     },
     { concurrency: 8 }
   )
-  const targets = found.flat()
+  // Last, so an App that lost its routes to a move is known to be moving, and
+  // a copy that was seen to be one.
+  const { copies, sources } = yield* appsBeingCopiedEffect()
+  const targets = found.flat().filter(({ appId }) => !copies.has(appId))
   const routed = new Set(targets.map(({ appId }) => appId))
   return {
     targets,
-    // A copy may have how the App it replaces stood, and is checked later.
+    // How an App that moves stood is its copy's next.
     unrouted: new Set(
-      [...records.keys()].filter((id) => !routed.has(id) && !copies.has(id))
+      [...records.keys()].filter(
+        (id) => !routed.has(id) && !copies.has(id) && !sources.has(id)
+      )
     ),
   }
 })
@@ -218,7 +222,7 @@ const checkDueEffect = Effect.fnUntraced(function* (
     return
   let { targets, readAt, unrouted } = yield* Ref.get(memory)
   if (startedAt - readAt >= readTargetsEveryMs) {
-    ;({ targets, unrouted } = yield* readTargetsEffect(relays))
+    ;({ targets, unrouted } = yield* readTargetsEffect(persisted))
     readAt = startedAt
     yield* Ref.set(memory, { readAt, targets, unrouted })
   }
@@ -271,11 +275,20 @@ const checkDueEffect = Effect.fnUntraced(function* (
       ),
     ])
   )
+  const enabledIds = new Set(relays.map(({ id }) => id))
+  const relayPaused = ({ target }: (typeof due)[number]) =>
+    !enabledIds.has(target.relayId)
   // While its Relay is away, one that was stopped still is.
-  const isPaused = ({ previous, target }: (typeof due)[number]) =>
-    stopped.get(target.relayId)?.has(target.appId) ||
-    (previous?.state === "paused" &&
-      relayInstanceHealth(target.relayId) === null)
+  const isPaused = (app: (typeof due)[number]) => {
+    const { previous, target } = app
+    return (
+      relayPaused(app) ||
+      stopped.get(target.relayId)?.has(target.appId) ||
+      (previous?.state === "paused" &&
+        previous.detail === null &&
+        relayInstanceHealth(target.relayId) === null)
+    )
+  }
 
   const connected = relays.filter(({ id }) => relayConnected(id))
   const asked = new Map<string, Array<UptimeCheck>>()
@@ -320,7 +333,11 @@ const checkDueEffect = Effect.fnUntraced(function* (
     const { counts, standing } = isPaused(app)
       ? {
           counts: { down: 0, up: 0 },
-          standing: pausedStanding(previous, startedAt),
+          standing: pausedStanding(
+            previous,
+            startedAt,
+            relayPaused(app) ? "Its Relay is paused" : null
+          ),
         }
       : nextStanding(
           previous,

@@ -168,10 +168,12 @@ export function nextStanding(
 /** Where an App or Relay stands while someone has it stopped: not down. */
 export function pausedStanding(
   previous: UptimeStanding | null,
-  now: number
+  now: number,
+  /** Why, when it isn't what someone stopped itself. */
+  detail: string | null = null
 ): UptimeStanding {
   return {
-    detail: null,
+    detail,
     failures: 0,
     failingSince: null,
     latencyMs: null,

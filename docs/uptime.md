@@ -51,7 +51,8 @@ a Relay can see the addresses it's asked for, so a path must not hold a secret.
 - It isn't down before its address answered once. DNS may not be there yet, or
   a network with one Relay may not reach its own public address. It is
   `unknown`, and says why.
-- One that someone stopped is `paused`. That isn't downtime.
+- One that someone stopped is `paused`, as are the Apps of a paused Relay. That
+  isn't downtime, and it still counts as having answered before.
 
 A check belongs to the settings it was made by. Every change of them gets a new
 number (`uptime_monitor.revision`, 0 for an App nobody changed), and an answer

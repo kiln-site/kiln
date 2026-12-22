@@ -467,20 +467,23 @@ export const deleteUptimeEffect = Effect.fn("uptime.delete")(function* (
 })
 
 /**
- * Apps that are the copy a move or a copy is making. Such a one has web routes
- * before its visitors, and before the settings and history of the one it
- * replaces.
+ * Apps being moved or copied, and those that are the copy. Such a one has web
+ * routes before its visitors, and the one it replaces loses its own before it
+ * hands over how it stood.
  */
 export const appsBeingCopiedEffect = Effect.fnUntraced(function* () {
   const database = yield* Database
   const rows = yield* database.queryRows<
-    RowDataPacket & { destination_id: string }
+    RowDataPacket & { destination_id: string; source_id: string }
   >(
     "uptime.copies",
-    `SELECT destination_id FROM ${databaseTable("resource_migration")}
+    `SELECT source_id, destination_id FROM ${databaseTable("resource_migration")}
       WHERE state IN ('running', 'cancelling') AND kind = 'app'`
   )
-  return new Set(rows.map((row) => row.destination_id))
+  return {
+    copies: new Set(rows.map((row) => row.destination_id)),
+    sources: new Set(rows.map((row) => row.source_id)),
+  }
 })
 
 /**

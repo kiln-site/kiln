@@ -48,6 +48,8 @@ alerts. It holds the rules every source shares:
 - What isn't known changes nothing. An alert stays open while its Relay is
   away, and a container that is briefly `starting` between restarts still
   counts as wrong from when it first was.
+- A deployment or backup that failed 30 days ago and wasn't tried since no
+  longer counts.
 - A condition that isn't news keeps its alert open without opening one, so a
   Hearth that starts watching doesn't tell of failures from weeks ago.
 
