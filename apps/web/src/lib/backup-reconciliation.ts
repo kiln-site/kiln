@@ -11,8 +11,9 @@ import {
 import {
   backupTasksReadAtEffect,
   cancelUnsentCreateEffect,
+  createStillWantedEffect,
   createTaskIdentityEffect,
-  createsOfDeletedBackupsEffect,
+  createsToStopEffect,
   listDispatchableBackupTasksEffect,
   markBackupTasksReadEffect,
   reconcileBackupTaskEffect,
@@ -108,8 +109,9 @@ type ReconcileOptions = {
  * Brings Hearth's catalog in line with what a Relay holds: the tasks that
  * changed there since the last pass are read in first, a page at a time, so
  * tasks interrupted there can be refreshed and sent again in the same pass;
- * creates of backups being deleted are stopped; then every queued task is
- * sent, each on its own, so one Hearth can't send never holds up the rest.
+ * creates of backups cancelled or being deleted are stopped; then every
+ * queued task is sent, each on its own, so one Hearth can't send never holds
+ * up the rest.
  */
 // Untraced: each caller runs it in a `Backups.reconcileRelay` span of its own.
 const reconcileRelayBackupsEffect = Effect.fnUntraced(function* (
@@ -162,7 +164,7 @@ const reconcileRelayBackupsEffect = Effect.fnUntraced(function* (
   // ended the moment its page read it is caught here.
   changed.push(...(yield* applied(relay, current)))
   for (const task of current) relayTasksById.set(task.taskId, task)
-  yield* stopCreatesOfDeletedBackups(relay, {
+  yield* stopUnwantedCreates(relay, {
     asked: askedIds,
     current,
     held: relayTasksById,
@@ -314,10 +316,11 @@ const reconcileTasks = Effect.fnUntraced(function* (
   }
 })
 
-// Creates still running or queued for backups being deleted are stopped on
-// the Relay, and ones the Relay never received are cancelled in Hearth, so
-// each delete waiting on one can follow.
-const stopCreatesOfDeletedBackups = Effect.fnUntraced(function* (
+// Creates still running or queued for backups being deleted, or cancelled in
+// Hearth while the Relay was away, are stopped on the Relay; and ones of
+// deleted backups the Relay never received are cancelled in Hearth, so each
+// delete waiting on one can follow.
+const stopUnwantedCreates = Effect.fnUntraced(function* (
   relay: PersistedRelay,
   input: {
     // The IDs this pass asked the Relay about.
@@ -335,10 +338,7 @@ const stopCreatesOfDeletedBackups = Effect.fnUntraced(function* (
       ? [task.taskId]
       : []
   )
-  const creates = yield* createsOfDeletedBackupsEffect(
-    relay.id,
-    activeRelayCreates
-  )
+  const creates = yield* createsToStopEffect(relay.id, activeRelayCreates)
   for (const create of creates) {
     const held = input.held.get(create.id)
     // Queued after this pass asked the Relay: the next pass knows whether
@@ -351,7 +351,7 @@ const stopCreatesOfDeletedBackups = Effect.fnUntraced(function* (
     ).pipe(
       Effect.catch((cause) =>
         logException(cause, {
-          operation: "Backups.cancelCreateForDelete",
+          operation: "Backups.stopCreate",
           attributes: { "relay.id": relay.id, "backup.task.id": create.id },
         })
       )
@@ -466,6 +466,14 @@ const dispatchBackupTaskEffect = Effect.fnUntraced(function* (
         : Effect.void
     )
   )
+  // Asked last, so a cancel is missed only if it comes as this is sent: the
+  // next pass then has the Relay stop it.
+  if (
+    input.kind === "create" &&
+    !(yield* createStillWantedEffect(input.taskId))
+  ) {
+    return
+  }
   const reply = yield* promiseEffect(() =>
     relayRpc(relay, "backup.task.enqueue", relayInput, 15_000, subject)
   )

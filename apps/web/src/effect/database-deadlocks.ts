@@ -1,4 +1,4 @@
-import { Predicate } from "effect"
+import { Effect, Predicate } from "effect"
 
 // MySQL's answer to a transaction it ended to break a deadlock (1213), or
 // MariaDB's to one that locked a row changed since its snapshot (1020), in the
@@ -25,3 +25,11 @@ export function isDeadlock(error: unknown): boolean {
   }
   return false
 }
+
+/**
+ * Runs a transaction again when the database ended it to break a deadlock.
+ * Nothing it wrote was kept, so it starts over from nothing. A transaction
+ * should take its locks in one order, so this is a net, not the way to
+ * queue: many at once that keep colliding still run out of tries.
+ */
+export const retryDeadlocks = Effect.retry({ times: 3, while: isDeadlock })

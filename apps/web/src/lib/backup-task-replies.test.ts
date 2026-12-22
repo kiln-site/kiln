@@ -7,10 +7,13 @@ import { relayBackupTaskReportSchema } from "@workspace/contracts"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 
 import { reconcileBackupTaskEffect } from "@/effect/backups"
+import { RelayUnavailableError } from "@/effect/errors"
 import { disposeAppRuntime, runAppEffect } from "@/effect/runtime"
+import { reconcileRelayBackups } from "@/lib/backup-reconciliation"
 import { listPersistedRelays } from "@/lib/relay-registry"
 import { cancelBackupHandler } from "@/server/backups.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
+import { relayBackupTaskPage } from "@/test/relay-backup-tasks"
 import { insertBackup, insertRelay, insertRows, selectRows } from "@/test/seed"
 
 // Hearth applies a Relay's answer about a task only to the task it asked
@@ -68,6 +71,25 @@ const createTask = (
   status,
   taskId: ids.taskId,
   updatedAt: at + 1,
+})
+
+// The same create, finished.
+const succeeded = (ids: typeof first) => ({
+  ...createTask(ids, "queued"),
+  bytesCompleted: 2048,
+  bytesTotal: 2048,
+  finishedAt: at + 1,
+  result: {
+    artifacts: [
+      { artifactId: ids.artifactId, error: null, status: "available" },
+    ],
+    bytes: 2048,
+    checksumSha256: "a".repeat(64),
+    filename: `${ids.backupId}.zip`,
+    warnings: [],
+  },
+  startedAt: at,
+  status: "succeeded",
 })
 
 const admin: AuthenticatedUser = {
@@ -140,27 +162,7 @@ describeMysql("A Relay's answer about a backup task", () => {
             await runAppEffect(
               "test.success",
               reconcileBackupTaskEffect(
-                relayBackupTaskReportSchema.parse({
-                  ...createTask(first, "queued"),
-                  bytesCompleted: 2048,
-                  bytesTotal: 2048,
-                  finishedAt: at + 1,
-                  result: {
-                    artifacts: [
-                      {
-                        artifactId: first.artifactId,
-                        error: null,
-                        status: "available",
-                      },
-                    ],
-                    bytes: 2048,
-                    checksumSha256: "a".repeat(64),
-                    filename: `${first.backupId}.zip`,
-                    warnings: [],
-                  },
-                  startedAt: at,
-                  status: "succeeded",
-                }),
+                relayBackupTaskReportSchema.parse(succeeded(first)),
                 relayId
               )
             )
@@ -179,14 +181,160 @@ describeMysql("A Relay's answer about a backup task", () => {
           )
 
           assert.strictEqual(outcome, "refused")
-          const backups = yield* selectRows<{ id: string; status: string }>(
-            "backup"
-          )
-          assert.strictEqual(
-            backups.find(({ id }) => id === first.backupId)?.status,
-            "available"
-          )
+          assert.strictEqual((yield* states)[first.backupId], "available")
         })
+    )
+  })
+})
+
+const states = Effect.map(
+  selectRows<{ id: string; status: string }>("backup"),
+  (rows): Record<string, string> =>
+    Object.fromEntries(rows.map(({ id, status }) => [id, status]))
+)
+
+const cancelFirst = Effect.promise(() =>
+  cancelBackupHandler(admin, { backupId: first.backupId }, admin.id)
+)
+
+// A Relay that holds `held`, and stops what it's told to.
+const holding = (
+  held: Array<ReturnType<typeof createTask> | ReturnType<typeof succeeded>>
+) => {
+  const stopped: Array<string> = []
+  relay.answer = (operation, payload) => {
+    if (operation === "backup.task.list") {
+      return relayBackupTaskPage(held, payload)
+    }
+    if (operation === "backup.task.cancel") {
+      const { taskId } = payload as { taskId: string }
+      stopped.push(taskId)
+      return { ...createTask(first, "cancelled"), updatedAt: at + 5 }
+    }
+    throw new Error(`Unexpected Relay request ${operation}`)
+  }
+  return stopped
+}
+
+const awayRelay = (operation: string) => {
+  throw RelayUnavailableError.make({
+    message: `The Relay is away: ${operation}`,
+  })
+}
+
+describeMysql("Cancelling a backup its Relay can't be asked about", () => {
+  layer(TestDatabase)((it) => {
+    it.effect("ends one the Relay never received", () =>
+      Effect.gen(function* () {
+        const persisted = yield* seed("queued")
+        relay.answer = () => null
+
+        yield* cancelFirst
+
+        assert.strictEqual((yield* states)[first.backupId], "failed")
+        // And it isn't sent once the Relay is asked what it holds.
+        holding([createTask(second, "queued")])
+        yield* Effect.promise(() => reconcileRelayBackups(persisted))
+        assert.strictEqual((yield* states)[first.backupId], "failed")
+      })
+    )
+
+    it.effect("ends it while the Relay is away, which stops it once back", () =>
+      Effect.gen(function* () {
+        const persisted = yield* seed("queued")
+        relay.answer = awayRelay
+
+        const answer = yield* cancelFirst
+
+        assert.isFalse(answer.relayAccepted)
+        assert.strictEqual((yield* states)[first.backupId], "failed")
+
+        // Back, the Relay had received it before it went away.
+        const stopped = holding([
+          createTask(first, "queued"),
+          createTask(second, "queued"),
+        ])
+        yield* Effect.promise(() => reconcileRelayBackups(persisted))
+
+        assert.deepStrictEqual(stopped, [first.taskId])
+        assert.deepStrictEqual(yield* states, {
+          [first.backupId]: "failed",
+          [second.backupId]: "queued",
+        })
+      })
+    )
+
+    it.effect("isn't undone by a pass that had already listed it to send", () =>
+      Effect.gen(function* () {
+        const persisted = yield* seed("queued")
+        const sent: Array<string> = []
+        // The Relay has neither. The other is cancelled as the first is sent.
+        relay.answer = async (operation, payload) => {
+          if (operation === "backup.task.list") {
+            return relayBackupTaskPage([], payload)
+          }
+          if (operation === "backup.task.cancel") return null
+          if (operation === "backup.task.enqueue") {
+            const { taskId } = payload as { taskId: string }
+            sent.push(taskId)
+            if (taskId === first.taskId) {
+              await cancelBackupHandler(
+                admin,
+                { backupId: second.backupId },
+                admin.id
+              )
+            }
+            return createTask(taskId === first.taskId ? first : second, "queued")
+          }
+          throw new Error(`Unexpected Relay request ${operation}`)
+        }
+
+        yield* Effect.promise(() => reconcileRelayBackups(persisted))
+
+        assert.deepStrictEqual(sent, [first.taskId])
+        assert.strictEqual((yield* states)[second.backupId], "failed")
+      })
+    )
+
+    // Its data is there and whole; losing track of it would leave files no
+    // one could restore or delete.
+    it.effect("keeps one the Relay had finished before it was cancelled", () =>
+      Effect.gen(function* () {
+        const persisted = yield* seed("running")
+        relay.answer = awayRelay
+        yield* cancelFirst
+
+        holding([succeeded(first), createTask(second, "queued")])
+        yield* Effect.promise(() => reconcileRelayBackups(persisted))
+
+        assert.strictEqual((yield* states)[first.backupId], "available")
+      })
+    )
+
+    it.effect("changes nothing when the Relay refuses", () =>
+      Effect.gen(function* () {
+        yield* seed("running")
+        relay.answer = () => {
+          throw RelayUnavailableError.make({
+            code: "relay_paused",
+            message: "This Relay is paused",
+          })
+        }
+
+        const outcome = yield* Effect.promise(() =>
+          cancelBackupHandler(
+            admin,
+            { backupId: first.backupId },
+            admin.id
+          ).then(
+            () => "cancelled",
+            () => "refused"
+          )
+        )
+
+        assert.strictEqual(outcome, "refused")
+        assert.strictEqual((yield* states)[first.backupId], "running")
+      })
     )
   })
 })

@@ -493,9 +493,19 @@ const CancelBackupButton = React.memo(function CancelBackupButton({
         type: "error",
       })
     },
-    onSuccess: async () => {
+    onSuccess: async ({ relayAccepted }) => {
       await refreshChangedBackupRuns(queryClient, [backup.id])
-      showToast({ message: "Backup cancelled", type: "success" })
+      showToast({
+        message: "Backup cancelled",
+        // It may have started there before the Relay went away.
+        ...(relayAccepted
+          ? {}
+          : {
+              description:
+                "Its Relay can't be reached now. If it has started, it stops when the Relay is back.",
+            }),
+        type: "success",
+      })
     },
   })
 
