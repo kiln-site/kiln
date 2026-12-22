@@ -17,14 +17,19 @@ import type { KilnNotification } from "@/lib/notifications"
  */
 export function useNotifications<T>(
   select: (inbox: ReadonlyArray<KilnNotification>) => T
-): { data: T | undefined; isLoading: boolean } {
+): { data: T | undefined; isLoading: boolean; retry?: () => void } {
   const hydrated = useHydrated()
-  const { data, isPending } = useQuery({
+  const { data, isLoadingError, isPending, refetch } = useQuery({
     ...notificationsQueryOptions(),
     select,
   })
   return hydrated
-    ? { data, isLoading: isPending }
+    ? {
+        data,
+        isLoading: isPending,
+        // The inbox couldn't be read, so nothing is known about it.
+        ...(isLoadingError && { retry: () => void refetch() }),
+      }
     : { data: undefined, isLoading: true }
 }
 
@@ -32,8 +37,12 @@ const wholeInbox = (inbox: ReadonlyArray<KilnNotification>) => inbox
 const noNotifications: ReadonlyArray<KilnNotification> = []
 
 export function useNotificationInbox() {
-  const { data = noNotifications, isLoading } = useNotifications(wholeInbox)
-  return { isLoading, notifications: data }
+  const {
+    data = noNotifications,
+    isLoading,
+    retry,
+  } = useNotifications(wholeInbox)
+  return { isLoading, notifications: data, retry }
 }
 
 /** Says a change to the inbox failed. */

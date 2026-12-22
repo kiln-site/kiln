@@ -31,7 +31,7 @@ export function NotificationsPage({
   review?: UpdateKind
   newIds: ReadonlySet<string>
 }) {
-  const { isLoading, notifications } = useNotificationInbox()
+  const { isLoading, notifications, retry } = useNotificationInbox()
   const { items, toggle } = useNotificationList(notifications, {
     focusId,
     review,
@@ -146,7 +146,7 @@ export function NotificationsPage({
             })}
           </div>
         ) : isLoading ? null : (
-          <NotificationsEmptyState />
+          <NotificationsEmptyState retry={retry} />
         )}
       </div>
     </div>

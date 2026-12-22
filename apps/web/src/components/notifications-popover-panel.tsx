@@ -44,10 +44,10 @@ export function NotificationsPopoverPanel({
     store.getHighlighted
   )
   const open = useNotificationsPopoverOpen(store)
-  const { isLoading, notifications } = useNotificationInbox()
+  const { isLoading, notifications, retry } = useNotificationInbox()
   React.useLayoutEffect(() => {
-    if (open && !isLoading) store.markSeen()
-  }, [isLoading, open, store])
+    if (open && !isLoading && !retry) store.markSeen()
+  }, [isLoading, open, retry, store])
   const { items, toggle } = useNotificationList(notifications, {
     limit: notificationsPopoverLimit,
   })
@@ -160,7 +160,7 @@ export function NotificationsPopoverPanel({
             )
           )
         ) : (
-          <NotificationsEmptyState />
+          <NotificationsEmptyState retry={retry} />
         )}
       </div>
       <Link

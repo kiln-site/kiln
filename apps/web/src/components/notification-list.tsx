@@ -514,14 +514,21 @@ const notificationIcons = {
   React.ComponentType<{ className?: string }>
 >
 
-export function NotificationsEmptyState() {
+export function NotificationsEmptyState({ retry }: { retry?: () => void }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
       <Bell
         className="size-5 text-muted-foreground/70 light:text-muted-foreground/85"
         aria-hidden
       />
-      <p className="text-sm font-medium">You're all caught up</p>
+      <p className="text-sm font-medium">
+        {retry ? "Could not load notifications" : "You're all caught up"}
+      </p>
+      {retry ? (
+        <Button size="sm" variant="outline" onClick={retry}>
+          Try again
+        </Button>
+      ) : null}
     </div>
   )
 }
