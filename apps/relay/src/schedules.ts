@@ -109,8 +109,11 @@ type TakeBackups = (shareNone: boolean) => Promise<ReadonlyArray<TakenBackup>>
 interface BackupStep {
   /** A backup serves the step if it started since then. */
   readonly dueAt: number
-  /** The backups that serve each stopped batch, by the batch's ID. */
-  readonly served: Map<string, Promise<ReadonlyArray<TakenBackup>>>
+  /** Each backup's outcome for a stopped batch, by the batch's ID. */
+  readonly served: Map<
+    string,
+    Promise<ReadonlyArray<Effect.Effect<void, unknown>>>
+  >
   readonly together: StoppedTogether | null
 }
 
@@ -1365,7 +1368,8 @@ export class ScheduleManager {
    *
    * A stopped batch's agree only with each other, so one batch serves every
    * target of the step: it is chosen once, and one it shares only when all
-   * of it has ended without any being cancelled.
+   * of it has ended without any being cancelled. Each target is then told how
+   * its own ended, rather than wait for it a second time.
    */
   async #backUp(
     {
@@ -1383,10 +1387,9 @@ export class ScheduleManager {
   ) {
     const run = <A>(effect: Effect.Effect<A, unknown>) =>
       Effect.runPromise(effect, signal ? { signal } : undefined)
-    const waitForOwn = (taken: ReadonlyArray<TakenBackup>) =>
-      Effect.forEach(
-        taken.filter((_, index) => own(index)),
-        (backup) => this.#waitForTaken(backup, step.dueAt),
+    const waitForOwn = (waits: ReadonlyArray<Effect.Effect<void, unknown>>) =>
+      Effect.all(
+        waits.filter((_, index) => own(index)),
         { concurrency: "unbounded", discard: true }
       )
     let asked = false
@@ -1394,27 +1397,45 @@ export class ScheduleManager {
       const shareNone = asked
       asked = true
       return promiseEffect(() => take(shareNone))
-    })
+    }).pipe(
+      Effect.map((taken) =>
+        taken.map((backup) => ({
+          shared: backup.shared,
+          wait: this.#waitForTaken(backup, step.dueAt),
+        }))
+      )
+    )
     const untilFit = Effect.retry({ while: isUnfit })
     if (!stoppedBatch) {
-      return run(taking.pipe(Effect.flatMap(waitForOwn), untilFit))
+      return run(
+        taking.pipe(
+          Effect.flatMap((taken) => waitForOwn(taken.map(({ wait }) => wait))),
+          untilFit
+        )
+      )
     }
     let served = step.served.get(stoppedBatch)
     if (!served) {
       served = run(
         taking.pipe(
-          Effect.tap((taken) =>
+          Effect.flatMap((taken) =>
             Effect.forEach(
-              taken.filter(({ shared }) => shared),
-              (backup) =>
-                this.#waitForTaken(backup, step.dueAt).pipe(
-                  // One that failed is an answer, for the target it's of.
-                  Effect.catchIf(
-                    (cause) => !isUnfit(cause),
-                    () => Effect.void
-                  )
-                ),
-              { concurrency: "unbounded", discard: true }
+              taken,
+              ({
+                shared,
+                wait,
+              }): Effect.Effect<Effect.Effect<void, unknown>, unknown> =>
+                shared
+                  ? Effect.matchEffect(wait, {
+                      // One that failed is an answer, for the target it's of.
+                      onFailure: (cause) =>
+                        isUnfit(cause)
+                          ? Effect.fail(cause)
+                          : Effect.succeed(Effect.fail(cause)),
+                      onSuccess: () => Effect.succeed(Effect.void),
+                    })
+                  : Effect.succeed(wait),
+              { concurrency: "unbounded" }
             )
           ),
           untilFit

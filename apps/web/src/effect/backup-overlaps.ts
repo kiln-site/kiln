@@ -157,7 +157,7 @@ const sameBackups = Effect.fnUntraced(function* (
               "(backup.relay_id = ? AND backup.target_kind = ? AND backup.target_id = ?)"
           )
           .join(" OR ")})
-      ORDER BY task.created_at, task.id`,
+      ORDER BY task.created_at, backup.batch_id, task.id`,
     [
       ...which.values,
       ...visible.values,
@@ -190,7 +190,8 @@ const sameBackups = Effect.fnUntraced(function* (
 
 // The first of each asked for's. Those one Relay takes stopped agree with
 // each other because they share a stopped window, so they are found together,
-// in a window that takes exactly them, or not at all.
+// in a window that takes exactly them, or not at all. Each one's are in order
+// of their windows, so all of them find the same.
 const firstOfEach = (
   asked: ReadonlyArray<BackupWork>,
   same: ReadonlyArray<ReadonlyArray<SameBackupRow>>

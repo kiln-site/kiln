@@ -774,80 +774,107 @@ describe("Relay scheduled backups that overlap", () => {
 
   // An App's files and its database agree only within one stopped window, so
   // no part of a schedule may come from another batch than the rest.
-  it("take a stopped batch of their own whole when part of the one they share is cancelled", async () => {
+  describe("with a stopped batch", () => {
     const site = "a".repeat(12)
     const uploads = "2".repeat(40)
     const database = "d".repeat(12)
-    const { queue, schedules } = await manager({
-      findInstance: async () => ({}),
-      listAppIds: async () => new Set([site]),
-      listDatabaseIds: async () => new Set([database]),
-    })
-    const stopped = (id: string, actionId: string): RelayScheduleProjection => {
-      const local = {
-        destination: { kind: "local" as const },
-        mode: "full" as const,
-      }
-      return {
-        ...projection,
-        actions: [
-          {
-            consistency: "stopped",
-            destination: { kind: "local" },
-            executions: [
-              {
-                ...local,
-                appIds: [site],
-                targetId: uploads,
-                targetKind: "volume",
-              },
-              { ...local, targetId: database, targetKind: "database" },
-            ],
-            id: actionId,
-            mode: "full",
-            name: "Stopped",
-            type: "backup",
-          },
-        ],
-        id,
-        targets: [
-          { id: site, kind: "app", name: "Site", relayId: "relay-a" },
-          { id: database, kind: "database", name: "Site", relayId: "relay-a" },
-        ],
-      }
+    const local = {
+      destination: { kind: "local" as const },
+      mode: "full" as const,
     }
+    const stopped = (
+      id: string,
+      actionId: string
+    ): RelayScheduleProjection => ({
+      ...projection,
+      actions: [
+        {
+          consistency: "stopped",
+          destination: { kind: "local" },
+          executions: [
+            {
+              ...local,
+              appIds: [site],
+              targetId: uploads,
+              targetKind: "volume",
+            },
+            { ...local, targetId: database, targetKind: "database" },
+          ],
+          id: actionId,
+          mode: "full",
+          name: "Stopped",
+          type: "backup",
+        },
+      ],
+      id,
+      targets: [
+        { id: site, kind: "app", name: "Site", relayId: "relay-a" },
+        { id: database, kind: "database", name: "Site", relayId: "relay-a" },
+      ],
+    })
     const nightly = stopped(projection.id, localBackup.id)
     const weekly = stopped(other.id, other.actions[0]!.id)
-    await schedules.apply(nightly)
-    await schedules.apply(weekly)
-    await run(schedules, nightly)
-    await settle()
-    await run(schedules, weekly)
-    await settle()
-    const batch = async () => {
-      const tasks = [await nextBackup(queue), await nextBackup(queue)]
-      const of = (kind: string) =>
-        tasks.find(({ input }) => input.target.kind === kind)!
-      return { database: of("database"), files: of("volume") }
+    // Both due together, the second sharing the first's batch.
+    const bothRunning = async () => {
+      const relay = await manager({
+        findInstance: async () => ({}),
+        listAppIds: async () => new Set([site]),
+        listDatabaseIds: async () => new Set([database]),
+      })
+      for (const schedule of [nightly, weekly]) {
+        await relay.schedules.apply(schedule)
+        await run(relay.schedules, schedule)
+        await settle()
+      }
+      return relay
     }
 
-    const shared = await batch()
-    await queue.finish(shared.files)
-    await settle()
-    await queue.cancel(shared.database)
-    const own = await batch()
-    await queue.finish(own.database)
-    await queue.fail(own.files)
+    it("take one of their own whole when part of the one they share is cancelled", async () => {
+      const { queue, schedules } = await bothRunning()
+      const batch = async () => {
+        const tasks = [await nextBackup(queue), await nextBackup(queue)]
+        const of = (kind: string) =>
+          tasks.find(({ input }) => input.target.kind === kind)!
+        return { database: of("database"), files: of("volume") }
+      }
 
-    await advanceUntil(async () => {
-      const [first] = (await schedules.overview([weekly.id])).runs
-      expect(
-        first?.targetRuns.map(({ status, target }) => [target.kind, status])
-      ).toEqual([
-        ["app", "failed"],
-        ["database", "succeeded"],
-      ])
-    }, 500)
+      const shared = await batch()
+      await queue.finish(shared.files)
+      await settle()
+      await queue.cancel(shared.database)
+      const own = await batch()
+      await queue.finish(own.database)
+      await queue.fail(own.files)
+
+      await advanceUntil(async () => {
+        const [first] = (await schedules.overview([weekly.id])).runs
+        expect(
+          first?.targetRuns.map(({ status, target }) => [target.kind, status])
+        ).toEqual([
+          ["app", "failed"],
+          ["database", "succeeded"],
+        ])
+      }, 500)
+    })
+
+    // Waiting again for each target held the schedule, and its later steps,
+    // for another six hours.
+    it("give up on one that is never made when its own schedule does", async () => {
+      const { schedules } = await bothRunning()
+      const hourMs = 60 * minuteMs
+
+      await vi.advanceTimersByTimeAsync(6 * hourMs)
+
+      for (const schedule of [nightly, weekly]) {
+        await advanceUntil(async () => {
+          const [latest] = (await schedules.overview([schedule.id])).runs
+          expect(latest?.status).toBe("failed")
+          expect(latest!.finishedAt - latest!.startedAt).toBeLessThan(
+            7 * hourMs
+          )
+        }, 500)
+      }
+    })
   })
 
   // It holds the server as it was before the stop, still being written to.
