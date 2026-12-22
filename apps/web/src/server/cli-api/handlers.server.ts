@@ -2472,6 +2472,7 @@ const backupSummary = (backup: BackupRun) => ({
   createdAt: backup.createdAt,
   completedAt: backup.completedAt,
   reason: backup.reason,
+  ...(backup.startedBy === null ? {} : { startedBy: backup.startedBy }),
   destinations: [
     ...new Set(
       backup.artifacts.map(({ storageId }) =>

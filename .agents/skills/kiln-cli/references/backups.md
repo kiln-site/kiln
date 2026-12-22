@@ -2,7 +2,8 @@
 
 Check `kiln backups targets` for storage and `kiln backups list <id>`
 for available backups. Filter by `--kind`, `--volume`, `--status` or
-`--search`. A destination ID replaces `local` below. A user-owned
+`--search`. `STARTED BY` names the schedule or person each came from. A
+destination ID replaces `local` below. A user-owned
 destination exports data and can require download permission.
 
 ```sh

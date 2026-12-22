@@ -189,6 +189,7 @@ describeMysql("linked backups", () => {
         BackupTableRow & {
           linked_from_backup_id: string | null
           linked_from_target_id: string | null
+          schedule_id: string | null
           target_id: string
         }
       >("backup").pipe(
@@ -245,6 +246,32 @@ describeMysql("linked backups", () => {
             "kiln/s3-archive.zip"
           )
         })
+    )
+
+    it.effect("keeps which schedule took a backup it links", () =>
+      Effect.gen(function* () {
+        const scheduleId = "6c1a4d2f-3b5e-4f70-9bac-1d2e3f4a5b6c"
+        yield* fresh
+        yield* insertBackupStorage(storageId)
+        yield* insertBackup("nightly", {
+          created_by: null,
+          reason: "scheduled",
+          schedule_id: scheduleId,
+          storage_id: storageId,
+        })
+        yield* insertArtifact("nightly-artifact", "nightly", {
+          destination_key: storageId,
+          storage_id: storageId,
+        })
+        yield* linkInstanceBackupsEffect({
+          from: source,
+          linkedBy: "user-one",
+          to: { instanceId: "instance-two", relayId: "relay-two" },
+        })
+
+        const [linked] = yield* linkedTo("relay-two", "instance-two")
+        assert.strictEqual(linked?.schedule_id, scheduleId)
+      })
     )
 
     it.effect(

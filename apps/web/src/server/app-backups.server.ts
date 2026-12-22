@@ -356,14 +356,16 @@ export function appTargets(
 }
 
 function publicBackup(record: BackupCatalogRecord): BackupRun {
-  const { createdBy: _, objectKey: __, ...rest } = record
+  const { createdBy: _, objectKey: __, scheduleName: ___, ...rest } = record
   return {
     ...rest,
     artifacts: rest.artifacts.map(
-      ({ objectKey: ___, ...artifact }) => artifact
+      ({ objectKey: ____, ...artifact }) => artifact
     ),
     orderKey: { id: rest.id, value: null },
     relayPresent: true,
+    // Only the Backups list says who started each.
+    startedBy: null,
     tagIds: [],
   }
 }

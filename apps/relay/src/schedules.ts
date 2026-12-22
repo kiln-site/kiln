@@ -1048,6 +1048,7 @@ export class ScheduleManager {
         ...(mode === "incremental" && execution?.repositoryId
           ? { repositoryId: execution.repositoryId }
           : {}),
+        scheduleId: schedule.id,
         storageId:
           action.destination.kind === "storage"
             ? action.destination.storageId
@@ -1232,6 +1233,7 @@ export class ScheduleManager {
             scheduleName: schedule.name,
             timestamp: scheduledAt,
           }),
+          scheduleId: schedule.id,
           storageId:
             action.destination.kind === "storage"
               ? action.destination.storageId

@@ -5,6 +5,7 @@ import { TestClock } from "effect/testing"
 import { relayBackupTaskReportSchema } from "@workspace/contracts"
 
 import {
+  getBackupCatalogRecordEffect,
   reconcileBackupTaskEffect,
   settleUndispatchableBackupTaskEffect,
 } from "@/effect/backups"
@@ -113,6 +114,7 @@ const backupState = Effect.gen(function* () {
 const scheduledReport = (ids: {
   artifactId: string
   backupId: string
+  scheduleId?: string
   target?: { id: string; kind: "database" | "instance" }
   taskId: string
 }) =>
@@ -126,7 +128,11 @@ const scheduledReport = (ids: {
     input: {
       artifactKind: "archive",
       backupId: ids.backupId,
-      catalog: { name: "Nightly", storageId: null },
+      catalog: {
+        name: "Backup",
+        ...(ids.scheduleId ? { scheduleId: ids.scheduleId } : {}),
+        storageId: null,
+      },
       destination: { artifactId: ids.artifactId, kind: "local" },
       exclude: [],
       kind: "create",
@@ -384,6 +390,43 @@ describeMysql("Relay backup reports", () => {
             assert.deepStrictEqual(yield* backupState, before)
           }
         }
+      })
+    )
+
+    // A Relay still holds backups its schedules made before it named them.
+    it.effect("say which schedule took a backup, when the Relay does", () =>
+      Effect.gen(function* () {
+        yield* fresh
+        const scheduleId = "55555555-5555-4555-8555-555555555555"
+        yield* insertRows("schedule", {
+          id: scheduleId,
+          name: "Nightly",
+          cron_expression: "0 0 * * *",
+          created_by: "someone",
+          created_at: now,
+          updated_at: now,
+        })
+        const named = {
+          artifactId: "44444444-4444-4444-8444-4444444444a1",
+          backupId: "44444444-4444-4444-8444-444444444441",
+          taskId: "44444444-4444-4444-8444-4444444444c1",
+        }
+        const unnamed = {
+          artifactId: "44444444-4444-4444-8444-4444444444a2",
+          backupId: "44444444-4444-4444-8444-444444444442",
+          taskId: "44444444-4444-4444-8444-4444444444c2",
+        }
+        yield* reconcileBackupTaskEffect(
+          scheduledReport({ ...named, scheduleId }),
+          relayOne
+        )
+        yield* reconcileBackupTaskEffect(scheduledReport(unnamed), relayOne)
+
+        const from = Effect.fnUntraced(function* (id: string) {
+          return (yield* getBackupCatalogRecordEffect(id))?.scheduleName
+        })
+        assert.strictEqual(yield* from(named.backupId), "Nightly")
+        assert.isNull(yield* from(unnamed.backupId))
       })
     )
 
