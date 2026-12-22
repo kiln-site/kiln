@@ -50,6 +50,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
+import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 import { AccountAvatar } from "@/components/account-avatar"
 import {
@@ -2071,7 +2072,13 @@ function SignOutMenuItem({
         setSigningOut(true)
         forkPromise(
           () => signOut(developmentBypass),
-          () => setSigningOut(false)
+          () => {
+            setSigningOut(false)
+            showToast({
+              type: "error",
+              message: "Could not sign out. Reload the page and try again.",
+            })
+          }
         )
       }}
     >

@@ -55,6 +55,7 @@ interface NotificationsPopoverStore {
   getHighlighted: () => ReadonlySet<string>
   getServerSnapshot: () => boolean
   getSnapshot: () => boolean
+  markSeen: () => void
   open: () => void
   setOpen: (open: boolean) => void
   subscribe: (listener: () => void) => () => void
@@ -64,28 +65,38 @@ const noHighlights: ReadonlySet<string> = new Set()
 
 const warmPanel = () => void NotificationsPopoverPanel.preload?.()
 
-// Opening the popover is the moment the user looks, so it marks the inbox
-// read right there in the event, and remembers what was new to highlight it.
+// The panel marks the inbox read once it's on screen, since it may still be
+// downloading when the popover opens. What was new stays highlighted.
 function createNotificationsPopoverStore(
   queryClient: QueryClient
 ): NotificationsPopoverStore {
   let open = false
+  let seen = false
   let highlighted = noHighlights
   const listeners = new Set<() => void>()
+  const emit = () => {
+    for (const listener of listeners) listener()
+  }
   const setOpen = (next: boolean) => {
     if (open === next) return
     if (next) {
       warmPanel()
-      highlighted = markCachedNotificationsRead(queryClient)
+      seen = false
     }
     open = next
-    for (const listener of listeners) listener()
+    emit()
   }
   return {
     close: () => setOpen(false),
     getHighlighted: () => highlighted,
     getServerSnapshot: () => false,
     getSnapshot: () => open,
+    markSeen: () => {
+      if (!open || seen) return
+      seen = true
+      highlighted = markCachedNotificationsRead(queryClient)
+      emit()
+    },
     open: () => setOpen(true),
     setOpen,
     subscribe: (listener) => {
@@ -108,7 +119,7 @@ export function useNotificationsPopoverStore(): NotificationsPopoverStore {
   return store
 }
 
-function useNotificationsPopoverOpen(store: NotificationsPopoverStore) {
+export function useNotificationsPopoverOpen(store: NotificationsPopoverStore) {
   return React.useSyncExternalStore(
     store.subscribe,
     store.getSnapshot,

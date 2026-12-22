@@ -30,6 +30,37 @@ function isApplePlatform() {
   return /Mac|iPhone|iPad|iPod/i.test(navigator.userAgent)
 }
 
+/**
+ * Holds the keyboard while the menu downloads, so a search typed right after
+ * the shortcut doesn't go to the field behind it, such as a game server's
+ * console. It gives focus back as the menu appears, which returns it there
+ * on closing.
+ */
+function RouteCommandMenuLoading({ close }: { close: () => void }) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  React.useLayoutEffect(() => {
+    const previous = document.activeElement
+    ref.current?.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement)
+        previous.focus({ preventScroll: true })
+    }
+  }, [])
+  return (
+    <div
+      ref={ref}
+      className="sr-only"
+      role="status"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") close()
+      }}
+    >
+      Loading search
+    </div>
+  )
+}
+
 export function RouteCommandMenuProvider({
   capabilities,
   children,
@@ -44,6 +75,8 @@ export function RouteCommandMenuProvider({
     warmMenu()
     setOpen(true)
   }, [])
+
+  const closeMenu = React.useCallback(() => setOpen(false), [])
 
   React.useEffect(() => {
     const openFromKeyboard = (event: KeyboardEvent) => {
@@ -68,7 +101,9 @@ export function RouteCommandMenuProvider({
     <RouteCommandMenuContext.Provider value={openMenu}>
       {children}
       {opened ? (
-        <React.Suspense fallback={null}>
+        <React.Suspense
+          fallback={open ? <RouteCommandMenuLoading close={closeMenu} /> : null}
+        >
           <RouteCommandDialog
             capabilities={capabilities}
             initialSelectedInstance={initialSelectedInstance}

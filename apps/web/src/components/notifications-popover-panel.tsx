@@ -20,6 +20,7 @@ import {
 } from "@/components/notification-list"
 import {
   UnreadCountBadge,
+  useNotificationsPopoverOpen,
   useNotificationsPopoverStore,
 } from "@/components/notifications"
 import {
@@ -42,6 +43,10 @@ export function NotificationsPopoverPanel({
     store.getHighlighted,
     store.getHighlighted
   )
+  const open = useNotificationsPopoverOpen(store)
+  React.useLayoutEffect(() => {
+    if (open) store.markSeen()
+  }, [open, store])
   const { isLoading, notifications } = useNotificationInbox()
   const { items, toggle } = useNotificationList(notifications, {
     limit: notificationsPopoverLimit,
