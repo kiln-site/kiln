@@ -2,6 +2,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
+import { retryDeadlocks } from "@/effect/database-deadlocks"
 import { ResourceNotFoundError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -136,15 +137,6 @@ export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
              FROM ${monitorTable} WHERE instance_id = ?`,
           [appId]
         )
-        if (!asksTheSame(saved, settings))
-          yield* tx.execute(
-            `UPDATE ${stateTable}
-                SET state = 'unknown', detail = NULL, since = ?, failures = 0,
-                    failing_since = NULL, up_at = NULL, latency_ms = NULL,
-                    vantages = '[]', checked_at = 0
-              WHERE instance_id = ?`,
-            [now, appId]
-          )
         yield* tx.execute(
           `INSERT INTO ${monitorTable}
              (instance_id, enabled, path, expected_status, interval_seconds,
@@ -164,6 +156,16 @@ export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
             now,
           ]
         )
+        // After the settings, which `recordUptimeEffect` locks first too.
+        if (!asksTheSame(saved, settings))
+          yield* tx.execute(
+            `UPDATE ${stateTable}
+                SET state = 'unknown', detail = NULL, since = ?, failures = 0,
+                    failing_since = NULL, up_at = NULL, latency_ms = NULL,
+                    vantages = '[]', checked_at = 0
+              WHERE instance_id = ?`,
+            [now, appId]
+          )
         if (settings.enabled)
           yield* tx.execute(
             `INSERT IGNORE INTO ${stateTable}
@@ -178,7 +180,8 @@ export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
           ])
       })
     )
-  }
+  },
+  retryDeadlocks
 )
 
 interface StateRow extends RowDataPacket {
@@ -264,7 +267,7 @@ export const recordUptimeEffect = Effect.fnUntraced(function* (
         yield* recordSome(tx, records.slice(at, at + recordsPerStatement))
     })
   )
-})
+}, retryDeadlocks)
 
 const recordSome = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
@@ -448,13 +451,23 @@ export const moveUptimeEffect = Effect.fn("uptime.move")(function* (
   toId: string
 ) {
   const database = yield* Database
-  // What the copy already has, from a run cut short, stays.
-  for (const table of [monitorTable, bucketTable])
-    yield* database.execute(
-      "uptime.move",
-      `UPDATE IGNORE ${table} SET instance_id = ? WHERE instance_id = ?`,
-      [toId, fromId]
-    )
+  // What the copy already has, from a run cut short, stays. The old one keeps
+  // its settings too: opted out, it isn't checked while it's still there.
+  yield* database.execute(
+    "uptime.move",
+    `INSERT IGNORE INTO ${monitorTable}
+       (instance_id, enabled, path, expected_status, interval_seconds, failures,
+        updated_at)
+     SELECT ?, enabled, path, expected_status, interval_seconds, failures,
+            updated_at
+       FROM ${monitorTable} WHERE instance_id = ?`,
+    [toId, fromId]
+  )
+  yield* database.execute(
+    "uptime.move",
+    `UPDATE IGNORE ${bucketTable} SET instance_id = ? WHERE instance_id = ?`,
+    [toId, fromId]
+  )
   yield* database.execute(
     "uptime.move",
     `DELETE FROM ${stateTable} WHERE instance_id = ?`,

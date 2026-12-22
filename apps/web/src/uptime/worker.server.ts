@@ -200,10 +200,13 @@ const checkDueEffect = Effect.fnUntraced(function* (
   hearthStartedAt: number
 ) {
   const startedAt = yield* Clock.currentTimeMillis
-  const [persisted, records, settings] = yield* Effect.all([
+  // The settings before how Apps stand, which saving them resets. Saved in
+  // between, this asks what they were, and the answer isn't kept. The other way
+  // round, a new path would go by what the old one answered.
+  const settings = yield* uptimeSettingsEffect()
+  const [persisted, records] = yield* Effect.all([
     listPersistedRelaysEffect(),
     uptimeRecordsEffect("apps"),
-    uptimeSettingsEffect(),
   ])
   const relays = persisted.filter(({ enabled }) => enabled)
   if (

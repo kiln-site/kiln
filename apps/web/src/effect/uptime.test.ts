@@ -2,6 +2,7 @@ import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { TestClock } from "effect/testing"
 
+import { ResourceNotFoundError } from "@/effect/errors"
 import {
   moveUptimeEffect,
   pruneUptimeEffect,
@@ -137,7 +138,7 @@ describeMysql("uptime", () => {
             { ...uptimeDefaults, enabled: false }
           )
         )
-        assert.strictEqual(error._tag, "ResourceNotFoundError")
+        assert.instanceOf(error, ResourceNotFoundError)
         assert.strictEqual((yield* uptimeSettingsEffect()).size, 0)
       })
     )
@@ -202,6 +203,11 @@ describeMysql("uptime", () => {
           assert.lengthOf(
             (yield* uptimeHistoryEffect([copy])).get(copy)?.days ?? [],
             1
+          )
+          // Until the old one is deleted, checking it takes what it took.
+          assert.deepStrictEqual(
+            (yield* uptimeSettingsEffect()).get(app),
+            settings
           )
           yield* recordUptimeEffect([
             { ...checked(start, up(40)), instanceId: copy },
