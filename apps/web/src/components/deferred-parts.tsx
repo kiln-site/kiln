@@ -147,8 +147,8 @@ function savesData() {
 
 /**
  * The links on screen, which are the pages this person may open. A phone's
- * sidebar isn't rendered until it opens, so there only touching a link loads
- * its page, and no mobile data goes to pages nobody opens.
+ * sidebar is normally closed at this point and has none, so there only
+ * touching a link loads its page.
  */
 function sidebarPages() {
   const links = document.querySelectorAll<HTMLAnchorElement>(
