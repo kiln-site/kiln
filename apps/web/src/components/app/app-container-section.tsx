@@ -161,6 +161,8 @@ export function AppContainerSection({
       {dialog === "health" && config && limitService !== null ? (
         <React.Suspense fallback={null}>
           <AppHealthCheckDialog
+            // Its service can go while it's open, and another's be shown.
+            key={limitService}
             app={app}
             compose={compose}
             config={config}
