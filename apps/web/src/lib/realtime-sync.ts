@@ -75,6 +75,12 @@ interface RunningRealtimeSync {
 
 let runningSync: RunningRealtimeSync | null = null
 
+// Changes to the same thing share one refresh.
+const scopeKey = (scope: HearthRealtimeScope, backup = scope.backupId) =>
+  [scope.relayId, scope.instanceId, scope.databaseId, backup]
+    .map((id) => id ?? "*")
+    .join(":")
+
 const skipStreamRecoveryReads = (query: Query) =>
   rereadByStreamRecovery(query.queryKey)
 
@@ -207,10 +213,11 @@ export function startRealtimeSync(
         unscoped.recovery = false
         continue
       }
-      pendingHearthRefreshes.set(
-        `${topic}:${scope.relayId}:${scope.instanceId ?? "*"}:${scope.databaseId ?? "*"}`,
-        { recovery: false, scope, topic }
-      )
+      pendingHearthRefreshes.set(`${topic}:${scopeKey(scope)}`, {
+        recovery: false,
+        scope,
+        topic,
+      })
     }
     if (refreshingHearth) return refreshingHearth
     if (hearthRefreshRetry) return Promise.resolve()
@@ -223,14 +230,18 @@ export function startRealtimeSync(
       const grouped = new Map<
         string,
         {
+          backupIds?: Array<string>
           recovery: boolean
           scope?: HearthRealtimeScope
           topics: Array<(typeof hearthRealtimeTopics)[number]>
         }
       >()
       for (const refresh of next) {
+        const backupId = refresh.scope?.backupId
+        // Backups that changed together are patched in one refresh, so what
+        // else they touch is reread once.
         const key = refresh.scope
-          ? `${refresh.scope.relayId}:${refresh.scope.instanceId ?? "*"}:${refresh.scope.databaseId ?? "*"}`
+          ? scopeKey(refresh.scope, backupId && "each")
           : refresh.recovery
             ? "recovery"
             : "*"
@@ -240,18 +251,20 @@ export function startRealtimeSync(
           topics: [],
         }
         group.topics.push(refresh.topic)
+        if (backupId) (group.backupIds ??= []).push(backupId)
         grouped.set(key, group)
       }
       return recoverPromise(
         () =>
           Promise.all(
             [...grouped.values()].map(
-              ({ recovery: recovered, scope: nextScope, topics }) =>
+              ({ backupIds, recovery: recovered, scope: nextScope, topics }) =>
                 refreshHearthRealtimeTopics(
                   queryClient,
                   topics,
                   nextScope,
-                  recovered ? skipStreamRecoveryReads : undefined
+                  recovered ? skipStreamRecoveryReads : undefined,
+                  backupIds
                 )
             )
           ).then(() => {
@@ -522,10 +535,11 @@ export function startRealtimeSync(
       }
       // The opening reset consumes one sequence number. If it immediately
       // follows the server render, no change was published during the gap.
-      // Still recover Relay state, but keep the game server and Relay
-      // observations this page read after rendering: rereading them would
-      // cancel and repeat each one. Every reconnect, gap or restart takes
-      // the usual refresh path, as does a page opened without SSR.
+      // Still recover the fleet, but keep the Relay reachability and the
+      // game server and Relay observations this page read after rendering:
+      // rereading them would cancel and repeat each one. Every reconnect,
+      // gap or restart takes the usual refresh path, as does a page opened
+      // without SSR.
       const cursor = options.renderCursor
       const uninterrupted =
         initialEpoch &&

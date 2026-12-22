@@ -4,6 +4,7 @@ import { useVirtualizer } from "@tanstack/react-virtual"
 import {
   FlexRender,
   Subscribe,
+  type Cell,
   type Row,
   type RowData,
   type SortingState,
@@ -1200,6 +1201,21 @@ const DataTableRowSelectionBoundary = React.memo(
   areDataTableRowBoundaryPropsEqual
 ) as typeof DataTableRowSelectionBoundaryComponent
 
+/**
+ * Calls a column's `cell` rather than rendering it as a component. Columns are
+ * rebuilt when something they read changes, and React would take the new
+ * function for another component: every cell would remount, dropping what is
+ * typed or open in it and reading its live state again.
+ */
+function DataTableCell<TData extends RowData>({
+  cell,
+}: {
+  cell: Cell<typeof dataTableFeatures, TData>
+}) {
+  const content = cell.column.columnDef.cell
+  return typeof content === "function" ? content(cell.getContext()) : content
+}
+
 function DataTableRow<TData extends RowData>({
   ariaRowIndex,
   columns: _columns,
@@ -1239,7 +1255,7 @@ function DataTableRow<TData extends RowData>({
           className={dataTableCellClassName(cell.column.columnDef.meta)}
           role="cell"
         >
-          <FlexRender cell={cell} />
+          <DataTableCell cell={cell} />
         </td>
       ))}
     </tr>

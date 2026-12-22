@@ -161,7 +161,6 @@ import type {
   BackupRunSortDirection,
 } from "@/lib/backup-runs"
 import {
-  refreshActiveBackupRunsFirstPages,
   resetActiveBackupRunsToFirstPage,
   resetBackupRunsToFirstPage,
 } from "@/lib/backup-runs-cache"
@@ -927,20 +926,15 @@ const BackupScopeControls = React.memo(function BackupScopeControls({
   )
 })
 
+// Asks the Relays what changed since their last report. Hearth pushes each
+// change it finds to this list, so nothing needs rereading here afterwards.
 const BackupRunsSyncKick = React.memo(function BackupRunsSyncKick() {
-  const queryClient = useQueryClient()
   React.useEffect(() => {
     const controller = new AbortController()
     // Let Strict Mode tear down its probe effect before dispatching the POST.
     const startTimeout = window.setTimeout(() => {
       forkPromise(
-        async () => {
-          await syncBackupRuns({ signal: controller.signal })
-          await refreshActiveBackupRunsFirstPages(
-            queryClient,
-            controller.signal
-          )
-        },
+        () => syncBackupRuns({ signal: controller.signal }),
         (cause) =>
           captureBackupRunsBackgroundError(
             "mountSync",
@@ -953,7 +947,7 @@ const BackupRunsSyncKick = React.memo(function BackupRunsSyncKick() {
       window.clearTimeout(startTimeout)
       controller.abort()
     }
-  }, [queryClient])
+  }, [])
   return null
 })
 
@@ -1023,8 +1017,6 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
     () => backupRunsInfiniteQueryOptions(queryInput),
     [queryInput]
   )
-  const refreshStaleCacheOnMount =
-    queryClient.getQueryState(queryOptions.queryKey)?.isInvalidated ?? false
   const query = useInfiniteQuery(queryOptions)
   const resetKey = JSON.stringify(queryInput)
   const source = useCursorDataTableSource({
@@ -1033,7 +1025,10 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
     resetKey,
   })
   React.useEffect(() => {
-    if (!refreshStaleCacheOnMount) return
+    // A list that changed while it wasn't shown. Without rows, the query
+    // reads it by itself.
+    const cached = queryClient.getQueryState(queryOptions.queryKey)
+    if (!cached?.isInvalidated || cached.data === undefined) return
     const controller = new AbortController()
     forkPromise(
       () =>
@@ -1046,7 +1041,7 @@ const BackupDataSurface = React.memo(function BackupDataSurface({
         )
     )
     return () => controller.abort()
-  }, [queryClient, queryInput, refreshStaleCacheOnMount])
+  }, [queryClient, queryInput, queryOptions])
   const visibleBackups = useBackupsWithDeleteFeedback(
     source.rows,
     deleteFeedbackStore

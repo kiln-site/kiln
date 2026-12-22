@@ -13,13 +13,15 @@ import {
   relaysQueryOptions,
   managedDatabaseDirectoryQueryOptions,
   serverDirectoryQueryOptions,
+  tagsQuery,
+  unfinishedRestoresQueryOptions,
 } from "@/lib/query-options"
 import {
   backupRunsSelection,
   enabledBackupRelays,
   initialBackupOrder,
 } from "@/lib/backup-runs-selection"
-import { openWith } from "@/lib/page-reads"
+import { openWith, openWithQuery } from "@/lib/page-reads"
 import { renderRead } from "@/lib/render-reads"
 import { pageTitle } from "@/lib/page-title"
 
@@ -45,6 +47,10 @@ export const Route = createFileRoute("/_app/backups/runs")({
         .ensureQueryData(relaysQueryOptions())
         .then(enabledBackupRelays),
     }
+    // This asks every Relay, so it starts with the page but isn't waited for.
+    void queryClient.prefetchQuery(
+      renderRead("unfinished-restores", unfinishedRestoresQueryOptions())
+    )
     const startRuns = async () => {
       const resources = deps.server
         ? await directories[deps.kind ?? "server"]
@@ -70,13 +76,15 @@ export const Route = createFileRoute("/_app/backups/runs")({
     }
     // Once open, the table reads for its own search, sorting and filters.
     const starting = cause === "stay" ? undefined : startRuns()
+    // Every row's tag button depends on these.
+    const tags = openWithQuery(queryClient, tagsQuery)
     await Promise.all([
       ...Object.values(directories),
       queryClient.ensureQueryData(backupStorageQueryOptions()),
       starting,
     ])
     const runs = await starting
-    if (runs?.read) await openWith(runs.read)
+    await openWith(Promise.all([tags, runs?.read]))
   },
   head: () => ({ meta: [{ title: pageTitle("Backup Runs") }] }),
   component: BackupRunsRoute,

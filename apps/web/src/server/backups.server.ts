@@ -316,6 +316,8 @@ export async function cancelBackupHandler(
     "backups.reconcileCancel",
     reconcileBackupTaskEffect(task, relay.id)
   )
+  // Said however it ended: finished instead of cancelled is news too.
+  publishBackupChange(relay.id, backup.id)
   // Finished before it could be stopped: a bucket copy it uploaded waits for
   // Hearth to see it, as after any report of a create that succeeded.
   if (changed && task.status === "succeeded") {
@@ -335,7 +337,6 @@ export async function cancelBackupHandler(
   if (after?.taskId !== backup.taskId || after.taskStatus !== "cancelled") {
     throw new Error("This backup is no longer being created")
   }
-  publishBackupChange(relay.id, backup.id)
   return { cancelled: true as const }
 }
 

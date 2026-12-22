@@ -5,6 +5,7 @@ import { getRelayInstancesCollection } from "@/lib/collections/relay-instances"
 import { instanceInventoryScope } from "@/lib/instance-inventory"
 import { queryKeys } from "@/lib/query-options"
 import { createAppClients } from "@/lib/query-client"
+import { readRelayReachability } from "@/lib/relay-reachability"
 import { refreshViewerAccess, startRealtimeSync } from "@/lib/realtime-sync"
 
 test("a change of view and later revocations follow the replacement stream", async () => {
@@ -116,9 +117,24 @@ test.each(["continuous", "gap", "restart"] as const)(
       queryFn: () => state,
       staleTime: Infinity,
     })
+    // Whether each Relay is reachable, read the same way by every page.
+    const reachability = new QueryObserver(queryClient, {
+      queryKey: queryKeys.relay.reachability,
+      queryFn: (context) =>
+        readRelayReachability(context, async () => [
+          {
+            id: "relay",
+            read: await state,
+            status: "connected",
+            updating: false,
+          },
+        ]),
+      staleTime: Infinity,
+    })
     const stopDirectory = directory.subscribe(() => {})
     const stopInbox = inbox.subscribe(() => {})
     const stopObservation = observation.subscribe(() => {})
+    const stopReachability = reachability.subscribe(() => {})
     const close = startRealtimeSync(
       queryClient,
       getRelayInstancesCollection(dbClient),
@@ -150,6 +166,11 @@ test.each(["continuous", "gap", "restart"] as const)(
           connection === "continuous" ? "starting" : "running"
         )
       )
+      await vi.waitFor(() =>
+        expect(reachability.getCurrentResult().data).toMatchObject([
+          { read: connection === "continuous" ? "starting" : "running" },
+        ])
+      )
       state = Promise.resolve("stopped")
       send({
         type: "reset",
@@ -164,11 +185,17 @@ test.each(["continuous", "gap", "restart"] as const)(
       await vi.waitFor(() =>
         expect(observation.getCurrentResult().data).toBe("stopped")
       )
+      await vi.waitFor(() =>
+        expect(reachability.getCurrentResult().data).toMatchObject([
+          { read: "stopped" },
+        ])
+      )
     } finally {
       close()
       stopDirectory()
       stopInbox()
       stopObservation()
+      stopReachability()
       vi.unstubAllGlobals()
       await dbClient.cleanup()
       queryClient.clear()

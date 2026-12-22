@@ -38,7 +38,11 @@ import {
   type TagEffectTopic,
   type TagSubjectKind,
 } from "@/lib/tag-effects"
-import { queryKeys, tagsQuery } from "@/lib/query-options"
+import {
+  accessCapabilitiesQueryOptions,
+  queryKeys,
+  tagsQuery,
+} from "@/lib/query-options"
 import { useBrowserTimeZone } from "@/lib/schedule-timing"
 import {
   getCreationTags,
@@ -78,7 +82,15 @@ function contains(tag: Entry, subject: Subject) {
 }
 export function useTags() {
   const { data } = useQuery(tagsQuery)
-  return { admin: data?.admin ?? false, tags: data?.tags ?? empty }
+  const client = useQueryClient()
+  // Tags arrive after the page, but whether this person manages them comes
+  // with it. Tag controls show from the first render, not once tags land.
+  const admin =
+    data?.admin ??
+    client.getQueryData(accessCapabilitiesQueryOptions().queryKey)
+      ?.isPlatformAdmin ??
+    false
+  return { admin, tags: data?.tags ?? empty }
 }
 
 export function useTagSearch() {

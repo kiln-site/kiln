@@ -1,9 +1,11 @@
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
+import { SqlClient } from "effect/sql"
 import { afterAll, vi } from "vite-plus/test"
 
 import { disposeAppRuntime } from "@/effect/runtime"
 import { reconcileRelayBackups } from "@/lib/backup-reconciliation"
+import { databaseTableName } from "@/lib/database-config"
 import { listPersistedRelays } from "@/lib/relay-registry"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRelay, selectRows } from "@/test/seed"
@@ -278,6 +280,53 @@ describeMysql("Reconciling a Relay's backups", () => {
           yield* Effect.promise(() => reconcileRelayBackups(persisted!))
 
           assert.lengthOf(yield* selectRows("backup"), 12)
+        })
+    )
+
+    it.effect(
+      "tells those watching of every backup it saved when one beside them can't be",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(pagedRelayId, { enabled: 1 })
+          const [persisted] = yield* Effect.promise(listPersistedRelays)
+          const journal = Array.from({ length: 6 }, (_, index) =>
+            scheduled(index + 1, at + index * 1_000)
+          )
+          relay.list = pagingRelay(journal, 6, [])
+          yield* Effect.promise(() => reconcileRelayBackups(persisted!))
+
+          // Each changes on the Relay, and Hearth can't read its own record
+          // of the first.
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`
+            UPDATE ${sql(databaseTableName("backup_task"))}
+               SET bytes_completed = 9007199254740993
+             WHERE id = ${journal[0]!.taskId}
+          `
+          for (const task of journal) {
+            task.error = "The disk is full"
+            task.updatedAt += 30_000
+          }
+          published.length = 0
+          const failed = yield* Effect.promise(() =>
+            reconcileRelayBackups(persisted!).then(
+              () => false,
+              () => true
+            )
+          )
+
+          assert.isTrue(failed)
+          const saved = (yield* selectRows<{
+            backup_id: string
+            error: string
+          }>("backup_task")).filter(({ error }) => error === "The disk is full")
+          assert.lengthOf(saved, 5)
+          for (const { backup_id } of saved) {
+            assert.isTrue(
+              published.some((change) => change.includes(backup_id))
+            )
+          }
         })
     )
   })
