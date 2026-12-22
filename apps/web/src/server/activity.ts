@@ -1,29 +1,26 @@
 import { createServerFn } from "@tanstack/react-start"
-import { z } from "zod"
 
-import { activityInstantSchema } from "@/lib/activity"
-import { getActivityForUser } from "@/server/activity-data.server"
+import {
+  activityPageQuerySchema,
+  activityRangeSchema,
+} from "@/lib/activity-query"
+import {
+  getActivityPage as readActivityPage,
+  getActivityPeople as readActivityPeople,
+} from "@/server/activity-data.server"
 import { requireEligibleResourceUser } from "@/server/auth"
 
-const activityRangeSchema = z
-  .strictObject({
-    from: activityInstantSchema.optional(),
-    to: activityInstantSchema.optional(),
-  })
-  .refine(
-    ({ from, to }) =>
-      from === undefined ||
-      to === undefined ||
-      Date.parse(from) <= Date.parse(to),
-    "Activity start must be before its end"
-  )
+export type { ActivityEntry, ActivityPage } from "@/server/activity-data.server"
 
-export const getActivity = createServerFn({ method: "GET" })
-  .validator(activityRangeSchema)
+export const getActivityPage = createServerFn({ method: "GET" })
+  .validator(activityPageQuerySchema)
   .handler(async ({ data }) => {
     const user = await requireEligibleResourceUser()
-    return getActivityForUser(user, data)
+    return readActivityPage(user, data)
   })
 
-export type ActivityData = Awaited<ReturnType<typeof getActivity>>
-export type ActivityEntry = ActivityData["entries"][number]
+export const getActivityPeople = createServerFn({ method: "GET" })
+  .validator(activityRangeSchema)
+  .handler(async ({ data }) =>
+    readActivityPeople(await requireEligibleResourceUser(), data)
+  )

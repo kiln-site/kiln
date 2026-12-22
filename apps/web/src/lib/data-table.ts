@@ -30,6 +30,12 @@ export interface DataTableColumnMeta {
 export interface DataTableVirtualizationOptions {
   /** Reveal a linked row when the first page mounts, leaving later scrolling to the user. */
   initialRowId?: string
+  /**
+   * Hold the rows someone has scrolled to in place when others join above.
+   * For a list whose rows keep their order, such as newest first: in one that
+   * sorts again as it changes, the page would follow a row that moved.
+   */
+  keepsPlace?: boolean
   estimateRowHeight?: number
   overscan?: number
   /**
@@ -45,7 +51,9 @@ export const defaultDataTableVirtualization = {
   overscan: 8,
   // A cell, taller on phones, plus the row's bottom border.
   rowHeight: "var(--data-table-row-height) + 1px",
-} satisfies Required<Omit<DataTableVirtualizationOptions, "initialRowId">>
+} satisfies Required<
+  Omit<DataTableVirtualizationOptions, "initialRowId" | "keepsPlace">
+>
 
 export type DataTableSearchValue = boolean | number | string | null | undefined
 

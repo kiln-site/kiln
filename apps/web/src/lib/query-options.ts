@@ -19,7 +19,17 @@ import type { InvitationReference } from "@/lib/invitation-auth"
 import { getAppDestinations } from "@/server/app-destinations"
 import { getVariableScopes, getVariableTable } from "@/server/shared-values"
 import { listUsers } from "@/server/users"
-import { getActivity } from "@/server/activity"
+import {
+  getActivityPage,
+  getActivityPeople,
+  type ActivityPage,
+} from "@/server/activity"
+import {
+  joinActivityPages,
+  normalizeActivityFilters,
+  type ActivityFilters,
+  type ActivityRange,
+} from "@/lib/activity-query"
 import {
   getAppBackups,
   getBackupPolicy,
@@ -189,7 +199,11 @@ export const queryKeys = {
     capabilities: ["access", "capabilities"] as const,
     invitation: (token: string) => ["access", "invitation", token] as const,
   },
-  activity: (from?: string, to?: string) => ["activity", { from, to }] as const,
+  activity: {
+    all: ["activity"] as const,
+    page: (filters: ActivityFilters) => ["activity", "page", filters] as const,
+    people: (range: ActivityRange) => ["activity", "people", range] as const,
+  },
   backups: {
     runs: backupRunsQueryKey,
     tagRetention: ["backups", "tag-retention"] as const,
@@ -881,17 +895,56 @@ export function accessCapabilitiesQueryOptions() {
   })
 }
 
-export function activityQueryOptions(from?: string, to?: string) {
+/**
+ * One page of Activity. The server reads only so far back at a time for what
+ * it's asked for; a page that found nothing yet goes on from there, so a list
+ * never looks empty before all of it was read. A Relay that didn't answer for
+ * part of that is missing from the page.
+ */
+export async function readActivityPage(
+  filters: ActivityFilters,
+  cursor: string | null,
+  signal?: AbortSignal
+): Promise<ActivityPage> {
+  let read: ActivityPage | undefined
+  while (true) {
+    const page = await getActivityPage({
+      data: { ...filters, cursor },
+      ...(signal ? { signal } : {}),
+    })
+    read = read ? joinActivityPages(read, page) : page
+    if (read.items.length > 0 || read.nextCursor === null) return read
+    cursor = read.nextCursor
+  }
+}
+
+// Kept current by `refreshActivity`, which reads only what's new: a refetch
+// would read every page someone has scrolled through again.
+export function activityInfiniteQueryOptions(filters: ActivityFilters) {
+  const query = normalizeActivityFilters(filters)
+  return infiniteQueryOptions({
+    queryKey: queryKeys.activity.page(query),
+    queryFn: ({ pageParam, signal }) =>
+      readActivityPage(query, pageParam, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+    placeholderData: keepPreviousData,
+    // New events shift every row, so comparing by position would make each a
+    // new object. A refresh compares them by ID.
+    structuralSharing: false,
+    // Going back to a list, as when a search is cleared, is no refetch either.
+    staleTime: "static",
+  })
+}
+
+/** Who Activity can be narrowed to, for what happened in a range. */
+export function activityPeopleQueryOptions({ from, to }: ActivityRange) {
+  const range = { ...(from ? { from } : {}), ...(to ? { to } : {}) }
   return queryOptions({
-    queryKey: queryKeys.activity(from, to),
-    queryFn: () =>
-      getActivity({
-        data: {
-          ...(from ? { from } : {}),
-          ...(to ? { to } : {}),
-        },
-      }),
-    staleTime: 10_000,
+    queryKey: queryKeys.activity.people(range),
+    queryFn: () => getActivityPeople({ data: range }),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
   })
 }
 

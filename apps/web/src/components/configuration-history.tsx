@@ -42,18 +42,16 @@ import {
   TooltipContent,
 } from "@workspace/ui/components/tooltip"
 import { showToast } from "@workspace/ui/components/sonner"
+import { forkPromise } from "@/effect/promise"
+import { refreshActivity } from "@/lib/activity-cache"
 import {
+  changeValue,
   fieldLabel,
   sectionLabel,
   type Change,
   type Section,
 } from "@/lib/configuration-history"
 import type { HistoryTarget } from "@/lib/configuration-revisions.server"
-import {
-  formatCpuLimit,
-  formatMemoryLimit,
-  formatDiskLimit,
-} from "@/lib/resource-limits"
 import { queryKeys } from "@/lib/query-options"
 import {
   getConfigurationHistory,
@@ -65,22 +63,6 @@ type Subject = HistoryTarget & { name: string }
 type Revision = Awaited<
   ReturnType<typeof getConfigurationHistory>
 >["revisions"][number]
-function value(path: string, amount: Change["before"]) {
-  if (typeof amount === "string") return amount
-  if (path.endsWith("cpuMillis")) return formatCpuLimit(amount)
-  return path === "diskBytes"
-    ? formatDiskLimit(amount)
-    : formatMemoryLimit(amount)
-}
-
-export function changeSummary(changes: Change[]) {
-  return changes
-    .map(
-      (c) =>
-        `${fieldLabel(c.path)} · ${value(c.path, c.before)} → ${value(c.path, c.after)}`
-    )
-    .join(", ")
-}
 
 const historyTitle = {
   name: "Display name history",
@@ -383,11 +365,11 @@ function RevisionChange({ revision }: { revision: Revision }) {
                 </span>
               ) : null}
               <span className="truncate text-muted-foreground">
-                {value(change.path, change.before)}
+                {changeValue(change.path, change.before)}
               </span>
               <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="truncate font-medium">
-                {value(change.path, change.after)}
+                {changeValue(change.path, change.after)}
               </span>
               {i === 0 && changes.length > 1 ? (
                 <span className="type-meta shrink-0 text-muted-foreground sm:hidden">
@@ -492,8 +474,13 @@ function RestoreDialog({
       showToast({ type: "error", message: error.message })
     },
     onSuccess: () => {
+      forkPromise(
+        () => refreshActivity(client),
+        (cause) => {
+          console.warn("[Kiln activity] Could not read the restore", { cause })
+        }
+      )
       const keys = [
-        ["activity"],
         ["configuration-history", target],
         target.kind === "server"
           ? queryKeys.relay.server(target.id)
@@ -604,14 +591,14 @@ function ChangeValues({ change }: { change: Change }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-2 wrap-anywhere tabular-nums">
       <span className="text-muted-foreground">
-        {value(change.path, change.before)}
+        {changeValue(change.path, change.before)}
       </span>
       <ArrowRight
         aria-label="changed to"
         className="size-3.5 shrink-0 text-muted-foreground"
       />
       <span className="font-medium text-foreground">
-        {value(change.path, change.after)}
+        {changeValue(change.path, change.after)}
       </span>
     </span>
   )

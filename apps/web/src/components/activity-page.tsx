@@ -1,8 +1,12 @@
 import * as React from "react"
 import { PersonalActivityNotice } from "@/components/personal-view-recovery"
-import { keepPreviousData, useQuery } from "@tanstack/react-query"
+import {
+  focusManager,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { sortFn_basic } from "@tanstack/react-table"
 import {
   Bot,
   CalendarDays,
@@ -57,11 +61,7 @@ import {
 } from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 
-import {
-  changeSummary,
-  HistoryDialog,
-  HistoryMenu,
-} from "@/components/configuration-history"
+import { HistoryDialog, HistoryMenu } from "@/components/configuration-history"
 import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item"
 import {
   DataTableActionGroup,
@@ -82,6 +82,17 @@ import {
   type ServerPickerOption,
 } from "@/components/server-scope-picker"
 import { UserIdentity } from "@/components/user-identity"
+import { forkPromise } from "@/effect/promise"
+import {
+  refreshStaleActivity,
+  restartActivity,
+  type ActivityPages,
+} from "@/lib/activity-cache"
+import {
+  activityRelays,
+  activitySearchMaxLength,
+  type ActivityFilters,
+} from "@/lib/activity-query"
 import { useLiveSuspenseQuery } from "@/lib/db"
 import {
   activityLocalRangeToUtc,
@@ -102,35 +113,24 @@ import {
 import {
   createDataTableColumnHelper,
   dataTableColumnMeta,
+  defaultDataTableVirtualization,
   defineDataTable,
 } from "@/lib/data-table"
 import {
   createDataTableSearchStore,
   type DataTableSearchStore,
 } from "@/lib/data-table-search"
-import type { DataTableSource } from "@/lib/data-table-source"
-import { activityQueryOptions } from "@/lib/query-options"
-import type { ActivityData, ActivityEntry } from "@/server/activity"
-
-export interface ActivityFilters {
-  app?: string
-  configuration?: boolean
-  database?: string
-  from?: string
-  q?: string
-  relay?: string
-  /** Every instance of one kind, from the scope picker's kind groups. */
-  scope?: ActivityScopeKind
-  server?: string
-  source?: ActivitySource
-  to?: string
-  type?: ActivityType
-  user?: string
-}
+import { useCursorDataTableSource } from "@/lib/data-table-source"
+import {
+  activityInfiniteQueryOptions,
+  activityPeopleQueryOptions,
+} from "@/lib/query-options"
+import type {
+  ActivityEntry,
+  ActivityPage as ActivityPageData,
+} from "@/server/activity"
 
 interface ActivityPageProps {
-  /** Missing while the Relays are still answering. */
-  initialData?: ActivityData
   filterStore: ActivityFiltersStore
   onFiltersChange: (change: Partial<ActivityFilters>) => void
 }
@@ -200,76 +200,6 @@ export function createActivityFiltersStore(initialFilters: ActivityFilters) {
   }
 }
 
-type ActivityDataStore = ReturnType<typeof createActivityDataStore>
-
-// The parts of the activity response the controls around the table read, so
-// a refetch repaints a control only when its part changed.
-const noActivity: ActivityData = {
-  entries: [],
-  relays: [],
-  truncatedRelayIds: [],
-}
-
-function createActivityDataStore(initialData: ActivityData = noActivity) {
-  let data = initialData
-  let actors = activityActors(initialData)
-  let actorsVersion = 0
-  let relayVersion = 0
-  let statusVersion = 0
-  const actorsListeners = new Set<() => void>()
-  const relayListeners = new Set<() => void>()
-  const statusListeners = new Set<() => void>()
-  const subscribe = (listeners: Set<() => void>, listener: () => void) => {
-    listeners.add(listener)
-    return () => listeners.delete(listener)
-  }
-
-  return {
-    getActors: () => actors,
-    getActorsSnapshot: () => actorsVersion,
-    getData: () => data,
-    getRelaySnapshot: () => relayVersion,
-    getStatusSnapshot: () => statusVersion,
-    setData: (nextData: ActivityData) => {
-      if (data === nextData) return
-      const previousData = data
-      const nextActors = activityActors(nextData)
-      const actorsChanged = !activityActorArraysEqual(actors, nextActors)
-      const relaysChanged = !activityRelayArraysEqual(
-        previousData.relays,
-        nextData.relays
-      )
-      const statusChanged =
-        relaysChanged ||
-        !stringArraysEqual(
-          previousData.truncatedRelayIds,
-          nextData.truncatedRelayIds
-        )
-
-      data = nextData
-      actors = nextActors
-      if (actorsChanged) {
-        actorsVersion += 1
-        for (const listener of actorsListeners) listener()
-      }
-      if (relaysChanged) {
-        relayVersion += 1
-        for (const listener of relayListeners) listener()
-      }
-      if (statusChanged) {
-        statusVersion += 1
-        for (const listener of statusListeners) listener()
-      }
-    },
-    subscribeActors: (listener: () => void) =>
-      subscribe(actorsListeners, listener),
-    subscribeRelay: (listener: () => void) =>
-      subscribe(relayListeners, listener),
-    subscribeStatus: (listener: () => void) =>
-      subscribe(statusListeners, listener),
-  }
-}
-
 const typeDetails: Record<
   ActivityType,
   { icon: React.ComponentType<{ className?: string }>; label: string }
@@ -309,57 +239,47 @@ const activityCalendarWeekdays = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
 const activitySearchDelayMs = 180
 
 export const ActivityPage = React.memo(function ActivityPage({
-  initialData,
   filterStore,
   onFiltersChange,
 }: ActivityPageProps) {
-  const [dataStore] = React.useState(() => createActivityDataStore(initialData))
   const [searchStore] = React.useState(() =>
     createDataTableSearchStore(filterStore.getSnapshot().q ?? "")
   )
   return (
     <div className="mx-auto flex h-full min-h-[34rem] w-full max-w-[90rem] flex-col px-3 pt-3 pb-3 sm:px-5 sm:pt-5 sm:pb-5">
       <PersonalActivityNotice />
-      <ActivityDataBridge
-        dataStore={dataStore}
+      <ActivitySearchBridge
         filterStore={filterStore}
         searchStore={searchStore}
       />
+      <ActivityRefresher filterStore={filterStore} />
       <ActivityScopeController
-        dataStore={dataStore}
         filterStore={filterStore}
         onFiltersChange={onFiltersChange}
       />
       <DataTableWorkspace
         toolbar={
           <ActivityToolbar
-            dataStore={dataStore}
             filterStore={filterStore}
             searchStore={searchStore}
             onFiltersChange={onFiltersChange}
           />
         }
       >
-        <ActivityStatusController dataStore={dataStore} />
-        <ActivityTable filterStore={filterStore} searchStore={searchStore} />
+        <ActivityStatus filterStore={filterStore} />
+        <ActivityTable filterStore={filterStore} />
       </DataTableWorkspace>
     </div>
   )
 })
 
-const ActivityDataBridge = React.memo(function ActivityDataBridge({
-  dataStore,
+const ActivitySearchBridge = React.memo(function ActivitySearchBridge({
   filterStore,
   searchStore,
 }: {
-  dataStore: ActivityDataStore
   filterStore: ActivityFiltersStore
   searchStore: DataTableSearchStore
 }) {
-  const { data } = useActivityData(filterStore)
-  React.useLayoutEffect(() => {
-    if (data) dataStore.setData(data)
-  }, [data, dataStore])
   // Follow a search set from outside the input, such as Clear or a link.
   // Typing reaches `q` trimmed, so compare trimmed to keep trailing spaces.
   const query = useActivityFilterValue(filterStore, "q") ?? ""
@@ -369,18 +289,41 @@ const ActivityDataBridge = React.memo(function ActivityDataBridge({
   return null
 })
 
+// Live updates cover what Hearth knows of. This catches up with what a Relay
+// recorded without telling it, when a list opens or the window comes back.
+const ActivityRefresher = React.memo(function ActivityRefresher({
+  filterStore,
+}: {
+  filterStore: ActivityFiltersStore
+}) {
+  const filters = useActivityFilters(filterStore)
+  const queryClient = useQueryClient()
+  React.useEffect(() => {
+    const refresh = (isOpening: boolean) =>
+      forkPromise(
+        () => refreshStaleActivity(queryClient, filters, { isOpening }),
+        (cause) => {
+          console.warn("[Kiln activity] Could not read new activity", { cause })
+        }
+      )
+    refresh(true)
+    return focusManager.subscribe((isFocused) => {
+      if (isFocused) refresh(false)
+    })
+  }, [filters, queryClient])
+  return null
+})
+
 const ActivityToolbar = React.memo(function ActivityToolbar({
-  dataStore,
   filterStore,
   searchStore,
   onFiltersChange,
 }: {
-  dataStore: ActivityDataStore
   filterStore: ActivityFiltersStore
   searchStore: DataTableSearchStore
   onFiltersChange: (change: Partial<ActivityFilters>) => void
 }) {
-  // The table filters as you type; the URL trails behind.
+  // The list and the URL follow once typing pauses.
   const searchTimer = React.useRef<number>(undefined)
   React.useEffect(() => () => window.clearTimeout(searchTimer.current), [])
   const search = React.useMemo(
@@ -388,6 +331,7 @@ const ActivityToolbar = React.memo(function ActivityToolbar({
       ariaLabel: "Search activity",
       closeMobileWhenEmpty: true,
       id: "activity-search",
+      maxLength: activitySearchMaxLength,
       placeholder: "Search actions, people, instances…",
       store: searchStore,
       onValueChange: (value: string) => {
@@ -408,7 +352,6 @@ const ActivityToolbar = React.memo(function ActivityToolbar({
             onFiltersChange={onFiltersChange}
           />
           <ActivityFiltersMenu
-            dataStore={dataStore}
             filterStore={filterStore}
             onFiltersChange={onFiltersChange}
           />
@@ -422,7 +365,7 @@ const ActivityToolbar = React.memo(function ActivityToolbar({
           />
         </>
       }
-      leading={<ActivitySyncButtonController filterStore={filterStore} />}
+      leading={<ActivitySyncButton filterStore={filterStore} />}
       search={search}
     />
   )
@@ -457,11 +400,9 @@ const ConfigurationFilter = React.memo(function ConfigurationFilter({
 
 // Type, source, and user share one menu so the toolbar fits a phone.
 const ActivityFiltersMenu = React.memo(function ActivityFiltersMenu({
-  dataStore,
   filterStore,
   onFiltersChange,
 }: {
-  dataStore: ActivityDataStore
   filterStore: ActivityFiltersStore
   onFiltersChange: (change: Partial<ActivityFilters>) => void
 }) {
@@ -505,7 +446,6 @@ const ActivityFiltersMenu = React.memo(function ActivityFiltersMenu({
         </ActivityFilterField>
         <ActivityFilterField label="User">
           <ActivityUserFilter
-            dataStore={dataStore}
             filterStore={filterStore}
             onFiltersChange={onFiltersChange}
           />
@@ -594,21 +534,15 @@ const ActivitySourceFilter = React.memo(function ActivitySourceFilter({
 })
 
 const ActivityUserFilter = React.memo(function ActivityUserFilter({
-  dataStore,
   filterStore,
   onFiltersChange,
 }: {
-  dataStore: ActivityDataStore
   filterStore: ActivityFiltersStore
   onFiltersChange: (change: Partial<ActivityFilters>) => void
 }) {
-  React.useSyncExternalStore(
-    dataStore.subscribeActors,
-    dataStore.getActorsSnapshot,
-    dataStore.getActorsSnapshot
-  )
+  // Mounted, and so read, only once the menu opens.
+  const people = useActivityPeople(filterStore)
   const value = useActivityFilterValue(filterStore, "user") ?? ""
-  const actors = dataStore.getActors()
   const update = React.useCallback(
     (nextValue: string) => onFiltersChange({ user: nextValue || undefined }),
     [onFiltersChange]
@@ -621,9 +555,9 @@ const ActivityUserFilter = React.memo(function ActivityUserFilter({
       onChange={update}
     >
       <SelectItem value={allActivityFiltersValue}>All users</SelectItem>
-      {actors.map((actor) => (
-        <SelectItem key={actor.id} value={actor.id}>
-          {actor.name}
+      {people.map((person) => (
+        <SelectItem key={person.id} value={person.id}>
+          {person.name}
         </SelectItem>
       ))}
     </ActivitySelect>
@@ -689,20 +623,13 @@ const clearedActivityScope = {
 // on it, an instance shows its own activity, and a kind group every instance
 // of that kind.
 const ActivityScopeController = React.memo(function ActivityScopeController({
-  dataStore,
   filterStore,
   onFiltersChange,
 }: {
-  dataStore: ActivityDataStore
   filterStore: ActivityFiltersStore
   onFiltersChange: (change: Partial<ActivityFilters>) => void
 }) {
-  React.useSyncExternalStore(
-    dataStore.subscribeRelay,
-    dataStore.getRelaySnapshot,
-    dataStore.getRelaySnapshot
-  )
-  const relays = dataStore.getData().relays
+  const relays = useActivityRelays(filterStore)
   const { data: servers } = useLiveSuspenseQuery({
     query: (query) =>
       query
@@ -828,17 +755,6 @@ const ActivityScopeController = React.memo(function ActivityScopeController({
   )
 })
 
-const ActivitySyncButtonController = React.memo(
-  function ActivitySyncButtonController({
-    filterStore,
-  }: {
-    filterStore: ActivityFiltersStore
-  }) {
-    const { from, to } = useActivityDateFilters(filterStore)
-    return <ActivitySyncButton from={from} to={to} />
-  }
-)
-
 const ActivityDateRangeController = React.memo(
   function ActivityDateRangeController({
     filterStore,
@@ -853,17 +769,15 @@ const ActivityDateRangeController = React.memo(
 )
 
 const ActivitySyncButton = React.memo(function ActivitySyncButton({
-  from,
-  to,
+  filterStore,
 }: {
-  from?: string
-  to?: string
+  filterStore: ActivityFiltersStore
 }) {
-  const { refetch } = useQuery({
-    ...activityQueryOptions(from, to),
-    notifyOnChangeProps: [],
-  })
-  const sync = React.useCallback(() => refetch(), [refetch])
+  const queryClient = useQueryClient()
+  const sync = React.useCallback(
+    () => restartActivity(queryClient, filterStore.getSnapshot()),
+    [filterStore, queryClient]
+  )
   return <InfraSyncButton label="Sync activity" sync={sync} />
 })
 
@@ -1407,74 +1321,46 @@ function focusActivityCalendarDay(calendar: HTMLElement, date: Date): boolean {
 }
 
 const ActivityStatus = React.memo(function ActivityStatus({
-  data,
+  filterStore,
 }: {
-  data: ActivityData
+  filterStore: ActivityFiltersStore
 }) {
-  const unavailable = data.relays.filter((relay) => relay.unavailable)
-  if (unavailable.length === 0 && data.truncatedRelayIds.length === 0) {
-    return null
-  }
+  const unavailable = useActivityRelays(filterStore).filter(
+    (relay) => relay.unavailable
+  )
+  if (unavailable.length === 0) return null
   return (
     <div
       role="status"
       className="type-meta shrink-0 border-b border-primary/15 bg-primary/6 px-3 py-2 font-mono text-muted-foreground"
     >
-      {unavailable.length > 0
-        ? `Could not reach ${unavailable.map((relay) => relay.name).join(", ")}. `
-        : ""}
-      {data.truncatedRelayIds.length > 0
-        ? "A Relay reached the 2,000-event range limit; narrow the date range for complete results."
-        : ""}
+      Could not reach {unavailable.map((relay) => relay.name).join(", ")}.
     </div>
   )
-}, areActivityStatusPropsEqual)
-
-const ActivityStatusController = React.memo(function ActivityStatusController({
-  dataStore,
-}: {
-  dataStore: ActivityDataStore
-}) {
-  React.useSyncExternalStore(
-    dataStore.subscribeStatus,
-    dataStore.getStatusSnapshot,
-    dataStore.getStatusSnapshot
-  )
-  return <ActivityStatus data={dataStore.getData()} />
 })
 
 const ActivityTable = React.memo(function ActivityTable({
   filterStore,
-  searchStore,
 }: {
   filterStore: ActivityFiltersStore
-  searchStore: DataTableSearchStore
 }) {
-  const { data, error, refetch } = useActivityData(filterStore)
-  const filters = useActivityRowFilters(filterStore)
-  const rows = React.useMemo(
-    () => (data ? filterActivity(data.entries, filters) : []),
-    [data, filters]
+  const filters = useActivityFilters(filterStore)
+  const options = React.useMemo(
+    () => activityInfiniteQueryOptions(filters),
+    [filters]
   )
-  const source = React.useMemo(
-    (): DataTableSource<ActivityEntry> => ({
-      body: data
-        ? { kind: "ready" }
-        : error
-          ? { kind: "error", error, retry: () => void refetch() }
-          : { kind: "loading" },
-      refreshing: false,
-      rows,
-    }),
-    [data, error, refetch, rows]
-  )
-  const filtered = activityFilterCount(filters) > 0
-  const emptyState = React.useCallback(
-    ({ searchActive }: { searchActive: boolean }) => (
+  const source = useCursorDataTableSource({
+    getRowKey: activityRowKey,
+    query: useInfiniteQuery(options),
+    resetKey: JSON.stringify(options.queryKey),
+  })
+  const isFiltered = activityFilterCount(filters) > 0
+  const emptyState = React.useMemo(
+    () => (
       <DataTableEmptyState
         description={
           <span className="block max-w-sm">
-            {searchActive || filtered
+            {isFiltered
               ? "Clear a filter or choose a wider date range."
               : "Tracked Relay actions will appear here as they happen."}
           </span>
@@ -1483,25 +1369,26 @@ const ActivityTable = React.memo(function ActivityTable({
           <FileClock className="size-6 text-muted-foreground/45 light:text-muted-foreground/72" />
         }
         title={
-          searchActive || filtered
-            ? "No activity matches these filters"
-            : "No activity yet"
+          isFiltered ? "No activity matches these filters" : "No activity yet"
         }
       />
     ),
-    [filtered]
+    [isFiltered]
   )
   return (
     <ActivityDetailsHost>
       <DataTable
         definition={activityTableDefinition}
         emptyState={emptyState}
-        searchStore={searchStore}
         source={source}
       />
     </ActivityDetailsHost>
   )
 })
+
+function activityRowKey(entry: ActivityEntry): string {
+  return entry.id
+}
 
 const activityColumnHelper = createDataTableColumnHelper<ActivityEntry>()
 
@@ -1511,8 +1398,7 @@ const activityTableDefinition = defineDataTable({
     activityColumnHelper.accessor((entry) => entry.occurredAt, {
       id: "time",
       header: "Time",
-      sortDescFirst: true,
-      sortFn: sortFn_basic,
+      enableSorting: false,
       cell: ({ row }) => (
         <RelativeTime
           className="type-meta text-foreground"
@@ -1524,7 +1410,7 @@ const activityTableDefinition = defineDataTable({
     activityColumnHelper.accessor((entry) => entry.actor.name, {
       id: "user",
       header: "User",
-      sortFn: "text",
+      enableSorting: false,
       cell: ({ row }) => (
         <ActivityUser actor={row.original.actor} source={row.original.source} />
       ),
@@ -1533,7 +1419,7 @@ const activityTableDefinition = defineDataTable({
     activityColumnHelper.accessor(activityWhereName, {
       id: "where",
       header: "Scope",
-      sortFn: "text",
+      enableSorting: false,
       cell: ({ row }) => <ActivityWhere entry={row.original} />,
       meta: dataTableColumnMeta(
         { hideBelow: "md", width: "minmax(0,1fr)" },
@@ -1543,7 +1429,7 @@ const activityTableDefinition = defineDataTable({
     activityColumnHelper.accessor((entry) => entry.label, {
       id: "action",
       header: "Action",
-      sortFn: "text",
+      enableSorting: false,
       cell: ({ row }) => <ActivityAction entry={row.original} />,
       meta: dataTableColumnMeta(
         {
@@ -1563,24 +1449,8 @@ const activityTableDefinition = defineDataTable({
       ),
     }),
   ]),
-  getRowId: (entry) => entry.id,
-  model: { initialState: { sorting: [{ desc: true, id: "time" }] } },
-  search: {
-    fields: [
-      (entry) => entry.label,
-      (entry) => entry.summary,
-      (entry) =>
-        entry.revision ? changeSummary(entry.revision.changes) : undefined,
-      (entry) => entry.rawEvent,
-      (entry) => entry.actor.name,
-      (entry) => entry.actor.email,
-      (entry) => entry.relay.name,
-      (entry) => entry.target?.name,
-      (entry) => entry.target?.id,
-      (entry) => entry.permission,
-    ],
-  },
-  virtualization: true,
+  getRowId: activityRowKey,
+  virtualization: { ...defaultDataTableVirtualization, keepsPlace: true },
 })
 
 // The instance an event acted on, or its Relay for Relay-wide events.
@@ -1929,14 +1799,6 @@ function activityWhereIdentity({ relay, target }: ActivityEntry) {
     : { id: relay.id, kind: "relay" as const, relayId: relay.id }
 }
 
-function activityActors(data: ActivityData): Array<ActivityEntry["actor"]> {
-  return [
-    ...new Map(
-      data.entries.map((entry) => [entry.actor.id, entry.actor])
-    ).values(),
-  ].sort((left, right) => left.name.localeCompare(right.name))
-}
-
 function activityFilterCount(filters: ActivityFilters): number {
   return [
     filters.app,
@@ -1969,33 +1831,60 @@ function useActivityFilterValue<Key extends keyof ActivityFilters>(
   return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
-// Every filter but the search, which the table applies itself: typing then
-// refilters without rebuilding the rows.
-function useActivityRowFilters(
+function useActivityFilters(
   filterStore: ActivityFiltersStore
-): Omit<ActivityFilters, "q"> {
-  const getSnapshot = React.useCallback(() => {
-    const { q: _query, ...filters } = filterStore.getSnapshot()
-    return JSON.stringify(filters)
-  }, [filterStore])
-  const key = React.useSyncExternalStore(
+): ActivityFilters {
+  return React.useSyncExternalStore(
     filterStore.subscribe,
-    getSnapshot,
-    getSnapshot
-  )
-  return React.useMemo(
-    () => JSON.parse(key) as Omit<ActivityFilters, "q">,
-    [key]
+    filterStore.getSnapshot,
+    filterStore.getSnapshot
   )
 }
 
-function useActivityData(filterStore: ActivityFiltersStore) {
-  const { from, to } = useActivityDateFilters(filterStore)
-  const { data, error, refetch } = useQuery({
-    ...activityQueryOptions(from, to),
-    placeholderData: keepPreviousData,
+const noRelays: ActivityPageData["relays"] = []
+const selectActivityRelays = ({ pages }: ActivityPages) => activityRelays(pages)
+
+// The Relays whose activity someone can see, and which didn't answer for any
+// of what's loaded.
+function useActivityRelays(
+  filterStore: ActivityFiltersStore
+): ActivityPageData["relays"] {
+  const { data = noRelays } = useInfiniteQuery({
+    ...activityInfiniteQueryOptions(useActivityFilters(filterStore)),
+    select: selectActivityRelays,
   })
-  return { data, error, refetch }
+  return data
+}
+
+type ActivityActor = Pick<ActivityEntry["actor"], "id" | "name">
+const noActors: ReadonlyArray<ActivityActor> = []
+const selectActivityActors = ({ pages }: ActivityPages) => [
+  ...new Map(
+    pages.flatMap(({ items }) => items.map(({ actor }) => [actor.id, actor]))
+  ).values(),
+]
+
+// Whoever the server lists for the range, and whoever is behind what's loaded.
+function useActivityPeople(
+  filterStore: ActivityFiltersStore
+): ReadonlyArray<ActivityActor> {
+  const filters = useActivityFilters(filterStore)
+  const { data: listed = noActors } = useQuery(
+    activityPeopleQueryOptions(filters)
+  )
+  const { data: loaded = noActors } = useInfiniteQuery({
+    ...activityInfiniteQueryOptions(filters),
+    select: selectActivityActors,
+  })
+  return React.useMemo(
+    () =>
+      [
+        ...new Map(
+          [...loaded, ...listed].map((actor) => [actor.id, actor])
+        ).values(),
+      ].sort((left, right) => left.name.localeCompare(right.name)),
+    [listed, loaded]
+  )
 }
 
 function useActivityDateFilters(filterStore: ActivityFiltersStore): {
@@ -2013,122 +1902,6 @@ function useActivityDateFilters(filterStore: ActivityFiltersStore): {
   )
   const { from, to } = filterStore.getSnapshot()
   return { from, to }
-}
-
-function areActivityStatusPropsEqual(
-  previous: { data: ActivityData },
-  next: { data: ActivityData }
-): boolean {
-  return (
-    activityRelayArraysEqual(previous.data.relays, next.data.relays) &&
-    stringArraysEqual(
-      previous.data.truncatedRelayIds,
-      next.data.truncatedRelayIds
-    )
-  )
-}
-
-function activityActorArraysEqual(
-  previous: Array<ActivityEntry["actor"]>,
-  next: Array<ActivityEntry["actor"]>
-): boolean {
-  return arraysEqual(
-    previous,
-    next,
-    (left, right) =>
-      left.id === right.id &&
-      left.name === right.name &&
-      left.email === right.email
-  )
-}
-
-function activityRelayArraysEqual(
-  previous: ActivityData["relays"],
-  next: ActivityData["relays"]
-): boolean {
-  return arraysEqual(
-    previous,
-    next,
-    (left, right) =>
-      left.id === right.id &&
-      left.name === right.name &&
-      left.unavailable === right.unavailable
-  )
-}
-
-function stringArraysEqual(
-  previous: Array<string>,
-  next: Array<string>
-): boolean {
-  return arraysEqual(previous, next, (left, right) => left === right)
-}
-
-function arraysEqual<Value>(
-  previous: Array<Value>,
-  next: Array<Value>,
-  equal: (left: Value, right: Value) => boolean
-): boolean {
-  return (
-    previous === next ||
-    (previous.length === next.length &&
-      previous.every((value, index) => {
-        const nextValue = next[index]
-        return nextValue !== undefined && equal(value, nextValue)
-      }))
-  )
-}
-
-function filterActivity(
-  entries: Array<ActivityEntry>,
-  filters: Omit<ActivityFilters, "q">
-): Array<ActivityEntry> {
-  const from = filters.from ? Date.parse(filters.from) : undefined
-  const to = filters.to ? Date.parse(filters.to) : undefined
-  return entries.filter((entry) => {
-    const { target } = entry
-    if (from !== undefined && entry.occurredAt < from) return false
-    if (to !== undefined && entry.occurredAt > to) return false
-    if (filters.configuration && !entry.configuration) return false
-    if (filters.type && entry.type !== filters.type) return false
-    if (filters.user && entry.actor.id !== filters.user) return false
-    if (filters.source && entry.source !== filters.source) return false
-    // A server's activity includes the history it was copied with, which
-    // happened to the server it came from, maybe on another Relay.
-    const inherited =
-      filters.server !== undefined &&
-      entry.inheritedBy.some(
-        (copy) =>
-          copy.instanceId === filters.server &&
-          (!filters.relay || copy.relayId === filters.relay)
-      )
-    if (filters.relay && entry.relay.id !== filters.relay && !inherited) {
-      return false
-    }
-    if (
-      filters.server &&
-      !targetIs(target, "server", filters.server) &&
-      !inherited
-    ) {
-      return false
-    }
-    if (filters.app && !targetIs(target, "app", filters.app)) return false
-    if (filters.database && entry.databaseId !== filters.database) {
-      return false
-    }
-    // The Relay kind is activity on the Relay itself, not on an instance.
-    if (filters.scope === "relay") return target === null
-    if (filters.scope === "database") return entry.databaseId !== null
-    if (filters.scope) return target?.kind === filters.scope
-    return true
-  })
-}
-
-function targetIs(
-  target: ActivityEntry["target"],
-  kind: NonNullable<ActivityEntry["target"]>["kind"],
-  id: string
-): boolean {
-  return target?.kind === kind && target.id === id
 }
 
 function selectedDateRange(

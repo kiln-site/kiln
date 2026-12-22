@@ -93,6 +93,84 @@ describe("Relay state", () => {
       )
   )
 
+  // Hearth pages Activity through this: a page that skipped a record, or took
+  // up its place with housekeeping, would lose it from view.
+  stateTest("pages its audit back without gaps, past what isn't listed", () =>
+    Effect.gen(function* () {
+      const store = yield* RelayStateStore
+      const record = (id: string, operation: string, occurredAt: number) =>
+        store.appendAudit({
+          clientId: null,
+          details: { instanceId: "aaaaaaaaaaaa", operation },
+          event: "control.mutation",
+          id,
+          occurredAt,
+          requestId: null,
+        })
+      yield* record("a", "instance.start", 10)
+      yield* record("b", "instance.stop", 20)
+      yield* record("c", "relay.volumes.references.import", 20)
+      yield* record("d", "instance.start", 20)
+      yield* record("e", "relay.volumes.references.import", 30)
+      yield* record("f", "instance.rename", 30)
+
+      const read: Array<string> = []
+      let before: { id: string | null; occurredAt: number } | undefined
+      for (let page = 0; page < 10; page += 1) {
+        const [next] = yield* store.listAudits({ before, limit: 1 })
+        if (!next) break
+        read.push(next.id)
+        before = { id: next.id, occurredAt: next.occurredAt }
+      }
+      const older = yield* store.listAudits({
+        before: { id: null, occurredAt: 20 },
+        limit: 10,
+      })
+
+      assert.deepStrictEqual(read, ["f", "d", "b", "a"])
+      assert.deepStrictEqual(
+        older.map(({ id }) => id),
+        ["a"]
+      )
+    })
+  )
+
+  stateTest("lists what happened to game servers apart from the rest", () =>
+    Effect.gen(function* () {
+      const store = yield* RelayStateStore
+      const instanceIds = {
+        app: "app:aaaaaaaaaaaa",
+        database: "database:bbbbbbbbbbbb",
+        host: "relay:cccccccccccc",
+        none: undefined,
+        server: "dddddddddddd",
+      }
+      for (const [id, instanceId] of Object.entries(instanceIds)) {
+        yield* store.appendAudit({
+          clientId: null,
+          details: {
+            operation: "instance.files.write",
+            ...(instanceId ? { instanceId } : {}),
+          },
+          event: "control.mutation",
+          id,
+          occurredAt: 10,
+          requestId: null,
+        })
+      }
+
+      const listed = yield* store.listAudits({
+        gameServersOnly: true,
+        limit: 10,
+      })
+
+      assert.deepStrictEqual(
+        listed.map(({ id }) => id),
+        ["server"]
+      )
+    })
+  )
+
   stateTest("pairs a client exactly once and persists its grant", () =>
     Effect.gen(function* () {
       const store = yield* RelayStateStore

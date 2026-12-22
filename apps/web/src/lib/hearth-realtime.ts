@@ -12,6 +12,7 @@ import type {
 } from "@/lib/hearth-realtime-topics"
 import { instanceInventoryScope } from "@/lib/instance-inventory"
 import { queryKeys } from "@/lib/query-options"
+import { refreshActivity } from "@/lib/activity-cache"
 import {
   backupRunsInputFromQueryKey,
   type BackupRunsPage,
@@ -79,7 +80,8 @@ const hearthRealtimeQueryScopes = {
     prefix(["platform-invitations"]),
     prefix(["users"]),
   ],
-  activity: [prefix(["activity"])],
+  // Its lists read only their newest page again (`refreshActivity`).
+  activity: [],
   "app-deployments": [prefix(["app-deployments"])],
   "app-directory": [
     exact(queryKeys.securityPolicies.directory),
@@ -193,7 +195,6 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.schedules.all),
     exact(queryKeys.schedules.options),
     exact(queryKeys.tunnels),
-    prefix(["activity"]),
     prefix(["relays", "proxy"]),
     exact(queryKeys.relayProxyModes),
     // Pausing, resuming or removing a Relay changes what can be updated.
@@ -357,18 +358,18 @@ export async function refreshHearthRealtimeTopics(
           )
       )
   )
-  await Promise.all(
-    scopesToRefresh.map(({ exact, queryKey }) =>
+  const included = skip && ((query: Query) => !skip(query))
+  await Promise.all([
+    ...scopesToRefresh.map(({ exact, queryKey }) =>
       queryClient.invalidateQueries(
-        {
-          exact,
-          queryKey,
-          ...(skip && { predicate: (query) => !skip(query) }),
-        },
+        { exact, queryKey, ...(included && { predicate: included }) },
         { throwOnError: true }
       )
-    )
-  )
+    ),
+    ...(topics.includes("activity") || topics.includes("relays")
+      ? [refreshActivity(queryClient, included)]
+      : []),
+  ])
 }
 
 export function invalidateNameDependentBackupRuns(

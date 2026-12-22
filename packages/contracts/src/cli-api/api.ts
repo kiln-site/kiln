@@ -560,7 +560,7 @@ export class CliBackupsApi extends HttpApiGroup.make("backups").add(
 
 export class CliActivityApi extends HttpApiGroup.make("activity").add(
   HttpApiEndpoint.get("list", "/activity", {
-    // Newest first; Hearth reads at most 2,000 from each Relay.
+    // Newest first, across every Relay.
     query: { limit: limit(100, 2_000) },
     success: CliActivity,
   })
