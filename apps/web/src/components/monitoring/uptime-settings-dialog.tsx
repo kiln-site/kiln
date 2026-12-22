@@ -57,7 +57,7 @@ export function UptimeSettingsDialog({
   }))
   const update = (change: Partial<typeof draft>) =>
     setDraft((current) => ({ ...current, ...change }))
-  const read = uptimeSettingsSchema.safeParse({
+  const drafted = uptimeSettingsSchema.safeParse({
     enabled: draft.enabled,
     expectedStatus: draft.expectedStatus.trim()
       ? Number(draft.expectedStatus)
@@ -68,6 +68,11 @@ export function UptimeSettingsDialog({
     intervalSeconds: Number(draft.intervalSeconds),
     path: draft.path.trim() || null,
   })
+  // Turned off, the rest can't be put right, and needn't be.
+  const read =
+    drafted.success || draft.enabled
+      ? drafted
+      : uptimeSettingsSchema.safeParse({ ...saved, enabled: false })
   const problem = read.success ? null : problemOf(read.error.issues[0]?.path[0])
   const save = useMutation({
     mutationFn: async () => {

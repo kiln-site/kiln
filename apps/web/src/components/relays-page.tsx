@@ -997,21 +997,15 @@ export function EditRelayDialog({
       )
       return
     }
-    const proxy = relay.enabled
-      ? queryClient.getQueryData(relayProxyQueryOptions(relay.id).queryKey)
-      : undefined
-    if (relay.enabled && !proxy) {
-      setFeedback("Proxy configuration is still loading. Try again shortly.")
-      return
-    }
-    const parsedProxy =
-      relay.enabled && proxy
-        ? relayProxySettingsSchema.safeParse({
-            acmeEmail: String(form.get("acmeEmail") ?? "").trim() || null,
-            mode: relayProxyMode(form.get("mode")),
-            traefikImage: form.get("traefikImage"),
-          })
-        : null
+    // Not there while the Relay is paused or can't be asked, when the rest can
+    // still be changed.
+    const parsedProxy = form.has("traefikImage")
+      ? relayProxySettingsSchema.safeParse({
+          acmeEmail: String(form.get("acmeEmail") ?? "").trim() || null,
+          mode: relayProxyMode(form.get("mode")),
+          traefikImage: form.get("traefikImage"),
+        })
+      : null
     if (parsedProxy && !parsedProxy.success) {
       setFeedback(
         parsedProxy.error.issues[0]?.message ?? "Enter valid proxy settings"
@@ -1252,15 +1246,13 @@ const RelayEditSubmitButton = React.memo(function RelayEditSubmitButton({
   const proxy = useQuery({
     ...relayProxyQueryOptions(relayId),
     enabled: relayEnabled,
-    notifyOnChangeProps: ["data", "error", "isPending"],
+    notifyOnChangeProps: ["isPending"],
   })
 
   return (
     <Button
       type="submit"
-      disabled={
-        pending || (relayEnabled && (proxy.isPending || Boolean(proxy.error)))
-      }
+      disabled={pending || (relayEnabled && proxy.isPending)}
     >
       {pending ? <LoaderCircle className="animate-spin" /> : <Check />}
       Save changes
