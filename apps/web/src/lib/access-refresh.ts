@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query"
 
 import { forkPromise, recoverPromise } from "@/effect/promise"
+import { restartShownActivity } from "@/lib/activity-cache"
 import { refreshBackupRuns } from "@/lib/hearth-realtime"
 import { queryKeys } from "@/lib/query-options"
 
@@ -86,6 +87,14 @@ export async function refreshAccessQueries(
     },
     { cancelRefetch: false }
   )
+  // A refetch passes Activity's lists over, as they're kept current on their
+  // own. What they have may be hidden from the viewer now.
+  const activity = recoverPromise(
+    () => restartShownActivity(queryClient, included),
+    (cause) => {
+      console.warn("[Kiln access] Could not reread activity", { cause })
+    }
+  )
   await queryClient.refetchQueries(
     { predicate: (query) => included(query) && isViewerQuery(query) },
     { cancelRefetch: false, throwOnError: true }
@@ -103,6 +112,7 @@ export async function refreshAccessQueries(
     )
   }
   await Promise.all([
+    activity,
     directories,
     // A read the revalidation already repeated is no longer invalidated.
     queryClient.refetchQueries(

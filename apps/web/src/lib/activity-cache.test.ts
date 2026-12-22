@@ -1,206 +1,366 @@
-import {
-  InfiniteQueryObserver,
-  QueryClient,
-  QueryObserver,
-} from "@tanstack/react-query"
+import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query"
 import { beforeEach, expect, test, vi } from "vite-plus/test"
 
+import { refreshActivity, restartShownActivity } from "@/lib/activity-cache"
 import {
-  refreshActivity,
-  refreshActivityWithout,
-  withNewestActivity,
-  type ActivityPages,
-} from "@/lib/activity-cache"
+  activityRelays,
+  type ActivityFilters,
+  type ActivityPageQuery,
+} from "@/lib/activity-query"
 import { activityInfiniteQueryOptions, queryKeys } from "@/lib/query-options"
-import type { ActivityPage } from "@/server/activity"
 
+interface Event {
+  readonly id: string
+  readonly at: number
+  readonly relay: string
+}
+
+// Hearth as a browser sees it: what its Relays recorded, read three to a page,
+// and which of them don't answer.
 const hearth = vi.hoisted(() => ({
-  newest: null as unknown,
-  read: [] as Array<string | null>,
+  away: new Set<string>(),
+  events: [] as Array<Event>,
+  now: 0,
+  reads: [] as Array<{ cursor: string | null; from?: string }>,
+  relays: ["a", "b", "c"],
   // Holds back an answer after it was read, like a slow response.
-  sending: Promise.resolve(),
+  sending: (): Promise<unknown> => Promise.resolve(),
 }))
 vi.mock("@/server/activity", () => ({
-  getActivityPage: async ({ data }: { data: { cursor: string | null } }) => {
-    hearth.read.push(data.cursor)
-    const { newest, sending } = hearth
-    await sending
-    return newest
+  getActivityPage: async ({
+    data: { cursor, from, q = "", to },
+  }: {
+    data: ActivityPageQuery
+  }) => {
+    const { away, events, now, reads, relays, sending } = hearth
+    reads.push({ cursor, ...(from ? { from } : {}) })
+    const found = events
+      .filter(
+        ({ at, relay }) =>
+          !away.has(relay) &&
+          (cursor === null || at < Number(cursor)) &&
+          (from === undefined || at >= Date.parse(from)) &&
+          (to === undefined || at <= Date.parse(to))
+      )
+      .sort((left, right) => right.at - left.at)
+    // A page can find nothing in what it reads, and still have a next one.
+    const read = found.slice(0, 3)
+    const items = read
+      .filter(({ id }) => id.includes(q))
+      .map(({ at, id, relay }) => ({
+        id,
+        occurredAt: at,
+        relay: { id: relay },
+      }))
+    const page = {
+      items,
+      nextCursor: found.length > read.length ? String(read.at(-1)!.at) : null,
+      readAt: now,
+      relays: relays.map((id) => ({ id, name: id, unavailable: away.has(id) })),
+    }
+    await sending()
+    return page
   },
 }))
 
-// Each event as its Relay's letter and when it happened, as in "a90".
-const page = (
-  ids: ReadonlyArray<string>,
-  nextCursor: string | null,
-  away: ReadonlyArray<string> = []
-) =>
-  ({
-    items: ids.map((id) => ({
-      id,
-      occurredAt: Number(id.slice(1)),
-      relay: { id: id[0] },
-    })),
-    nextCursor,
-    relays: ["a", "b"].map((id) => ({
-      id,
-      name: id,
-      unavailable: away.includes(id),
-    })),
-  }) as unknown as ActivityPage
+const minute = 60_000
 
-const loaded = (away: ReadonlyArray<string> = []): ActivityPages => ({
-  pageParams: [null, "after-70"],
-  pages: [
-    page(["a90", "b80", "a70"], "after-70"),
-    page(["b60", "a50"], "after-50", away),
-  ],
+// An event as its Relay's letter and the minute it happened, as in "a90".
+const event = (id: string): Event => ({
+  at: Number(id.slice(1)) * minute,
+  id,
+  relay: id[0]!,
 })
-const ids = (list: ActivityPages | undefined) =>
-  list?.pages.flatMap(({ items }) => items.map(({ id }) => id))
-const nextCursor = (list: ActivityPages) => list.pages.at(-1)?.nextCursor
+const happened = (minutes: number, ...ids: ReadonlyArray<string>) => {
+  hearth.now = minutes * minute
+  hearth.events.push(...ids.map(event))
+}
+
+const open = async (
+  filters: ActivityFilters = {},
+  client = new QueryClient()
+) => {
+  const list = new InfiniteQueryObserver(
+    client,
+    activityInfiniteQueryOptions(filters)
+  )
+  const close = list.subscribe(() => undefined)
+  await vi.waitFor(
+    () => expect(list.getCurrentResult().isPending).toBe(false),
+    { interval: 1 }
+  )
+  const rows = () =>
+    list.getCurrentResult().data?.pages.flatMap(({ items }) => items) ?? []
+  return {
+    client,
+    close,
+    list,
+    // As the table does, never over a read that replaces the list.
+    loadMore: async () => {
+      const { hasNextPage, isFetching } = list.getCurrentResult()
+      if (hasNextPage && !isFetching) await list.fetchNextPage()
+    },
+    rows,
+    shown: () =>
+      rows()
+        .map(({ id }) => id)
+        .join(" "),
+  }
+}
 
 beforeEach(() => {
-  hearth.newest = page(["b95", "a90", "b80"], "after-80")
-  hearth.read = []
-  hearth.sending = Promise.resolve()
+  hearth.away = new Set()
+  hearth.events = []
+  hearth.reads = []
+  hearth.sending = () => Promise.resolve()
+  happened(1000, "a990", "b980", "c970", "a500", "b400", "c300", "a200")
 })
 
-test("something new joins the list, keeping what was scrolled through", () => {
-  const before = loaded()
-  const after = withNewestActivity(
-    before,
-    page(["b95", "a90", "b80"], "after-80")
-  )
+test("something new joins the list, keeping what was scrolled through", async () => {
+  const { client, shown, list, loadMore, rows } = await open()
+  await loadMore()
+  const [newest] = rows()
 
-  expect(ids(after)).toEqual(["b95", "a90", "b80", "a70", "b60", "a50"])
-  expect(nextCursor(after)).toBe("after-50")
+  happened(1010, "b1005")
+  await refreshActivity(client)
+
+  expect(shown()).toBe("b1005 a990 b980 c970 a500 b400 c300")
   // The rows it already had stay the same rows, so they don't paint again.
-  expect(after.pages[0]!.items[1]).toBe(before.pages[0]!.items[0])
+  expect(rows()[1]).toBe(newest)
+  // It goes on from where it was loaded to.
+  await loadMore()
+  expect(shown()).toMatch(/ a200$/u)
+  expect(list.getCurrentResult().hasNextPage).toBe(false)
 })
 
-test("a list too far behind the newest page starts again from it", () => {
-  const after = withNewestActivity(loaded(), page(["a99", "b98"], "after-98"))
+test("a list shows what a change that finished replaced only until then", async () => {
+  const { client, shown } = await open()
+
+  hearth.events = hearth.events.filter(({ id }) => id !== "b980")
+  happened(1010, "b1005")
+  await refreshActivity(client)
+
+  expect(shown()).toBe("b1005 a990 c970")
+})
+
+test("a list too far behind starts again from the newest page", async () => {
+  const { client, shown, loadMore } = await open()
+  await loadMore()
+
+  happened(
+    2000,
+    ...Array.from({ length: 20 }, (_, index) => `a${1900 + index}`)
+  )
+  await refreshActivity(client)
 
   // Kept, what it had would hide the events between.
-  expect(ids(after)).toEqual(["a99", "b98"])
-  expect(nextCursor(after)).toBe("after-98")
+  expect(shown()).toBe("a1919 a1918 a1917")
 })
 
-test("a Relay that goes away and comes back leaves its events where they were", () => {
-  const without = withNewestActivity(
-    loaded(),
-    page(["b95", "b80", "b60"], "after-60", ["a"])
-  )
-  expect(ids(without)).toEqual(["b95", "a90", "b80", "a70", "b60", "a50"])
+test("a Relay that goes away keeps its events, and brings those it missed", async () => {
+  const { client, shown, loadMore } = await open()
+  await loadMore()
 
-  // Even when nothing else is left to show.
-  const alone = withNewestActivity(without, page([], null, ["a", "b"]))
-  expect(ids(alone)).toEqual(["b95", "a90", "b80", "a70", "b60", "a50"])
-  expect(nextCursor(alone)).toBe("after-50")
+  hearth.away.add("a")
+  happened(1100, "a1050", "b1090")
+  await refreshActivity(client)
+  expect(shown()).toBe("b1090 a990 b980 c970 a500 b400 c300")
 
-  const back = withNewestActivity(
-    alone,
-    page(["a97", "b95", "a90"], "after-90")
-  )
-  expect(ids(back)).toEqual(["a97", "b95", "a90", "b80", "a70", "b60", "a50"])
+  // The others go on without waiting for it, long past what a refresh
+  // usually looks back over.
+  happened(2000, "b1990")
+  await refreshActivity(client)
+  hearth.away.delete("a")
+  happened(2001)
+  await refreshActivity(client)
+  expect(shown()).toBe("b1990 b1090 a1050 a990 b980 c970 a500 b400 c300")
 })
 
-test("a list loaded without a Relay starts again once it's back", () => {
-  const after = withNewestActivity(
-    loaded(["a"]),
-    page(["b95", "a90", "b80"], "after-80")
-  )
+test("a list loaded without a Relay starts again once it's back", async () => {
+  const { client, shown, loadMore } = await open()
+  hearth.away.add("a")
+  await loadMore()
+  expect(shown()).toBe("a990 b980 c970 b400 c300")
+
+  hearth.away.delete("a")
+  await refreshActivity(client)
 
   // Its older events are missing from what was loaded.
-  expect(ids(after)).toEqual(["b95", "a90", "b80"])
-  expect(nextCursor(after)).toBe("after-80")
+  expect(shown()).toBe("a990 b980 c970")
+})
+
+test("a Relay that comes back while a list opens isn't left out of it", async () => {
+  hearth.away.add("a")
+  let answer = () => undefined as void
+  hearth.sending = () =>
+    new Promise<void>((resolve) => {
+      answer = resolve
+    })
+  const client = new QueryClient()
+  const opening = open({}, client)
+  await vi.waitFor(() => expect(hearth.reads).toHaveLength(1))
+
+  hearth.away.delete("a")
+  hearth.sending = () => Promise.resolve()
+  const refresh = refreshActivity(client)
+  answer()
+  const { shown } = await opening
+  await refresh
+
+  expect(shown()).toBe("a990 b980 c970")
+})
+
+test("a Relay that part of a search went without is named as missing", async () => {
+  hearth.away.add("a")
+  hearth.sending = async () => {
+    hearth.away.delete("a")
+  }
+
+  // On the second page: the first found nothing.
+  const { shown, list } = await open({ q: "c3" })
+
+  expect(shown()).toBe("c300")
+  expect(
+    activityRelays(list.getCurrentResult().data?.pages ?? []).flatMap(
+      ({ id, unavailable }) => (unavailable ? [id] : [])
+    )
+  ).toEqual(["a"])
+})
+
+test("a refresh looks only as far back as there may be something new", async () => {
+  const { client } = await open({ q: "b" })
+  hearth.reads = []
+
+  happened(1010, "b1005")
+  await refreshActivity(client)
+
+  // Not through everything a search leaves out.
+  expect(
+    hearth.reads.every(
+      ({ from }) => from && Date.parse(from) >= (1000 - 60) * minute
+    )
+  ).toBe(true)
 })
 
 test("only a list that's shown is read again when something happens", async () => {
   const client = new QueryClient()
-  const shown = queryKeys.activity.page({})
-  const other = queryKeys.activity.page({ type: "power" })
-  client.setQueryData(shown, loaded())
-  client.setQueryData(other, loaded())
-  const stop = new QueryObserver(client, {
-    queryKey: shown,
-    staleTime: Infinity,
-  }).subscribe(() => undefined)
+  const other = await open({ type: "power" }, client)
+  other.close()
+  const list = await open({}, client)
 
+  happened(1010, "b1005")
   await refreshActivity(client)
-  stop()
 
-  expect(ids(client.getQueryData(shown))?.[0]).toBe("b95")
-  expect(ids(client.getQueryData(other))?.[0]).toBe("a90")
-  expect(client.getQueryState(other)?.isInvalidated).toBe(true)
+  expect(list.shown()).toMatch(/^b1005 /u)
+  const state = client.getQueryState(queryKeys.activity.page({ type: "power" }))
+  expect(state?.isInvalidated).toBe(true)
 })
 
 test("clearing a search shows the list as it was scrolled, without reading it all again", async () => {
   const client = new QueryClient()
-  client.setQueryData(queryKeys.activity.page({}), loaded(), { updatedAt: 1 })
-  client.setQueryData(queryKeys.activity.page({ q: "stop" }), loaded())
+  const { shown, list, loadMore } = await open({}, client)
+  await loadMore()
+  const scrolled = shown()
+  list.setOptions(activityInfiniteQueryOptions({ q: "b" }))
+  await vi.waitFor(() =>
+    expect(list.getCurrentResult().isPlaceholderData).toBe(false)
+  )
   await client.invalidateQueries({
     queryKey: queryKeys.activity.page({}),
     refetchType: "none",
   })
-  const list = new InfiniteQueryObserver(
-    client,
-    activityInfiniteQueryOptions({ q: "stop" })
-  )
-  const stop = list.subscribe(() => undefined)
+  hearth.reads = []
 
   list.setOptions(activityInfiniteQueryOptions({}))
-  const { fetchStatus } = list.getCurrentResult()
-  stop()
 
-  expect(ids(list.getCurrentResult().data)).toEqual([
-    "a90",
-    "b80",
-    "a70",
-    "b60",
-    "a50",
-  ])
-  expect(fetchStatus).toBe("idle")
-  expect(hearth.read).toEqual([])
+  expect(shown()).toBe(scrolled)
+  expect(list.getCurrentResult().fetchStatus).toBe("idle")
+  expect(hearth.reads).toEqual([])
 })
 
-const show = (list: ActivityPages) => {
-  const client = new QueryClient()
-  const queryKey = queryKeys.activity.page({})
-  client.setQueryData(queryKey, list)
-  new QueryObserver(client, { queryKey, staleTime: Infinity }).subscribe(
-    () => undefined
-  )
-  return { client, shown: () => ids(client.getQueryData(queryKey)) }
-}
+// Whatever order things happen in, however reads overlap, a list ends up with
+// what a new one scrolled as far would have.
+test("a list is never missing an event, or shows one twice, however it got there", async () => {
+  for (let seed = 1; seed <= 200; seed += 1) {
+    let state = seed * 7_919
+    const random = (below: number) => {
+      state = (state * 48_271) % 2_147_483_647
+      return state % below
+    }
+    hearth.away = new Set()
+    hearth.events = []
+    hearth.now = 100_000 * minute
+    const pause = async () => {
+      for (let turns = random(12); turns > 0; turns -= 1)
+        await Promise.resolve()
+    }
+    hearth.sending = pause
+    const record = () => {
+      hearth.now += 1 + random(random(4) === 0 ? 300 * minute : 2 * minute)
+      const relay = hearth.relays[random(3)]!
+      hearth.events.push({
+        at: hearth.now,
+        id: `${relay}${hearth.now}`,
+        relay,
+      })
+      return relay
+    }
+    for (let count = random(30); count > 0; count -= 1) record()
+    const { client, close, list, loadMore, rows } = await open()
+    const ids = () => rows().map(({ id }) => id)
+    const expectWhole = () => {
+      const shown = ids()
+      const all = [...hearth.events]
+        .sort((left, right) => right.at - left.at)
+        .map(({ id }) => id)
+      const { hasNextPage } = list.getCurrentResult()
+      expect(shown, `seed ${seed}`).toEqual(
+        hasNextPage ? all.slice(0, shown.length || 1) : all
+      )
+    }
 
-test("what happens during a refresh is read after it, never lost to it", async () => {
-  const { client, shown } = show(loaded())
-  let answer = () => undefined as void
-  hearth.sending = new Promise((resolve) => {
-    answer = resolve
-  })
-  const first = refreshActivity(client)
-  await vi.waitFor(() => expect(hearth.read).toHaveLength(1))
-
-  hearth.newest = page(["a99", "b95", "a90"], "after-90")
-  hearth.sending = Promise.resolve()
-  const more = [refreshActivity(client), refreshActivity(client)]
-  answer()
-  await Promise.all([first, ...more])
-
-  expect(shown()?.slice(0, 3)).toEqual(["a99", "b95", "a90"])
-  expect(hearth.read).toHaveLength(2)
-})
-
-test("only a list loaded without a Relay is read again when it's back", async () => {
-  const complete = show(loaded())
-  const without = show(loaded(["a"]))
-
-  await refreshActivityWithout(complete.client, "a")
-  expect(hearth.read).toEqual([])
-  await refreshActivityWithout(without.client, "a")
-
-  expect(without.shown()).toEqual(["b95", "a90", "b80"])
+    const running: Array<Promise<unknown>> = []
+    for (let step = 0; step < 40; step += 1) {
+      const relay = hearth.relays[random(3)]!
+      switch (random(7)) {
+        case 0:
+          hearth.away.add(relay)
+          break
+        case 1:
+          // Hearth says when one is back.
+          if (hearth.away.delete(relay)) running.push(refreshActivity(client))
+          break
+        case 2:
+          running.push(loadMore())
+          break
+        case 3:
+          // Hearth says what someone may see changed.
+          running.push(restartShownActivity(client, () => true))
+          break
+        case 4: {
+          // A change that finished, in place of what its Relay recorded.
+          const last = hearth.events.at(-1)
+          if (!last || hearth.now - last.at > 50 * minute) break
+          hearth.events.pop()
+          running.push(refreshActivity(client))
+          break
+        }
+        default:
+          // Hearth hears of what happens on a Relay it can reach.
+          if (!hearth.away.has(record())) running.push(refreshActivity(client))
+      }
+      await pause()
+      if (random(3) === 0) await Promise.all(running.splice(0))
+      const shown = ids()
+      expect(new Set(shown).size, `seed ${seed}`).toBe(shown.length)
+      if (running.length === 0 && hearth.away.size === 0) expectWhole()
+    }
+    for (const relay of hearth.away) {
+      hearth.away.delete(relay)
+      running.push(refreshActivity(client))
+    }
+    await Promise.all(running)
+    expectWhole()
+    close()
+  }
 })

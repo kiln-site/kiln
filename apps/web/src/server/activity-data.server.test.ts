@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 
 import { assert, layer } from "@effect/vitest"
+import { relayAuditQuerySchema } from "@workspace/contracts"
 import { Effect } from "effect"
 import { vi } from "vite-plus/test"
 
@@ -8,6 +9,7 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { ActivityPageQuery } from "@/lib/activity-query"
 import {
   getActivityPage,
+  getActivityPeople,
   type ActivityEntry,
 } from "@/server/activity-data.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -23,6 +25,7 @@ import {
 // and has no live snapshot, so names come from Hearth's instance rows.
 const relayRpc = vi.hoisted(() => vi.fn())
 vi.mock("@/lib/relay-connection", () => ({ relayRpc }))
+vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
 
 const user = {
   id: "viewer",
@@ -203,6 +206,12 @@ const hearthRecord = (row: {
     outcome: "succeeded",
     activity: row.activity ?? true,
   })
+
+// All that a cursor says to whoever holds it.
+const readable = (cursor: string | null) =>
+  [cursor ?? "", ...(cursor ?? "").split(".")]
+    .map((part) => part + Buffer.from(part, "base64url").toString())
+    .join()
 
 const hearthIds = (entries: ReadonlyArray<{ id: string }>) =>
   entries.flatMap(({ id }) => {
@@ -678,9 +687,19 @@ describeMysql("Activity permission boundary", () => {
             [...first.entries, ...rest.entries].map((entry) => entry.id),
             entries.map((entry) => entry.id)
           )
-          assert.notInclude(
-            Buffer.from(first.nextCursor ?? "", "base64url").toString(),
-            "server-a"
+          assert.notInclude(readable(first.nextCursor), "server-a")
+
+          // Since the copy was made, it has a history of its own alone.
+          relayRpc.mockImplementation(async (_relay, _operation, query) => {
+            relayAuditQuerySchema.parse(query)
+            return []
+          })
+          const since = yield* activityFor(user, {
+            from: new Date(56).toISOString(),
+          })
+          assert.deepEqual(
+            [since.entries, since.relays.map(({ unavailable }) => unavailable)],
+            [[], [false]]
           )
         })
     )
@@ -932,6 +951,59 @@ describeMysql("Activity permission boundary", () => {
           )
           assert.isNull(rest.nextCursor)
         })
+    )
+
+    it.effect(
+      "keeps what else happened on a Relay from who may see its game servers",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([{ permissions: ["instance.read"] }])
+          const audit = Array.from({ length: 400 }, (_, index) => ({
+            details:
+              index === 399
+                ? { instanceId: "server-a", operation: "instance.rename" }
+                : { appId: "app-a", operation: "app.delete" },
+            id: `event-${index}`,
+            occurredAt: 1_000 - index,
+          }))
+          relayRpc.mockImplementation(async (_relay, _operation, query) =>
+            auditPage(audit, query)
+          )
+
+          const first = yield* activityFor(user, { limit: 1 })
+          const pages = yield* allActivityFor(user, { limit: 1 })
+
+          assert.isNotNull(first.nextCursor)
+          assert.notInclude(readable(first.nextCursor), "event-")
+          assert.deepEqual(
+            pages.flat().map((entry) => entry.id),
+            ["relay-a:event-399"]
+          )
+        })
+    )
+
+    it.effect("names only the people whose activity someone may see", () =>
+      Effect.gen(function* () {
+        yield* seed([
+          {
+            permissions: ["instance.read"],
+            resourceType: "instance",
+            resourceId: "server-a",
+          },
+        ])
+        const people = (viewer: AuthenticatedUser) =>
+          Effect.promise(() => getActivityPeople(viewer, {})).pipe(
+            Effect.map((listed) => listed.map(({ id }) => id).sort())
+          )
+
+        assert.deepEqual(yield* people(user), ["actor-a"])
+        assert.deepEqual(yield* people({ ...user, role: "admin" }), [
+          "actor-a",
+          "actor-b",
+          "relay-actor",
+          "system",
+        ])
+      })
     )
 
     it.effect("narrows to what's asked for without widening what's seen", () =>

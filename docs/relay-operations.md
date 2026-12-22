@@ -519,10 +519,11 @@ Activity is read a page at a time, newest first (`getActivityPage` in
 A page reads back through several histories at once: each Relay's audit,
 Hearth's records for that Relay, and each copied server's own history. All
 of them go on from one cursor: the time, ID and history of the last event
-before it. A history that stopped at the limit is only known down to where
-it stopped, so what's older in the others waits for a later page; that way
-no event is skipped or shown twice. A Relay record that Hearth's stands for
-takes no place on the page, which reads further until it's full.
+before it, sealed, since that can be an event the reader may not see. A
+history that stopped at the limit is only known down to where it stopped, so
+what's older in the others waits for a later page; that way no event is
+skipped or shown twice. A Relay record that Hearth's stands for takes no
+place on the page, which reads further until it's full.
 
 - **A Relay that can't be reached,** or doesn't answer within two seconds, is
   left out of the page and named above the list. One that stops answering
@@ -532,15 +533,20 @@ takes no place on the page, which reads further until it's full.
   people are only known there. A filtered page reads up to 2,000 records of
   each history before it answers, and may find nothing yet still have a
   next page; the browser asks on until it has a row or reaches the end.
-- **Something new** makes the browser read the newest page again and put it
-  in front of what was already loaded (`withNewestActivity` in
-  [`activity-cache.ts`](../apps/web/src/lib/activity-cache.ts)). A Relay
-  that's away then keeps the events it already shows; a list loaded without
-  one starts again once it's back.
+- **Something new** makes the browser read everything since it last did, and
+  put it in front of what was already loaded (`refreshActivity` in
+  [`activity-cache.ts`](../apps/web/src/lib/activity-cache.ts)). It looks
+  back over the newest rows too, up to an hour, since a change that finished
+  takes the place of what its Relay recorded while it ran. More than four
+  pages of new activity starts the list again instead.
+- **A Relay that goes away** keeps the events a list already shows. Once it's
+  back, the list reads on from when it left; one that was partly loaded
+  without it starts again.
+- **A change to what someone may see** starts the lists they have open again.
 
-Reads Hearth makes on its own to keep a Relay's volumes in step
-(`relay.volumes.references.import` and `.hold`) aren't audited. Relays
-recorded them until now, so `relay.audit.list` leaves those old records out
+What Hearth sends on its own to keep a Relay's volumes in step
+(`relay.volumes.references.import`) isn't audited. Relays recorded it until
+now, so `relay.audit.list` leaves those old records out
 (`unlistedRelayAuditOperations`).
 
 ## Paused Relays

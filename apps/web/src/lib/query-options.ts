@@ -25,8 +25,10 @@ import {
   type ActivityPage,
 } from "@/server/activity"
 import {
+  joinActivityPages,
   normalizeActivityFilters,
   type ActivityFilters,
+  type ActivityRange,
 } from "@/lib/activity-query"
 import {
   getAppBackups,
@@ -200,7 +202,7 @@ export const queryKeys = {
   activity: {
     all: ["activity"] as const,
     page: (filters: ActivityFilters) => ["activity", "page", filters] as const,
-    people: ["activity", "people"] as const,
+    people: (range: ActivityRange) => ["activity", "people", range] as const,
   },
   backups: {
     runs: backupRunsQueryKey,
@@ -896,25 +898,28 @@ export function accessCapabilitiesQueryOptions() {
 /**
  * One page of Activity. The server reads only so far back at a time for what
  * it's asked for; a page that found nothing yet goes on from there, so a list
- * never looks empty before all of it was read.
+ * never looks empty before all of it was read. A Relay that didn't answer for
+ * part of that is missing from the page.
  */
 export async function readActivityPage(
   filters: ActivityFilters,
   cursor: string | null,
   signal?: AbortSignal
 ): Promise<ActivityPage> {
+  let read: ActivityPage | undefined
   while (true) {
     const page = await getActivityPage({
       data: { ...filters, cursor },
       ...(signal ? { signal } : {}),
     })
-    if (page.items.length > 0 || page.nextCursor === null) return page
-    cursor = page.nextCursor
+    read = read ? joinActivityPages(read, page) : page
+    if (read.items.length > 0 || read.nextCursor === null) return read
+    cursor = read.nextCursor
   }
 }
 
-// Kept current by `refreshActivity`, which rereads only its newest page: a
-// refetch would read every page someone has scrolled through again.
+// Kept current by `refreshActivity`, which reads only what's new: a refetch
+// would read every page someone has scrolled through again.
 export function activityInfiniteQueryOptions(filters: ActivityFilters) {
   const query = normalizeActivityFilters(filters)
   return infiniteQueryOptions({
@@ -925,17 +930,20 @@ export function activityInfiniteQueryOptions(filters: ActivityFilters) {
     getNextPageParam: (page) => page.nextCursor,
     placeholderData: keepPreviousData,
     // New events shift every row, so comparing by position would make each a
-    // new object. `withNewestActivity` compares them by ID.
+    // new object. A refresh compares them by ID.
     structuralSharing: false,
     // Going back to a list, as when a search is cleared, is no refetch either.
     staleTime: "static",
   })
 }
 
-export function activityPeopleQueryOptions() {
+/** Who Activity can be narrowed to, for what happened in a range. */
+export function activityPeopleQueryOptions({ from, to }: ActivityRange) {
+  const range = { ...(from ? { from } : {}), ...(to ? { to } : {}) }
   return queryOptions({
-    queryKey: queryKeys.activity.people,
-    queryFn: () => getActivityPeople(),
+    queryKey: queryKeys.activity.people(range),
+    queryFn: () => getActivityPeople({ data: range }),
+    placeholderData: keepPreviousData,
     staleTime: 60_000,
   })
 }

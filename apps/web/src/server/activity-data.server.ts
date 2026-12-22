@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto"
-
 import {
   appIdFromFileRoot,
   appTailscaleMember,
@@ -36,7 +34,11 @@ import type {
 } from "@/lib/activity"
 import { isPlatformAdmin, listUserGrants } from "@/lib/access-control"
 import { requireEligibleAccount } from "@/lib/account-policy"
-import type { ActivityFilters, ActivityPageQuery } from "@/lib/activity-query"
+import type {
+  ActivityFilters,
+  ActivityPageQuery,
+  ActivityRange,
+} from "@/lib/activity-query"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { changeSummary } from "@/lib/configuration-history"
 import { databasePool } from "@/lib/database"
@@ -99,6 +101,8 @@ export async function getActivityPage(
   }: ActivityPageQuery & { readonly limit?: number }
 ) {
   requireEligibleAccount(user)
+  // Before anything is read, so everything up to then is on the page.
+  const readAt = Date.now()
   const cursor = decodeActivityCursor(encoded)
   const relays = (await listPersistedRelays()).filter((relay) => relay.enabled)
   const relayById = new Map(relays.map((relay) => [relay.id, relay]))
@@ -203,6 +207,7 @@ export async function getActivityPage(
   return {
     items,
     nextCursor: next && encodeActivityCursor(next),
+    readAt,
     relays: visibleRelays.map((relay) => ({
       id: relay.id,
       name: relay.name,
@@ -215,28 +220,28 @@ export type ActivityPage = Awaited<ReturnType<typeof getActivityPage>>
 
 /** Who Activity can be narrowed to: the people behind what someone may see. */
 export async function getActivityPeople(
-  user: AuthenticatedUser
+  user: AuthenticatedUser,
+  range: ActivityRange
 ): Promise<Array<{ id: string; name: string }>> {
   requireEligibleAccount(user)
   if (isPlatformAdmin(user)) {
     const [rows] = await databasePool.query<Array<UserRow>>(
       `SELECT id, name, email FROM ${databaseTable("user")}`
     )
-    return sortedPeople([...rows, systemActor])
+    return [...rows, systemActor].map(({ id, name }) => ({ id, name }))
   }
-  // Only people whose actions they can already see.
-  const { items } = await getActivityPage(user, { cursor: null, limit: 1_000 })
-  return sortedPeople(
-    new Map(items.map(({ actor }) => [actor.id, actor])).values()
-  )
-}
-
-function sortedPeople(
-  people: Iterable<{ readonly id: string; readonly name: string }>
-) {
-  return [...people]
-    .map(({ id, name }) => ({ id, name }))
-    .sort((left, right) => left.name.localeCompare(right.name))
+  // Only people whose actions they can already see, the latest ones. The
+  // page adds whoever else is behind what it has loaded.
+  const { items } = await getActivityPage(user, {
+    ...range,
+    cursor: null,
+    limit: 1_000,
+  })
+  return [
+    ...new Map(
+      items.map(({ actor: { id, name } }) => [id, { id, name }])
+    ).values(),
+  ]
 }
 
 type ActivityScopes = ReadonlyMap<
@@ -367,7 +372,8 @@ function activityHistories({
     if (source.visible || !relay) return []
     const cutoffs = new Map<number, Array<ActivityCopy>>()
     for (const { copy, until } of source.copies) {
-      if (!isWanted(copy)) continue
+      // What's asked for can all be since the copy was made.
+      if (!isWanted(copy) || (from !== undefined && from > until)) continue
       cutoffs.set(until, [...(cutoffs.get(until) ?? []), copy])
     }
     const scope = {
@@ -385,10 +391,7 @@ function activityHistories({
           scope,
           to: Math.min(to ?? until, until),
         },
-        // Hashed, since a cursor carries it: the person can't see that server.
-        createHash("sha256")
-          .update(`${relay.id}/${source.instanceId}/${until}`)
-          .digest("base64url")
+        `${relay.id}/${source.instanceId}/${until}`
       )
     )
   })

@@ -83,8 +83,16 @@ import {
 } from "@/components/server-scope-picker"
 import { UserIdentity } from "@/components/user-identity"
 import { forkPromise } from "@/effect/promise"
-import { refreshStaleActivity, restartActivity } from "@/lib/activity-cache"
-import type { ActivityFilters } from "@/lib/activity-query"
+import {
+  refreshStaleActivity,
+  restartActivity,
+  type ActivityPages,
+} from "@/lib/activity-cache"
+import {
+  activityRelays,
+  activitySearchMaxLength,
+  type ActivityFilters,
+} from "@/lib/activity-query"
 import { useLiveSuspenseQuery } from "@/lib/db"
 import {
   activityLocalRangeToUtc,
@@ -323,6 +331,7 @@ const ActivityToolbar = React.memo(function ActivityToolbar({
       ariaLabel: "Search activity",
       closeMobileWhenEmpty: true,
       id: "activity-search",
+      maxLength: activitySearchMaxLength,
       placeholder: "Search actions, people, instances…",
       store: searchStore,
       onValueChange: (value: string) => {
@@ -532,7 +541,7 @@ const ActivityUserFilter = React.memo(function ActivityUserFilter({
   onFiltersChange: (change: Partial<ActivityFilters>) => void
 }) {
   // Mounted, and so read, only once the menu opens.
-  const { data: people = [] } = useQuery(activityPeopleQueryOptions())
+  const people = useActivityPeople(filterStore)
   const value = useActivityFilterValue(filterStore, "user") ?? ""
   const update = React.useCallback(
     (nextValue: string) => onFiltersChange({ user: nextValue || undefined }),
@@ -1833,6 +1842,7 @@ function useActivityFilters(
 }
 
 const noRelays: ActivityPageData["relays"] = []
+const selectActivityRelays = ({ pages }: ActivityPages) => activityRelays(pages)
 
 // The Relays whose activity someone can see, and which didn't answer for any
 // of what's loaded.
@@ -1841,13 +1851,40 @@ function useActivityRelays(
 ): ActivityPageData["relays"] {
   const { data = noRelays } = useInfiniteQuery({
     ...activityInfiniteQueryOptions(useActivityFilters(filterStore)),
-    select: ({ pages }) =>
-      (
-        pages.find(({ relays }) => relays.some((relay) => relay.unavailable)) ??
-        pages[0]
-      )?.relays ?? noRelays,
+    select: selectActivityRelays,
   })
   return data
+}
+
+type ActivityActor = Pick<ActivityEntry["actor"], "id" | "name">
+const noActors: ReadonlyArray<ActivityActor> = []
+const selectActivityActors = ({ pages }: ActivityPages) => [
+  ...new Map(
+    pages.flatMap(({ items }) => items.map(({ actor }) => [actor.id, actor]))
+  ).values(),
+]
+
+// Whoever the server lists for the range, and whoever is behind what's loaded.
+function useActivityPeople(
+  filterStore: ActivityFiltersStore
+): ReadonlyArray<ActivityActor> {
+  const filters = useActivityFilters(filterStore)
+  const { data: listed = noActors } = useQuery(
+    activityPeopleQueryOptions(filters)
+  )
+  const { data: loaded = noActors } = useInfiniteQuery({
+    ...activityInfiniteQueryOptions(filters),
+    select: selectActivityActors,
+  })
+  return React.useMemo(
+    () =>
+      [
+        ...new Map(
+          [...loaded, ...listed].map((actor) => [actor.id, actor])
+        ).values(),
+      ].sort((left, right) => left.name.localeCompare(right.name)),
+    [listed, loaded]
+  )
 }
 
 function useActivityDateFilters(filterStore: ActivityFiltersStore): {

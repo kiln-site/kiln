@@ -1,6 +1,9 @@
 import { createServerFn } from "@tanstack/react-start"
 
-import { activityPageQuerySchema } from "@/lib/activity-query"
+import {
+  activityPageQuerySchema,
+  activityRangeSchema,
+} from "@/lib/activity-query"
 import {
   getActivityPage as readActivityPage,
   getActivityPeople as readActivityPeople,
@@ -16,6 +19,8 @@ export const getActivityPage = createServerFn({ method: "GET" })
     return readActivityPage(user, data)
   })
 
-export const getActivityPeople = createServerFn({ method: "GET" }).handler(
-  async () => readActivityPeople(await requireEligibleResourceUser())
-)
+export const getActivityPeople = createServerFn({ method: "GET" })
+  .validator(activityRangeSchema)
+  .handler(async ({ data }) =>
+    readActivityPeople(await requireEligibleResourceUser(), data)
+  )

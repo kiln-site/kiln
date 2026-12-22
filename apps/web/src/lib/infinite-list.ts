@@ -23,6 +23,10 @@ export async function restartInfiniteList<TPage, TKey extends QueryKey, TParam>(
   signal?.throwIfAborted()
   await cancel()
   await queryClient.invalidateQueries({ ...list, refetchType: "none" })
+  // The next page can have started loading meanwhile, and would stand in for
+  // this read.
+  const query = queryClient.getQueryCache().find(list)
+  while (query?.state.fetchStatus === "fetching") await cancel()
   signal?.throwIfAborted()
   signal?.addEventListener("abort", cancel, { once: true })
   await ensuringPromise(

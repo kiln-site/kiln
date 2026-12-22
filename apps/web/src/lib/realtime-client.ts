@@ -3,7 +3,7 @@ import { Result } from "effect"
 import type { RelayInstance } from "@workspace/contracts"
 
 import { forkPromise } from "@/effect/promise"
-import { refreshActivityWithout } from "@/lib/activity-cache"
+import { refreshActivity } from "@/lib/activity-cache"
 import {
   invalidateNameDependentBackupRuns,
   refreshHearthRealtimeTopics,
@@ -150,9 +150,11 @@ function applyRealtimeEvent(input: ApplyRealtimeEventInput): void {
       queryKey: queryKeys.relayControlDial(event.relayId),
     })
     refreshUpdatesForReachability(queryClient, event)
+    // One that's back has what it recorded while it was away, and what lists
+    // that were loaded meanwhile are without.
     if (event.status === "connected") {
       forkPromise(
-        () => refreshActivityWithout(queryClient, event.relayId),
+        () => refreshActivity(queryClient),
         (cause) => {
           console.warn("[Kiln activity] Could not read a Relay that's back", {
             cause,

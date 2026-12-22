@@ -6,7 +6,24 @@ import {
 import { expect, test, vi } from "vite-plus/test"
 
 import { refreshAccessQueries } from "./access-refresh"
-import { queryKeys } from "./query-options"
+import { refreshActivity } from "./activity-cache"
+import { activityInfiniteQueryOptions, queryKeys } from "./query-options"
+
+const hearth = vi.hoisted(() => ({
+  activity: async (): Promise<ReadonlyArray<string>> => [],
+}))
+vi.mock("@/server/activity", () => ({
+  getActivityPage: async () => ({
+    items: (await hearth.activity()).map((id) => ({
+      id,
+      occurredAt: 1,
+      relay: { id: "relay" },
+    })),
+    nextCursor: null,
+    readAt: 1,
+    relays: [{ id: "relay", name: "Relay", unavailable: false }],
+  }),
+}))
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -67,6 +84,35 @@ test("a read started under the old grants cannot land over the refresh", async (
 
   expect(await loader).toEqual(["granted"])
   expect(client.getQueryData(queryKey)).toEqual(["granted"])
+  client.clear()
+})
+
+test("activity someone may no longer see leaves the list they have open", async () => {
+  const client = new QueryClient()
+  hearth.activity = async () => ["kept", "revoked"]
+  const list = new InfiniteQueryObserver(
+    client,
+    activityInfiniteQueryOptions({})
+  )
+  const stop = list.subscribe(() => {})
+  const shown = () =>
+    list
+      .getCurrentResult()
+      .data?.pages.flatMap(({ items }) => items.map(({ id }) => id))
+  await vi.waitFor(() => expect(shown()).toEqual(["kept", "revoked"]))
+
+  // Something new was being read under the old grants.
+  const stale = deferred<Array<string>>()
+  hearth.activity = () => stale.promise
+  const refresh = refreshActivity(client)
+  hearth.activity = async () => ["kept"]
+  await refreshAccessQueries(client)
+  expect(shown()).toEqual(["kept"])
+
+  stale.resolve(["new", "kept", "revoked"])
+  await refresh
+  expect(shown()).toEqual(["kept"])
+  stop()
   client.clear()
 })
 

@@ -6,6 +6,7 @@ import {
   activitySources,
   activityTypes,
 } from "@/lib/activity"
+import type { ActivityPage } from "@/server/activity"
 
 export const activitySearchMaxLength = 160
 
@@ -29,14 +30,22 @@ export const activityFilterShape = {
 const activityFiltersSchema = z.object(activityFilterShape)
 export type ActivityFilters = z.infer<typeof activityFiltersSchema>
 
-export function activityRangeIsOrdered({
-  from,
-  to,
-}: Pick<ActivityFilters, "from" | "to">): boolean {
+export type ActivityRange = Pick<ActivityFilters, "from" | "to">
+
+export function activityRangeIsOrdered({ from, to }: ActivityRange): boolean {
   return (
     from === undefined || to === undefined || Date.parse(from) <= Date.parse(to)
   )
 }
+
+const unorderedRange = "Activity start must be before its end"
+
+export const activityRangeSchema = z
+  .strictObject({
+    from: activityFilterShape.from,
+    to: activityFilterShape.to,
+  })
+  .refine(activityRangeIsOrdered, unorderedRange)
 
 /** One page of Activity, newest first, from where the page before it ended. */
 export const activityPageQuerySchema = z
@@ -44,7 +53,7 @@ export const activityPageQuerySchema = z
     ...activityFilterShape,
     cursor: z.string().min(1).max(512).nullable(),
   })
-  .refine(activityRangeIsOrdered, "Activity start must be before its end")
+  .refine(activityRangeIsOrdered, unorderedRange)
 export type ActivityPageQuery = z.infer<typeof activityPageQuerySchema>
 
 /** The same filters always make the same query, whatever set them. */
@@ -57,4 +66,35 @@ export function normalizeActivityFilters(
       .filter(([, value]) => value !== undefined && value !== "" && value)
       .sort(([left], [right]) => (left < right ? -1 : 1))
   )
+}
+
+/** The Relays someone sees the activity of, and which didn't answer for a page. */
+export function activityRelays(
+  pages: ReadonlyArray<ActivityPage>
+): ActivityPage["relays"] {
+  const missing = new Set(
+    pages.flatMap(({ relays }) =>
+      relays.flatMap(({ id, unavailable }) => (unavailable ? [id] : []))
+    )
+  )
+  const relays = pages[0]?.relays ?? []
+  return relays.every(({ id, unavailable }) => unavailable === missing.has(id))
+    ? relays
+    : relays.map((relay) => ({
+        ...relay,
+        unavailable: missing.has(relay.id),
+      }))
+}
+
+/** Two pages, one after the other, as one. */
+export function joinActivityPages(
+  newer: ActivityPage,
+  older: ActivityPage
+): ActivityPage {
+  return {
+    items: [...newer.items, ...older.items],
+    nextCursor: older.nextCursor,
+    readAt: newer.readAt,
+    relays: activityRelays([newer, older]),
+  }
 }
