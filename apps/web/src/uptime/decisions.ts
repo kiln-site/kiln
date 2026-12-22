@@ -27,9 +27,9 @@ export interface UptimeVerdict {
 /**
  * The connected Relays to ask about an App: others than its own that check
  * uptime, the same few each time so its latency compares, spread over all
- * Apps. Relays of different people go first, so nobody with several of them
- * decides alone while others could tell. Only when there is none does its own
- * Relay check it, even one that checks nobody else's.
+ * Apps. Relays of different people go first, so with three owners or more
+ * nobody decides alone. Only when there is none does its own Relay check it,
+ * even one that checks nobody else's.
  */
 export function chooseVantages<
   Relay extends {

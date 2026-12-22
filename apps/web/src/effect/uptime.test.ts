@@ -224,7 +224,15 @@ describeMysql("uptime", () => {
           const settings = { ...uptimeDefaults, path: "/health" }
           yield* saveUptimeSettingsEffect(on(app), settings)
           yield* copyUptimeSettingsEffect(app, copy)
-          yield* moveUptimeEffect(app, copy)
+          yield* recordUptimeEffect([
+            { ...checked(start, up(40)), revision: 2 },
+          ])
+          yield* moveUptimeEffect(app, { id: copy, relayId: "relay0000003" })
+          // It answered before, so failing from now on is being down.
+          const moved = yield* uptimeRecordsEffect("apps")
+          assert.deepStrictEqual([...moved.keys()], [copy])
+          assert.strictEqual(moved.get(copy)?.upAt, start)
+          assert.strictEqual(moved.get(copy)?.relayId, "relay0000003")
           assert.deepStrictEqual(
             (yield* uptimeMonitorsEffect()).get(copy)?.settings,
             settings

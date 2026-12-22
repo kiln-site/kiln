@@ -515,16 +515,25 @@ export const copyUptimeSettingsEffect = Effect.fn("uptime.copySettings")(
   retryDeadlocks
 )
 
-/** Gives a moved App's copy the uptime history of the App it replaces. */
+/**
+ * Gives a moved App's copy the uptime history of the App it replaces, and how
+ * its address stood: one that stops answering as it moves did answer before.
+ */
 export const moveUptimeEffect = Effect.fn("uptime.move")(function* (
   fromId: string,
-  toId: string
+  { id: toId, relayId }: { readonly id: string; readonly relayId: string }
 ) {
   const database = yield* Database
   yield* database.execute(
     "uptime.move",
     `UPDATE IGNORE ${bucketTable} SET instance_id = ? WHERE instance_id = ?`,
     [toId, fromId]
+  )
+  yield* database.execute(
+    "uptime.move",
+    `UPDATE IGNORE ${stateTable} SET instance_id = ?, relay_id = ?
+      WHERE instance_id = ?`,
+    [toId, relayId, fromId]
   )
   yield* database.execute(
     "uptime.move",

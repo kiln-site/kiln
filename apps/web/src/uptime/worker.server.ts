@@ -74,9 +74,9 @@ const checks = Metric.counter("hearth.uptime.checks", {
 })
 
 /**
- * The Apps with a web route, and the primary one's address. A Relay that's
- * away keeps those it had: whether its Apps can still be reached is the
- * question then.
+ * The Apps with a web route, and the primary one's address, and those checked
+ * before that have none now. A Relay that's away keeps those it had: whether
+ * its Apps can still be reached is the question then.
  */
 const readTargetsEffect = Effect.fnUntraced(function* (
   relays: ReadonlyArray<PersistedRelay>
@@ -124,7 +124,15 @@ const readTargetsEffect = Effect.fnUntraced(function* (
     },
     { concurrency: 8 }
   )
-  return found.flat()
+  const targets = found.flat()
+  const routed = new Set(targets.map(({ appId }) => appId))
+  return {
+    targets,
+    // A copy may have how the App it replaces stood, and is checked later.
+    unrouted: new Set(
+      [...records.keys()].filter((id) => !routed.has(id) && !copies.has(id))
+    ),
+  }
 })
 
 /**
@@ -192,6 +200,7 @@ const askRelayEffect = (
 interface UptimeMemory {
   readonly readAt: number
   readonly targets: ReadonlyArray<UptimeTarget>
+  readonly unrouted: ReadonlySet<string>
 }
 
 /** Checks every App that's due, once. */
@@ -207,11 +216,11 @@ const checkDueEffect = Effect.fnUntraced(function* (
     !relays.every(({ id }) => relayConnected(id))
   )
     return
-  let { targets, readAt } = yield* Ref.get(memory)
+  let { targets, readAt, unrouted } = yield* Ref.get(memory)
   if (startedAt - readAt >= readTargetsEveryMs) {
-    targets = yield* readTargetsEffect(relays)
+    ;({ targets, unrouted } = yield* readTargetsEffect(relays))
     readAt = startedAt
-    yield* Ref.set(memory, { readAt, targets })
+    yield* Ref.set(memory, { readAt, targets, unrouted })
   }
   // Once it's known which Apps there are, so an App that opted out is never
   // asked, one that just moved included. The settings come before how Apps
@@ -222,8 +231,9 @@ const checkDueEffect = Effect.fnUntraced(function* (
   const settingsOf = (appId: string) =>
     monitors.get(appId)?.settings ?? uptimeDefaults
   const watched = targets.filter(({ appId }) => settingsOf(appId).enabled)
-  const watchedIds = new Set(watched.map(({ appId }) => appId))
-  const gone = [...records.keys()].filter((appId) => !watchedIds.has(appId))
+  const gone = [...records.keys()].filter(
+    (appId) => unrouted.has(appId) || !settingsOf(appId).enabled
+  )
   yield* forgetUptimeRecordsEffect(gone)
 
   const due = watched.flatMap((target) => {
@@ -302,7 +312,6 @@ const checkDueEffect = Effect.fnUntraced(function* (
     { concurrency: "unbounded", discard: true }
   )
 
-  const checkedAt = yield* Clock.currentTimeMillis
   let changed = gone.length > 0
   const found: Array<Parameters<typeof recordUptimeEffect>[0][number]> = []
   for (const app of due) {
@@ -311,12 +320,12 @@ const checkDueEffect = Effect.fnUntraced(function* (
     const { counts, standing } = isPaused(app)
       ? {
           counts: { down: 0, up: 0 },
-          standing: pausedStanding(previous, checkedAt),
+          standing: pausedStanding(previous, startedAt),
         }
       : nextStanding(
           previous,
           judgeCheck(vantages),
-          checkedAt,
+          startedAt,
           settingsOf(target.appId).failures
         )
     changed ||= previous?.state !== standing.state
@@ -458,7 +467,11 @@ export function startUptimeChecks(): void {
   workerState.__kilnUptimeStarted = true
   forkAppWorker(
     Effect.gen(function* () {
-      const memory = yield* Ref.make<UptimeMemory>({ readAt: 0, targets: [] })
+      const memory = yield* Ref.make<UptimeMemory>({
+        readAt: 0,
+        targets: [],
+        unrouted: new Set(),
+      })
       const startedAt = yield* Clock.currentTimeMillis
       yield* keepChecking(checkDueEffect(memory, startedAt))
     }).pipe(Effect.asVoid)

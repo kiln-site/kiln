@@ -712,7 +712,8 @@ export function moveWebRoutes(
     }
     // A name in a tunnel stays the old one's: it isn't handed over.
     if (primary?.kind === "route") yield* forgetPrimaryAddressEffect(from)
-    if (kind === "app") yield* moveUptimeEffect(from.id, to.id)
+    if (kind === "app")
+      yield* moveUptimeEffect(from.id, { id: to.id, relayId: destination.id })
     // Its hostnames belong to the copy now, and their DNS records point at
     // its Relay.
     yield* moveResourceWebHostnamesEffect(

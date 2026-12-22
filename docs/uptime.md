@@ -20,10 +20,9 @@ Hearth decides what is due and asks; a Relay only asks the address it's given
   Hearth keeps checking the address it last had.
 - **From where:** up to three connected Relays other than the App's own,
   whoever owns them, the same ones each time so their latency compares. Relays
-  of different people go first, so someone with several of them doesn't decide
-  alone while others could tell. When
-  there is no other, the App's own Relay checks it, which says less: it
-  doesn't leave the host's network.
+  of different people go first, so with three owners or more nobody decides
+  alone. When there is no other, the App's own Relay checks it, which says
+  less: it doesn't leave the host's network.
 - **Opting a Relay out:** someone who may configure a Relay can turn off its
   uptime checks as they pair it or later (`relay.uptime_checks`, on by
   default). It's then asked about its own Apps at most, when no other Relay
@@ -47,7 +46,7 @@ a Relay can see the addresses it's asked for, so a path must not hold a secret.
 - An App is down in one check when more than half of the Relays that can tell
   say so. A tie is up: one Relay may have trouble of its own.
 - It is `down` after two such checks in a row, or as many as someone chose, and
-  has been since the first of them. Each counts in the hour it happened. A
+  has been since the first of them. Each counts in the hour it was asked. A
   failure that doesn't last counts as nothing.
 - It isn't down before its address answered once. DNS may not be there yet, or
   a network with one Relay may not reach its own public address. It is
@@ -91,10 +90,10 @@ and doesn't wait for these counts.
 
 All three go by the instance's ID, and a Relay's state names itself as its
 Relay. Hours are kept for 8 days and days for 400. A moved App's copy gets
-its settings before its web routes, and its history after them, and isn't
-checked until the move is over. A deleted App's go, and a removed Relay's with
-those of its Apps. A check that was under way as one was deleted is forgotten
-within a few hours.
+its settings before its web routes, and its history and state after them, and
+isn't checked until the move is over. A deleted App's go, and a removed Relay's
+with those of its Apps. A check that was under way as one was deleted is
+forgotten within a few hours.
 
 ## Limits
 
