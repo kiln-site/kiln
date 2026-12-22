@@ -10,6 +10,7 @@ import type { ActivityPageQuery } from "@/lib/activity-query"
 import {
   getActivityPage,
   getActivityPeople,
+  listLatestActivity,
   type ActivityEntry,
 } from "@/server/activity-data.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -980,6 +981,69 @@ describeMysql("Activity permission boundary", () => {
             ["relay-a:event-399"]
           )
         })
+    )
+
+    it.effect(
+      "finds what someone may see behind what they may not, and who did it",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([
+            { permissions: ["instance.read"] },
+            { permissions: ["instance.read"], relayId: "relay-b" },
+          ])
+          const rename = (subject: string, occurredAt: number) => ({
+            details: {
+              instanceId: "server-a",
+              operation: "instance.rename",
+              subject,
+            },
+            id: `event-${occurredAt}`,
+            occurredAt,
+          })
+          const audits: Record<string, ReadonlyArray<AuditRecord>> = {
+            "relay-a": Array.from({ length: 450 }, (_, index) => ({
+              details: { appId: "app-a", operation: "app.delete" },
+              id: `app-${index}`,
+              occurredAt: 5_000 - index,
+            })),
+            "relay-b": [rename("actor-b", 1)],
+          }
+          relayRpc.mockImplementation(async (relay, _operation, query) =>
+            auditPage(audits[relay.id] ?? [], query)
+          )
+          const latest = yield* Effect.promise(() =>
+            listLatestActivity(user, { limit: 50 })
+          )
+          assert.deepEqual(
+            latest.map((entry) => entry.id),
+            ["relay-b:event-1"]
+          )
+
+          // One Relay's many events don't keep who acted on another out.
+          audits["relay-a"] = Array.from({ length: 1_001 }, (_, index) =>
+            rename("actor-a", 5_000 - index)
+          )
+          const people = yield* Effect.promise(() =>
+            getActivityPeople(user, {})
+          )
+          assert.deepEqual(people.map(({ id }) => id).sort(), [
+            "actor-a",
+            "actor-b",
+          ])
+        })
+    )
+
+    it.effect("tells a search that names have changed", () =>
+      Effect.gen(function* () {
+        yield* seed([{ permissions: ["relay.audit.read"] }])
+        const names = activityFor(user, { q: "orchid" }).pipe(
+          Effect.map((page) => page.names)
+        )
+        const before = yield* names
+        assert.strictEqual(yield* names, before)
+        yield* insertInstance("relay-a", "server-c", { display_name: "Orchid" })
+        assert.notStrictEqual(yield* names, before)
+      })
     )
 
     it.effect("names only the people whose activity someone may see", () =>

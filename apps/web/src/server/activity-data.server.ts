@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto"
+
 import {
   appIdFromFileRoot,
   appTailscaleMember,
@@ -206,6 +208,8 @@ export async function getActivityPage(
   )
   return {
     items,
+    // Tells a search whose names have changed since, as what it finds has.
+    names: filters.q ? namesVersion(visibleRelays, names) : null,
     nextCursor: next && encodeActivityCursor(next),
     readAt,
     relays: visibleRelays.map((relay) => ({
@@ -217,6 +221,25 @@ export async function getActivityPage(
 }
 
 export type ActivityPage = Awaited<ReturnType<typeof getActivityPage>>
+
+/** The latest activity someone may see, on however many pages that is. */
+export async function listLatestActivity(
+  user: AuthenticatedUser,
+  { limit, ...filters }: ActivityFilters & { readonly limit: number }
+): Promise<Array<ActivityEntry>> {
+  const items: Array<ActivityEntry> = []
+  let cursor: string | null = null
+  do {
+    const page: ActivityPage = await getActivityPage(user, {
+      ...filters,
+      cursor,
+      limit: limit - items.length,
+    })
+    items.push(...page.items)
+    cursor = page.nextCursor
+  } while (cursor !== null && items.length < limit)
+  return items.slice(0, limit)
+}
 
 /** Who Activity can be narrowed to: the people behind what someone may see. */
 export async function getActivityPeople(
@@ -230,16 +253,19 @@ export async function getActivityPeople(
     )
     return [...rows, systemActor].map(({ id, name }) => ({ id, name }))
   }
-  // Only people whose actions they can already see, the latest ones. The
-  // page adds whoever else is behind what it has loaded.
-  const { items } = await getActivityPage(user, {
-    ...range,
-    cursor: null,
-    limit: 1_000,
-  })
+  // Only people whose actions they can already see, the latest on each Relay
+  // so a busy one can't crowd out another. The page adds whoever else is
+  // behind what it has loaded.
+  const relays = (await listPersistedRelays()).filter((relay) => relay.enabled)
+  const scopes = await activityScopes(user, relays)
+  const items = await Promise.all(
+    [...scopes.keys()].map((relay) =>
+      listLatestActivity(user, { ...range, limit: 1_000, relay })
+    )
+  )
   return [
     ...new Map(
-      items.map(({ actor: { id, name } }) => [id, { id, name }])
+      items.flat().map(({ actor: { id, name } }) => [id, { id, name }])
     ).values(),
   ]
 }
@@ -517,7 +543,12 @@ async function activityReader() {
           {
             ...(read.position ? { before: read.position } : {}),
             ...(from === undefined ? {} : { from }),
-            ...(instanceIds ? { instanceIds } : {}),
+            // Kept from its pages, since they'd fill with what isn't shown.
+            ...(instanceIds
+              ? { instanceIds }
+              : scope.relayAudit
+                ? {}
+                : { gameServersOnly: true }),
             limit,
             ...(to === undefined ? {} : { to }),
           },
@@ -654,6 +685,21 @@ async function listActivityNames(
     ),
   ])
   return { app, database, server }
+}
+
+// Changes with any name a search may find something by.
+function namesVersion(
+  relays: ReadonlyArray<PersistedRelay>,
+  { app, database, server }: ActivityNames
+): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        relays.map(({ id, name }) => [id, name]),
+        ...[app, database, server].map((names) => [...names]),
+      ])
+    )
+    .digest("base64url")
 }
 
 async function loadPeople(
@@ -1046,7 +1092,8 @@ async function listResourceNames(
   const [rows] = await databasePool.query<Array<ResourceNameRow>>(
     `SELECT relay_id, ${id} AS id, ${name} AS name
        FROM ${databaseTable(table)}
-      WHERE relay_id IN (?)`,
+      WHERE relay_id IN (?)
+      ORDER BY relay_id, ${id}`,
     [relayIds]
   )
   return new Map(

@@ -135,6 +135,42 @@ describe("Relay state", () => {
     })
   )
 
+  stateTest("lists what happened to game servers apart from the rest", () =>
+    Effect.gen(function* () {
+      const store = yield* RelayStateStore
+      const instanceIds = {
+        app: "app:aaaaaaaaaaaa",
+        database: "database:bbbbbbbbbbbb",
+        host: "relay:cccccccccccc",
+        none: undefined,
+        server: "dddddddddddd",
+      }
+      for (const [id, instanceId] of Object.entries(instanceIds)) {
+        yield* store.appendAudit({
+          clientId: null,
+          details: {
+            operation: "instance.files.write",
+            ...(instanceId ? { instanceId } : {}),
+          },
+          event: "control.mutation",
+          id,
+          occurredAt: 10,
+          requestId: null,
+        })
+      }
+
+      const listed = yield* store.listAudits({
+        gameServersOnly: true,
+        limit: 10,
+      })
+
+      assert.deepStrictEqual(
+        listed.map(({ id }) => id),
+        ["server"]
+      )
+    })
+  )
+
   stateTest("pairs a client exactly once and persists its grant", () =>
     Effect.gen(function* () {
       const store = yield* RelayStateStore

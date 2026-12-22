@@ -93,6 +93,7 @@ export function joinActivityPages(
 ): ActivityPage {
   return {
     items: [...newer.items, ...older.items],
+    names: newer.names,
     nextCursor: older.nextCursor,
     readAt: newer.readAt,
     relays: activityRelays([newer, older]),

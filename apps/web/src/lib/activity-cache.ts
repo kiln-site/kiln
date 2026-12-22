@@ -36,8 +36,12 @@ const clockMarginMs = 60_000
 // ran, so a refresh reads the newest rows again too, if they're this recent.
 const recentRows = 40
 const recentMs = 60 * 60_000
-// With more than this many new pages, a list starts again from the newest.
-const maximumNewPages = 4
+// With more new rows than this, a list starts again from the newest.
+const maximumNewRows = 200
+
+// The first pages of lists that have to start again before anything is added
+// to them, since what they have may be hidden from the viewer now.
+const outdated = new WeakSet<LoadedActivityPage>()
 
 /** Restarts one list at its first page. */
 export function restartActivity(
@@ -48,10 +52,10 @@ export function restartActivity(
 }
 
 /**
- * Restarts the lists that are shown, as when what someone may see changed.
+ * Replaces the lists that are shown once what someone may see has changed.
  * One on its first read has nothing to replace.
  */
-export async function restartShownActivity(
+export async function replaceShownActivity(
   queryClient: QueryClient,
   predicate: (query: Query) => boolean
 ): Promise<void> {
@@ -63,9 +67,24 @@ export async function restartShownActivity(
     type: "active",
   })
   await Promise.all(
-    queries.map(({ queryKey }) =>
-      restartActivity(queryClient, queryKey[2] as ActivityFilters)
-    )
+    queries.map((query) => {
+      const { queryKey } = query
+      const before = loadedActivity(query)?.pages[0]
+      if (before) outdated.add(before)
+      return ensuringPromise(
+        () => restartActivity(queryClient, queryKey[2] as ActivityFilters),
+        () => {
+          // Left before it was replaced, it isn't shown again.
+          if (
+            before &&
+            loadedActivity(query)?.pages[0] === before &&
+            query.getObserversCount() === 0
+          ) {
+            queryClient.removeQueries({ exact: true, queryKey })
+          }
+        }
+      )
+    })
   )
 }
 
@@ -144,16 +163,25 @@ function readNewActivity(
       refresh.again = false
       while (isFetching()) await fetched()
       const before = loadedActivity(query)
-      const newer = before && (await readSince(filters, before))
+      const newer =
+        before &&
+        !outdated.has(before.pages[0]!) &&
+        (await readSince(filters, before))
       // A read under way, of the first page or the next, would write over this.
       while (isFetching()) await fetched()
+      // Forgotten meanwhile, it may be another list by now.
+      if (queryClient.getQueryCache().get(query.queryHash) !== query) break
       const list = loadedActivity(query)
       if (list?.pages[0] !== before?.pages[0]) {
         // It started again meanwhile, perhaps from something newer.
         refresh.again = true
         continue
       }
-      const refreshed = list && newer && withNewActivity(list, newer)
+      const refreshed =
+        list &&
+        newer &&
+        !outdated.has(list.pages[0]!) &&
+        withNewActivity(filters, list, newer)
       if (refreshed) {
         queryClient.setQueryData(queryKeys.activity.page(filters), refreshed)
       } else {
@@ -185,7 +213,9 @@ async function readSince(
 ): Promise<NewActivity | null> {
   const newest = list.pages[0]!
   const readTo = relaysReadTo(list)
-  const recent = list.pages.flatMap(({ items }) => items).at(recentRows - 1)
+  const loaded = list.pages.flatMap(({ items }) => items)
+  const known = new Set(loaded.map(({ id }) => id))
+  const recent = loaded.at(recentRows - 1)
   let { relays } = newest
   while (true) {
     const expected = new Set(
@@ -201,9 +231,10 @@ async function readSince(
         Math.max(recent?.occurredAt ?? 0, since - recentMs),
         filters.to ? Date.parse(filters.to) : Infinity
       ),
-      filters.from ? Date.parse(filters.from) : 0
+      filters.from ? Date.parse(filters.from) : 0,
+      loadedTo(list)
     )
-    const page = await readAllFrom(filters, from)
+    const page = await readAllFrom(filters, from, known)
     if (!page) return null
     const isOneBack = page.relays.some(
       ({ id, unavailable }) =>
@@ -216,18 +247,28 @@ async function readSince(
 
 async function readAllFrom(
   filters: ActivityFilters,
-  from: number
+  from: number,
+  known: ReadonlySet<string>
 ): Promise<ActivityPage | null> {
   const range = { ...filters, from: new Date(from).toISOString() }
   let read = await readActivityPage(range, null)
-  for (let pages = 1; read.nextCursor !== null; pages += 1) {
-    if (pages === maximumNewPages) return null
+  while (read.nextCursor !== null) {
+    const newRows = read.items.filter(({ id }) => !known.has(id)).length
+    if (newRows > maximumNewRows) return null
     read = joinActivityPages(
       read,
       await readActivityPage(range, read.nextCursor)
     )
   }
   return read
+}
+
+// When the last event a list is loaded to happened. What's older comes with
+// its next page.
+function loadedTo({ pages }: ActivityPages): number {
+  const last = pages.at(-1)
+  if (!last || last.nextCursor === null) return 0
+  return pages.flatMap(({ items }) => items).at(-1)?.occurredAt ?? 0
 }
 
 // Up to when a list has everything each Relay recorded, as far back as it's
@@ -250,14 +291,17 @@ function relaysReadTo(list: ActivityPages): ReadonlyMap<string, number> {
 // A list with what's new in it. That's the truth from its start on, but for
 // the Relays that are away: theirs stays as it was, like everything older.
 // Null when it can't go on from what was loaded: some of that is without a
-// Relay that's back, there are other Relays now, or nothing is left of it.
+// Relay that's back, a search found it by names that have changed, there are
+// other Relays now, or nothing is left of it.
 function withNewActivity(
+  filters: ActivityFilters,
   list: ActivityPages,
   { from, page }: NewActivity
 ): ActivityPages | null {
   const readTo = relaysReadTo(list)
   const { relays } = list.pages[0]!
   if (
+    (filters.q && list.pages.some(({ names }) => names !== page.names)) ||
     page.relays.length !== relays.length ||
     page.relays.some(({ id, unavailable }) =>
       unavailable ? relays.every((relay) => relay.id !== id) : !readTo.has(id)
@@ -269,7 +313,7 @@ function withNewActivity(
   const loaded = list.pages.flatMap(({ items }) => items)
   const nextCursor = list.pages.at(-1)?.nextCursor ?? null
   const known = new Map(loaded.map((item) => [item.id, item]))
-  const end = nextCursor === null ? -1 : (loaded.at(-1)?.occurredAt ?? -1)
+  const end = loadedTo(list)
   const current = page.items.flatMap((item) => {
     const before = known.get(item.id)
     // Past where the list is loaded, it comes with the next page.
@@ -295,6 +339,7 @@ function withNewActivity(
       {
         items,
         leftAt: Object.fromEntries([...readTo].filter(([id]) => away.has(id))),
+        names: page.names,
         nextCursor,
         readAt: page.readAt,
         relays: replaceEqualDeep(relays, page.relays),

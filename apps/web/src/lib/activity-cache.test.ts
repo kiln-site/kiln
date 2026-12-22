@@ -1,7 +1,7 @@
 import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query"
 import { beforeEach, expect, test, vi } from "vite-plus/test"
 
-import { refreshActivity, restartShownActivity } from "@/lib/activity-cache"
+import { refreshActivity, replaceShownActivity } from "@/lib/activity-cache"
 import {
   activityRelays,
   type ActivityFilters,
@@ -20,6 +20,8 @@ interface Event {
 const hearth = vi.hoisted(() => ({
   away: new Set<string>(),
   events: [] as Array<Event>,
+  // What each Relay is called now, when that's not its letter.
+  names: {} as Record<string, string>,
   now: 0,
   reads: [] as Array<{ cursor: string | null; from?: string }>,
   relays: ["a", "b", "c"],
@@ -32,7 +34,7 @@ vi.mock("@/server/activity", () => ({
   }: {
     data: ActivityPageQuery
   }) => {
-    const { away, events, now, reads, relays, sending } = hearth
+    const { away, events, names, now, reads, relays, sending } = hearth
     reads.push({ cursor, ...(from ? { from } : {}) })
     const found = events
       .filter(
@@ -46,7 +48,7 @@ vi.mock("@/server/activity", () => ({
     // A page can find nothing in what it reads, and still have a next one.
     const read = found.slice(0, 3)
     const items = read
-      .filter(({ id }) => id.includes(q))
+      .filter(({ id, relay }) => `${names[relay] ?? ""} ${id}`.includes(q))
       .map(({ at, id, relay }) => ({
         id,
         occurredAt: at,
@@ -54,6 +56,7 @@ vi.mock("@/server/activity", () => ({
       }))
     const page = {
       items,
+      names: JSON.stringify(names),
       nextCursor: found.length > read.length ? String(read.at(-1)!.at) : null,
       readAt: now,
       relays: relays.map((id) => ({ id, name: id, unavailable: away.has(id) })),
@@ -111,6 +114,7 @@ const open = async (
 beforeEach(() => {
   hearth.away = new Set()
   hearth.events = []
+  hearth.names = {}
   hearth.reads = []
   hearth.sending = () => Promise.resolve()
   happened(1000, "a990", "b980", "c970", "a500", "b400", "c300", "a200")
@@ -149,12 +153,47 @@ test("a list too far behind starts again from the newest page", async () => {
 
   happened(
     2000,
-    ...Array.from({ length: 20 }, (_, index) => `a${1900 + index}`)
+    ...Array.from({ length: 220 }, (_, index) => `a${1700 + index}`)
   )
   await refreshActivity(client)
 
   // Kept, what it had would hide the events between.
   expect(shown()).toBe("a1919 a1918 a1917")
+})
+
+test("a list stays as it was scrolled, however much just happened", async () => {
+  hearth.events.push(
+    ...Array.from({ length: 260 }, (_, index) => ({
+      at: 1000 * minute - index,
+      id: `${index % 2 ? "a" : "b"}-${index}`,
+      relay: index % 2 ? "a" : "b",
+    }))
+  )
+  const { client, loadMore, rows } = await open()
+  while (rows().length < 240) await loadMore()
+  const scrolled = rows()
+
+  await refreshActivity(client)
+  expect(rows()).toEqual(scrolled)
+  hearth.away.add("a")
+  await refreshActivity(client)
+  expect(rows()).toEqual(scrolled)
+})
+
+test("a search follows what's renamed", async () => {
+  const { client, loadMore, shown } = await open({ q: "orchid" })
+  expect(shown()).toBe("")
+
+  hearth.names = { a: "orchid" }
+  happened(1010, "a1005")
+  await refreshActivity(client)
+  await loadMore()
+  // What happened long before is found by its name now too.
+  expect(shown()).toBe("a1005 a990 a500")
+
+  hearth.names = { a: "lily" }
+  await refreshActivity(client)
+  expect(shown()).toBe("")
 })
 
 test("a Relay that goes away keeps its events, and brings those it missed", async () => {
@@ -335,7 +374,7 @@ test("a list is never missing an event, or shows one twice, however it got there
           break
         case 3:
           // Hearth says what someone may see changed.
-          running.push(restartShownActivity(client, () => true))
+          running.push(replaceShownActivity(client, () => true))
           break
         case 4: {
           // A change that finished, in place of what its Relay recorded.

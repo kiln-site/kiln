@@ -185,6 +185,8 @@ export const relayAuditQuerySchema = z
       })
       .optional(),
     from: z.number().int().nonnegative().optional(),
+    /** Only what happened to game servers, whichever they are. */
+    gameServersOnly: z.boolean().optional(),
     instanceIds: z
       .array(z.string().min(1).max(120))
       .min(1)

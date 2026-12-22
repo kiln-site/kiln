@@ -4720,6 +4720,13 @@ const makeRelayStateStore = Effect.gen(function* () {
           if (query.to !== undefined) {
             filters.push(sql`occurred_at <= ${query.to}`)
           }
+          if (query.gameServersOnly) {
+            // A game server's ID stands alone; whatever else takes its place
+            // names its kind first, as `app:<id>`.
+            filters.push(
+              sql`instr(json_extract(details_json, '$.instanceId'), ':') = 0`
+            )
+          }
           if (query.instanceIds !== undefined) {
             filters.push(
               sql`json_extract(details_json, '$.instanceId') IN ${sql.in(query.instanceIds)}`

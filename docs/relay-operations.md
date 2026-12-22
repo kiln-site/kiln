@@ -525,6 +525,9 @@ what's older in the others waits for a later page; that way no event is
 skipped or shown twice. A Relay record that Hearth's stands for takes no
 place on the page, which reads further until it's full.
 
+- **What someone may not see** is left out by the Relay where it can be, so
+  pages don't fill with it (`gameServersOnly`, `instanceIds`), and by Hearth
+  always (`scopeAllowsAudit`).
 - **A Relay that can't be reached,** or doesn't answer within two seconds, is
   left out of the page and named above the list. One that stops answering
   partway ends the page where it stopped, and the next page goes on from
@@ -537,12 +540,15 @@ place on the page, which reads further until it's full.
   put it in front of what was already loaded (`refreshActivity` in
   [`activity-cache.ts`](../apps/web/src/lib/activity-cache.ts)). It looks
   back over the newest rows too, up to an hour, since a change that finished
-  takes the place of what its Relay recorded while it ran. More than four
-  pages of new activity starts the list again instead.
+  takes the place of what its Relay recorded while it ran. More than 200
+  new events start the list again instead, and so does a name that changed
+  while a search is open, since what it finds has changed too.
 - **A Relay that goes away** keeps the events a list already shows. Once it's
   back, the list reads on from when it left; one that was partly loaded
   without it starts again.
-- **A change to what someone may see** starts the lists they have open again.
+- **A change to what someone may see** replaces the lists they have open.
+  Nothing is added to what a list had before then, and one that's left before
+  it's replaced is forgotten.
 
 What Hearth sends on its own to keep a Relay's volumes in step
 (`relay.volumes.references.import`) isn't audited. Relays recorded it until
