@@ -82,16 +82,16 @@ export const failedUpdatesSource: AlertSource = {
   read: Effect.gen(function* () {
     const relays = yield* enabledRelaysEffect()
     const now = yield* Clock.currentTimeMillis
-    const silent = new Set<string>()
+    const unsure = new Set<string>()
     const conditions: Array<AlertCondition> = []
     for (const [relayId, name] of relays) {
       const updates = relaySystemUpdates(relayId)
-      if (!updates) {
-        silent.add(relayId)
-        continue
-      }
       for (const component of ["hearth", "relay"] as const) {
-        const newest = newestUpdate(updates, component)
+        const key = `kiln.update-failed:${relayId}:${component}`
+        const newest = updates && newestUpdate(updates, component)
+        // One that still runs doesn't say yet whether it fixed the last
+        // failure, which its Relay no longer reports.
+        if (!updates || newest?.status === "running") unsure.add(key)
         if (newest?.status !== "failed") continue
         const running =
           component === "relay"
@@ -101,7 +101,7 @@ export const failedUpdatesSource: AlertSource = {
         if (running === newest.version) continue
         const failedAt = Date.parse(newest.finishedAt ?? newest.startedAt)
         conditions.push({
-          key: `kiln.update-failed:${relayId}:${component}`,
+          key,
           news: now - failedAt < failureIsNews,
           subject: {
             detail: newest.error?.split("\n")[0]?.slice(0, 280) || null,
@@ -116,21 +116,17 @@ export const failedUpdatesSource: AlertSource = {
     }
     return {
       conditions,
-      outcome: (key) =>
-        silent.has(key.split(":")[1] ?? "") ? "unknown" : "recovered",
+      outcome: (key) => (unsure.has(key) ? "unknown" : "recovered"),
     }
   }),
 }
 
-// One that still runs doesn't say yet whether it fixed the last failure.
 function newestUpdate(
   updates: ReadonlyArray<RelaySystemUpdate>,
   component: RelaySystemUpdate["component"]
 ) {
   return updates
-    .filter(
-      (update) => update.component === component && update.status !== "running"
-    )
+    .filter((update) => update.component === component)
     .reduce<RelaySystemUpdate | null>(
       (newest, update) =>
         newest && Date.parse(newest.startedAt) >= Date.parse(update.startedAt)

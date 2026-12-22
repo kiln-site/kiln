@@ -7,6 +7,7 @@ import { Clock, Effect, Option, Predicate, Schema } from "effect"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { loadResourceGrantsEffect } from "@/lib/resource-permissions"
 import { Database } from "@/effect/database"
+import { alertPermission, alertResource } from "@/lib/alerts"
 import { databaseTable } from "@/lib/database-config"
 import { developmentBypassUserId } from "@/lib/development-bypass"
 import { developmentBypassEnabled } from "@/lib/environment"
@@ -16,6 +17,7 @@ import {
 } from "@/effect/notification-preferences"
 import {
   formerNotificationKinds,
+  isAlertContent,
   notificationHistoryLimit,
   storedNotificationContentSchema,
   type InvitationOutcome,
@@ -535,6 +537,13 @@ const personalInbox = Effect.fnUntraced(function* (
   const readable = (resource: NotificationResource) =>
     holds(resource, `${resource.type}.read`)
   return rows.filter(({ content }) => {
+    if (isAlertContent(content)) {
+      const resource = alertResource(content)
+      return (
+        resource !== null &&
+        holds(resource, alertPermission(content.kind, resource.type))
+      )
+    }
     switch (content.kind) {
       case "access.invited":
       case "access.removed":
@@ -542,11 +551,7 @@ const personalInbox = Effect.fnUntraced(function* (
         return true
       case "kiln.release":
       case "kiln.backup-overdue":
-      case "kiln.backup-failed":
         return false
-      // About Hearth, when it names no Relay.
-      case "kiln.update-failed":
-        return content.resource !== undefined && readable(content.resource)
       // Summaries include totals for the whole group. Don't show a mixed
       // report with numbers that don't match the visible resources.
       case "security.report":

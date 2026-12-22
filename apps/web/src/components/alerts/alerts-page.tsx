@@ -9,7 +9,7 @@ import { cn } from "@workspace/ui/lib/utils"
 
 import { AlertRow } from "@/components/alerts/alert-row"
 import { InfoSection, InfoSectionLink } from "@/components/info-page"
-import { alertScopes, type AlertScope } from "@/lib/alerts"
+import { alertScopes, openAlertLimit, type AlertScope } from "@/lib/alerts"
 import { canAccessKilnAlerts } from "@/lib/navigation-destinations"
 import type { AlertContent } from "@/lib/notifications"
 import {
@@ -23,6 +23,10 @@ const scopes = [
   { label: "Instances", scope: "instance" },
   { label: "Kiln", scope: "kiln" },
 ] as const
+
+// Only so many of a scope are listed.
+const atMost = (count: number) =>
+  count >= openAlertLimit ? `${openAlertLimit}+` : count
 
 /**
  * What's wrong now and what was, for whatever this person can see. Alerts
@@ -63,7 +67,7 @@ export function AlertsPage({ scope }: { scope: AlertScope | undefined }) {
                   {label}
                   {count ? (
                     <span className="text-destructive tabular-nums">
-                      {count}
+                      {atMost(count)}
                     </span>
                   ) : null}
                 </Link>
@@ -83,7 +87,7 @@ export function AlertsPage({ scope }: { scope: AlertScope | undefined }) {
         status={
           shown?.length ? (
             <span className="text-xs text-destructive tabular-nums">
-              {shown.length}
+              {atMost(shown.length)}
             </span>
           ) : null
         }

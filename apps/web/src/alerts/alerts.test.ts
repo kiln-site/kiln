@@ -5,7 +5,11 @@ import { Effect, Ref } from "effect"
 import { TestClock } from "effect/testing"
 import { vi } from "vite-plus/test"
 
-import type { InstanceHealth, RelayVolumes } from "@workspace/contracts"
+import type {
+  InstanceHealth,
+  RelaySystemUpdate,
+  RelayVolumes,
+} from "@workspace/contracts"
 import type {
   AlertCondition,
   AlertOutcome,
@@ -18,6 +22,7 @@ import {
 } from "@/alerts/instance-sources.server"
 import {
   failedKilnBackupsSource,
+  failedUpdatesSource,
   offlineRelaysSource,
   stuckBackupDeletesSource,
 } from "@/alerts/kiln-sources.server"
@@ -25,7 +30,10 @@ import { watchSourceEffect, type AlertSource } from "@/alerts/worker.server"
 import { deleteAlertsEffect, listAlertsEffect } from "@/effect/alerts"
 import { Database } from "@/effect/database"
 import { saveNotificationPreferencesEffect } from "@/effect/notification-preferences"
-import { listNotificationsEffect } from "@/effect/notifications"
+import {
+  listNotificationsEffect,
+  notifyUsersEffect,
+} from "@/effect/notifications"
 import { alertPageSize } from "@/lib/alerts"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
@@ -41,9 +49,11 @@ import {
 
 // The Relays are the boundary: what each says of the instances it runs.
 const reported = vi.hoisted(() => new Map<string, Array<InstanceHealth>>())
+const updatesOf = vi.hoisted(() => new Map<string, Array<RelaySystemUpdate>>())
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   relayInstanceHealth: (relayId: string) => reported.get(relayId) ?? null,
+  relaySystemUpdates: (relayId: string) => updatesOf.get(relayId) ?? null,
 }))
 const volumesOf = vi.hoisted(() => new Map<string, RelayVolumes>())
 vi.mock("@/lib/volume-reads.server", async (importOriginal) => ({
@@ -444,6 +454,21 @@ describeMysql("alerts", () => {
             })
           ),
         ])
+        // Told as an administrator, and looking as a person now.
+        for (const id of ["reader", "updater"])
+          yield* notifyUsersEffect([id], `told:${id}`, {
+            alertId: randomUUID(),
+            detail: "No space left in /srv/kiln",
+            kind: "kiln.update-failed",
+            openedAt: start,
+            resolvedAt: null,
+            resource: { ...resource, type: "relay" },
+            version: "2.0.0",
+          })
+        const personal = (id: string) =>
+          inbox({ ...person(id), adminView: "personal" })
+        assert.deepStrictEqual(yield* personal("reader"), [])
+        assert.strictEqual((yield* personal("updater")).length, 1)
         const kinds = (id: string) =>
           Effect.map(
             listAlertsEffect(person(id), { state: "resolved" }),
@@ -454,6 +479,44 @@ describeMysql("alerts", () => {
           yield* kinds("updater"),
           Array.from({ length: alertPageSize }, () => "kiln.update-failed")
         )
+      })
+    )
+
+    it.effect("tells once of an update that fails again when retried", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const update = (minutes: number, status: RelaySystemUpdate["status"]) =>
+          // A Relay reports only the newest of each component.
+          updatesOf.set(relayId, [
+            {
+              component: "relay",
+              error: status === "failed" ? "No space left" : null,
+              finishedAt: null,
+              id: randomUUID(),
+              startedAt: new Date(start + minutes * 60_000).toISOString(),
+              status,
+              version: "2.0.0",
+            },
+          ])
+        for (const status of ["failed", "running", "failed"] as const) {
+          update(-1, status)
+          yield* look(failedUpdatesSource)
+          assert.deepStrictEqual(
+            (yield* inbox(admin)).map(({ resolved }) => resolved),
+            [false]
+          )
+          assert.strictEqual(
+            (yield* listAlertsEffect(admin, { state: "resolved" })).length,
+            0
+          )
+        }
+        update(0, "succeeded")
+        yield* look(failedUpdatesSource)
+        assert.strictEqual(
+          (yield* listAlertsEffect(admin, { state: "open" })).length,
+          0
+        )
+        updatesOf.clear()
       })
     )
 

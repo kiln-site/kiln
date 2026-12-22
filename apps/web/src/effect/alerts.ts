@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 
-import type { AccessPermission, ResourceType } from "@workspace/contracts"
+import type { ResourceType } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect, Option } from "effect"
 
@@ -20,8 +20,10 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   alertHistoryDays,
   alertPageSize,
+  alertPermission,
   alertResource,
   alertScopes,
+  openAlertLimit,
   type AlertScope,
   type AlertSubject,
 } from "@/lib/alerts"
@@ -31,7 +33,6 @@ import {
   type AlertContent,
   type AlertKind,
   type NotificationContent,
-  type NotificationResource,
 } from "@/lib/notifications"
 import { isPlatformAdmin } from "@/lib/permissions"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -229,18 +230,6 @@ const alertAudienceEffect = Effect.fnUntraced(function* (
   )
 })
 
-/** What it takes to see an alert and hear of it, on what it's about. */
-function alertPermission(
-  kind: AlertKind,
-  type: NotificationResource["type"]
-): AccessPermission {
-  // Only whoever runs a Relay can do something about these, and why an
-  // update failed is for them alone, as in its reports.
-  return kind === "kiln.update-failed" || kind === "kiln.backup-cleanup-failed"
-    ? "relay.update"
-    : `${type}.read`
-}
-
 export interface AlertsQuery {
   /** After this one, for the next page of ended ones. */
   before?: Pick<AlertContent, "alertId" | "openedAt"> | undefined
@@ -261,8 +250,11 @@ export const listAlertsEffect = Effect.fn("alerts.list")(function* (
     return []
   const oneOf = (column: string, ids: ReadonlyArray<string>) =>
     ids.length ? [`${column} IN (${ids.map(() => "?").join(", ")})`] : []
-  const limit = state === "open" ? 500 : alertPageSize
-  const pageEffect = (after: AlertsQuery["before"]) =>
+  const limit = state === "open" ? openAlertLimit : alertPageSize
+  const pageEffect = (
+    after: AlertsQuery["before"],
+    scope: AlertScope | undefined
+  ) =>
     database.queryRows<AlertRow>(
       "alerts.list",
       `SELECT id, kind, content, opened_at, resolved_at
@@ -288,28 +280,42 @@ export const listAlertsEffect = Effect.fn("alerts.list")(function* (
         ...(readable ? [...readable.relayIds, ...readable.resourceIds] : []),
       ]
     )
-  const alerts: Array<AlertContent> = []
-  let after = before
-  // A page says there are more by being full, so what this person can't see
-  // doesn't count towards one.
-  while (alerts.length < limit) {
-    const rows = yield* pageEffect(after)
-    for (const row of rows) {
-      const alert = alertContent(row)
-      if (!alert) continue
-      const resource = alertResource(alert)
-      if (
-        !readable ||
-        (resource &&
-          readable.holds(resource, alertPermission(alert.kind, resource.type)))
-      )
-        alerts.push(alert)
+  const visibleEffect = Effect.fnUntraced(function* (
+    scope: AlertScope | undefined
+  ) {
+    const alerts: Array<AlertContent> = []
+    let after = before
+    // A page says there are more by being full, so what this person can't see
+    // doesn't count towards one.
+    while (alerts.length < limit) {
+      const rows = yield* pageEffect(after, scope)
+      for (const row of rows) {
+        const alert = alertContent(row)
+        if (!alert) continue
+        const resource = alertResource(alert)
+        if (
+          !readable ||
+          (resource &&
+            readable.holds(
+              resource,
+              alertPermission(alert.kind, resource.type)
+            ))
+        )
+          alerts.push(alert)
+      }
+      const last = rows.at(-1)
+      if (!last || rows.length < limit) break
+      after = { alertId: last.id, openedAt: Number(last.opened_at) }
     }
-    const last = rows.at(-1)
-    if (!last || rows.length < limit) break
-    after = { alertId: last.id, openedAt: Number(last.opened_at) }
-  }
-  return alerts.slice(0, limit)
+    return alerts.slice(0, limit)
+  })
+  if (state !== "open" || scope) return yield* visibleEffect(scope)
+  // Each on its own, so many of one scope hide none of the other's.
+  const open = yield* Effect.all([
+    visibleEffect("instance"),
+    visibleEffect("kiln"),
+  ])
+  return open.flat().sort((left, right) => right.openedAt - left.openedAt)
 })
 
 /**

@@ -1,3 +1,5 @@
+import type { AccessPermission } from "@workspace/contracts"
+
 import type {
   AlertContent,
   AlertKind,
@@ -45,3 +47,18 @@ export const alertHistoryDays = 90
 
 /** How many ended alerts a page of them holds. */
 export const alertPageSize = 50
+
+/** How many open alerts of each scope are listed. */
+export const openAlertLimit = 500
+
+/** What it takes to see an alert and hear of it, on what it's about. */
+export function alertPermission(
+  kind: AlertKind,
+  type: NotificationResource["type"]
+): AccessPermission {
+  // Only whoever runs a Relay can do something about these, and why an
+  // update failed is for them alone, as in its reports.
+  return kind === "kiln.update-failed" || kind === "kiln.backup-cleanup-failed"
+    ? "relay.update"
+    : `${type}.read`
+}
