@@ -182,7 +182,9 @@ due: when the occurrence was scheduled, or when the step before it ended, if
 that wasn't a backup. So a schedule that stops a game server before backing it
 up never reports a backup begun while it was running. If someone cancels a
 backup two schedules wait for, the one that queued it reports it cancelled and
-the other makes its own.
+the other makes its own. Which full backups to a bucket are shared is kept
+only in the Relay's memory, so after a restart in the middle of one, the other
+schedule makes its own too.
 
 A failed step stops that target's later steps, which are recorded as
 `not_run`. With **Continue on failure** on, they run anyway, and the target

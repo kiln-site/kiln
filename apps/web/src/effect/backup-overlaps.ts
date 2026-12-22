@@ -9,6 +9,10 @@ import {
   type BackupTargetKind,
 } from "@workspace/contracts"
 
+import {
+  visibleBackupsSql,
+  type BackupReader,
+} from "@/effect/backup-visibility"
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { databaseTable } from "@/lib/database-config"
 
@@ -44,6 +48,16 @@ export interface SameBackup {
   readonly targetKind: BackupTargetKind
 }
 
+/** Which backups someone asking for one can be told of, or given. */
+export interface OverlapView {
+  /**
+   * The Relays Hearth hears from now. Another may have started, or finished,
+   * what Hearth last knew to be waiting there.
+   */
+  readonly connectedRelays: ReadonlySet<string>
+  readonly reader: BackupReader
+}
+
 interface SameBackupRow extends RowDataPacket {
   backup_mode: BackupMode
   batch_id: string | null
@@ -71,15 +85,27 @@ const targetKey = (work: {
 const storageKey = (storageIds: ReadonlyArray<string>) =>
   [...new Set(storageIds)].sort().join(",")
 
-// For each asked for, the same ones there are. Those taken before a restore
-// or a deletion belong to it, so they are never the same as another. A Relay
-// leaves nothing out of the backups it makes for its schedules, so where the
-// target has exclusions only the full ones Hearth sends to a bucket are.
+// For each asked for, the same one there is, or null. It must hold what the
+// one asked for would:
+//
+// - Those taken before a restore or a deletion belong to it, and one being
+//   deleted won't be kept, so neither is ever the same as another.
+// - A Relay leaves nothing out of the backups it makes for its schedules, so
+//   where the target has exclusions, those aren't.
+// - Hearth's own leave out what the target's settings said as each was made,
+//   which isn't kept with it, so one from before they last changed isn't.
+//
+// Those one Relay takes stopped agree with each other because they share a
+// stopped window, so they are found together, in a window that takes exactly
+// them, or not at all.
 const sameBackups = Effect.fnUntraced(function* (
   transaction: Pick<DatabaseTransaction, "queryRows">,
   asked: ReadonlyArray<BackupWork>,
+  view: OverlapView,
   status: "queued" | "running"
 ) {
+  const visible = visibleBackupsSql(view.reader)
+  const connected = [...view.connectedRelays]
   const rows = yield* transaction.queryRows<SameBackupRow>(
     `SELECT backup.id, backup.relay_id, backup.target_kind, backup.target_id,
             backup.backup_mode, backup.consistency, backup.batch_id,
@@ -101,11 +127,27 @@ const sameBackups = Effect.fnUntraced(function* (
         AND policy.target_kind = backup.target_kind
         AND policy.target_id = backup.target_id
       WHERE task.task_kind = 'create' AND task.status = ?
-        AND (backup.reason = 'manual'
+        AND backup.status IN ('queued', 'running')
+        AND (((backup.reason = 'manual'
+              OR (backup.reason = 'scheduled'
+                AND backup.backup_mode = 'full'
+                AND backup.storage_id IS NOT NULL))
+            AND (policy.updated_at IS NULL
+              OR policy.updated_at <= backup.created_at))
           OR (backup.reason = 'scheduled'
-            AND (COALESCE(JSON_LENGTH(policy.exclude_patterns), 0) = 0
-              OR (backup.backup_mode = 'full'
-                AND backup.storage_id IS NOT NULL))))
+            AND (backup.backup_mode <> 'full' OR backup.storage_id IS NULL)
+            AND COALESCE(JSON_LENGTH(policy.exclude_patterns), 0) = 0))
+        ${
+          status === "queued"
+            ? // One its Relay never said it has can't have started there.
+              `AND (task.relay_updated_at_ms IS NULL${
+                connected.length > 0
+                  ? ` OR backup.relay_id IN (${connected.map(() => "?").join(", ")})`
+                  : ""
+              })`
+            : ""
+        }
+        AND ${visible.sql}
         AND (${asked
           .map(
             () =>
@@ -115,6 +157,8 @@ const sameBackups = Effect.fnUntraced(function* (
       ORDER BY task.created_at, task.id`,
     [
       status,
+      ...(status === "queued" ? connected : []),
+      ...visible.values,
       ...asked.flatMap((work) => [
         work.relayId,
         work.targetKind,
@@ -122,7 +166,7 @@ const sameBackups = Effect.fnUntraced(function* (
       ]),
     ]
   )
-  return asked.map((work) => {
+  const same = asked.map((work) => {
     const mode = backupTargetSupportsIncremental(work.targetKind)
       ? (work.mode ?? "incremental")
       : "full"
@@ -140,32 +184,6 @@ const sameBackups = Effect.fnUntraced(function* (
         storageKey((row.storage_ids ?? "").split(",")) === storage
     )
   })
-})
-
-const sameBackup = (row: SameBackupRow): SameBackup => ({
-  backupId: row.id,
-  createdBy: row.created_by,
-  name: row.name,
-  reason: row.reason,
-  relayId: row.relay_id,
-  scheduleName: row.schedule_name,
-  startedAt: row.started_at === null ? null : Number(row.started_at),
-  targetId: row.target_id,
-  targetKind: row.target_kind,
-})
-
-/**
- * For each asked for, the same backup already waiting to start, or null.
- *
- * Those one Relay takes stopped agree with each other because they share a
- * stopped window, so they are found together, in a window that takes exactly
- * them, or not at all.
- */
-export const waitingBackups = Effect.fn("backups.findWaiting")(function* (
-  transaction: Pick<DatabaseTransaction, "queryRows">,
-  asked: ReadonlyArray<BackupWork>
-) {
-  const same = yield* sameBackups(transaction, asked, "queued")
   return asked.map((work, index): SameBackup | null => {
     const window = asked.flatMap((other, position) =>
       work.consistency === "stopped" &&
@@ -188,9 +206,31 @@ export const waitingBackups = Effect.fn("backups.findWaiting")(function* (
   })
 })
 
+const sameBackup = (row: SameBackupRow): SameBackup => ({
+  backupId: row.id,
+  createdBy: row.created_by,
+  name: row.name,
+  reason: row.reason,
+  relayId: row.relay_id,
+  scheduleName: row.schedule_name,
+  startedAt: row.started_at === null ? null : Number(row.started_at),
+  targetId: row.target_id,
+  targetKind: row.target_kind,
+})
+
+/** For each asked for, the same backup already waiting to start, or null. */
+export const waitingBackups = Effect.fn("backups.findWaiting")(
+  (
+    transaction: Pick<DatabaseTransaction, "queryRows">,
+    asked: ReadonlyArray<BackupWork>,
+    view: OverlapView
+  ) => sameBackups(transaction, asked, view, "queued")
+)
+
 /** The same backups as those asked for that are being made now. */
 export const runningBackupsEffect = Effect.fn("backups.findRunning")(function* (
-  asked: ReadonlyArray<BackupWork>
+  asked: ReadonlyArray<BackupWork>,
+  view: OverlapView
 ) {
   const database = yield* Database
   const same = yield* sameBackups(
@@ -199,7 +239,8 @@ export const runningBackupsEffect = Effect.fn("backups.findRunning")(function* (
         database.queryRows("backup_running_select", sql, values),
     },
     asked,
+    view,
     "running"
   )
-  return same.flat().map(sameBackup)
+  return same.filter((backup) => backup !== null)
 })

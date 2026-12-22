@@ -38,8 +38,16 @@ import {
   targetTagLimits,
   type LimitRow,
 } from "@/effect/backup-limits"
-import { waitingBackups, type SameBackup } from "@/effect/backup-overlaps"
+import {
+  waitingBackups,
+  type OverlapView,
+  type SameBackup,
+} from "@/effect/backup-overlaps"
 import { stillExpired } from "@/effect/backup-retention"
+import {
+  visibleBackupsSql,
+  type BackupReader,
+} from "@/effect/backup-visibility"
 import { Database } from "@/effect/database"
 import { isDeadlock, retryDeadlocks } from "@/effect/database-deadlocks"
 import type { DatabaseTransaction } from "@/effect/database"
@@ -199,18 +207,7 @@ interface BackupCatalogPageRow extends BackupRow {
   relay_present: boolean | number
 }
 
-export interface BackupCatalogPageInput {
-  /** Where the user may read backups of game servers, databases, and Kiln volumes. */
-  allowedScopes: ReadonlyArray<{
-    relayId: string
-    resourceType: "relay" | "instance" | "database"
-    resourceId: string
-  }>
-  /**
-   * Where the user may read Apps, whose folders' and own volumes' backups
-   * follow them: every App on a Relay, when `appId` is null.
-   */
-  appScopes: ReadonlyArray<{ appId: string | null; relayId: string }>
+export interface BackupCatalogPageInput extends BackupReader {
   /**
    * Only backups of what an App owns or uses: the volumes its
    * Compose project owns, and the Kiln volumes it uses.
@@ -223,7 +220,6 @@ export interface BackupCatalogPageInput {
   backupId?: string
   cursor: { id: string; value: number | string | null } | null
   direction: "asc" | "desc"
-  isAdmin: boolean
   limit: number
   scope:
     | {
@@ -499,10 +495,13 @@ export type WaitingBackup = SameBackup & { readonly kind: "waiting" }
  * folder's and each owned volume's, in one transaction: all of them, or,
  * if any is refused, none, so no batch runs short of a member. One whose
  * same backup already waits to start is given that one instead, which keeps
- * what this one would.
+ * what this one would, as far as `view` lets anyone say.
  */
 export const reserveBackupBatchEffect = Effect.fn("backups.reserveBatch")(
-  function* (inputs: ReadonlyArray<BackupCreateReservation>) {
+  function* (
+    inputs: ReadonlyArray<BackupCreateReservation>,
+    view: OverlapView
+  ) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
     // One backup locks its policy, then its destinations. The batch locks
@@ -521,7 +520,7 @@ export const reserveBackupBatchEffect = Effect.fn("backups.reserveBatch")(
           }
           // Read once those are held, so of two asked for at once, the
           // second finds the first.
-          const waiting = yield* waitingBackups(transaction, inputs)
+          const waiting = yield* waitingBackups(transaction, inputs, view)
           const reserved: Array<BackupCreateDispatch | WaitingBackup> = []
           for (const [index, input] of inputs.entries()) {
             const same = waiting[index]
@@ -2317,11 +2316,6 @@ export const getBackupCatalogRecordEffect = Effect.fn("backups.get")(function* (
   return backupCatalogRecordFromRow(row, artifacts.map(backupArtifactFromRow))
 })
 
-// Backups that follow an App: those of volumes its Compose
-// project owns, whose IDs are `<App ID>/<key>`.
-const appBackupSql = `(backup.target_kind = 'app'
-  OR (backup.target_kind = 'volume' AND backup.target_id LIKE '%/%'))`
-
 export const listBackupCatalogPageEffect = Effect.fn("backups.page")(function* (
   input: BackupCatalogPageInput
 ) {
@@ -2333,53 +2327,9 @@ export const listBackupCatalogPageEffect = Effect.fn("backups.page")(function* (
     if (input.allowedScopes.length === 0 && input.appScopes.length === 0) {
       return { hasMore: false, items: [] as Array<BackupCatalogPageRecord> }
     }
-    const relayScopes = new Set(
-      input.allowedScopes.flatMap((scope) =>
-        scope.resourceType === "relay" ? [scope.relayId] : []
-      )
-    )
-    const scopeClauses: string[] = []
-    const seen = new Set<string>()
-    for (const scope of input.allowedScopes) {
-      if (scope.resourceType !== "relay" && relayScopes.has(scope.relayId))
-        continue
-      const key = JSON.stringify([
-        scope.relayId,
-        scope.resourceType,
-        scope.resourceId,
-      ])
-      if (seen.has(key)) continue
-      seen.add(key)
-      if (scope.resourceType === "relay") {
-        // An App's backups follow the App, not the Relay's backup grants.
-        scopeClauses.push(`(backup.relay_id = ? AND NOT ${appBackupSql})`)
-        values.push(scope.relayId)
-      } else {
-        scopeClauses.push(
-          "(backup.relay_id = ? AND backup.target_kind = ? AND backup.target_id = ?)"
-        )
-        values.push(scope.relayId, scope.resourceType, scope.resourceId)
-      }
-    }
-    const appRelays = new Set(
-      input.appScopes.flatMap((scope) =>
-        scope.appId === null ? [scope.relayId] : []
-      )
-    )
-    for (const scope of input.appScopes) {
-      if (scope.appId === null) {
-        scopeClauses.push(`(backup.relay_id = ? AND ${appBackupSql})`)
-        values.push(scope.relayId)
-      } else if (!appRelays.has(scope.relayId)) {
-        scopeClauses.push(`(backup.relay_id = ? AND (
-            (backup.target_kind = 'app' AND backup.target_id = ?)
-            OR (backup.target_kind = 'volume' AND backup.target_id LIKE ?)))`)
-        values.push(scope.relayId, scope.appId, `${scope.appId}/%`)
-      }
-    }
-    clauses.push(
-      `backup.target_kind <> 'platform' AND (${scopeClauses.join(" OR ")})`
-    )
+    const visible = visibleBackupsSql(input)
+    clauses.push(visible.sql)
+    values.push(...visible.values)
   }
 
   if (input.backupId) {

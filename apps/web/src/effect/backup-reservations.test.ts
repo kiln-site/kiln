@@ -2,12 +2,18 @@ import { randomUUID } from "node:crypto"
 
 import { afterEach, assert, beforeEach, layer } from "@effect/vitest"
 import { Effect } from "effect"
+import { TestClock } from "effect/testing"
 import { vi } from "vite-plus/test"
 
-import { runningBackupsEffect } from "@/effect/backup-overlaps"
+import {
+  runningBackupsEffect,
+  type OverlapView,
+} from "@/effect/backup-overlaps"
 import {
   reserveBackupBatchEffect,
+  reserveBackupDeleteEffect,
   reserveInstanceBackupEffect,
+  updateBackupExcludesEffect,
   type BackupCreateReservation,
 } from "@/effect/backups"
 import { Database } from "@/effect/database"
@@ -52,6 +58,12 @@ const reservation = (
   ...input,
 })
 
+// An administrator, asking while Hearth hears from the Relay.
+const anyone: OverlapView = {
+  connectedRelays: new Set([relayId]),
+  reader: { allowedScopes: [], appScopes: [], isAdmin: true },
+}
+
 const seed = Effect.gen(function* () {
   yield* resetDatabase
   yield* insertUser(userId)
@@ -91,7 +103,7 @@ describeMysql("Backup reservations made at once", () => {
               storageIds: [index % 2 ? storageId : null],
             })
           ),
-          (input) => reserveBackupBatchEffect([input]),
+          (input) => reserveBackupBatchEffect([input], anyone),
           { concurrency: "unbounded", discard: true }
         )
         assert.lengthOf(yield* selectRows("backup"), 24)
@@ -124,7 +136,12 @@ const stopped = (...volumes: ReadonlyArray<string>) => {
 
 /** Which of those asked for were given one already waiting. */
 const reserve = (...inputs: ReadonlyArray<BackupCreateReservation>) =>
-  reserveBackupBatchEffect(inputs).pipe(
+  reserveAs(anyone, ...inputs)
+const reserveAs = (
+  view: OverlapView,
+  ...inputs: ReadonlyArray<BackupCreateReservation>
+) =>
+  reserveBackupBatchEffect(inputs, view).pipe(
     Effect.map((taken) =>
       taken.map(({ backupId, kind }) => (kind === "waiting" ? backupId : null))
     )
@@ -162,7 +179,7 @@ describeMysql("A backup asked for that would keep the same as another", () => {
           Array.from({ length: 12 }, (_, index) =>
             reservation(server, { name: `Backup ${index}` })
           ),
-          (input) => reserveBackupBatchEffect([input]),
+          (input) => reserveBackupBatchEffect([input], anyone),
           { concurrency: "unbounded" }
         )
         const [made, ...others] = yield* selectRows<{ id: string }>("backup")
@@ -215,13 +232,16 @@ describeMysql("A backup asked for that would keep the same as another", () => {
         yield* seed
         const first = reservation(server)
         yield* reserve(first)
-        assert.lengthOf(yield* runningBackupsEffect([reservation(server)]), 0)
+        assert.lengthOf(
+          yield* runningBackupsEffect([reservation(server)], anyone),
+          0
+        )
         yield* start(first.backupId)
 
-        const running = yield* runningBackupsEffect([
-          reservation(server),
-          reservation(server, { mode: "full" }),
-        ])
+        const running = yield* runningBackupsEffect(
+          [reservation(server), reservation(server, { mode: "full" })],
+          anyone
+        )
         assert.deepStrictEqual(
           running.map(({ backupId, startedAt }) => ({ backupId, startedAt })),
           [{ backupId: first.backupId, startedAt: 1_000 }]
@@ -271,6 +291,123 @@ describeMysql("A backup asked for that would keep the same as another", () => {
       })
     )
 
+    // Deleting one leaves its create waiting until its Relay is told, which
+    // can be hours; it won't be kept then.
+    it.effect("is its own when that one is being deleted", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const deleted = reservation(server)
+        yield* reserve(deleted)
+        yield* reserveBackupDeleteEffect({
+          backupId: deleted.backupId,
+          requestedBy: userId,
+          taskId: randomUUID(),
+        })
+
+        assert.deepStrictEqual(yield* reserve(reservation(server)), [null])
+        yield* start(deleted.backupId)
+        assert.lengthOf(
+          yield* runningBackupsEffect([reservation(server)], anyone),
+          0
+        )
+      })
+    )
+
+    // The one waiting leaves out what the settings said when it was made.
+    it.effect("is its own once what is left out has changed", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const exclude = (...patterns: ReadonlyArray<string>) =>
+          TestClock.adjust("1 minute").pipe(
+            Effect.andThen(
+              updateBackupExcludesEffect({
+                exclude: patterns,
+                relayId,
+                targetId: server,
+                targetKind: "instance",
+              })
+            )
+          )
+        yield* exclude("world/**")
+        yield* reserve(reservation(server))
+        yield* exclude()
+
+        const whole = reservation(server)
+        assert.deepStrictEqual(yield* reserve(whole), [null])
+        assert.deepStrictEqual(yield* reserve(reservation(server)), [
+          whole.backupId,
+        ])
+      })
+    )
+
+    // Away, the Relay may have made that one hours ago; one it never had is
+    // sent when it's back.
+    it.effect("is its own when the Relay is away and has that one", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const away = { ...anyone, connectedRelays: new Set<string>() }
+        const first = reservation(server)
+        yield* reserveAs(away, first)
+        assert.deepStrictEqual(yield* reserveAs(away, reservation(server)), [
+          first.backupId,
+        ])
+
+        const database = yield* Database
+        yield* database.execute(
+          "test",
+          `UPDATE ${databaseTable("backup_task")}
+              SET relay_updated_at_ms = 1 WHERE backup_id = ?`,
+          [first.backupId]
+        )
+        assert.deepStrictEqual(yield* reserve(reservation(server)), [
+          first.backupId,
+        ])
+        assert.deepStrictEqual(yield* reserveAs(away, reservation(server)), [
+          null,
+        ])
+      })
+    )
+
+    // Whoever may back up everything on a Relay needn't be able to see its
+    // Apps, and their backups with them.
+    it.effect("is its own for someone who can't see that one", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const appId = "c".repeat(12)
+        const asked = () =>
+          reservation(`${appId}/pgdata`, {
+            artifactKind: "tar_archive",
+            targetKind: "volume",
+          })
+        const sees = (reader: Partial<OverlapView["reader"]>): OverlapView => ({
+          ...anyone,
+          reader: {
+            allowedScopes: [],
+            appScopes: [],
+            isAdmin: false,
+            ...reader,
+          },
+        })
+        const relayBackups = sees({
+          allowedScopes: [
+            { relayId, resourceId: relayId, resourceType: "relay" },
+          ],
+        })
+        const theApp = sees({ appScopes: [{ appId, relayId }] })
+        const made = asked()
+        yield* reserve(made)
+
+        assert.deepStrictEqual(yield* reserveAs(theApp, asked()), [
+          made.backupId,
+        ])
+        assert.deepStrictEqual(yield* reserveAs(relayBackups, asked()), [null])
+
+        yield* start(made.backupId)
+        assert.lengthOf(yield* runningBackupsEffect([asked()], theApp), 1)
+        assert.lengthOf(yield* runningBackupsEffect([asked()], relayBackups), 0)
+      })
+    )
+
     // Volumes taken in one stopped window agree with each other. Given from
     // two windows, or one short of a member, they wouldn't.
     it.effect("is a stopped run's only when that takes exactly the same", () =>
@@ -287,6 +424,14 @@ describeMysql("A backup asked for that would keep the same as another", () => {
         assert.deepStrictEqual(
           yield* reserve(...stopped(media, uploads)),
           both.map(({ backupId }) => backupId)
+        )
+
+        // Cancelling one of them to start over would break the rest.
+        yield* Effect.forEach(both, ({ backupId }) => start(backupId))
+        assert.lengthOf(yield* runningBackupsEffect(stopped(media), anyone), 0)
+        assert.lengthOf(
+          yield* runningBackupsEffect(stopped(media, uploads), anyone),
+          2
         )
       })
     )

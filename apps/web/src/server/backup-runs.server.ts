@@ -23,6 +23,7 @@ import {
 import {
   runningBackupsEffect,
   type BackupWork,
+  type OverlapView,
   type SameBackup,
 } from "@/effect/backup-overlaps"
 import {
@@ -43,11 +44,12 @@ import {
   reconcileRelayBackups,
 } from "@/lib/backup-reconciliation"
 import type { BackupAction } from "@/lib/backup-target-permissions"
-import { relayRpc } from "@/lib/relay-connection"
+import { relayConnected, relayRpc } from "@/lib/relay-connection"
 import { activeRelay, type PersistedRelay } from "@/lib/relay-registry"
 import { readRelayVolumes } from "@/lib/volume-reads.server"
 import { backupStarters } from "@/server/backup-starters.server"
 import {
+  backupReader,
   requireAppsPermission,
   requireBackupTargetPermission,
 } from "@/server/backup-target-access.server"
@@ -177,6 +179,19 @@ export const hearOfBackupsEffect = Effect.fn("backups.hearFromRelays")(
       { concurrency: "unbounded", discard: true }
     )
 )
+
+// Which backups a run on these targets may be told of, or given.
+async function overlapView(
+  user: AuthenticatedUser,
+  targets: ReadonlyArray<Pick<BackupRunTarget, "relayId">>
+): Promise<OverlapView> {
+  return {
+    connectedRelays: new Set(
+      targets.map(({ relayId }) => relayId).filter(relayConnected)
+    ),
+    reader: await backupReader(user),
+  }
+}
 
 type Member = BackupWork &
   Pick<BackupCreateReservation, "artifactKind"> & { relay: PersistedRelay }
@@ -327,7 +342,8 @@ export async function createBackupRunHandler(
         name: data.name,
         requestedMaxBytes: null,
         taskId: randomUUID(),
-      }))
+      })),
+      await overlapView(user, data.targets)
     )
   )
   const reserved: Array<{
@@ -376,13 +392,14 @@ export async function getRunningBackupsHandler(
     await requireRunTargetPermission(user, target, "backup.create")
   }
   const work = data.targets.map((target) => runWork(data, target))
+  const view = await overlapView(user, data.targets)
   const running = await runAppEffect(
     "backups.running",
     Effect.gen(function* () {
-      const known = yield* runningBackupsEffect(work)
+      const known = yield* runningBackupsEffect(work, view)
       if (known.length > 0) return known
       yield* hearOfBackupsEffect(data.targets)
-      return yield* runningBackupsEffect(work)
+      return yield* runningBackupsEffect(work, view)
     })
   )
   const startedBy = await backupStarters(user, running)

@@ -59,20 +59,26 @@ export function useStartBackup({
         const found = await getRunningBackups({ data: request })
         if (found.length > 0) return { ask: found }
       }
+      // Made first, so the one running is given up only for one that will
+      // be: it waits in the Relay's queue until that one ends.
+      const started = await createBackupRun({ data: request })
       let uncancelled = 0
       if (choice === "replace") {
         const cancelled = await Promise.allSettled(
           running.map(({ backupId }) => cancelBackup({ data: { backupId } }))
         )
-        if (cancelled.some(({ status }) => status === "rejected")) {
+        const refused = cancelled.filter(({ status }) => status === "rejected")
+        if (refused.length > 0) {
           // One that finished by itself couldn't be cancelled either.
           const ids = new Set(running.map(({ backupId }) => backupId))
-          uncancelled = (await getRunningBackups({ data: request })).filter(
-            ({ backupId }) => ids.has(backupId)
-          ).length
+          uncancelled = await getRunningBackups({ data: request }).then(
+            (still) => still.filter(({ backupId }) => ids.has(backupId)).length,
+            // Theirs is made whatever this answers.
+            () => refused.length
+          )
         }
       }
-      return { started: await createBackupRun({ data: request }), uncancelled }
+      return { started, uncancelled }
     },
     onSuccess: async (result, { request, running = [] }) => {
       if (result.ask) {

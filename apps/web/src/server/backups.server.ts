@@ -9,7 +9,6 @@ import {
 import { readAppVolumes } from "@/lib/volume-reads.server"
 import {
   relaySnapshotSchema,
-  type AccessGrantScopeType,
   type BackupArtifactKind,
   type BackupDownloadFormat,
   type BackupTarget,
@@ -53,12 +52,11 @@ import {
   isPlatformAdmin,
   listUserGrants,
   requireRelayPermission,
-  type AccessGrant,
 } from "@/lib/access-control"
 import { hasBackupPermission } from "@/lib/backup-access"
-import { appBackupPermission } from "@/lib/backup-target-permissions"
 import { backupStarters } from "@/server/backup-starters.server"
 import {
+  backupReader,
   requireBackupTargetPermission,
   requireBackupTargetRestore,
 } from "@/server/backup-target-access.server"
@@ -132,13 +130,10 @@ export async function getBackupRunsPageHandler(
   const page = await runAppEffect(
     "backups.page",
     listBackupCatalogPageEffect({
-      ...(isPlatformAdmin(user)
-        ? { allowedScopes: [], appScopes: [] }
-        : backupReadableScopes(await listUserGrants(user.id))),
+      ...(await backupReader(user)),
       app: query.app ? await appBackupFilter(query.app, user.id) : null,
       cursor,
       direction: query.direction,
-      isAdmin: isPlatformAdmin(user),
       limit: backupRunsPageSize,
       scope: query.scope,
       search: query.search,
@@ -172,14 +167,11 @@ export async function getBackupRunForQueryHandler(
   const page = await runAppEffect(
     "backups.getForQuery",
     listBackupCatalogPageEffect({
-      ...(isPlatformAdmin(user)
-        ? { allowedScopes: [], appScopes: [] }
-        : backupReadableScopes(await listUserGrants(user.id))),
+      ...(await backupReader(user)),
       app: query.app ? await appBackupFilter(query.app, user.id) : null,
       backupId: data.backupId,
       cursor: null,
       direction: query.direction,
-      isAdmin: isPlatformAdmin(user),
       limit: 1,
       scope: query.scope,
       search: query.search,
@@ -1209,26 +1201,4 @@ async function appBackupFilter(
 
 async function requireBackupRelay(relayId: string): Promise<PersistedRelay> {
   return activeRelay(relayId)
-}
-
-// Backup grants live on Relays, game servers, and databases, never on one
-// App; an App's backups follow the App's own permissions.
-function backupReadableScopes(grants: ReadonlyArray<AccessGrant>) {
-  return {
-    allowedScopes: grants.filter(
-      (grant): grant is AccessGrant & { resourceType: AccessGrantScopeType } =>
-        grant.resourceType !== "app" && grantHasPermission(grant, "backup.read")
-    ),
-    appScopes: grants.flatMap((grant) =>
-      (grant.resourceType === "relay" || grant.resourceType === "app") &&
-      grantHasPermission(grant, appBackupPermission("backup.read"))
-        ? [
-            {
-              appId: grant.resourceType === "app" ? grant.resourceId : null,
-              relayId: grant.relayId,
-            },
-          ]
-        : []
-    ),
-  }
 }

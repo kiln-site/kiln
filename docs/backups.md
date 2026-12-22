@@ -147,7 +147,7 @@ let go, and the database would end one. `hearth.database.deadlocks`, by
 
 Two backups are the same when they take the same target, the same way (full or
 incremental, live or stopped) and to the same destinations. One is enough, so
-the same backup is never waiting twice for one target:
+one waiting is shared rather than made twice:
 
 | The same backup is | Asked for by a person | Due on a schedule |
 | --- | --- | --- |
@@ -162,6 +162,21 @@ made. A schedule's is made in the Relay's journal
 busy: it is while it has a create queued or running, so a backup that breaks
 leaves nothing to clear.
 
+Someone who starts theirs instead has it reserved first, and only then is the
+running one cancelled, so a refusal never costs them both.
+
+A person is given, or told of, only a backup that would do for the one they
+asked for. When Hearth can't be sure, it makes another:
+
+- One being deleted won't be kept.
+- One Hearth made leaves out what the target's settings said then. One from
+  before those last changed (`backup_policy.updated_at`) may leave out
+  something else.
+- While Hearth isn't connected to the Relay, one the Relay has said it has
+  may have started, or finished, long ago. One it never had is still waiting.
+- One they can't see on the Backups page is never named to them
+  (`visibleBackupsSql`).
+
 A Relay makes its schedules' backups itself and Hearth hears of them when it
 next asks. So when Hearth knows of no such backup running, it asks the Relay
 before it says so, for up to two seconds (`hearOfBackupsEffect`). A Relay that
@@ -170,11 +185,11 @@ schedule ask in the same moment, two may be made, which run one after the
 other.
 
 A backup before a restore or a deletion is never shared, since it has to hold
-what was there at that moment. The backups of a stopped batch are shared only
-when another batch of the Relay takes exactly the same ones, since they agree
-with each other only within one stopped window. A backup the Relay makes for a
-schedule leaves nothing out, so where the target has exclusions, a person's
-is a different backup.
+what was there at that moment. The backups of a stopped batch are shared, or
+offered to be cancelled, only when another batch of the Relay takes exactly
+the same ones, since they agree with each other only within one stopped
+window. A backup the Relay makes for a schedule leaves nothing out, so where
+the target has exclusions, a person's is a different backup.
 
 ## Catalog and policy
 
