@@ -143,6 +143,10 @@ async function manager(
         queue.run(
           queue.store.cancelBackupTask(taskId, Date.now(), undefined, code)
         ),
+      fail: ({ taskId }: RelayBackupTask) =>
+        queue.run(
+          queue.store.failBackupTask(taskId, "It went wrong", Date.now())
+        ),
       finish: ({ taskId }: RelayBackupTask) =>
         queue.run(
           queue.store.completeBackupTask(taskId, { warnings: [] }, Date.now())
@@ -766,6 +770,84 @@ describe("Relay scheduled backups that overlap", () => {
     expect((await nextBackup(queue)).input).toMatchObject({
       reason: "scheduled",
     })
+  })
+
+  // An App's files and its database agree only within one stopped window, so
+  // no part of a schedule may come from another batch than the rest.
+  it("take a stopped batch of their own whole when part of the one they share is cancelled", async () => {
+    const site = "a".repeat(12)
+    const uploads = "2".repeat(40)
+    const database = "d".repeat(12)
+    const { queue, schedules } = await manager({
+      findInstance: async () => ({}),
+      listAppIds: async () => new Set([site]),
+      listDatabaseIds: async () => new Set([database]),
+    })
+    const stopped = (id: string, actionId: string): RelayScheduleProjection => {
+      const local = {
+        destination: { kind: "local" as const },
+        mode: "full" as const,
+      }
+      return {
+        ...projection,
+        actions: [
+          {
+            consistency: "stopped",
+            destination: { kind: "local" },
+            executions: [
+              {
+                ...local,
+                appIds: [site],
+                targetId: uploads,
+                targetKind: "volume",
+              },
+              { ...local, targetId: database, targetKind: "database" },
+            ],
+            id: actionId,
+            mode: "full",
+            name: "Stopped",
+            type: "backup",
+          },
+        ],
+        id,
+        targets: [
+          { id: site, kind: "app", name: "Site", relayId: "relay-a" },
+          { id: database, kind: "database", name: "Site", relayId: "relay-a" },
+        ],
+      }
+    }
+    const nightly = stopped(projection.id, localBackup.id)
+    const weekly = stopped(other.id, other.actions[0]!.id)
+    await schedules.apply(nightly)
+    await schedules.apply(weekly)
+    await run(schedules, nightly)
+    await settle()
+    await run(schedules, weekly)
+    await settle()
+    const batch = async () => {
+      const tasks = [await nextBackup(queue), await nextBackup(queue)]
+      const of = (kind: string) =>
+        tasks.find(({ input }) => input.target.kind === kind)!
+      return { database: of("database"), files: of("volume") }
+    }
+
+    const shared = await batch()
+    await queue.finish(shared.files)
+    await settle()
+    await queue.cancel(shared.database)
+    const own = await batch()
+    await queue.finish(own.database)
+    await queue.fail(own.files)
+
+    await advanceUntil(async () => {
+      const [first] = (await schedules.overview([weekly.id])).runs
+      expect(
+        first?.targetRuns.map(({ status, target }) => [target.kind, status])
+      ).toEqual([
+        ["app", "failed"],
+        ["database", "succeeded"],
+      ])
+    }, 500)
   })
 
   // It holds the server as it was before the stop, still being written to.

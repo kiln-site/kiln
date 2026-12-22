@@ -152,6 +152,7 @@ const server = "1".repeat(12)
 const otherServer = "2".repeat(12)
 const storageId = "d".repeat(12)
 const volume = "3".repeat(40)
+const otherVolume = "5".repeat(40)
 const database = "4".repeat(12)
 const scheduleId = "33333333-3333-4333-8333-333333333333"
 const weeklyId = "66666666-6666-4666-8666-666666666666"
@@ -197,6 +198,7 @@ const schedule: ScheduleDefinition = {
   targets: [
     { id: server, kind: "instance", name: "Lobby", relayId },
     { id: volume, kind: "volume", name: "Media", relayId },
+    { id: otherVolume, kind: "volume", name: "Uploads", relayId },
     { id: database, kind: "database", name: "Shop", relayId },
     { id: relayId, kind: "relay", name: "Kiln", relayId },
   ],
@@ -496,6 +498,20 @@ describeMysql("A schedule's backups to a bucket", () => {
           assert.strictEqual(
             takenOf(shared, alone).backupId,
             takenOf(beside, alone).backupId
+          )
+
+          // Asked again, as by each App that uses it, it's still that one, and
+          // what was made beside it still its own.
+          const both: Array<Member> = [
+            alone,
+            { targetId: otherVolume, targetKind: "volume" },
+          ]
+          const some = yield* asWeekly({ members: both, together: true })
+          const again = yield* asWeekly({ members: both, together: true })
+          assert.deepStrictEqual(again, some)
+          assert.deepStrictEqual(
+            both.map((of) => takenOf(again, of).shared),
+            [true, false]
           )
 
           // A night later that one still waits, made to leave out what is now

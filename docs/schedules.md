@@ -184,6 +184,11 @@ up never reports a backup begun while it was running. If someone cancels a
 backup two schedules wait for, the one that queued it reports it cancelled and
 the other makes its own. One that runs out of time fails both.
 
+Backups taken together while Apps are stopped agree only with each other, so a
+step shares all of them or none, for all its targets. It takes them as shared
+only once every one has ended, and makes a whole batch of its own if any was
+cancelled.
+
 A failed step stops that target's later steps, which are recorded as
 `not_run`. With **Continue on failure** on, they run anyway, and the target
 keeps its first failure as its error. A target that no longer exists has

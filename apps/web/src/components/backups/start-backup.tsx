@@ -136,8 +136,8 @@ function startedToast(
       ? []
       : [
           uncancelled === 1
-            ? "The running backup couldn’t be cancelled, so yours starts after it."
-            : `${uncancelled} running backups couldn’t be cancelled, so yours start after them.`,
+            ? "The running backup wasn’t cancelled."
+            : `${uncancelled} running backups weren’t cancelled.`,
         ]
   if (first && waiting.length === backupIds.length) {
     const one = waiting.length === 1

@@ -1311,16 +1311,26 @@ export const reserveScheduledBucketBackupsEffect = Effect.fn(
             reason: "The backup destination is unavailable",
           })
         }
-        const [taken] = yield* transaction.queryRows<RowDataPacket>(
-          `SELECT id FROM ${databaseTable("backup")}
-            WHERE id IN (${input.backups.map(() => "?").join(", ")})
-            LIMIT 1`,
-          input.backups.map(({ backupId }) => backupId)
+        const held = new Set(
+          (yield* transaction.queryRows<{ id: string } & RowDataPacket>(
+            `SELECT id FROM ${databaseTable("backup")}
+              WHERE id IN (${input.backups.map(() => "?").join(", ")})`,
+            input.backups.map(({ backupId }) => backupId)
+          )).map(({ id }) => id)
         )
-        const shared =
-          taken || input.shareSince === null
-            ? asked.map(() => null)
+        // What an earlier ask of this run made stays its own: each of a live
+        // batch, but a stopped one whole.
+        const wholeBatchHeld = input.backups.some(
+          ({ backupId, consistency }) =>
+            consistency === "stopped" && held.has(backupId)
+        )
+        const same =
+          input.shareSince === null || wholeBatchHeld
+            ? []
             : yield* backupsSinceDue(transaction, asked, input.shareSince)
+        const shared = input.backups.map(({ backupId }, index) =>
+          held.has(backupId) ? null : (same[index] ?? null)
+        )
         const made: Array<string> = []
         for (const [index, backup] of input.backups.entries()) {
           if (shared[index]) continue

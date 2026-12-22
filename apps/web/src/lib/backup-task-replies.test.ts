@@ -123,11 +123,20 @@ vi.mock("@/lib/realtime-source.server", () => ({
   publishRealtimeChange: () => undefined,
 }))
 
-afterAll(() => disposeAppRuntime())
+afterAll(() => {
+  vi.useRealTimers()
+  return disposeAppRuntime()
+})
 
 // Two manual backups on the Relay, each with its create.
 const seed = (status: "queued" | "running") =>
   Effect.gen(function* () {
+    // Hearth goes over a Relay's backups again a second after a pass, which
+    // here would be during another test, so the clock that starts those
+    // stands still.
+    if (!vi.isFakeTimers()) {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    }
     yield* resetDatabase
     yield* insertRelay(relayId, { enabled: 1 })
     for (const [index, ids] of [first, second].entries()) {
