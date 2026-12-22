@@ -299,16 +299,16 @@ const ActivityRefresher = React.memo(function ActivityRefresher({
   const filters = useActivityFilters(filterStore)
   const queryClient = useQueryClient()
   React.useEffect(() => {
-    const refresh = () =>
+    const refresh = (isOpening: boolean) =>
       forkPromise(
-        () => refreshStaleActivity(queryClient, filters),
+        () => refreshStaleActivity(queryClient, filters, { isOpening }),
         (cause) => {
           console.warn("[Kiln activity] Could not read new activity", { cause })
         }
       )
-    refresh()
+    refresh(true)
     return focusManager.subscribe((isFocused) => {
-      if (isFocused) refresh()
+      if (isFocused) refresh(false)
     })
   }, [filters, queryClient])
   return null

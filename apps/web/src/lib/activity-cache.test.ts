@@ -165,6 +165,24 @@ test("a list shows what a change that finished replaced only until then", async 
   expect(shown()).toBe("b1005 a990 c970")
 })
 
+test("a list that's opened again leaves out what a long change replaced", async () => {
+  const client = new QueryClient()
+  const { close, loadMore } = await open({}, client)
+  await loadMore()
+
+  // Longer ago than a refresh looks back over.
+  hearth.events = hearth.events.filter(({ id }) => id !== "b400")
+  happened(1010, "b1005")
+  await refreshActivity(client)
+  close()
+  await refreshActivity(client)
+  const { shown } = await open({}, client)
+  await refreshStaleActivity(client, {}, { isOpening: true })
+
+  // As far as it was scrolled, all the same.
+  expect(shown()).toBe("b1005 a990 b980 c970 a500 c300")
+})
+
 test("a list too far behind starts again from the newest page", async () => {
   const { client, shown, loadMore } = await open()
   await loadMore()
@@ -380,7 +398,7 @@ test("a list left while it's refreshed isn't missing what happened meanwhile", a
 
   // Opened again right away, before it counts as stale.
   const { shown } = await open({}, client)
-  await refreshStaleActivity(client, {})
+  await refreshStaleActivity(client, {}, { isOpening: true })
   expect(shown()).toMatch(/^b1005 /u)
 })
 
@@ -435,10 +453,11 @@ test("a list is never missing an event, or shows one twice, however it got there
       return relay
     }
     for (let count = random(30); count > 0; count -= 1) record()
-    const { client, close, list, loadMore, rows } = await open()
+    const opened = await open()
+    const { client, close, loadMore, rows } = opened
     const ids = () => rows().map(({ id }) => id)
-    const expectWhole = () => {
-      const shown = ids()
+    const expectWhole = ({ list, rows } = opened) => {
+      const shown = rows().map(({ id }) => id)
       const { copiedAt } = hearth
       const all = hearth.events
         .filter(
@@ -500,6 +519,19 @@ test("a list is never missing an event, or shows one twice, however it got there
     }
     await Promise.all(running)
     expectWhole()
+
+    // A change that ran for hours replaces what's long past a refresh, and a
+    // list that's opened again catches up with it.
+    const old = hearth.events.filter(
+      ({ at }) => at > hearth.now - 1400 * minute
+    )
+    const replaced = old[random(old.length || 1)]
+    hearth.events = hearth.events.filter((one) => one !== replaced)
     close()
+    await refreshActivity(client)
+    const reopened = await open({}, client)
+    await refreshStaleActivity(client, {}, { isOpening: true })
+    expectWhole(reopened)
+    reopened.close()
   }
 })

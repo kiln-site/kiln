@@ -33,9 +33,10 @@ const activityStaleMs = 10_000
 // How far a Relay's clock may be behind Hearth's.
 const clockMarginMs = 60_000
 // A change that finished takes the place of what its Relay recorded while it
-// ran, so a refresh reads the newest rows again too, if they're this recent.
-const recentRows = 40
-const recentMs = 60 * 60_000
+// ran, so a refresh reads the newest rows again too, as long as they're recent.
+// A list that's opened again goes further back, for changes that ran for longer.
+const recent = { ms: 60 * 60_000, rows: 40 }
+const recentWhenOpened = { ms: 24 * 60 * 60_000, rows: 200 }
 // Once it has read more new rows than this and there are more to come, a
 // list starts again from the newest.
 const maximumNewRows = 200
@@ -120,7 +121,8 @@ export async function refreshActivity(
 /** Brings one shown list up to date, if it may have missed something. */
 export async function refreshStaleActivity(
   queryClient: QueryClient,
-  filters: ActivityFilters
+  filters: ActivityFilters,
+  { isOpening }: { readonly isOpening: boolean }
 ): Promise<void> {
   const { queryKey } = activityInfiniteQueryOptions(filters)
   const query = queryClient.getQueryCache().find({ exact: true, queryKey })
@@ -129,7 +131,7 @@ export async function refreshStaleActivity(
     query.state.isInvalidated ||
     Date.now() - query.state.dataUpdatedAt > activityStaleMs
   ) {
-    await readNewActivity(queryClient, query)
+    await readNewActivity(queryClient, query, isOpening)
   }
 }
 
@@ -137,17 +139,22 @@ function loadedActivity(query: Query): ActivityPages | undefined {
   return query.state.data as ActivityPages | undefined
 }
 
-const refreshes = new WeakMap<Query, { again: boolean; done: Promise<void> }>()
+const refreshes = new WeakMap<
+  Query,
+  { again: boolean; done: Promise<void>; isOpening: boolean }
+>()
 
 // One refresh of a list at a time, so an older answer can't land on a newer
 // one. What happens meanwhile is read once more after it, however much that is.
 function readNewActivity(
   queryClient: QueryClient,
-  query: Query
+  query: Query,
+  isOpening = false
 ): Promise<void> {
   const running = refreshes.get(query)
   if (running) {
     running.again = true
+    running.isOpening ||= isOpening
     return running.done
   }
   const filters = query.queryKey[2] as ActivityFilters
@@ -157,19 +164,21 @@ function readNewActivity(
       () => query.fetch(),
       () => undefined
     )
-  const refresh = { again: true, done: Promise.resolve() }
+  const refresh = { again: true, done: Promise.resolve(), isOpening }
   const finish = () => {
     if (refreshes.get(query) === refresh) refreshes.delete(query)
   }
   const read = async () => {
     while (refresh.again) {
+      const again = refresh.isOpening ? recentWhenOpened : recent
       refresh.again = false
+      refresh.isOpening = false
       while (isFetching()) await fetched()
       const before = loadedActivity(query)
       const newer =
         before &&
         !outdated.has(before.pages[0]!) &&
-        (await readSince(filters, before))
+        (await readSince(filters, before, again))
       // A read under way, of the first page or the next, would write over this.
       while (isFetching()) await fetched()
       // Forgotten meanwhile, it may be another list by now.
@@ -206,19 +215,20 @@ interface NewActivity {
 }
 
 /**
- * Reads what a list may be missing, or null when that's too much. A Relay
- * that's away doesn't hold the others back to when it left. Once it answers
- * again, what it recorded since then is read too.
+ * Reads what a list may be missing, and its recent rows again, or null when
+ * that's too much. A Relay that's away doesn't hold the others back to when it
+ * left. Once it answers again, what it recorded since then is read too.
  */
 async function readSince(
   filters: ActivityFilters,
-  list: ActivityPages
+  list: ActivityPages,
+  again: typeof recent
 ): Promise<NewActivity | null> {
   const newest = list.pages[0]!
   const readTo = relaysReadTo(list)
   const loaded = list.pages.flatMap(({ items }) => items)
   const known = new Set(loaded.map(({ id }) => id))
-  const recent = loaded.at(recentRows - 1)
+  const lastAgain = loaded.at(again.rows - 1)?.occurredAt ?? 0
   let { readFrom } = newest
   while (true) {
     const expected = new Set(
@@ -231,7 +241,7 @@ async function readSince(
     const from = Math.max(
       Math.min(
         since - clockMarginMs,
-        Math.max(recent?.occurredAt ?? 0, since - recentMs),
+        Math.max(lastAgain, since - again.ms),
         filters.to ? Date.parse(filters.to) : Infinity
       ),
       filters.from ? Date.parse(filters.from) : 0,
