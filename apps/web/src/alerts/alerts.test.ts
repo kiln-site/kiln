@@ -459,7 +459,8 @@ describeMysql("alerts", () => {
             })
           ),
         ])
-        // Told as an administrator, and looking as a person now.
+        // Told while they could update it, or as an administrator who looks
+        // as a person now.
         for (const id of ["reader", "updater"])
           yield* notifyUsersEffect([id], `told:${id}`, {
             alertId: randomUUID(),
@@ -470,10 +471,12 @@ describeMysql("alerts", () => {
             resource: { ...resource, type: "relay" },
             version: "2.0.0",
           })
-        const personal = (id: string) =>
-          inbox({ ...person(id), adminView: "personal" })
-        assert.deepStrictEqual(yield* personal("reader"), [])
-        assert.strictEqual((yield* personal("updater")).length, 1)
+        for (const view of [undefined, "personal"] as const) {
+          const seen = (id: string) =>
+            inbox({ ...person(id), ...(view && { adminView: view }) })
+          assert.deepStrictEqual(yield* seen("reader"), [])
+          assert.strictEqual((yield* seen("updater")).length, 1)
+        }
         const kinds = (id: string) =>
           Effect.map(
             listAlertsEffect(person(id), { state: "resolved" }),

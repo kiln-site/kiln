@@ -5,6 +5,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect, Option, Predicate, Schema } from "effect"
 
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { isPlatformAdmin } from "@/lib/permissions"
 import { loadResourceGrantsEffect } from "@/lib/resource-permissions"
 import { Database } from "@/effect/database"
 import { alertPermission, alertResource } from "@/lib/alerts"
@@ -495,7 +496,10 @@ export function publishNotificationChange(userIds: ReadonlyArray<string>) {
   })
 }
 
-type InboxViewer = Pick<AuthenticatedUser, "id" | "adminView">
+type InboxViewer = Pick<
+  AuthenticatedUser,
+  "id" | "adminView" | "isDevelopmentBypass" | "role"
+>
 
 /**
  * What the user can read by their own grants, whatever their role: on whole
@@ -526,14 +530,21 @@ export const readableResourcesEffect = Effect.fnUntraced(function* (
   }
 })
 
-// Invitations, removals and transfers are addressed to the person. Other
-// alerts may have arrived solely because they administer the platform.
-const personalInbox = Effect.fnUntraced(function* (
-  userId: string,
+// An alert shows only to those who may still see it, as on the Alerts page.
+// The rest was news to whoever got it, but in an administrator's personal view
+// it may have arrived solely because they run Kiln, other than invitations,
+// removals and transfers, which are addressed to the person.
+const inboxOf = Effect.fnUntraced(function* (
+  user: InboxViewer,
   rows: KilnNotification[]
 ) {
-  if (!rows.length) return rows
-  const { holds } = yield* readableResourcesEffect(userId)
+  const personal = user.adminView === "personal"
+  if (
+    isPlatformAdmin(user) ||
+    !rows.some(({ content }) => personal || isAlertContent(content))
+  )
+    return rows
+  const { holds } = yield* readableResourcesEffect(user.id)
   const readable = (resource: NotificationResource) =>
     holds(resource, `${resource.type}.read`)
   return rows.filter(({ content }) => {
@@ -544,6 +555,7 @@ const personalInbox = Effect.fnUntraced(function* (
         holds(resource, alertPermission(content.kind, resource.type))
       )
     }
+    if (!personal) return true
     switch (content.kind) {
       case "access.invited":
       case "access.removed":
@@ -574,7 +586,8 @@ const personalInbox = Effect.fnUntraced(function* (
  * expired never offers Accept and Decline.
  */
 export const listNotificationsEffect = Effect.fn("notifications.list")(
-  function* ({ id: userId, adminView }: InboxViewer) {
+  function* (user: InboxViewer) {
+    const userId = user.id
     const database = yield* Database
     const rows = yield* database.queryRows<NotificationRow>(
       "notifications.list",
@@ -599,8 +612,7 @@ export const listNotificationsEffect = Effect.fn("notifications.list")(
           ]
         : []
     })
-    const notifications =
-      adminView === "personal" ? yield* personalInbox(userId, decoded) : decoded
+    const notifications = yield* inboxOf(user, decoded)
     const outcomes = yield* invitationOutcomesEffect(
       userId,
       notifications.flatMap(({ content }) =>
