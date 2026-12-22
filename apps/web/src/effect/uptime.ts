@@ -1,6 +1,5 @@
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
-import { z } from "zod"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { retryDeadlocks } from "@/effect/database-deadlocks"
@@ -111,28 +110,20 @@ export const uptimeMonitorsEffect = Effect.fnUntraced(function* () {
   )
 })
 
-// Each on its own, so one that can't be read doesn't undo the others.
-const { shape } = uptimePreferencesSchema
-const savedPreferencesSchema = z.object({
-  failures: shape.failures.catch(uptimePreferenceDefaults.failures),
-  intervalSeconds: shape.intervalSeconds.catch(
-    uptimePreferenceDefaults.intervalSeconds
-  ),
-  kilnRelays: shape.kilnRelays.catch(uptimePreferenceDefaults.kilnRelays),
-  relays: shape.relays.catch(uptimePreferenceDefaults.relays),
-})
-
 interface PreferencesRow extends RowDataPacket {
   setting_value: unknown
 }
 
-const readPreferences = (value: unknown): UptimePreferences =>
-  value === null || value === undefined
-    ? uptimePreferenceDefaults
-    : savedPreferencesSchema.parse(
-        // MariaDB gives JSON as text.
-        typeof value === "string" ? JSON.parse(value) : value
-      )
+function readPreferences(value: unknown): UptimePreferences {
+  if (value === null || value === undefined) return uptimePreferenceDefaults
+  // MariaDB gives JSON as text.
+  const saved: unknown = typeof value === "string" ? JSON.parse(value) : value
+  const read = uptimePreferencesSchema.safeParse(saved)
+  // Nobody who can't be read has said Kiln's Relays may check for them.
+  return read.success
+    ? read.data
+    : { ...uptimePreferenceDefaults, kilnRelays: false }
+}
 
 /** How someone wants the Apps they own checked. */
 export const uptimePreferencesEffect = Effect.fn("uptime.preferences")(
