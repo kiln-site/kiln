@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Effect, Exit } from "effect"
 import { logException } from "@workspace/telemetry"
 
 import {
@@ -112,137 +112,137 @@ type ReconcileOptions = {
  * sent, each on its own, so one Hearth can't send never holds up the rest.
  */
 // Untraced: each caller runs it in a `Backups.reconcileRelay` span of its own.
-const reconcileRelayBackupsEffect = Effect.fnUntraced(
-  function* (
-    relay: PersistedRelay,
-    subject?: string,
-    options: ReconcileOptions = {}
-  ) {
-    yield* Effect.annotateCurrentSpan({ "relay.id": relay.id })
-    // Hearth's own unfinished tasks are asked after by ID on every page, so
-    // what the Relay holds under each is known whatever changed when.
-    const asked = yield* unfinishedBackupTaskIdsEffect(relay.id)
-    const askedIds = new Set(asked)
-    const readAt = options.rescan
-      ? null
-      : yield* backupTasksReadAtEffect(relay.id)
-    let after: BackupTaskListCursor | undefined =
-      readAt === null
-        ? undefined
-        : { taskId: "", updatedAt: Math.max(0, readAt - READ_AGAIN_MS) }
-    const relayTasksById = new Map<string, RelayBackupTaskReport>()
-    const changed: Array<RelayBackupTaskReport> = []
-    let current: ReadonlyArray<RelayBackupTaskReport> = []
-    let read = 0
-    let pages = 0
-    for (;;) {
-      const page = backupTaskListResponseSchema.parse(
-        yield* promiseEffect(() =>
-          relayRpc(
-            relay,
-            "backup.task.list",
-            { ...(after ? { after } : {}), taskIds: asked },
-            15_000,
-            subject
-          )
+const reconcileRelayBackupsEffect = Effect.fnUntraced(function* (
+  relay: PersistedRelay,
+  subject?: string,
+  options: ReconcileOptions = {}
+) {
+  yield* Effect.annotateCurrentSpan({ "relay.id": relay.id })
+  // Hearth's own unfinished tasks are asked after by ID on every page, so
+  // what the Relay holds under each is known whatever changed when.
+  const asked = yield* unfinishedBackupTaskIdsEffect(relay.id)
+  const askedIds = new Set(asked)
+  const readAt = options.rescan
+    ? null
+    : yield* backupTasksReadAtEffect(relay.id)
+  let after: BackupTaskListCursor | undefined =
+    readAt === null
+      ? undefined
+      : { taskId: "", updatedAt: Math.max(0, readAt - READ_AGAIN_MS) }
+  const relayTasksById = new Map<string, RelayBackupTaskReport>()
+  const changed: Array<RelayBackupTaskReport> = []
+  let current: ReadonlyArray<RelayBackupTaskReport> = []
+  let read = 0
+  let pages = 0
+  for (;;) {
+    const page = backupTaskListResponseSchema.parse(
+      yield* promiseEffect(() =>
+        relayRpc(
+          relay,
+          "backup.task.list",
+          { ...(after ? { after } : {}), taskIds: asked },
+          15_000,
+          subject
         )
       )
-      pages += 1
-      read += page.changed.length
-      changed.push(...(yield* applied(relay, page.changed)))
-      for (const task of page.changed) relayTasksById.set(task.taskId, task)
-      // Applied, so the next pass can start after them.
-      const newest = page.changed.at(-1)
-      if (newest) yield* markBackupTasksReadEffect(relay.id, newest.updatedAt)
-      current = page.current
-      if (!page.next) break
-      after = page.next
-    }
-    // What's still queued or running, and what Hearth asked after, as the
-    // last page found it. Applied whatever a page showed of them: one that
-    // ended the moment its page read it is caught here.
-    changed.push(...(yield* applied(relay, current)))
-    for (const task of current) relayTasksById.set(task.taskId, task)
-    yield* stopCreatesOfDeletedBackups(relay, {
-      asked: askedIds,
-      current,
-      held: relayTasksById,
-      subject,
-    })
-    const dispatchable = yield* listDispatchableBackupTasksEffect(relay.id)
-    let pending = 0
-    // Tasks queued after this pass asked the Relay about Hearth's: what it
-    // holds under their IDs isn't known yet, so the next pass sends them.
-    let deferred = 0
-    for (const task of dispatchable) {
-      if (task.kind === "undispatchable") {
-        yield* settleUndispatchable(relay, task.taskId, task.backupId, {
-          code: "invalid_backup_destination",
-          reason: task.reason,
-        })
-        continue
-      }
-      const relayTask = relayTasksById.get(task.taskId)
-      if (!relayTask && !askedIds.has(task.taskId)) {
-        deferred += 1
-        continue
-      }
-      // The Relay holds another task under this one's ID, for another
-      // backup, kind or resource: this one never arrived, and sending it
-      // would only be refused. It is settled, saying so, rather than tried
-      // on every pass.
-      if (relayTask && !relayHoldsTask(relayTask, task)) {
-        yield* settleUndispatchable(relay, task.taskId, task.backupId, {
-          code: "task_identity_conflict",
-          reason: "The Relay holds a different backup task under this task's ID",
-        })
-        continue
-      }
-      if (relayTask && !relayTask.inputRefreshRequired) continue
-      pending += 1
-      // Each on its own: one that fails is logged and tried again on the
-      // next pass, or settled if it never can be sent.
-      yield* dispatchBackupTaskEffect(relay, task, subject).pipe(
-        Effect.withSpan("Backups.dispatch"),
-        Effect.catch((cause) =>
-          // Settled already, with a warning saying so.
-          isSettled(cause)
-            ? Effect.void
-            : logException(cause, {
-                operation: "Backups.dispatch",
-                attributes: dispatchAttributes(relay, task),
-              })
-        )
-      )
-    }
-    yield* Effect.annotateCurrentSpan({
-      "backup.tasks.read": read,
-      "backup.tasks.pages": pages,
-      "backup.tasks.current": current.length,
-      "backup.tasks.changed": changed.length,
-      "backup.tasks.dispatched": pending,
-      "backup.tasks.deferred": deferred,
-    })
-    if (
-      pending > 0 ||
-      deferred > 0 ||
-      current.some(
-        (task) => task.status === "queued" || task.status === "running"
-      )
-    ) {
-      scheduleBackupReconciliation(relay, subject)
-    }
+    )
+    pages += 1
+    read += page.changed.length
+    changed.push(...(yield* applied(relay, page.changed)))
+    for (const task of page.changed) relayTasksById.set(task.taskId, task)
+    // Applied, so the next pass can start after them.
+    const newest = page.changed.at(-1)
+    if (newest) yield* markBackupTasksReadEffect(relay.id, newest.updatedAt)
+    current = page.current
+    if (!page.next) break
+    after = page.next
   }
-)
+  // What's still queued or running, and what Hearth asked after, as the
+  // last page found it. Applied whatever a page showed of them: one that
+  // ended the moment its page read it is caught here.
+  changed.push(...(yield* applied(relay, current)))
+  for (const task of current) relayTasksById.set(task.taskId, task)
+  yield* stopCreatesOfDeletedBackups(relay, {
+    asked: askedIds,
+    current,
+    held: relayTasksById,
+    subject,
+  })
+  const dispatchable = yield* listDispatchableBackupTasksEffect(relay.id)
+  let pending = 0
+  // Tasks queued after this pass asked the Relay about Hearth's: what it
+  // holds under their IDs isn't known yet, so the next pass sends them.
+  let deferred = 0
+  for (const task of dispatchable) {
+    if (task.kind === "undispatchable") {
+      yield* settleUndispatchable(relay, task.taskId, task.backupId, {
+        code: "invalid_backup_destination",
+        reason: task.reason,
+      })
+      continue
+    }
+    const relayTask = relayTasksById.get(task.taskId)
+    if (!relayTask && !askedIds.has(task.taskId)) {
+      deferred += 1
+      continue
+    }
+    // The Relay holds another task under this one's ID, for another
+    // backup, kind or resource: this one never arrived, and sending it
+    // would only be refused. It is settled, saying so, rather than tried
+    // on every pass.
+    if (relayTask && !relayHoldsTask(relayTask, task)) {
+      yield* settleUndispatchable(relay, task.taskId, task.backupId, {
+        code: "task_identity_conflict",
+        reason: "The Relay holds a different backup task under this task's ID",
+      })
+      continue
+    }
+    if (relayTask && !relayTask.inputRefreshRequired) continue
+    pending += 1
+    // Each on its own: one that fails is logged and tried again on the
+    // next pass, or settled if it never can be sent.
+    yield* dispatchBackupTaskEffect(relay, task, subject).pipe(
+      Effect.withSpan("Backups.dispatch"),
+      Effect.catch((cause) =>
+        // Settled already, with a warning saying so.
+        isSettled(cause)
+          ? Effect.void
+          : logException(cause, {
+              operation: "Backups.dispatch",
+              attributes: dispatchAttributes(relay, task),
+            })
+      )
+    )
+  }
+  yield* Effect.annotateCurrentSpan({
+    "backup.tasks.read": read,
+    "backup.tasks.pages": pages,
+    "backup.tasks.current": current.length,
+    "backup.tasks.changed": changed.length,
+    "backup.tasks.dispatched": pending,
+    "backup.tasks.deferred": deferred,
+  })
+  if (
+    pending > 0 ||
+    deferred > 0 ||
+    current.some(
+      (task) => task.status === "queued" || task.status === "running"
+    )
+  ) {
+    scheduleBackupReconciliation(relay, subject)
+  }
+})
 
 // Applies a page of what a Relay reports, and follows up on what changed
 // at once, page by page, so a later page that fails can't keep the news of an
-// earlier one from those watching, or a finished backup from its checks.
+// earlier one from those watching, or a finished backup from its checks. The
+// same goes for a report that fails: each is saved on its own, and no later
+// pass would find the ones beside it changed.
 const applied = Effect.fnUntraced(function* (
   relay: PersistedRelay,
   tasks: ReadonlyArray<RelayBackupTaskReport>
 ) {
-  const changed = yield* reconcileTasks(relay, tasks)
+  const { changed, failed } = yield* reconcileTasks(relay, tasks)
   publishBackupChanges(
     relay.id,
     changed.map((task) => task.backupId)
@@ -263,6 +263,7 @@ const applied = Effect.fnUntraced(function* (
     )
     requestBackupRetention()
   }
+  if (failed) return yield* Effect.failCause(failed.cause)
   return changed
 })
 
@@ -272,7 +273,7 @@ const applied = Effect.fnUntraced(function* (
 // each other. Those run again one at a time, where none is left to wait on
 // another: without that the pass failed the same way every time, and none of
 // a batch was ever cataloged. Answers the tasks whose report changed Hearth's
-// records.
+// records, and the first failure: one that fails doesn't stop the others.
 const reconcileTasks = Effect.fnUntraced(function* (
   relay: PersistedRelay,
   tasks: ReadonlyArray<RelayBackupTaskReport>
@@ -284,23 +285,33 @@ const reconcileTasks = Effect.fnUntraced(function* (
         Effect.map((updated) => ({ ended: false, task, updated })),
         Effect.catchIf(isDeadlock, () =>
           Effect.succeed({ ended: true, task, updated: false })
-        )
+        ),
+        Effect.exit
       ),
     { concurrency: 8 }
   )
   const again = yield* Effect.forEach(
-    settled.filter(({ ended }) => ended),
-    ({ task }) =>
+    settled.flatMap((outcome) =>
+      Exit.isSuccess(outcome) && outcome.value.ended ? [outcome.value.task] : []
+    ),
+    (task) =>
       reconcileBackupTaskEffect(task, relay.id).pipe(
         // Another pass may still be cataloging beside this one.
         Effect.retry({ times: 3, while: isDeadlock }),
-        Effect.map((updated) => ({ task, updated }))
+        Effect.map((updated) => ({ task, updated })),
+        Effect.exit
       ),
     { concurrency: 1 }
   )
-  return [...settled, ...again].flatMap(({ task, updated }) =>
-    updated ? [task] : []
-  )
+  const outcomes = [...settled, ...again]
+  return {
+    changed: outcomes.flatMap((outcome) =>
+      Exit.isSuccess(outcome) && outcome.value.updated
+        ? [outcome.value.task]
+        : []
+    ),
+    failed: outcomes.find(Exit.isFailure),
+  }
 })
 
 // Creates still running or queued for backups being deleted are stopped on
@@ -446,7 +457,10 @@ const dispatchBackupTaskEffect = Effect.fnUntraced(function* (
     Effect.tapError((cause) =>
       isSettled(cause)
         ? settleUndispatchable(relay, input.taskId, input.backupId, {
-            code: cause instanceof BackupStorageError ? cause.code : "credential_unavailable",
+            code:
+              cause instanceof BackupStorageError
+                ? cause.code
+                : "credential_unavailable",
             reason: cause.message,
           })
         : Effect.void
