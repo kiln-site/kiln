@@ -1,0 +1,354 @@
+import { randomUUID } from "node:crypto"
+
+import type { ResourceType } from "@workspace/contracts"
+import type { RowDataPacket } from "mysql2/promise"
+import { Clock, Effect, Option } from "effect"
+
+import type { AlertCondition } from "@/alerts/decisions"
+import { Database } from "@/effect/database"
+import {
+  decodeNotificationContent,
+  notifyUsersEffect,
+  platformAdminIdsEffect,
+  publishNotificationChange,
+  readableResourcesEffect,
+  replaceNotificationEffect,
+  resolveNotificationsEffect,
+  settleNotificationsEffect,
+} from "@/effect/notifications"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import {
+  alertHistoryDays,
+  alertScopes,
+  type AlertScope,
+  type AlertSubject,
+} from "@/lib/alerts"
+import { databaseTable } from "@/lib/database-config"
+import {
+  isAlertContent,
+  type AlertContent,
+  type AlertKind,
+  type NotificationContent,
+} from "@/lib/notifications"
+import { isPlatformAdmin } from "@/lib/permissions"
+import { publishRealtimeChange } from "@/lib/realtime-source.server"
+import { notificationAudiencesEffect } from "@/lib/resource-audience.server"
+
+interface AlertRow extends RowDataPacket {
+  content: unknown
+  id: string
+  kind: string
+  opened_at: number | string
+  resolved_at: number | string | null
+}
+
+const sourceKey = (alertId: string) => `alert:${alertId}`
+
+/** Has every open tab that shows alerts load them again. */
+export function publishAlertChange() {
+  publishRealtimeChange({
+    audience: { kind: "authenticated" },
+    topics: ["alerts"],
+    type: "hearth.invalidate",
+  })
+}
+
+/** The open alerts of these kinds, by their keys. */
+export const openAlertsEffect = Effect.fnUntraced(function* (
+  kinds: ReadonlyArray<AlertKind>
+) {
+  const database = yield* Database
+  const rows = yield* database.queryRows<AlertRow & { open_key: string }>(
+    "alerts.open",
+    `SELECT id, open_key, kind, content, opened_at, resolved_at
+       FROM ${databaseTable("alert")}
+      WHERE open_key IS NOT NULL
+        AND kind IN (${kinds.map(() => "?").join(", ")})`,
+    [...kinds]
+  )
+  return new Map(
+    rows.flatMap((row) => {
+      const content = alertContent(row)
+      return content ? [[row.open_key, content] as const] : []
+    })
+  )
+})
+
+/** Opens an alert and tells whoever should hear of it. */
+export const openAlertEffect = Effect.fn("alerts.open")(function* (
+  condition: AlertCondition
+) {
+  const { actorUserId, key, subject } = condition
+  const database = yield* Database
+  const openedAt = yield* Clock.currentTimeMillis
+  const alertId = randomUUID()
+  yield* Effect.annotateCurrentSpan({
+    "kiln.alert.id": alertId,
+    "kiln.alert.kind": subject.kind,
+  })
+  const content: AlertContent = {
+    ...subject,
+    alertId,
+    openedAt,
+    resolvedAt: null,
+  }
+  const { wanted } = yield* alertAudienceEffect(content)
+  const { kind, ...data } = subject
+  const resource = "resource" in subject ? subject.resource : null
+  const told = yield* database.transaction("alerts.open", (tx) =>
+    Effect.gen(function* () {
+      const opened = yield* tx.execute(
+        `INSERT INTO ${databaseTable("alert")}
+           (id, alert_key, open_key, scope, kind, relay_id, resource_id,
+            content, opened_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE id = id`,
+        [
+          alertId,
+          key,
+          key,
+          alertScopes[kind],
+          kind,
+          resource?.relayId ?? null,
+          resource?.id ?? null,
+          JSON.stringify(data),
+          openedAt,
+        ]
+      )
+      if (opened.affectedRows !== 1) return 0
+      return yield* notifyUsersEffect(wanted, sourceKey(alertId), content, {
+        actorUserId,
+      })
+    })
+  )
+  publishAlertChange()
+  if (told) publishNotificationChange(wanted)
+})
+
+/** Keeps what an open alert says current, without making it news. */
+export const updateAlertEffect = Effect.fn("alerts.update")(function* (
+  alertId: string,
+  { kind: _kind, ...data }: AlertSubject
+) {
+  const database = yield* Database
+  yield* database.execute(
+    "alerts.update",
+    `UPDATE ${databaseTable("alert")} SET content = ? WHERE id = ?`,
+    [JSON.stringify(data), alertId]
+  )
+  publishAlertChange()
+})
+
+/**
+ * Ends an alert. Those told of it hear that it recovered, for the kinds
+ * whose recovery is news; otherwise what they have is cleared.
+ */
+export const endAlertEffect = Effect.fn("alerts.end")(function* (
+  alert: AlertContent,
+  recovered: boolean
+) {
+  yield* Effect.annotateCurrentSpan({
+    "kiln.alert.id": alert.alertId,
+    "kiln.alert.kind": alert.kind,
+    "kiln.alert.recovered": recovered,
+  })
+  const database = yield* Database
+  const resolvedAt = yield* Clock.currentTimeMillis
+  // Only opening it tells anyone, so who was told doesn't change meanwhile. One
+  // who turned the kind off has it too, but cleared from the start.
+  const rows = yield* database.queryRows<RowDataPacket & { user_id: string }>(
+    "alerts.told",
+    `SELECT user_id FROM ${databaseTable("notification")}
+      WHERE source_key = ?
+        AND (dismissed_at IS NULL OR dismissed_at > created_at)`,
+    [sourceKey(alert.alertId)]
+  )
+  const told = new Set(rows.map((row) => row.user_id))
+  const same = (content: NotificationContent) =>
+    isAlertContent(content) && content.alertId === alert.alertId
+  const hears =
+    told.size && recovered && recoveryIsNews.has(alert.kind)
+      ? (yield* alertAudienceEffect(alert)).wanted.filter((id) => told.has(id))
+      : []
+  // Together, or an alert that ended would stay in people's inboxes when
+  // Hearth stops in between: nothing looks at one again once it's over.
+  const changed = yield* database.transaction("alerts.end", (tx) =>
+    Effect.gen(function* () {
+      yield* tx.execute(
+        `UPDATE ${databaseTable("alert")}
+            SET open_key = NULL, resolved_at = ?
+          WHERE id = ? AND open_key IS NOT NULL`,
+        [resolvedAt, alert.alertId]
+      )
+      const replaced = yield* Effect.filter(hears, (userId) =>
+        replaceNotificationEffect(
+          userId,
+          alert.kind,
+          () => ({ ...alert, resolvedAt }),
+          {
+            matches: same,
+            settles: same,
+            sourceKey: `${sourceKey(alert.alertId)}:resolved`,
+          }
+        )
+      )
+      const settled = yield* settleNotificationsEffect(
+        [...told].filter((userId) => !hears.includes(userId)),
+        alert.kind,
+        same
+      )
+      return [...replaced, ...settled]
+    })
+  )
+  publishAlertChange()
+  publishNotificationChange(changed)
+})
+
+/** A deployment or backup that works again says so for itself. */
+const recoveryIsNews: ReadonlySet<AlertKind> = new Set(["instance.unhealthy"])
+
+// Those who can see what it's about, or who run Kiln, and want to hear.
+const alertAudienceEffect = Effect.fnUntraced(function* (
+  content: AlertContent
+) {
+  if (!("resource" in content)) {
+    const audience = yield* platformAdminIdsEffect()
+    return { audience, wanted: audience }
+  }
+  const { id, relayId, type } = content.resource
+  // An App's deployments have a notification of their own.
+  if (content.kind === "instance.deploy-failed" && type === "app")
+    return { audience: [], wanted: [] }
+  return yield* notificationAudiencesEffect(
+    { relayId, resourceId: id, resourceType: type },
+    `${type}.read`,
+    content.kind
+  )
+})
+
+export interface AlertsQuery {
+  /** Before this, for the next page of ended ones. */
+  before?: number | undefined
+  scope?: AlertScope | undefined
+  state: "open" | "resolved"
+}
+
+const alertPageSize = 50
+
+/** The alerts this person can see, newest first. */
+export const listAlertsEffect = Effect.fn("alerts.list")(function* (
+  user: AuthenticatedUser,
+  { before, scope, state }: AlertsQuery
+) {
+  const database = yield* Database
+  const readable = isPlatformAdmin(user)
+    ? null
+    : yield* readableResourcesEffect(user.id)
+  if (readable && !readable.relayIds.length && !readable.resourceIds.length)
+    return []
+  const oneOf = (column: string, ids: ReadonlyArray<string>) =>
+    ids.length ? [`${column} IN (${ids.map(() => "?").join(", ")})`] : []
+  const where = [
+    state === "open" ? "open_key IS NOT NULL" : "resolved_at IS NOT NULL",
+    ...(scope ? ["scope = ?"] : []),
+    ...(before ? ["opened_at < ?"] : []),
+    ...(readable
+      ? [
+          `(${[
+            ...oneOf("relay_id", readable.relayIds),
+            ...oneOf("resource_id", readable.resourceIds),
+          ].join(" OR ")})`,
+        ]
+      : []),
+  ]
+  const rows = yield* database.queryRows<AlertRow>(
+    "alerts.list",
+    `SELECT id, kind, content, opened_at, resolved_at
+       FROM ${databaseTable("alert")}
+      WHERE ${where.join(" AND ")}
+      ORDER BY opened_at DESC, id DESC
+      LIMIT ${state === "open" ? 500 : alertPageSize}`,
+    [
+      ...(scope ? [scope] : []),
+      ...(before ? [before] : []),
+      ...(readable ? [...readable.relayIds, ...readable.resourceIds] : []),
+    ]
+  )
+  return rows
+    .flatMap((row) => alertContent(row) ?? [])
+    .filter(
+      (content) =>
+        !readable || ("resource" in content && readable.reads(content.resource))
+    )
+})
+
+/**
+ * Removes the alerts of an instance that is gone, or of everything on a
+ * Relay that is, and clears what people were told.
+ */
+export const deleteAlertsEffect = Effect.fn("alerts.delete")(function* (
+  gone:
+    | {
+        readonly id: string
+        readonly kind: ResourceType
+        readonly relayId: string
+      }
+    | { readonly relayId: string }
+) {
+  const database = yield* Database
+  const table = databaseTable("alert")
+  const [where, values] =
+    "id" in gone
+      ? ["relay_id = ? AND resource_id = ?", [gone.relayId, gone.id]]
+      : ["relay_id = ?", [gone.relayId]]
+  // Together: without its alert, nothing finds a notification to clear.
+  const told = yield* database.transaction("alerts.delete", (tx) =>
+    Effect.gen(function* () {
+      const rows = yield* tx.queryRows<
+        RowDataPacket & { id: string; kind: AlertKind }
+      >(`SELECT id, kind FROM ${table} WHERE ${where} FOR UPDATE`, values)
+      if (!rows.length) return null
+      yield* tx.execute(`DELETE FROM ${table} WHERE ${where}`, values)
+      return yield* Effect.forEach(
+        [...new Set(rows.map(({ kind }) => kind))],
+        (kind) =>
+          resolveNotificationsEffect(
+            kind,
+            rows.flatMap((row) =>
+              row.kind === kind
+                ? [sourceKey(row.id), `${sourceKey(row.id)}:resolved`]
+                : []
+            )
+          )
+      )
+    })
+  )
+  if (!told) return
+  publishAlertChange()
+  publishNotificationChange(told.flat())
+})
+
+/** Forgets alerts that ended long ago. */
+export const pruneAlertsEffect = Effect.fn("alerts.prune")(function* () {
+  const database = yield* Database
+  const now = yield* Clock.currentTimeMillis
+  yield* database.execute(
+    "alerts.prune",
+    `DELETE FROM ${databaseTable("alert")} WHERE resolved_at < ?`,
+    [now - alertHistoryDays * 86_400_000]
+  )
+})
+
+// Null for a kind or shape this version of Kiln can't show.
+function alertContent(row: AlertRow): AlertContent | null {
+  const data =
+    typeof row.content === "string" ? JSON.parse(row.content) : row.content
+  return Option.getOrNull(
+    decodeNotificationContent(row.kind, {
+      ...data,
+      alertId: row.id,
+      openedAt: Number(row.opened_at),
+      resolvedAt: row.resolved_at === null ? null : Number(row.resolved_at),
+    }).pipe(Option.filter(isAlertContent))
+  )
+}

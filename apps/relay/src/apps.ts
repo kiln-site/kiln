@@ -42,7 +42,6 @@ import {
   appMountFileName,
   appServiceNameSchema,
   CPU_LIMIT_MILLIS_PER_CORE,
-  HEALTH_CHECK_NO_CLIENT,
   healthCheckCommand,
   healthCheckDefaults,
   NO_RESOURCE_LIMITS,
@@ -70,6 +69,7 @@ import { consoleLineCharacters } from "./console-frames.js"
 import { parseConsoleLine } from "./console-parsing.js"
 import type { DatabaseConnections } from "./database-connections.js"
 import type { DeploymentLogs } from "./deployment-logs.js"
+import { probeDiagnostic, type ContainerHealth } from "./health-probe.js"
 import type { HostPort, HostPorts } from "./host-ports.js"
 import { databaseNetworkName } from "./databases.js"
 import {
@@ -239,39 +239,6 @@ function composeHealthcheck(
       timeout: `${timeoutMs}ms`,
     },
   }
-}
-
-interface ContainerHealth {
-  Status: string
-  Log?: Array<{ ExitCode: number; Output?: string }> | null
-}
-
-// A probe may print credentials, its command or an entire response. Only
-// report recognized failures, never copy its output into a deployment log.
-function probeDiagnostic(raw: string | undefined): string | null {
-  if (typeof raw !== "string") return null
-  const output = raw.slice(0, 4_096)
-  const status =
-    /\b(?:HTTP(?:\/\d(?:\.\d)?)?|The requested URL returned error:)\s+([345]\d{2})\b/iu.exec(
-      output
-    )
-  if (status) return `HTTP ${status[1]}`
-  if (output.includes(HEALTH_CHECK_NO_CLIENT))
-    return "it has no curl or wget to make an HTTP check with"
-  if (/connection refused|ECONNREFUSED/iu.test(output))
-    return "connection refused"
-  if (/timed out|exceeded timeout|ETIMEDOUT/iu.test(output)) return "timed out"
-  if (/failed to connect|couldn't connect/iu.test(output))
-    return "connection failed"
-  if (/could not resolve host|bad address|ENOTFOUND/iu.test(output))
-    return "host lookup failed"
-  if (
-    /command not found|executable file not found|(?:curl|wget): not found/iu.test(
-      output
-    )
-  )
-    return "command not found"
-  return null
 }
 
 interface ContainerInspect {
@@ -735,6 +702,11 @@ export class AppDriver {
 
   #noteReplacement(appId: string): void {
     this.#replacements.set(appId, this.replacements(appId) + 1)
+  }
+
+  /** Whether an App is deploying, so its containers are coming and going. */
+  deploying(appId: string): boolean {
+    return this.#deployments.get(appId)?.state === "running"
   }
 
   /** Stops a running deployment, so a delete doesn't wait for its build. */

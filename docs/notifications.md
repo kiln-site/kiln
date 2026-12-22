@@ -24,6 +24,7 @@ someone has read it.
 | Kiln updated     | One row for Hearth and every Relay, oldest version to newest |
 | Update available | The newest replaces older ones; installing it clears it      |
 | Vulnerabilities  | One report across everything, see [Security](security.md)    |
+| Alert            | One per [alert](alerts.md); its recovery takes its place     |
 
 Invitations, removed access, and game server moves and copies never merge: each
 is its own event, and each can need its own answer.

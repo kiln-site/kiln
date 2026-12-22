@@ -13,6 +13,7 @@ import { pageTitle } from "@/lib/page-title"
 import {
   deploymentsQueryOptions,
   instanceFavoritesQueryOptions,
+  openAlertsQueryOptions,
   serverDirectoryQueryOptions,
   tunnelsQueryOptions,
 } from "@/lib/query-options"
@@ -24,6 +25,7 @@ export const Route = createFileRoute("/_app/dashboard")({
     // Start the same reads as the inbox and Deployments page while the
     // frame loads. Keep client navigation non-blocking if either is slow.
     void queryClient.prefetchQuery(notificationsQueryOptions())
+    void queryClient.prefetchQuery(openAlertsQueryOptions())
     const infra = accessibleInfrastructureDestinations(access)
     const deployments = infra.some((d) => d.to === "/infra/deployments")
       ? queryClient.prefetchInfiniteQuery(deploymentsQueryOptions({}))

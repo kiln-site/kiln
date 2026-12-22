@@ -118,6 +118,12 @@ const InfoRailGroupCard = React.memo(function InfoRailGroupCard({
   return <InstanceGroupRailCard canGroup={canGroup} instance={instance} />
 })
 
+const alertKinds = [
+  "instance.unhealthy",
+  "instance.deploy-failed",
+  "instance.backup-failed",
+] as const satisfies ReadonlyArray<NotificationKind>
+
 // What this person can hear about it depends on what they can do with it.
 const InfoRailNotifications = React.memo(function InfoRailNotifications({
   resource,
@@ -135,6 +141,13 @@ const InfoRailNotifications = React.memo(function InfoRailNotifications({
     // An update is told to whoever may take it.
     if (kind === "instance")
       return [
+        ...(canAccessInstancePermission(
+          capabilities,
+          { id, relayId },
+          "instance.read"
+        )
+          ? alertKinds
+          : []),
         ...(canAccessInstancePermission(
           capabilities,
           { id, relayId },
@@ -156,7 +169,7 @@ const InfoRailNotifications = React.memo(function InfoRailNotifications({
         { id, relayId },
         "database.read"
       )
-        ? (["resource.disk-limit"] as const)
+        ? ([...alertKinds, "resource.disk-limit"] as const)
         : []),
       ...(canAccessDatabasePermission(
         capabilities,

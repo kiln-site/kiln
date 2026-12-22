@@ -146,6 +146,7 @@ import {
   getInfraServerDirectory,
   getServerNavigation,
 } from "@/server/infra-directory"
+import { getAlerts } from "@/server/alerts"
 import {
   getAppDeployments,
   getAppDeployStates,
@@ -186,6 +187,10 @@ const disconnectedRelayPollDelayMs = 15_000
 const relayPollHeaders = { "x-kiln-request-purpose": "relay-poll" }
 
 export const queryKeys = {
+  alerts: {
+    all: ["alerts"] as const,
+    open: ["alerts", "open"] as const,
+  },
   securityPolicies: {
     all: ["security-policies"] as const,
     directory: ["security-policies", "directory"] as const,
@@ -1876,5 +1881,14 @@ export function relayFileActivityQueryOptions(
         getRelayFileActivity({ data: { instanceId, relayId }, signal })
       ),
     staleTime: 15_000,
+  })
+}
+
+/** Everything wrong now that this person can see. */
+export function openAlertsQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.alerts.open,
+    queryFn: () => getAlerts({ data: { state: "open" } }),
+    staleTime: Infinity,
   })
 }

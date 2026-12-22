@@ -55,6 +55,7 @@ const groupQueries = [
 // These lists are filtered by the viewer’s current grants, even when a
 // change on one Relay leaves the viewer with access to the page.
 const accessFilteredLists = [
+  prefix(queryKeys.alerts.all),
   prefix(queryKeys.appDeployments.all({})),
   prefix(queryKeys.sharedValues),
   exact(queryKeys.tunnels),
@@ -85,6 +86,7 @@ const hearthRealtimeQueryScopes = {
   ],
   // Its lists read only their newest page again (`refreshActivity`).
   activity: [],
+  alerts: [prefix(queryKeys.alerts.all)],
   "app-deployments": [prefix(["app-deployments"])],
   "app-directory": [
     exact(queryKeys.securityPolicies.directory),

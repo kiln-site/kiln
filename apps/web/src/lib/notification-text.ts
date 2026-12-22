@@ -1,9 +1,11 @@
 import type {
+  AlertContent,
   MigratedNotificationResource,
   NotificationContent,
   NotificationResource,
 } from "@/lib/notifications"
 import { formatBytes } from "@/lib/format-bytes"
+import { formatElapsed } from "@/lib/format-elapsed"
 import { securitySeverityLabels } from "@/lib/security"
 import { kilnReleaseLabel } from "@/lib/release-version"
 
@@ -45,6 +47,14 @@ function updatedParts({
 // "a Game Server", "an App".
 function withArticle(label: string) {
   return `${/^[AEIOU]/.test(label) ? "an" : "a"} ${label}`
+}
+
+// "Shop - Its health check fails: HTTP 500".
+function named({
+  detail,
+  resource,
+}: Extract<AlertContent, { resource: NotificationResource }>) {
+  return detail ? `${resource.name} - ${detail}` : resource.name
 }
 
 // Titles say what happened to whose thing, short enough for a phone's lock
@@ -94,6 +104,17 @@ export function notificationTitle(content: NotificationContent): string {
       return content.count === 1
         ? "1 new vulnerability found"
         : `${content.count} new vulnerabilities found`
+    case "instance.unhealthy": {
+      const type = resourceTypeLabels[content.resource.type]
+      if (content.resolvedAt !== null) return `Your ${type} recovered`
+      return content.state === "down"
+        ? `Your ${type} is down`
+        : `Your ${type} is unhealthy`
+    }
+    case "instance.deploy-failed":
+      return `${resourceTypeLabels[content.resource.type]} deployment failed`
+    case "instance.backup-failed":
+      return `${resourceTypeLabels[content.resource.type]} backup failed`
     case "resource.migration": {
       const action = content.mode === "migrate" ? "move" : "copy"
       const what = migratedTitles[content.source.type]
@@ -108,6 +129,27 @@ export function notificationTitle(content: NotificationContent): string {
           return `Your ${what} ${action} was cancelled`
       }
     }
+  }
+}
+
+/** An alert, as a list of them says it: whose, what's wrong, and why. */
+export function alertTitle(alert: AlertContent): {
+  detail: string | null
+  subject: string
+  title: string
+} {
+  const { detail, resource } = alert
+  switch (alert.kind) {
+    case "instance.unhealthy":
+      return {
+        detail,
+        subject: resource.name,
+        title: alert.state === "down" ? "Down" : "Failing its health check",
+      }
+    case "instance.deploy-failed":
+      return { detail, subject: resource.name, title: "Deployment failed" }
+    case "instance.backup-failed":
+      return { detail, subject: resource.name, title: "Backup failed" }
   }
 }
 
@@ -154,6 +196,13 @@ export function notificationDetail(
           : `, ${knownExploited} exploited`
       return `${count === 1 ? label : `Up to ${label.toLowerCase()}`} in ${where}${exploited}`
     }
+    case "instance.unhealthy":
+      return content.resolvedAt === null
+        ? named(content)
+        : `${content.resource.name} - after ${formatElapsed(content.resolvedAt - content.openedAt)}`
+    case "instance.deploy-failed":
+    case "instance.backup-failed":
+      return named(content)
     case "resource.migration":
       return content.outcome === "failed"
         ? `${content.source.name} - ${content.error ?? "The copy stopped"}`

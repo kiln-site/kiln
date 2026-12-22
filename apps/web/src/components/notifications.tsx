@@ -45,7 +45,11 @@ import {
 } from "@/lib/notification-groups"
 import { notificationDestination } from "@/lib/notification-links"
 import { notificationDetail, notificationTitle } from "@/lib/notification-text"
-import type { KilnNotification, NotificationContent } from "@/lib/notifications"
+import {
+  isAlertContent,
+  type KilnNotification,
+  type NotificationContent,
+} from "@/lib/notifications"
 import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
 import { isUserActive, startUserActivityTracking } from "@/lib/user-activity"
 import { acknowledgeNotificationsSeen } from "@/server/notifications"
@@ -185,6 +189,8 @@ export function UnreadCountBadge({
 const notificationToastDurationMs = 8_000
 
 function notificationToastType(content: NotificationContent): AppToastType {
+  if (isAlertContent(content))
+    return content.resolvedAt === null ? "error" : "success"
   switch (content.kind) {
     case "kiln.backup-overdue":
     case "resource.disk-limit":
@@ -208,6 +214,8 @@ function notificationToastType(content: NotificationContent): AppToastType {
 // What merges shows in one toast, so another deployment changes the toast
 // already there rather than stacking a new one on it.
 function notificationToastId(content: NotificationContent, id: string) {
+  // Its recovery takes the place of what it says is over.
+  if (isAlertContent(content)) return `alert:${content.alertId}`
   switch (content.kind) {
     case "app.deployed":
       return `${content.kind}:${content.resource.relayId}:${content.resource.id}`

@@ -27,6 +27,16 @@ const severitySchema = z.enum([
   "negligible",
 ])
 
+// An alert's notification: which one, since when, and when it ended, in the
+// one that says it did.
+const alertFields = {
+  alertId: z.string(),
+  // What is wrong, in a line, where the title doesn't say it all.
+  detail: z.string().nullable(),
+  openedAt: z.number(),
+  resolvedAt: z.number().nullable(),
+}
+
 /**
  * What a notification says, stored as the row's `kind` plus JSON `data`.
  * Rows are kept across Kiln versions: only add kinds or optional fields, and
@@ -140,10 +150,40 @@ export const notificationContentSchema = z.discriminatedUnion("kind", [
     sourceDeleted: z.boolean().optional(),
     sourceDeleting: z.boolean().optional(),
   }),
+  // An instance fails its health check, or is down and nobody stopped it.
+  z.object({
+    ...alertFields,
+    kind: z.literal("instance.unhealthy"),
+    resource: notificationResourceSchema,
+    state: z.enum(["down", "unhealthy"]),
+  }),
+  // An instance's newest deployment failed. An App's is told of by
+  // `app.deployed` instead.
+  z.object({
+    ...alertFields,
+    kind: z.literal("instance.deploy-failed"),
+    resource: notificationResourceSchema,
+  }),
+  // An instance's newest backup, or one of its copies, failed.
+  z.object({
+    ...alertFields,
+    kind: z.literal("instance.backup-failed"),
+    resource: notificationResourceSchema,
+  }),
 ])
 
 export type NotificationContent = z.infer<typeof notificationContentSchema>
 export type NotificationKind = NotificationContent["kind"]
+
+/** The notifications that tell of an alert (`lib/alerts.ts`). */
+export type AlertContent = Extract<NotificationContent, { alertId: string }>
+export type AlertKind = AlertContent["kind"]
+
+export function isAlertContent(
+  content: NotificationContent
+): content is AlertContent {
+  return "alertId" in content
+}
 
 // Before reports, Kiln told of vulnerabilities in one notification per
 // resource. Ones still stored read as a report of their resource.

@@ -18,6 +18,7 @@ import {
   RelayControlServerMessageSchema,
   applyRelaySnapshotDelta,
   createRelaySnapshotDelta,
+  gameServerHealth,
   isAuditedRelayControlOperation,
   relayAuthenticationWindowMs,
   relayBackupFailureCodesV1Feature,
@@ -42,6 +43,7 @@ import {
   relaySnapshotSchema,
 } from "@workspace/contracts"
 import type {
+  InstanceHealth,
   RelayAuthChallenge,
   RelayControlOperation,
   RelayControlRequest,
@@ -470,6 +472,17 @@ export function relayUpdateReportState(
   return relayUpdates.has(relayId) ? "reporting" : "unsupported"
 }
 
+/**
+ * How every instance on a Relay is, of every kind, as it last reported over
+ * its current connection. Null while this process doesn't know: the Relay
+ * is away, or hasn't looked at its containers yet.
+ */
+export function relayInstanceHealth(
+  relayId: string
+): ReadonlyArray<InstanceHealth> | null {
+  return connections.get(relayId)?.instanceHealth ?? null
+}
+
 function rememberRelayUpdates(relayId: string, node: RelayNode): void {
   const wasUpdating = isRelayUpdating(relayId)
   const wasHearthUpdating = isHearthUpdating()
@@ -508,6 +521,16 @@ function noteRelayUpdatesAbsent(relayId: string): void {
 // administrators, and a browser has no use for a phase change.
 function withoutUpdates(node: RelayNode): RelayNode {
   const { updates: _updates, ...rest } = node
+  return rest
+}
+
+// Health names every instance on the Relay, so it stays in Hearth too:
+// `relayInstanceHealth` answers for it, and browsers are told what they may
+// read.
+function withoutHealth<T extends { health?: unknown }>(
+  value: T
+): Omit<T, "health"> {
+  const { health: _health, ...rest } = value
   return rest
 }
 
@@ -753,6 +776,8 @@ class RelayConnection {
   >()
   #hasPushedSnapshot = false
   #pushedSnapshot: RelaySnapshot | null = null
+  // Its Apps' and databases'; a game server's is read from the snapshot.
+  #workloadHealth: ReadonlyArray<InstanceHealth> | null = null
   #recordedVersion: string | null = null
   #recordingVersion = false
   #eventSequence = 0
@@ -1005,6 +1030,15 @@ class RelayConnection {
     return this.#state.status === "authenticated"
       ? (this.#pushedSnapshot?.node ?? null)
       : null
+  }
+
+  get instanceHealth(): ReadonlyArray<InstanceHealth> | null {
+    const snapshot = this.pushedSnapshot
+    if (!snapshot || !this.#workloadHealth) return null
+    return [
+      ...this.#workloadHealth,
+      ...snapshot.instances.map(gameServerHealth),
+    ]
   }
 
   get pushedSnapshot(): RelaySnapshot | null {
@@ -1549,6 +1583,7 @@ class RelayConnection {
     this.#eventSequence = 0
     this.#hasPushedSnapshot = false
     this.#pushedSnapshot = null
+    this.#workloadHealth = null
     this.#socket = null
     this.#browserAuthorizationAdvance = null
     this.#browserIssuerGeneration = 0
@@ -1961,8 +1996,9 @@ class RelayConnection {
             const previousSnapshot = this.#pushedSnapshot
             this.#noticeCertificates(previousSnapshot, snapshot.data)
             rememberRelayUpdates(this.#relay.id, snapshot.data.node)
+            this.#workloadHealth = snapshot.data.health ?? null
             const pushed = {
-              ...snapshot.data,
+              ...withoutHealth(snapshot.data),
               node: withoutUpdates(snapshot.data.node),
             }
             this.#pushedSnapshot = pushed
@@ -1999,7 +2035,8 @@ class RelayConnection {
               activeSocket.close(4400, "Relay snapshot delta is invalid")
               return
             }
-            const { node, ...changes } = parsed.data
+            const { health, node, ...changes } = parsed.data
+            if (health) this.#workloadHealth = health
             if (node) rememberRelayUpdates(this.#relay.id, node)
             const delta = {
               ...changes,

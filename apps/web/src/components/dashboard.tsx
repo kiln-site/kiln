@@ -19,6 +19,7 @@ import {
   InfoSection,
   InfoSectionLink,
 } from "@/components/info-page"
+import { AlertRow } from "@/components/alerts/alert-row"
 import { InstanceCard } from "@/components/instance-card"
 import { InstanceFavoriteToggle } from "@/components/instance-favorite"
 import { RelativeTime } from "@/components/relative-time"
@@ -41,6 +42,7 @@ import {
   accessCapabilitiesQueryOptions,
   instanceFavoritesQueryOptions,
   deploymentsQueryOptions,
+  openAlertsQueryOptions,
 } from "@/lib/query-options"
 
 export function Dashboard() {
@@ -314,6 +316,42 @@ function DeploymentRow({ deployment }: { deployment: Deployment }) {
   )
 }
 
+const dashboardAlertCount = 5
+
+// What's wrong now, newest first.
+const DashboardAlerts = React.memo(function DashboardAlerts() {
+  const { data: alerts } = useQuery(openAlertsQueryOptions())
+  const { data: platformAdmin = false } = useQuery({
+    ...accessCapabilitiesQueryOptions(),
+    select: selectPlatformAdmin,
+  })
+  return (
+    <InfoRailCard title="Alerts" icon={<Bell />}>
+      <dt className="sr-only">Alerts</dt>
+      {alerts?.length ? (
+        <dd className="-mx-3 divide-y divide-border/60">
+          {alerts.slice(0, dashboardAlertCount).map((alert) => (
+            <AlertRow
+              key={alert.alertId}
+              alert={alert}
+              compact
+              platformAdmin={platformAdmin}
+            />
+          ))}
+        </dd>
+      ) : (
+        <dd className="py-4 text-[0.8125rem] text-muted-foreground">
+          {alerts ? "Nothing is wrong." : <Skeleton className="h-5" />}
+        </dd>
+      )}
+    </InfoRailCard>
+  )
+})
+
+function selectPlatformAdmin(capabilities: { isPlatformAdmin: boolean }) {
+  return capabilities.isPlatformAdmin
+}
+
 function DashboardRail({
   pages,
   loading,
@@ -323,12 +361,7 @@ function DashboardRail({
 }) {
   return (
     <>
-      <InfoRailCard title="Alerts" icon={<Bell />}>
-        <dt className="sr-only">Alerts</dt>
-        <dd className="py-4 text-[0.8125rem] text-muted-foreground">
-          Alerts are coming soon.
-        </dd>
-      </InfoRailCard>
+      <DashboardAlerts />
       <InfoRailCard title="Recents" icon={<History />}>
         <dt className="sr-only">Recently visited pages</dt>
         <dd className="-mx-3 divide-y divide-border/60">

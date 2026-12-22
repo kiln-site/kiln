@@ -273,7 +273,19 @@ const deleteRelay = operation<z.infer<typeof removeRelaySchema>>()({
     promiseEffect(async () => {
       const { deletePersistedRelay } = await import("@/lib/relay-registry")
       await deletePersistedRelay(input.id)
-    }),
+    }).pipe(
+      Effect.andThen(
+        promiseEffect(() => import("@/effect/alerts")).pipe(
+          Effect.flatMap(({ deleteAlertsEffect }) =>
+            deleteAlertsEffect({ relayId: input.id })
+          ),
+          // The Relay is gone all the same.
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not remove a Relay's alerts", cause)
+          )
+        )
+      )
+    ),
   audit: ({ input }) => relayAudit(input.id),
 })
 

@@ -122,7 +122,7 @@ const MAX_CLIENT_OUTPUT_BYTES = 1024 * 1024
 const DUMP_TIMEOUT_MS = 60 * 60_000
 // A container a limits change set aside. Discovery skips it, and Relay
 // startup finishes or undoes a replacement it interrupted.
-const REPLACED_MARKER = "-replaced-"
+export const DATABASE_REPLACED_MARKER = "-replaced-"
 // After the marker: whether the set-aside container was running.
 const RUNNING_MARKER = "running-"
 const STOPPED_MARKER = "stopped-"
@@ -836,7 +836,7 @@ export class DatabaseDriver {
     // gate uses.
     const tls = await this.#publicTls(id)
     // The name says whether it was running, for recovery after a restart.
-    const aside = `${name}${REPLACED_MARKER}${running ? RUNNING_MARKER : STOPPED_MARKER}${randomBytes(4).toString("hex")}`
+    const aside = `${name}${DATABASE_REPLACED_MARKER}${running ? RUNNING_MARKER : STOPPED_MARKER}${randomBytes(4).toString("hex")}`
     const docker = this.#engine
     let setAside = false
     let created = false
@@ -977,11 +977,11 @@ export class DatabaseDriver {
         )
         for (const container of listed) {
           const current = container.Names[0] ?? ""
-          const marker = current.lastIndexOf(REPLACED_MARKER)
+          const marker = current.lastIndexOf(DATABASE_REPLACED_MARKER)
           if (marker === -1) continue
           const original = current.slice(0, marker)
           const wasRunning = !current
-            .slice(marker + REPLACED_MARKER.length)
+            .slice(marker + DATABASE_REPLACED_MARKER.length)
             .startsWith(STOPPED_MARKER)
           const restore = Effect.gen(function* () {
             yield* engine.renameContainer(container.Id, original.slice(1))
@@ -1457,7 +1457,9 @@ export class DatabaseDriver {
         return yield* engine.inspectContainers<DatabaseContainerInspect>(
           listed.flatMap((container) =>
             relayOwnsLabels(config, container.Labels) &&
-            !container.Names.some((name) => name.includes(REPLACED_MARKER)) &&
+            !container.Names.some((name) =>
+              name.includes(DATABASE_REPLACED_MARKER)
+            ) &&
             (!ids ||
               ids.includes(
                 instanceIdFrom(container.Labels?.["kiln.database.id"]) ?? ""

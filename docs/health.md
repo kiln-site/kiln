@@ -47,3 +47,31 @@ While it starts, a container is checked every two seconds, so it is ready as
 soon as it answers. That takes Docker Engine 25; an older one checks at the
 usual interval, and Kiln leaves the setting out of a Compose project, whose
 `docker-compose` refuses it there.
+
+## What Hearth knows
+
+A Relay reports the health of every App and database it runs in each snapshot
+(`WorkloadHealth`, `apps/relay/src/workload-health.ts`), from the container
+listing it already takes every two seconds to sample usage. Hearth reads a
+game server's from its own entry (`gameServerHealth`), so
+`relayInstanceHealth` answers for every kind alike:
+
+| State       | Means                                                              |
+| ----------- | ------------------------------------------------------------------ |
+| `healthy`   | Running, and passing its check if it has one                       |
+| `starting`  | Not settled: starting, deploying, or in a container's first minute |
+| `unhealthy` | Running, and failing its check                                     |
+| `down`      | Not running, and nobody stopped it                                 |
+| `stopped`   | Stopped by someone, or by its own process ending well              |
+
+An App with several services is as bad as its worst, which is named.
+
+A process may exit with an error when it is stopped, so the exit code alone
+doesn't say whether it crashed. Docker brings a container with the
+`unless-stopped` policy back whatever it exits with, so one that stays exited
+was stopped by someone; one without a restart policy that exits with an error
+is down. A kill and running out of memory both exit with 137, so the Relay asks
+Docker which it was.
+
+Health names every instance on the Relay, so Hearth keeps it out of what it
+sends browsers. [Alerts](alerts.md) are made from it.
