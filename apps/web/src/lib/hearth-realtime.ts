@@ -17,10 +17,7 @@ import {
   backupRunsInputFromQueryKey,
   type BackupRunsPage,
 } from "@/lib/backup-runs"
-import {
-  patchBackupRunsData,
-  resetBackupRunsToFirstPage,
-} from "@/lib/backup-runs-cache"
+import { patchBackupRunsData, rereadBackupRuns } from "@/lib/backup-runs-cache"
 import { getBackupRunForQuery } from "@/server/backups"
 
 interface HearthRealtimeQueryScope {
@@ -385,8 +382,8 @@ export function invalidateNameDependentBackupRuns(
 
 /**
  * Rereads cached backup run lists: with runs, patches those into each shown
- * list; without, restarts shown lists at their first page. Lists not shown
- * are marked stale.
+ * list; without, reads shown lists again as far as they're loaded. Lists not
+ * shown are marked stale.
  */
 export async function refreshBackupRuns(
   queryClient: QueryClient,
@@ -416,7 +413,7 @@ export async function refreshBackupRuns(
         return
       }
       if (!backupIds) {
-        await resetBackupRunsToFirstPage(queryClient, input)
+        await rereadBackupRuns(queryClient, input)
         return
       }
       const changes = await Promise.all(
@@ -437,7 +434,7 @@ export async function refreshBackupRuns(
       }
       // Patching would pass the rest of a stale list off as current.
       if (query.state.isInvalidated) {
-        await resetBackupRunsToFirstPage(queryClient, input)
+        await rereadBackupRuns(queryClient, input)
         return
       }
       const current = queryClient.getQueryData<
@@ -445,14 +442,9 @@ export async function refreshBackupRuns(
       >(query.queryKey)
       let next = current
       for (const { backupId, replacement } of changes) {
-        const patch = patchBackupRunsData(
-          next,
-          backupId,
-          replacement,
-          input.sort
-        )
-        if (patch.kind === "reset") {
-          await resetBackupRunsToFirstPage(queryClient, input)
+        const patch = patchBackupRunsData(next, backupId, replacement, input)
+        if (patch.kind === "reread") {
+          await rereadBackupRuns(queryClient, input)
           return
         }
         if (patch.kind === "update") next = patch.data

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, expect, test, vi } from "vite-plus/test"
 
 import type { BackupRun, BackupRunsQuery } from "@/lib/backup-runs"
-import { resetBackupRunsToFirstPage } from "@/lib/backup-runs-cache"
+import { rereadBackupRuns } from "@/lib/backup-runs-cache"
 import {
   useCursorDataTableSource,
   type DataTableSource,
@@ -21,16 +21,24 @@ const [first, second, ...others] = ids
 // back a list page after it was read, like a slow response.
 const hearth = vi.hoisted(() => ({
   statuses: new Map<string, string>(),
+  // How big each one is, once it's known.
+  sizes: new Map<string, number>(),
+  pageSize: 100,
   reading: Promise.resolve(),
-  nextCursor: null as string | null,
 }))
-type Filter = { data: { cursor?: string | null; status?: "active" | null } }
+type Filter = {
+  data: Pick<BackupRunsQuery, "cursor" | "direction" | "sort" | "status">
+}
 // The run as a list with this filter shows it, or null if it leaves it out.
+// Those recorded later are newer.
 const run = (id: string, { data }: Filter) => {
   const status = hearth.statuses.get(id)
-  return data.status === "active" && status !== "running"
-    ? null
-    : { artifacts: [], id, orderKey: { id, value: id }, status }
+  if (!status || (data.status === "active" && status !== "running")) return null
+  const value =
+    data.sort === "size"
+      ? (hearth.sizes.get(id) ?? null)
+      : [...hearth.statuses.keys()].indexOf(id)
+  return { artifacts: [], id, orderKey: { id, value }, status }
 }
 vi.mock("@/server/backups", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -38,12 +46,22 @@ vi.mock("@/server/backups", async (importOriginal) => ({
     query: Filter & { data: { backupId: string } }
   ) => run(query.data.backupId, query),
   getBackupRunsPage: async (query: Filter) => {
-    const page = query.data.cursor
-      ? { items: [], nextCursor: null }
-      : {
-          items: ids.flatMap((id) => run(id, query) ?? []),
-          nextCursor: hearth.nextCursor,
+    const { cursor, direction } = query.data
+    const all = [...hearth.statuses.keys()]
+      .flatMap((id) => run(id, query) ?? [])
+      .sort(({ orderKey: left }, { orderKey: right }) => {
+        if (left.value === null || right.value === null) {
+          return Number(left.value === null) - Number(right.value === null)
         }
+        return (left.value - right.value) * (direction === "asc" ? 1 : -1)
+      })
+    const start = cursor ? all.findIndex(({ id }) => id === cursor) + 1 : 0
+    const items = all.slice(start, start + hearth.pageSize)
+    const page = {
+      items,
+      nextCursor:
+        start + hearth.pageSize < all.length ? items.at(-1)!.id : null,
+    }
     await hearth.reading
     return page
   },
@@ -51,12 +69,16 @@ vi.mock("@/server/backups", async (importOriginal) => ({
 
 beforeEach(() => {
   hearth.reading = Promise.resolve()
-  hearth.nextCursor = null
-  hearth.statuses = new Map(ids.map((id) => [id, "running"]))
+  hearth.pageSize = 100
+  hearth.sizes = new Map()
+  // The first of them is the newest.
+  hearth.statuses = new Map([...ids].reverse().map((id) => [id, "running"]))
 })
 
 /** A page's list, and the stream that tells it a backup finished. */
-function openList(status?: "active") {
+function openList(
+  filter: Partial<Pick<BackupRunsQuery, "direction" | "sort" | "status">> = {}
+) {
   const stream = new EventTarget()
   class Source {
     addEventListener = stream.addEventListener.bind(stream)
@@ -69,7 +91,7 @@ function openList(status?: "active") {
     direction: "desc",
     search: "",
     sort: "createdAt",
-    status,
+    ...filter,
   }
   const options = backupRunsInfiniteQueryOptions(input)
   const list = new InfiniteQueryObserver(queryClient, options)
@@ -93,18 +115,27 @@ function openList(status?: "active") {
       vi.unstubAllGlobals()
       queryClient.clear()
     },
-    finish(id: string) {
-      hearth.statuses.set(id, "available")
+    /** One that's new, unless it's there already. */
+    record(id: string, status = "running") {
+      hearth.statuses.set(id, status)
       send({
         type: "collections.invalidate",
         scope: { backupId: id, relayId },
         topics: ["backups"],
       })
     },
+    finish(id: string) {
+      this.record(id, "available")
+    },
     hide: () => stopList(),
+    ids: () =>
+      list
+        .getCurrentResult()
+        .data?.pages.flatMap((page) => page.items.map(({ id }) => id)),
+    loadMore: () => list.fetchNextPage(),
     options,
     queryClient,
-    reset: () => resetBackupRunsToFirstPage(queryClient, input),
+    reread: () => rereadBackupRuns(queryClient, input),
     show() {
       stopList = list.subscribe(() => {})
     },
@@ -179,7 +210,7 @@ test("a backup that finishes while its page loads shows as finished", async () =
 })
 
 test("a backup that finishes while the Active list loads leaves it", async () => {
-  const page = openList("active")
+  const page = openList({ status: "active" })
   let respond = () => {}
   hearth.reading = new Promise((resolve) => {
     respond = resolve
@@ -218,7 +249,7 @@ test("a backup that finishes while a reopened list catches up shows as finished"
       respond = resolve
     })
     page.show()
-    const caughtUp = page.reset()
+    const caughtUp = page.reread()
     await new Promise((resolve) => setTimeout(resolve))
     page.finish(second)
     await new Promise((resolve) => setTimeout(resolve))
@@ -238,12 +269,12 @@ test("a backup that finishes while a reopened list catches up shows as finished"
 })
 
 test("scrolling a list that couldn't catch up doesn't pass old rows off as current", async () => {
-  hearth.nextCursor = "more"
+  hearth.pageSize = 3
   const page = openList()
   try {
     page.show()
     await vi.waitFor(() =>
-      expect(page.statuses()).toEqual(ids.map(() => "running"))
+      expect(page.statuses()).toEqual(["running", "running", "running"])
     )
     page.hide()
     page.finish(first)
@@ -255,7 +286,7 @@ test("scrolling a list that couldn't catch up doesn't pass old rows off as curre
     // Reopening rereads the list, and Hearth can't be reached.
     hearth.reading = Promise.reject(new Error("Offline"))
     page.show()
-    await expect(page.reset()).rejects.toThrow("Offline")
+    await expect(page.reread()).rejects.toThrow("Offline")
     hearth.reading = Promise.resolve()
 
     const { loadMore } = page.table()
@@ -264,14 +295,115 @@ test("scrolling a list that couldn't catch up doesn't pass old rows off as curre
     expect(page.table().notice?.kind).toBe("stale")
     page.table().notice?.retry?.()
     await vi.waitFor(() =>
-      expect(page.statuses()).toEqual([
-        "available",
-        "running",
-        "running",
-        "running",
-      ])
+      expect(page.statuses()).toEqual(["available", "running", "running"])
     )
     expect(page.table().loadMore?.hasMore).toBe(true)
+  } finally {
+    page.close()
+  }
+})
+
+test("a backup that starts joins a scrolled list where it belongs", async () => {
+  hearth.pageSize = 2
+  const page = openList()
+  try {
+    page.show()
+    await vi.waitFor(() => expect(page.ids()).toEqual([first, second]))
+    await page.loadMore()
+    expect(page.ids()).toEqual(ids)
+
+    const started = crypto.randomUUID()
+    page.record(started)
+
+    await vi.waitFor(() => expect(page.ids()).toEqual([started, ...ids]))
+  } finally {
+    page.close()
+  }
+})
+
+test("a backup that belongs past what's loaded comes with its page", async () => {
+  hearth.pageSize = 2
+  const page = openList({ direction: "asc" })
+  try {
+    page.show()
+    const oldest = [...ids].reverse()
+    await vi.waitFor(() => expect(page.ids()).toEqual(oldest.slice(0, 2)))
+
+    const started = crypto.randomUUID()
+    page.record(started)
+    page.finish(oldest[0]!)
+    await vi.waitFor(() => expect(page.statuses()).toContain("available"))
+    expect(page.ids()).toEqual(oldest.slice(0, 2))
+
+    await page.loadMore()
+    await page.loadMore()
+    expect(page.ids()).toEqual([...oldest, started])
+  } finally {
+    page.close()
+  }
+})
+
+test("a backup sorted by size moves to its place once it finishes", async () => {
+  hearth.pageSize = 2
+  hearth.sizes = new Map([
+    [second, 30],
+    [others[0]!, 20],
+    [others[1]!, 10],
+  ])
+  const page = openList({ sort: "size" })
+  try {
+    page.show()
+    await vi.waitFor(() => expect(page.ids()).toHaveLength(2))
+    await page.loadMore()
+    // Its size isn't known yet, so it's last.
+    expect(page.ids()).toEqual([second, ...others, first])
+
+    hearth.sizes.set(first, 25)
+    page.finish(first)
+
+    await vi.waitFor(() =>
+      expect(page.ids()).toEqual([second, first, ...others])
+    )
+  } finally {
+    page.close()
+  }
+})
+
+test("the last loaded backup stays in the list when its place changes", async () => {
+  hearth.pageSize = 2
+  hearth.sizes = new Map([[first, 30]])
+  const page = openList({ sort: "size" })
+  try {
+    page.show()
+    await vi.waitFor(() => expect(page.ids()).toHaveLength(2))
+    const [, last] = page.ids()!
+
+    // It now belongs before where the next page starts.
+    hearth.sizes.set(last!, 10)
+    page.finish(last!)
+    await vi.waitFor(() => expect(page.statuses()).toContain("available"))
+
+    await page.loadMore()
+    expect(page.ids()).toHaveLength(ids.length)
+    expect(page.ids()?.slice(0, 2)).toEqual([first, last])
+  } finally {
+    page.close()
+  }
+})
+
+test("a list that's read again stays as far as it was scrolled", async () => {
+  hearth.pageSize = 2
+  const page = openList()
+  try {
+    page.show()
+    await vi.waitFor(() => expect(page.ids()).toEqual([first, second]))
+    await page.loadMore()
+
+    const started = crypto.randomUUID()
+    hearth.statuses.set(started, "running")
+    await page.reread()
+
+    expect(page.ids()).toEqual([started, ...ids.slice(0, 3)])
   } finally {
     page.close()
   }

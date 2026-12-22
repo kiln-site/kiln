@@ -30,7 +30,7 @@ import {
 import { RelayToastTitle } from "@/components/relay-toast-title"
 import { forkPromise } from "@/effect/promise"
 import { messageFrom } from "@/lib/error-message"
-import { resetActiveBackupRunsToFirstPage } from "@/lib/backup-runs-cache"
+import { rereadShownBackupRuns } from "@/lib/backup-runs-cache"
 import { queryKeys } from "@/lib/query-options"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { removeRelay, setRelayEnabled } from "@/server/relays"
@@ -231,7 +231,7 @@ export function RemoveRelayDialog({
       )
       await Promise.all([
         invalidateRelayRuntimeQueries(queryClient),
-        resetActiveBackupRunsToFirstPage(queryClient),
+        rereadShownBackupRuns(queryClient),
         queryClient.invalidateQueries({ queryKey: queryKeys.domains.settings }),
         queryClient.invalidateQueries({ queryKey: queryKeys.databases.all }),
         queryClient.invalidateQueries({ queryKey: queryKeys.schedules.all }),

@@ -31,7 +31,7 @@ import {
   useRestoreDestination,
   type RestoreDestination,
 } from "@/components/backups/restore-destination"
-import { resetActiveBackupRunsToFirstPage } from "@/lib/backup-runs-cache"
+import { rereadShownBackupRuns } from "@/lib/backup-runs-cache"
 import {
   appDirectoryQueryOptions,
   backupStorageQueryOptions,
@@ -89,7 +89,7 @@ export function ResourceBackupDialog({
       }),
     onSuccess: async (result, configuration) => {
       await Promise.all([
-        resetActiveBackupRunsToFirstPage(queryClient),
+        rereadShownBackupRuns(queryClient),
         queryClient.invalidateQueries({ queryKey: ["backups", "app"] }),
       ])
       showToast({
@@ -208,7 +208,7 @@ export function ResourceRestoreDialog({
       }),
     onSuccess: async (result) => {
       await Promise.all([
-        resetActiveBackupRunsToFirstPage(queryClient),
+        rereadShownBackupRuns(queryClient),
         queryClient.invalidateQueries({ queryKey: ["backups", "app"] }),
       ])
       showToast({
@@ -350,7 +350,7 @@ export const UnfinishedRestoreNotice = React.memo(
             queryKey: queryKeys.backups.unfinished,
           }),
           queryClient.invalidateQueries({ queryKey: ["backups", "app"] }),
-          resetActiveBackupRunsToFirstPage(queryClient),
+          rereadShownBackupRuns(queryClient),
         ])
         showToast({
           message:
