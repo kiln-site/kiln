@@ -22,6 +22,8 @@ const [first, second, ...others] = ids
 // back a list page after it was read, like a slow response.
 const hearth = vi.hoisted(() => ({
   statuses: new Map<string, string>(),
+  // Every one there ever was, oldest first.
+  created: new Array<string>(),
   // How big each one is, once it's known.
   sizes: new Map<string, number>(),
   pageSize: 100,
@@ -37,10 +39,11 @@ type Filter = {
 const run = (id: string, { data }: Filter) => {
   const status = hearth.statuses.get(id)
   if (!status || (data.status === "active" && status !== "running")) return null
+  if (!hearth.created.includes(id)) hearth.created.push(id)
   const value =
     data.sort === "size"
       ? (hearth.sizes.get(id) ?? null)
-      : [...hearth.statuses.keys()].indexOf(id)
+      : hearth.created.indexOf(id)
   const bytes = hearth.sizes.get(id) ?? null
   return { artifacts: [], bytes, id, orderKey: { id, value }, status }
 }
@@ -93,6 +96,7 @@ beforeEach(() => {
   hearth.answering = Promise.resolve()
   hearth.pageSize = 100
   hearth.sizes = new Map()
+  hearth.created = []
   // The first of them is the newest.
   hearth.statuses = new Map([...ids].reverse().map((id) => [id, "running"]))
 })

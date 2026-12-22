@@ -92,8 +92,10 @@ export function patchBackupRunsData(
       page.items.splice(page.items.findIndex(comesFirst), 0, replacement)
     } else if (last.nextCursor === null) {
       pages.at(-1)?.items.push(replacement)
+    } else if (!existing) {
+      // Past what's loaded, it comes with the next page.
+      return { kind: "noop" }
     }
-    // Past what's loaded, it comes with the next page.
   }
   return { data: { ...data, pages }, kind: "update" }
 }
