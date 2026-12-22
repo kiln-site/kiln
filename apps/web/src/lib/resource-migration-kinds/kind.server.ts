@@ -24,7 +24,7 @@ import {
   setPrimaryAddressEffect,
 } from "@/effect/primary-addresses"
 import { promiseEffect } from "@/effect/promise"
-import { moveUptimeEffect } from "@/effect/uptime"
+import { copyUptimeSettingsEffect, moveUptimeEffect } from "@/effect/uptime"
 import {
   copyResourceAccessEffect,
   publishResourceAccessChange,
@@ -590,6 +590,11 @@ export const copyWebRoutes = Effect.fnUntraced(function* (
   actor: AuthenticatedUser
 ) {
   const [source, destination] = yield* relays(migration)
+  if (kind === "app")
+    yield* copyUptimeSettingsEffect(
+      migration.source.id,
+      migration.destination.id
+    )
   const read = "instance.network.routes.read"
   const old = yield* webRoutes(source, read, actor.id, {
     id: migration.source.id,

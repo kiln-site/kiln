@@ -247,6 +247,7 @@ export const uptimeRecordsEffect = Effect.fnUntraced(function* (
 
 // MySQL takes 65,535 values in a statement, which a few thousand Apps exceed.
 const recordsPerStatement = 500
+const bucketsPerStatement = 5_000
 
 type FoundUptime = UptimeRecord & {
   readonly counts: UptimeCounts
@@ -270,6 +271,19 @@ export const recordUptimeEffect = Effect.fnUntraced(function* (
     })
   )
 }, retryDeadlocks)
+
+// Failures count only once there are enough to call something down, so all but
+// the last happened earlier, evenly spread since the first.
+const failedAt = ({ checkedAt, counts, failingSince }: FoundUptime) =>
+  Array.from({ length: counts.down }, (_, index) =>
+    index === counts.down - 1
+      ? checkedAt
+      : Math.round(
+          (failingSince ?? checkedAt) +
+            ((checkedAt - (failingSince ?? checkedAt)) * index) /
+              (counts.down - 1)
+        )
+  )
 
 const recordSome = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
@@ -317,35 +331,55 @@ const recordSome = Effect.fnUntraced(function* (
       record.checkedAt,
     ])
   )
-  const counted = records.filter(({ counts }) => counts.up || counts.down)
-  if (!counted.length) return
-  const buckets = counted.flatMap(({ checkedAt, counts, instanceId }) =>
-    (
+  const buckets = records.flatMap((record) => {
+    const { checkedAt, counts, instanceId } = record
+    const failed = failedAt(record)
+    return (
       [
         ["hour", hourMs],
         ["day", dayMs],
       ] as const
-    ).map(([span, length]) => [
-      instanceId,
-      span,
-      checkedAt - (checkedAt % length),
-      counts.up,
-      counts.down,
-      counts.latencyMs ?? 0,
-      counts.latencyMs === null ? 0 : 1,
-    ])
-  )
-  yield* tx.execute(
-    `INSERT INTO ${bucketTable}
-       (instance_id, span, starts_at, up_checks, down_checks, latency_ms_sum,
-        latency_checks)
-     VALUES ${buckets.map(() => "(?, ?, ?, ?, ?, ?, ?)").join(", ")}
-     ON DUPLICATE KEY UPDATE up_checks = up_checks + VALUES(up_checks),
-       down_checks = down_checks + VALUES(down_checks),
-       latency_ms_sum = latency_ms_sum + VALUES(latency_ms_sum),
-       latency_checks = latency_checks + VALUES(latency_checks)`,
-    buckets.flat()
-  )
+    ).flatMap(([span, length]) => {
+      const startOf = (at: number) => at - (at % length)
+      const down = new Map<number, number>()
+      for (const at of failed)
+        down.set(startOf(at), (down.get(startOf(at)) ?? 0) + 1)
+      const rows = [...down].map(([startsAt, failures]) => [
+        instanceId,
+        span,
+        startsAt,
+        0,
+        failures,
+        0,
+        0,
+      ])
+      if (counts.up)
+        rows.push([
+          instanceId,
+          span,
+          startOf(checkedAt),
+          counts.up,
+          0,
+          counts.latencyMs ?? 0,
+          counts.latencyMs === null ? 0 : 1,
+        ])
+      return rows
+    })
+  })
+  for (let at = 0; at < buckets.length; at += bucketsPerStatement) {
+    const some = buckets.slice(at, at + bucketsPerStatement)
+    yield* tx.execute(
+      `INSERT INTO ${bucketTable}
+         (instance_id, span, starts_at, up_checks, down_checks, latency_ms_sum,
+          latency_checks)
+       VALUES ${some.map(() => "(?, ?, ?, ?, ?, ?, ?)").join(", ")}
+       ON DUPLICATE KEY UPDATE up_checks = up_checks + VALUES(up_checks),
+         down_checks = down_checks + VALUES(down_checks),
+         latency_ms_sum = latency_ms_sum + VALUES(latency_ms_sum),
+         latency_checks = latency_checks + VALUES(latency_checks)`,
+      some.flat()
+    )
+  }
 })
 
 /** Instances no longer checked, as an App whose last web route went. */
@@ -444,29 +478,49 @@ export const appsBeingCopiedEffect = Effect.fnUntraced(function* () {
   >(
     "uptime.copies",
     `SELECT destination_id FROM ${databaseTable("resource_migration")}
-      WHERE state = 'running' AND kind = 'app'`
+      WHERE state IN ('running', 'cancelling') AND kind = 'app'`
   )
   return new Set(rows.map((row) => row.destination_id))
 })
 
-/** Gives a moved App's copy the uptime of the App it replaces. */
+/**
+ * Has a move's copy checked as the App it replaces is, which keeps its own
+ * settings for as long as it's there. Asked again, whichever changed last
+ * stands. The copy needs them before its web routes: a move cut short leaves
+ * it with those, and one that opted out must stay out.
+ */
+export const copyUptimeSettingsEffect = Effect.fn("uptime.copySettings")(
+  function* (fromId: string, toId: string) {
+    const database = yield* Database
+    yield* database.transaction("uptime.copySettings", (tx) =>
+      Effect.gen(function* () {
+        yield* tx.execute(
+          `DELETE copy FROM ${monitorTable} copy
+             JOIN ${monitorTable} old ON old.instance_id = ?
+            WHERE copy.instance_id = ? AND copy.updated_at < old.updated_at`,
+          [fromId, toId]
+        )
+        yield* tx.execute(
+          `INSERT IGNORE INTO ${monitorTable}
+             (instance_id, enabled, path, expected_status, interval_seconds,
+              failures, revision, updated_at)
+           SELECT ?, enabled, path, expected_status, interval_seconds,
+                  failures, revision, updated_at
+             FROM ${monitorTable} WHERE instance_id = ?`,
+          [toId, fromId]
+        )
+      })
+    )
+  },
+  retryDeadlocks
+)
+
+/** Gives a moved App's copy the uptime history of the App it replaces. */
 export const moveUptimeEffect = Effect.fn("uptime.move")(function* (
   fromId: string,
   toId: string
 ) {
   const database = yield* Database
-  // What the copy already has, from a run cut short, stays. The old one keeps
-  // its settings too: opted out, it isn't checked while it's still there.
-  yield* database.execute(
-    "uptime.move",
-    `INSERT IGNORE INTO ${monitorTable}
-       (instance_id, enabled, path, expected_status, interval_seconds, failures,
-        revision, updated_at)
-     SELECT ?, enabled, path, expected_status, interval_seconds, failures,
-            revision, updated_at
-       FROM ${monitorTable} WHERE instance_id = ?`,
-    [toId, fromId]
-  )
   yield* database.execute(
     "uptime.move",
     `UPDATE IGNORE ${bucketTable} SET instance_id = ? WHERE instance_id = ?`,

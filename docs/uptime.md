@@ -47,8 +47,8 @@ a Relay can see the addresses it's asked for, so a path must not hold a secret.
 - An App is down in one check when more than half of the Relays that can tell
   say so. A tie is up: one Relay may have trouble of its own.
 - It is `down` after two such checks in a row, or as many as someone chose, and
-  has been since the first of them. A failure that doesn't last counts as
-  nothing.
+  has been since the first of them. Each counts in the hour it happened. A
+  failure that doesn't last counts as nothing.
 - It isn't down before its address answered once. DNS may not be there yet, or
   a network with one Relay may not reach its own public address. It is
   `unknown`, and says why.
@@ -90,10 +90,11 @@ and doesn't wait for these counts.
 | `uptime_bucket`  | Checks passed and failed, and latency, by the hour and the day |
 
 All three go by the instance's ID, and a Relay's state names itself as its
-Relay. Hours are kept for 8 days and days for 400. A moved App's copy takes
-over its settings and history, and isn't checked until the move is over. A
-deleted App's go, and a removed Relay's with those of its Apps. A check that
-was under way as one was deleted is forgotten within a few hours.
+Relay. Hours are kept for 8 days and days for 400. A moved App's copy gets
+its settings before its web routes, and its history after them, and isn't
+checked until the move is over. A deleted App's go, and a removed Relay's with
+those of its Apps. A check that was under way as one was deleted is forgotten
+within a few hours.
 
 ## Limits
 

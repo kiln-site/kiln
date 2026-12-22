@@ -13,12 +13,13 @@ import {
   setPrimaryAddressEffect,
 } from "@/effect/primary-addresses"
 import { disposeAppRuntime } from "@/effect/runtime"
+import { uptimeMonitorsEffect } from "@/effect/uptime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { activeRelay } from "@/lib/relay-registry"
 import { apps } from "@/lib/resource-migration-kinds/apps.server"
 import type { Migration } from "@/lib/resource-migration-kinds/kind.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRelay, insertUser } from "@/test/seed"
+import { insertRelay, insertRows, insertUser } from "@/test/seed"
 
 type Route = RelayInstanceWebRouteInput & { id: string }
 
@@ -217,8 +218,22 @@ describeMysql("handing an App's domains to the one it moved to", () => {
     it.effect("finishes what was cut short between the two Relays", () =>
       Effect.gen(function* () {
         yield* seed
+        yield* insertRows("uptime_monitor", [
+          {
+            enabled: 0,
+            failures: 2,
+            instance_id: oldApp,
+            interval_seconds: 60,
+            revision: 1,
+            updated_at: 1,
+          },
+        ])
         fake.refuses.set(oldRelay, "Connection lost")
         assert.match(String(yield* Effect.flip(handOver)), /Connection lost/u)
+        // The copy has domains to check now, and stays opted out if it's kept.
+        assert.isFalse(
+          (yield* uptimeMonitorsEffect()).get(newApp)?.settings.enabled
+        )
         assert.deepEqual(routesOf(oldRelay, oldApp), everyRoute)
         assert.sameMembers(
           [...(fake.held.get(`${newRelay}/${newApp}`) ?? [])],

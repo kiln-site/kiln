@@ -4,6 +4,7 @@ import { TestClock } from "effect/testing"
 
 import { ResourceNotFoundError } from "@/effect/errors"
 import {
+  copyUptimeSettingsEffect,
   moveUptimeEffect,
   pruneUptimeEffect,
   recordUptimeEffect,
@@ -129,6 +130,27 @@ describeMysql("uptime", () => {
       })
     )
 
+    it.effect("counts failures when they happened, not when it's down", () =>
+      Effect.gen(function* () {
+        yield* reset
+        const midnight = Date.parse("2026-12-02T00:00:00.000Z")
+        const quarter = 15 * 60_000
+        yield* TestClock.setTime(midnight + quarter)
+        yield* recordUptimeEffect([
+          {
+            ...checked(midnight + quarter, { down: 3, latencyMs: null, up: 0 }),
+            failingSince: midnight - quarter,
+          },
+        ])
+        const history = (yield* uptimeHistoryEffect([app])).get(app)
+        for (const buckets of [history?.hours, history?.days])
+          assert.deepStrictEqual(
+            buckets?.map(({ down }) => down),
+            [1, 2]
+          )
+      })
+    )
+
     it.effect("changes only an App of the Relay it was asked on", () =>
       Effect.gen(function* () {
         yield* reset
@@ -195,8 +217,13 @@ describeMysql("uptime", () => {
           yield* reset
           yield* TestClock.setTime(start)
           yield* recordUptimeEffect([checked(start, up(40))])
+          yield* saveUptimeSettingsEffect(on(app), uptimeDefaults)
+          yield* copyUptimeSettingsEffect(app, copy)
+          // Changed as the move went on, before it was run again.
+          yield* TestClock.adjust("1 minute")
           const settings = { ...uptimeDefaults, path: "/health" }
           yield* saveUptimeSettingsEffect(on(app), settings)
+          yield* copyUptimeSettingsEffect(app, copy)
           yield* moveUptimeEffect(app, copy)
           assert.deepStrictEqual(
             (yield* uptimeMonitorsEffect()).get(copy)?.settings,
