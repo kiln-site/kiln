@@ -112,6 +112,22 @@ describe("an App's health", () => {
     ).toMatchObject({ state: "down" })
   })
 
+  it("tells running out of memory from a kill, which exit alike", async () => {
+    const killed = (OOMKilled: boolean) => ({
+      inspect: {
+        HostConfig: { RestartPolicy: { Name: "no" } },
+        State: { Error: "", OOMKilled },
+      },
+      state: "exited",
+      status: "Exited (137) 3 minutes ago",
+    })
+    expect(await healthOf([killed(false)])).toMatchObject({ state: "stopped" })
+    expect(await healthOf([killed(true)])).toMatchObject({
+      reason: "It ran out of memory",
+      state: "down",
+    })
+  })
+
   it("is as bad as its worst service, which it names", async () => {
     expect(
       await healthOf([

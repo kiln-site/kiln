@@ -242,10 +242,10 @@ interface OwnedFailedBackup {
 }
 
 /**
- * Failed backups with the instance each is of: null for Kiln's own, and for a
- * volume that no App or several use. Only a volume's Relay knows which Apps
- * use it, so those of a Relay that can't say now are left out, and it is in
- * `unsure`. One of a volume that's gone is over.
+ * Failed backups, newest first, with the instance each is of: null for Kiln's
+ * own, and for a volume that no App or several use. Only a volume's Relay
+ * knows which Apps use it, so those of a Relay that can't say now are left
+ * out, and it is in `unsure`. One of a volume that's gone is over.
  */
 export const ownedFailedBackupsEffect = Effect.fnUntraced(function* (
   since: number
@@ -351,16 +351,20 @@ const failuresReading = Effect.fnUntraced(function* (
   unsure: ReadonlySet<string> = new Set()
 ) {
   const nameOf = yield* instanceNamesEffect(failures)
+  const seen = new Set<string>()
   return {
     conditions: failures.flatMap((failure): Array<AlertCondition> => {
       const { actorUserId, at, detail, id, relayId, type } = failure
       const name = nameOf(failure)
-      if (name === undefined) return []
+      const key = `${kind}:${relayId}:${id}`
+      // Several of an App's volumes can fail, and its alert tells of the newest.
+      if (name === undefined || seen.has(key)) return []
+      seen.add(key)
       const resource: NotificationResource = { id, name, relayId, type }
       return [
         {
           actorUserId,
-          key: `${kind}:${relayId}:${id}`,
+          key,
           news: now - at < failureIsNews,
           subject: { detail, kind, resource },
         },

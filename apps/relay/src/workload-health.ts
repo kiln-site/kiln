@@ -33,6 +33,7 @@ interface InspectedContainer {
 }
 
 interface ContainerFinding {
+  readonly oomKilled: boolean
   readonly reason: string | null
   /** If it isn't running, whether someone stopped it. */
   readonly stopped: boolean
@@ -162,7 +163,11 @@ export class WorkloadHealth {
         }
       case "exited":
       case "dead":
-        if (containerExitedCleanly(exitCode, false)) return reading("stopped")
+        // A kill, which is also how running out of memory ends.
+        if (exitCode === 137 && !found)
+          return { ...reading("starting"), wrong: true }
+        if (containerExitedCleanly(exitCode, found?.oomKilled ?? false))
+          return { ...reading("stopped"), wrong: exitCode === 137 }
         return {
           reason: found?.reason ?? `It exited with code ${exitCode}`,
           service,
@@ -223,6 +228,7 @@ function finding({ HostConfig, State }: InspectedContainer): ContainerFinding {
   const diagnostic = probeDiagnostic(State.Health?.Log?.at(-1)?.Output)
   const restart = HostConfig?.RestartPolicy?.Name
   return {
+    oomKilled: State.OOMKilled ?? false,
     reason: State.OOMKilled
       ? "It ran out of memory"
       : diagnostic && `Its health check fails: ${diagnostic}`,
