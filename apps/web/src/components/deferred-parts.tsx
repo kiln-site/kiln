@@ -28,11 +28,13 @@ export const NotificationsPopoverPanel = lazyRouteComponent(
 /**
  * Downloads what any page may need next, one at a time while the browser is
  * idle, most likely first: the parts above, each workspace's frame, and
- * TanStack DB. One that fails downloads again when it's needed.
+ * TanStack DB. One that fails downloads again when it's needed, and with data
+ * saver on, each waits until then.
  */
 export const DeferredDownloads = React.memo(function DeferredDownloads() {
   const router = useRouter()
   React.useEffect(() => {
+    if (savesData()) return
     const downloads = [
       () => SidebarInstancePicker.preload?.(),
       () => RouteCommandDialog.preload?.(),
@@ -59,6 +61,13 @@ export const DeferredDownloads = React.memo(function DeferredDownloads() {
   }, [router])
   return null
 })
+
+function savesData() {
+  const { connection } = navigator as Navigator & {
+    connection?: { saveData?: boolean }
+  }
+  return connection?.saveData === true
+}
 
 function browserIdle() {
   return new Promise<unknown>((resolve) => {
