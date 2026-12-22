@@ -54,9 +54,13 @@ a Relay can see the addresses it's asked for, so a path must not hold a secret.
   `unknown`, and says why.
 - One that someone stopped is `paused`. That isn't downtime.
 
-Changing the path or the expected status starts this over, since what one
-address answered says nothing of another. A check that was under way then isn't
-kept.
+A check belongs to the settings it was made by. Every change of them gets a new
+number (`uptime_monitor.revision`, 0 for an App nobody changed), and an answer
+counts only while that number is still current. Settings are read once it's known
+which Apps there are, right before anyone is asked, so an App that opted out
+isn't asked from the next round on; a round that began already finishes.
+Changing the path or the expected status also starts over, since what one
+address answered says nothing of another.
 
 An App that is `down` opens the [alert](alerts.md) `instance.unreachable`.
 
@@ -87,14 +91,15 @@ and doesn't wait for these counts.
 
 All three go by the instance's ID, and a Relay's state names itself as its
 Relay. Hours are kept for 8 days and days for 400. A moved App's copy takes
-over its settings and history, and isn't checked until the move is over. A deleted App's go, and a removed Relay's with
-those of its Apps. A check that was under way as one was deleted is forgotten
-within a few hours.
+over its settings and history, and isn't checked until the move is over. A
+deleted App's go, and a removed Relay's with those of its Apps. A check that
+was under way as one was deleted is forgotten within a few hours.
 
 ## Limits
 
 Hearth runs the checks, so nothing is checked while Hearth is down, and that
-time counts as neither up nor down. A state more than five minutes overdue shows
-as unknown rather than as it last was. The share of checks that passed counts
-only checks: not those, and not a failure too short to be called down. An outage of Hearth itself is something
-only a monitor outside this installation can notice.
+time counts as neither up nor down. A state more than five minutes overdue
+shows as unknown rather than as it last was, and opens no alert. The share of
+checks that passed counts only checks: not those, and not a failure too short
+to be called down. An outage of Hearth itself is something only a monitor
+outside this installation can notice.

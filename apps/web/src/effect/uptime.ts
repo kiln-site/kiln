@@ -62,18 +62,27 @@ interface MonitorRow extends RowDataPacket {
   failures: number
   interval_seconds: number
   path: string | null
+  revision: number
 }
 
-/** The settings of the Apps that have any of their own, by App. */
-export const uptimeSettingsEffect = Effect.fnUntraced(function* () {
+/** How an App is checked, which every change numbers anew. */
+export interface UptimeMonitor {
+  /** 0 until someone changes them. */
+  readonly revision: number
+  readonly settings: UptimeSettings
+}
+
+/** How the Apps whose checks someone changed are checked, by App. */
+export const uptimeMonitorsEffect = Effect.fnUntraced(function* () {
   const database = yield* Database
   const rows = yield* database.queryRows<MonitorRow>(
     "uptime.settings",
-    `SELECT instance_id, enabled, path, expected_status, interval_seconds, failures
+    `SELECT instance_id, enabled, path, expected_status, interval_seconds,
+            failures, revision
        FROM ${monitorTable}`
   )
   return new Map(
-    rows.map((row) => {
+    rows.map((row): [string, UptimeMonitor] => {
       const read = uptimeSettingsSchema.safeParse({
         enabled: Boolean(row.enabled),
         expectedStatus: row.expected_status,
@@ -83,29 +92,16 @@ export const uptimeSettingsEffect = Effect.fnUntraced(function* () {
       })
       return [
         row.instance_id,
-        read.success
-          ? read.data
-          : { ...uptimeDefaults, enabled: Boolean(row.enabled) },
-      ] as const
+        {
+          revision: row.revision,
+          settings: read.success
+            ? read.data
+            : { ...uptimeDefaults, enabled: Boolean(row.enabled) },
+        },
+      ]
     })
   )
 })
-
-/** What a check asks for and expects. */
-export type UptimeAsked = Pick<UptimeSettings, "expectedStatus" | "path">
-
-type AskedRow = Pick<
-  MonitorRow,
-  "enabled" | "expected_status" | "instance_id" | "path"
-> &
-  RowDataPacket
-
-const asksTheSame = (
-  saved: AskedRow | undefined,
-  { expectedStatus, path }: UptimeAsked
-) =>
-  (saved?.path ?? null) === path &&
-  (saved?.expected_status ?? null) === expectedStatus
 
 /**
  * Saves how an App is checked. Turned off, it stands nowhere. Turned on, it
@@ -132,20 +128,23 @@ export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
             message: "App not found",
             resource: "app",
           })
-        const [saved] = yield* tx.queryRows<AskedRow>(
-          `SELECT instance_id, enabled, path, expected_status
-             FROM ${monitorTable} WHERE instance_id = ?`,
+        const [saved] = yield* tx.queryRows<
+          Pick<MonitorRow, "expected_status" | "path"> & RowDataPacket
+        >(
+          `SELECT path, expected_status FROM ${monitorTable}
+            WHERE instance_id = ?`,
           [appId]
         )
         yield* tx.execute(
           `INSERT INTO ${monitorTable}
              (instance_id, enabled, path, expected_status, interval_seconds,
-              failures, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+              failures, revision, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?)
            ON DUPLICATE KEY UPDATE enabled = VALUES(enabled),
              path = VALUES(path), expected_status = VALUES(expected_status),
              interval_seconds = VALUES(interval_seconds),
-             failures = VALUES(failures), updated_at = VALUES(updated_at)`,
+             failures = VALUES(failures), revision = revision + 1,
+             updated_at = VALUES(updated_at)`,
           [
             appId,
             settings.enabled ? 1 : 0,
@@ -157,7 +156,10 @@ export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
           ]
         )
         // After the settings, which `recordUptimeEffect` locks first too.
-        if (!asksTheSame(saved, settings))
+        if (
+          (saved?.path ?? null) !== settings.path ||
+          (saved?.expected_status ?? null) !== settings.expectedStatus
+        )
           yield* tx.execute(
             `UPDATE ${stateTable}
                 SET state = 'unknown', detail = NULL, since = ?, failures = 0,
@@ -247,14 +249,14 @@ export const uptimeRecordsEffect = Effect.fnUntraced(function* (
 const recordsPerStatement = 500
 
 type FoundUptime = UptimeRecord & {
-  /** What was asked of an App. A Relay is asked nothing. */
-  readonly asked?: UptimeAsked
   readonly counts: UptimeCounts
+  /** Of the settings an App was checked by. A Relay has none. */
+  readonly revision?: number
 }
 
 /**
  * Keeps what one round of checks found, all of it or none, other than of Apps
- * whose settings ask for something else since.
+ * whose settings changed since: a check counts only for those it was made by.
  */
 export const recordUptimeEffect = Effect.fnUntraced(function* (
   records: ReadonlyArray<FoundUptime>
@@ -274,18 +276,20 @@ const recordSome = Effect.fnUntraced(function* (
   found: ReadonlyArray<FoundUptime>
 ) {
   // Held until this commits, so settings saved meanwhile come after it.
-  const settings = new Map(
-    (yield* tx.queryRows<AskedRow>(
-      `SELECT instance_id, enabled, path, expected_status FROM ${monitorTable}
+  const revisions = new Map(
+    (yield* tx.queryRows<
+      Pick<MonitorRow, "instance_id" | "revision"> & RowDataPacket
+    >(
+      `SELECT instance_id, revision FROM ${monitorTable}
         WHERE instance_id IN (${found.map(() => "?").join(", ")})
         LOCK IN SHARE MODE`,
       found.map(({ instanceId }) => instanceId)
-    )).map((row) => [row.instance_id, row])
+    )).map((row) => [row.instance_id, row.revision])
   )
-  const records = found.filter(({ asked, instanceId }) => {
-    const saved = settings.get(instanceId)
-    return !asked || (saved?.enabled !== 0 && asksTheSame(saved, asked))
-  })
+  const records = found.filter(
+    ({ instanceId, revision }) =>
+      revision === undefined || revision === (revisions.get(instanceId) ?? 0)
+  )
   if (!records.length) return
   yield* tx.execute(
     `INSERT INTO ${stateTable}
@@ -457,9 +461,9 @@ export const moveUptimeEffect = Effect.fn("uptime.move")(function* (
     "uptime.move",
     `INSERT IGNORE INTO ${monitorTable}
        (instance_id, enabled, path, expected_status, interval_seconds, failures,
-        updated_at)
+        revision, updated_at)
      SELECT ?, enabled, path, expected_status, interval_seconds, failures,
-            updated_at
+            revision, updated_at
        FROM ${monitorTable} WHERE instance_id = ?`,
     [toId, fromId]
   )

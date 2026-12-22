@@ -20,6 +20,7 @@ export const uptime: Migration = {
       expected_status smallint unsigned NULL,
       interval_seconds smallint unsigned NOT NULL,
       failures tinyint unsigned NOT NULL,
+      revision int unsigned NOT NULL,
       updated_at bigint unsigned NOT NULL,
       PRIMARY KEY (instance_id)
     )`)

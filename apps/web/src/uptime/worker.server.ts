@@ -20,7 +20,7 @@ import {
   publishUptimeChange,
   recordUptimeEffect,
   uptimeRecordsEffect,
-  uptimeSettingsEffect,
+  uptimeMonitorsEffect,
   type UptimeCounts,
   type UptimeRecord,
 } from "@/effect/uptime"
@@ -79,12 +79,12 @@ const checks = Metric.counter("hearth.uptime.checks", {
  * question then.
  */
 const readTargetsEffect = Effect.fnUntraced(function* (
-  relays: ReadonlyArray<PersistedRelay>,
-  records: ReadonlyMap<string, UptimeRecord>
+  relays: ReadonlyArray<PersistedRelay>
 ) {
-  const [listed, primaries] = yield* Effect.all([
+  const [listed, primaries, records] = yield* Effect.all([
     listAppRecordsEffect(),
     loadPrimaryAddressesEffect("app"),
+    uptimeRecordsEffect("apps"),
   ])
   // Read after the Apps: a copy's move is recorded before the copy is.
   const copies = yield* appsBeingCopiedEffect()
@@ -200,14 +200,7 @@ const checkDueEffect = Effect.fnUntraced(function* (
   hearthStartedAt: number
 ) {
   const startedAt = yield* Clock.currentTimeMillis
-  // The settings before how Apps stand, which saving them resets. Saved in
-  // between, this asks what they were, and the answer isn't kept. The other way
-  // round, a new path would go by what the old one answered.
-  const settings = yield* uptimeSettingsEffect()
-  const [persisted, records] = yield* Effect.all([
-    listPersistedRelaysEffect(),
-    uptimeRecordsEffect("apps"),
-  ])
+  const persisted = yield* listPersistedRelaysEffect()
   const relays = persisted.filter(({ enabled }) => enabled)
   if (
     startedAt - hearthStartedAt < relaysConnectWithinMs &&
@@ -216,11 +209,18 @@ const checkDueEffect = Effect.fnUntraced(function* (
     return
   let { targets, readAt } = yield* Ref.get(memory)
   if (startedAt - readAt >= readTargetsEveryMs) {
-    targets = yield* readTargetsEffect(relays, records)
+    targets = yield* readTargetsEffect(relays)
     readAt = startedAt
     yield* Ref.set(memory, { readAt, targets })
   }
-  const settingsOf = (appId: string) => settings.get(appId) ?? uptimeDefaults
+  // Once it's known which Apps there are, so an App that opted out is never
+  // asked, one that just moved included. The settings come before how Apps
+  // stand, which saving them resets: saved in between, this asks what they
+  // were, and the answer isn't kept.
+  const monitors = yield* uptimeMonitorsEffect()
+  const records = yield* uptimeRecordsEffect("apps")
+  const settingsOf = (appId: string) =>
+    monitors.get(appId)?.settings ?? uptimeDefaults
   const watched = targets.filter(({ appId }) => settingsOf(appId).enabled)
   const watchedIds = new Set(watched.map(({ appId }) => appId))
   const gone = [...records.keys()].filter((appId) => !watchedIds.has(appId))
@@ -238,6 +238,11 @@ const checkDueEffect = Effect.fnUntraced(function* (
       startedAt - previous.checkedAt >= intervalSeconds * 1000 - 2_500
     return isDue ? [{ previous, target, url }] : []
   })
+  // A request takes as long as its slowest address, so those that may not answer
+  // share theirs with each other.
+  const likelyUp = ({ previous }: (typeof due)[number]) =>
+    previous?.state === "up" && previous.failures === 0
+  due.sort((left, right) => Number(likelyUp(right)) - Number(likelyUp(left)))
   if (!due.length) {
     if (gone.length) publishUptimeChange()
     return
@@ -317,12 +322,12 @@ const checkDueEffect = Effect.fnUntraced(function* (
     changed ||= previous?.state !== standing.state
     found.push({
       ...standing,
-      asked: settingsOf(target.appId),
       // From when it was asked, so a slow answer doesn't put off the next.
       checkedAt: startedAt,
       counts: { ...counts, latencyMs: standing.latencyMs },
       instanceId: target.appId,
       relayId: target.relayId,
+      revision: monitors.get(target.appId)?.revision ?? 0,
       url: target.url,
       vantages,
     })

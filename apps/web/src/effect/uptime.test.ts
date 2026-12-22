@@ -10,7 +10,7 @@ import {
   saveUptimeSettingsEffect,
   uptimeHistoryEffect,
   uptimeRecordsEffect,
-  uptimeSettingsEffect,
+  uptimeMonitorsEffect,
   type UptimeCounts,
   type UptimeRecord,
 } from "@/effect/uptime"
@@ -139,7 +139,7 @@ describeMysql("uptime", () => {
           )
         )
         assert.instanceOf(error, ResourceNotFoundError)
-        assert.strictEqual((yield* uptimeSettingsEffect()).size, 0)
+        assert.strictEqual((yield* uptimeMonitorsEffect()).size, 0)
       })
     )
 
@@ -147,11 +147,13 @@ describeMysql("uptime", () => {
       Effect.gen(function* () {
         yield* reset
         yield* TestClock.setTime(start)
-        const before = { ...checked(start, up(40)), asked: uptimeDefaults }
+        const before = { ...checked(start, up(40)), revision: 0 }
         yield* recordUptimeEffect([before])
         const settings = { ...uptimeDefaults, path: "/health" }
         yield* saveUptimeSettingsEffect(on(app), settings)
-        // One that was under way as the settings changed.
+        // One that was under way as the settings changed, and changed back.
+        yield* recordUptimeEffect([before])
+        yield* saveUptimeSettingsEffect(on(app), uptimeDefaults)
         yield* recordUptimeEffect([before])
         const standing = Effect.map(uptimeRecordsEffect("apps"), (records) => {
           const { state, upAt, url } = records.get(app)!
@@ -162,9 +164,9 @@ describeMysql("uptime", () => {
           upAt: null,
           url: "https://shop.example.com",
         })
-        yield* recordUptimeEffect([{ ...before, asked: settings }])
+        yield* recordUptimeEffect([{ ...before, revision: 2 }])
         yield* saveUptimeSettingsEffect(on(app), {
-          ...settings,
+          ...uptimeDefaults,
           intervalSeconds: 300,
         })
         assert.strictEqual((yield* standing).state, "up")
@@ -197,7 +199,7 @@ describeMysql("uptime", () => {
           yield* saveUptimeSettingsEffect(on(app), settings)
           yield* moveUptimeEffect(app, copy)
           assert.deepStrictEqual(
-            (yield* uptimeSettingsEffect()).get(copy),
+            (yield* uptimeMonitorsEffect()).get(copy)?.settings,
             settings
           )
           assert.lengthOf(
@@ -206,7 +208,7 @@ describeMysql("uptime", () => {
           )
           // Until the old one is deleted, checking it takes what it took.
           assert.deepStrictEqual(
-            (yield* uptimeSettingsEffect()).get(app),
+            (yield* uptimeMonitorsEffect()).get(app)?.settings,
             settings
           )
           yield* recordUptimeEffect([

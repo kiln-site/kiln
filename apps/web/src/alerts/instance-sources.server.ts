@@ -12,12 +12,18 @@ import type { AlertCondition, AlertReading } from "@/alerts/decisions"
 import type { AlertSource } from "@/alerts/worker.server"
 import { Database } from "@/effect/database"
 import { promiseEffect } from "@/effect/promise"
-import { uptimeRecordsEffect } from "@/effect/uptime"
+import {
+  uptimeMonitorsEffect,
+  uptimeRecordsEffect,
+  type UptimeRecord,
+} from "@/effect/uptime"
 import { databaseTable } from "@/lib/database-config"
 import type { NotificationResource } from "@/lib/notifications"
 import { relayConnected, relayInstanceHealth } from "@/lib/relay-connection"
 import { listPersistedRelaysEffect } from "@/lib/relay-registry"
+import { uptimeDefaults } from "@/lib/uptime"
 import { readRelayVolumes } from "@/lib/volume-reads.server"
+import { checkedTooLongAgo } from "@/uptime/decisions"
 
 const minute = 60_000
 const day = 86_400_000
@@ -153,8 +159,16 @@ export const unreachableAppsSource: AlertSource = {
   patience: { opensAfterMs: 0, recoversAfterMs: 0 },
   read: Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis
+    const monitors = yield* uptimeMonitorsEffect()
     const records = yield* uptimeRecordsEffect("apps")
-    const down = [...records.values()].filter(({ state }) => state === "down")
+    const tooOld = (record: UptimeRecord) => {
+      const { settings } = monitors.get(record.instanceId) ?? {}
+      const { intervalSeconds } = settings ?? uptimeDefaults
+      return checkedTooLongAgo(record, intervalSeconds, now)
+    }
+    const down = [...records.values()].filter(
+      (record) => record.state === "down" && !tooOld(record)
+    )
     const nameOf = yield* instanceNamesEffect(
       down.map(({ instanceId: id, relayId }) => ({ id, relayId, type: "app" }))
     )
@@ -181,6 +195,7 @@ export const unreachableAppsSource: AlertSource = {
       }),
       outcome: (key) => {
         const record = records.get(key.split(":")[1] ?? "")
+        if (record && tooOld(record)) return "unknown"
         if (record?.state === "up") return "recovered"
         // No Relay can tell for now, unless this address never answered.
         return record?.state === "unknown" && record.upAt !== null

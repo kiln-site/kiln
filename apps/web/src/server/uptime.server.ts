@@ -5,7 +5,7 @@ import {
   saveUptimeSettingsEffect,
   uptimeHistoryEffect,
   uptimeRecordsEffect,
-  uptimeSettingsEffect,
+  uptimeMonitorsEffect,
   type UptimeRecord,
 } from "@/effect/uptime"
 import { listUserGrants } from "@/lib/access-control"
@@ -21,20 +21,14 @@ import {
 } from "@/lib/uptime"
 import { hasAppPermission } from "@/server/app-access"
 import { resourceOperation } from "@/server/resource-operation.server"
-
-// Checks this much overdue say that Hearth stopped checking, not how things
-// stand.
-const overdueMs = 5 * 60_000
+import { checkedTooLongAgo } from "@/uptime/decisions"
 
 /** How something stands, unless it's too long ago to tell. */
 function currentState(
   record: UptimeRecord,
-  intervalMs: number
+  intervalSeconds: number
 ): Pick<Uptime, "detail" | "latencyMs" | "since" | "state"> {
-  const lost =
-    (record.state === "up" || record.state === "down") &&
-    Date.now() - record.checkedAt > intervalMs + overdueMs
-  return lost
+  return checkedTooLongAgo(record, intervalSeconds, Date.now())
     ? {
         detail: "Hearth hasn't checked it lately",
         latencyMs: null,
@@ -52,21 +46,22 @@ export async function listUptimeHandler(
   user: AuthenticatedUser,
   instanceId?: string
 ): Promise<UptimeOverview> {
-  const [allApps, appRecords, relayRecords, settings, allRelays, grants] =
+  const [allApps, appRecords, relayRecords, monitors, allRelays, grants] =
     await Promise.all([
       runAppEffect("uptime.apps", listAppRecordsEffect()),
       runAppEffect("uptime.records", uptimeRecordsEffect("apps", instanceId)),
       runAppEffect("uptime.records", uptimeRecordsEffect("relays", instanceId)),
-      runAppEffect("uptime.settings", uptimeSettingsEffect()),
+      runAppEffect("uptime.monitors", uptimeMonitorsEffect()),
       listPersistedRelays(),
       isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
     ])
+  const settingsOf = (id: string) =>
+    monitors.get(id)?.settings ?? uptimeDefaults
   const asked = (id: string) => instanceId === undefined || id === instanceId
   const apps = allApps.filter(
     (app) =>
       asked(app.appId) &&
-      (appRecords.has(app.appId) ||
-        settings.get(app.appId)?.enabled === false) &&
+      (appRecords.has(app.appId) || !settingsOf(app.appId).enabled) &&
       hasAppPermission(user, grants, app, "app.read")
   )
   const visibleRelays = allRelays.filter(
@@ -90,8 +85,8 @@ export async function listUptimeHandler(
     ])
   )
   const uptimeOf = (id: string, record: UptimeRecord | undefined): Uptime => {
-    const { intervalSeconds } = settings.get(id) ?? uptimeDefaults
-    const current = record && currentState(record, intervalSeconds * 1000)
+    const { intervalSeconds } = settingsOf(id)
+    const current = record && currentState(record, intervalSeconds)
     return {
       // Neither until its first check.
       checkedAt: record?.checkedAt || null,
@@ -112,7 +107,7 @@ export async function listUptimeHandler(
           ...uptimeOf(app.appId, record),
           app: { id: app.appId, name: app.name, relayId: app.relayId },
           canManage: hasAppPermission(user, grants, app, "app.manage"),
-          settings: settings.get(app.appId) ?? uptimeDefaults,
+          settings: settingsOf(app.appId),
           url: record?.url || null,
           vantages: (record?.vantages ?? []).map((vantage) => {
             const name = relayNames.get(vantage.relayId) ?? null

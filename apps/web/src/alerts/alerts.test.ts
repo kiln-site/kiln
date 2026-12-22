@@ -19,6 +19,7 @@ import {
   failedBackupsSource,
   failedDeploymentsSource,
   instanceHealthSource,
+  unreachableAppsSource,
 } from "@/alerts/instance-sources.server"
 import {
   failedKilnBackupsSource,
@@ -39,6 +40,7 @@ import {
   notifyUsersEffect,
 } from "@/effect/notifications"
 import { alertPageSize } from "@/lib/alerts"
+import { recordUptimeEffect } from "@/effect/uptime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -592,6 +594,53 @@ describeMysql("alerts", () => {
         ])
         assert.deepStrictEqual(yield* kinds(admin), ["instance.unreachable"])
         assert.lengthOf(yield* openNames(owner), 2)
+      })
+    )
+
+    it.effect("says an App is down only from a check that isn't old", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const appId = "app000000001"
+        yield* insertRows("app", {
+          app_id: appId,
+          config_ciphertext: "config",
+          created_at: 0,
+          created_by: "admin",
+          name: "Shop",
+          owner_id: "admin",
+          relay_id: relayId,
+          updated_at: 0,
+        })
+        const minutes = 60_000
+        const downAt = (checkedAt: number) =>
+          recordUptimeEffect([
+            {
+              checkedAt,
+              counts: { down: 1, latencyMs: null, up: 0 },
+              detail: "HTTP 502",
+              failingSince: start,
+              failures: 2,
+              instanceId: appId,
+              latencyMs: null,
+              relayId,
+              since: start,
+              state: "down",
+              upAt: start - minutes,
+              url: "https://shop.example.com",
+              vantages: [],
+            },
+          ])
+        yield* downAt(start)
+        yield* TestClock.setTime(start + 20 * minutes)
+        yield* look(unreachableAppsSource)
+        assert.deepStrictEqual(yield* openNames(admin), [])
+        yield* downAt(start + 20 * minutes)
+        yield* look(unreachableAppsSource)
+        assert.deepStrictEqual(yield* openNames(admin), ["Shop"])
+        // Nothing says it's back, either.
+        yield* TestClock.setTime(start + 40 * minutes)
+        yield* look(unreachableAppsSource)
+        assert.deepStrictEqual(yield* openNames(admin), ["Shop"])
       })
     )
 

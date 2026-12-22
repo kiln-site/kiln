@@ -181,6 +181,22 @@ export function pausedStanding(
   }
 }
 
+// Checks this much overdue say that Hearth stopped checking, not how things
+// stand.
+const overdueMs = 5 * 60_000
+
+/** Whether something was last checked too long ago to tell how it stands. */
+export function checkedTooLongAgo(
+  { checkedAt, state }: Pick<UptimeStanding, "state"> & { checkedAt: number },
+  intervalSeconds: number,
+  now: number
+): boolean {
+  return (
+    (state === "up" || state === "down") &&
+    now - checkedAt > intervalSeconds * 1000 + overdueMs
+  )
+}
+
 /** Whether Hearth reaches a Relay now, or someone paused it. */
 export type RelayReading =
   | { readonly detail: null; readonly state: "paused" }
