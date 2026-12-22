@@ -2,6 +2,8 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query"
 import { Result } from "effect"
 import type { RelayInstance } from "@workspace/contracts"
 
+import { forkPromise } from "@/effect/promise"
+import { refreshActivityWithout } from "@/lib/activity-cache"
 import {
   invalidateNameDependentBackupRuns,
   refreshHearthRealtimeTopics,
@@ -148,6 +150,16 @@ function applyRealtimeEvent(input: ApplyRealtimeEventInput): void {
       queryKey: queryKeys.relayControlDial(event.relayId),
     })
     refreshUpdatesForReachability(queryClient, event)
+    if (event.status === "connected") {
+      forkPromise(
+        () => refreshActivityWithout(queryClient, event.relayId),
+        (cause) => {
+          console.warn("[Kiln activity] Could not read a Relay that's back", {
+            cause,
+          })
+        }
+      )
+    }
     // Every observation on this Relay depends on its reachability.
     void recheckInstanceObservations(queryClient, {
       predicate: ({ queryKey }) =>

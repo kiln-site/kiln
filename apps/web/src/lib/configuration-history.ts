@@ -1,5 +1,11 @@
 import { z } from "zod"
 
+import {
+  formatCpuLimit,
+  formatDiskLimit,
+  formatMemoryLimit,
+} from "@/lib/resource-limits"
+
 export const historySection = z.enum(["name", "limits"])
 export type Section = z.infer<typeof historySection>
 const value = z.union([z.string(), z.number(), z.null()])
@@ -43,4 +49,21 @@ export function fieldLabel(path: string) {
   // A Compose service can be named "app" too. A revision contains only
   // edited fields, so a lone service path does not imply a single-service App.
   return service ? `${service} · ${label}` : label
+}
+
+export function changeValue(path: string, amount: Change["before"]) {
+  if (typeof amount === "string") return amount
+  if (path.endsWith("cpuMillis")) return formatCpuLimit(amount)
+  return path === "diskBytes"
+    ? formatDiskLimit(amount)
+    : formatMemoryLimit(amount)
+}
+
+export function changeSummary(changes: Change[]) {
+  return changes
+    .map(
+      (c) =>
+        `${fieldLabel(c.path)} · ${changeValue(c.path, c.before)} → ${changeValue(c.path, c.after)}`
+    )
+    .join(", ")
 }

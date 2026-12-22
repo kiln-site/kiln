@@ -55,6 +55,7 @@ import {
   resticSnapshotIdSchema,
   ResourceKind,
   type ResourceLimits,
+  unlistedRelayAuditOperations,
 } from "@workspace/contracts"
 
 import { ProvisioningConflictError, RelayStateError } from "./errors.js"
@@ -147,6 +148,10 @@ export interface RelayBrowserAuthorizationResult {
 export type RelayBrowserFileReplayReservation = "full" | "replayed" | "reserved"
 
 export interface RelayAuditQuery {
+  /** Goes on after this record, or with no ID, from before this time. */
+  readonly before?:
+    | { readonly id: string | null; readonly occurredAt: number }
+    | undefined
   readonly from?: number
   readonly instanceIds?: ReadonlyArray<string>
   readonly limit: number
@@ -4697,7 +4702,18 @@ const makeRelayStateStore = Effect.gen(function* () {
             Math.max(Math.trunc(query.limit), 1),
             2_000
           )
-          const filters = []
+          const filters = [
+            sql`COALESCE(json_extract(details_json, '$.operation'), '')
+              NOT IN ${sql.in(unlistedRelayAuditOperations)}`,
+          ]
+          if (query.before) {
+            const { id, occurredAt } = query.before
+            filters.push(
+              id === null
+                ? sql`occurred_at < ${occurredAt}`
+                : sql`(occurred_at, id) < (${occurredAt}, ${id})`
+            )
+          }
           if (query.from !== undefined) {
             filters.push(sql`occurred_at >= ${query.from}`)
           }
@@ -4709,8 +4725,6 @@ const makeRelayStateStore = Effect.gen(function* () {
               sql`json_extract(details_json, '$.instanceId') IN ${sql.in(query.instanceIds)}`
             )
           }
-          const where =
-            filters.length > 0 ? sql`WHERE ${sql.and(filters)}` : sql``
           const rows = yield* sql<Record<string, unknown>>`
             SELECT
               id,
@@ -4720,8 +4734,8 @@ const makeRelayStateStore = Effect.gen(function* () {
               details_json AS detailsJson,
               occurred_at AS occurredAt
             FROM relay_audit
-            ${where}
-            ORDER BY occurred_at DESC
+            WHERE ${sql.and(filters)}
+            ORDER BY occurred_at DESC, id DESC
             LIMIT ${boundedLimit}
           `
           const decoded = yield* Schema.decodeUnknownEffect(

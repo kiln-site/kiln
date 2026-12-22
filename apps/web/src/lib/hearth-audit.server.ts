@@ -409,6 +409,10 @@ export interface ActivityAuditEvent {
  * the game servers named.
  */
 export interface ActivityAuditQuery {
+  /** Goes on after this record, or with no ID, from before this time. */
+  readonly before?:
+    | { readonly id: string | null; readonly occurredAt: number }
+    | undefined
   readonly from?: number | undefined
   readonly to?: number | undefined
   readonly limit: number
@@ -458,6 +462,13 @@ export const listActivityAuditEvents = Effect.fn("audit.listActivity")(
          FROM ${databaseTable("audit_event")} a
          LEFT JOIN ${databaseTable("configuration_revision")} r ON r.operation_id=a.operation_id AND r.confirmed=1
         WHERE activity = 1 AND a.relay_id = ?
+          ${
+            query.before === undefined
+              ? ""
+              : query.before.id === null
+                ? "AND finished_at < ?"
+                : "AND finished_at <= ? AND (finished_at < ? OR id < ?)"
+          }
           ${query.from === undefined ? "" : "AND finished_at >= ?"}
           ${query.to === undefined ? "" : "AND finished_at <= ?"}
           ${reach.kind === "relay" ? "" : "AND a.target_kind = ?"}
@@ -470,6 +481,15 @@ export const listActivityAuditEvents = Effect.fn("audit.listActivity")(
         LIMIT ?`,
       [
         query.relayId,
+        ...(query.before === undefined
+          ? []
+          : query.before.id === null
+            ? [query.before.occurredAt]
+            : [
+                query.before.occurredAt,
+                query.before.occurredAt,
+                query.before.id,
+              ]),
         ...(query.from === undefined ? [] : [query.from]),
         ...(query.to === undefined ? [] : [query.to]),
         ...(reach.kind === "relay" ? [] : [scopeType("server")]),

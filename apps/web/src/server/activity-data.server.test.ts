@@ -5,7 +5,11 @@ import { Effect } from "effect"
 import { vi } from "vite-plus/test"
 
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { getActivityForUser } from "@/server/activity-data.server"
+import type { ActivityPageQuery } from "@/lib/activity-query"
+import {
+  getActivityPage,
+  type ActivityEntry,
+} from "@/server/activity-data.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertGrant,
@@ -106,8 +110,70 @@ const seed = (grants: ReadonlyArray<TestGrant>) =>
 
 const activityFor = (
   viewer: AuthenticatedUser,
-  query: { from?: string; limit?: number } = {}
-) => Effect.promise(() => getActivityForUser(viewer, query))
+  query: Partial<ActivityPageQuery> & { readonly limit?: number } = {}
+) =>
+  Effect.promise(() =>
+    getActivityPage(viewer, { cursor: null, ...query })
+  ).pipe(Effect.map(({ items, ...page }) => ({ ...page, entries: items })))
+
+// Every page in turn, as someone scrolling to the end reads them.
+const allActivityFor = (
+  viewer: AuthenticatedUser,
+  query: Partial<ActivityPageQuery> & { readonly limit: number }
+) =>
+  Effect.promise(async () => {
+    const pages: Array<ReadonlyArray<ActivityEntry>> = []
+    let cursor: string | null = null
+    do {
+      const page = await getActivityPage(viewer, { ...query, cursor })
+      pages.push(page.items)
+      cursor = page.nextCursor
+    } while (cursor !== null && pages.length < 100)
+    return pages
+  })
+
+interface AuditRecord {
+  readonly id: string
+  readonly details: Record<string, unknown>
+  readonly occurredAt: number
+}
+
+// Answers from a Relay's audit as the Relay does: newest first, on from where
+// it's told to.
+const auditPage = (
+  audit: ReadonlyArray<AuditRecord>,
+  query: {
+    readonly before?: {
+      readonly id: string | null
+      readonly occurredAt: number
+    }
+    readonly instanceIds?: ReadonlyArray<string>
+    readonly limit: number
+  }
+) =>
+  [...audit]
+    .sort(
+      (left, right) =>
+        right.occurredAt - left.occurredAt || (left.id < right.id ? 1 : -1)
+    )
+    .filter(({ details, id, occurredAt }) => {
+      const { before, instanceIds } = query
+      return (
+        (!before ||
+          occurredAt < before.occurredAt ||
+          (occurredAt === before.occurredAt &&
+            before.id !== null &&
+            id < before.id)) &&
+        (!instanceIds || instanceIds.includes(String(details.instanceId)))
+      )
+    })
+    .slice(0, query.limit)
+    .map((record) => ({
+      clientId: null,
+      event: "control.mutation",
+      requestId: null,
+      ...record,
+    }))
 
 // Hearth's own record of a change it owns, as an operation that Activity
 // names writes it once it succeeds: shown at when it ended (`occurredAt`),
@@ -422,11 +488,29 @@ describeMysql("Activity permission boundary", () => {
     )
 
     it.effect(
-      "leaves out of each source what's older than where the other was cut short",
+      "reads every event once, newest first, however its histories are paged",
       () =>
         Effect.gen(function* () {
-          yield* seed([{ permissions: ["relay.audit.read"] }])
-          for (const occurredAt of [30, 20, 10]) {
+          yield* seed([
+            { permissions: ["relay.audit.read"] },
+            { permissions: ["relay.audit.read"], relayId: "relay-b" },
+          ])
+          // One Relay far busier than the other, Hearth's records between
+          // theirs, and moments that several of them share.
+          const rename = (id: string, occurredAt: number) => ({
+            details: { instanceId: "server-b", operation: "instance.rename" },
+            id,
+            occurredAt,
+          })
+          const audits: Record<string, Array<AuditRecord>> = {
+            "relay-a": Array.from({ length: 40 }, (_, index) =>
+              rename(`busy-${index}`, 100 - Math.floor(index / 3))
+            ),
+            "relay-b": [100, 99, 90, 88, 40].map((at) =>
+              rename(`quiet-${at}`, at)
+            ),
+          }
+          for (const occurredAt of [100, 95, 88, 30]) {
             yield* hearthRecord({
               id: `hearth-${occurredAt}`,
               occurredAt,
@@ -434,41 +518,83 @@ describeMysql("Activity permission boundary", () => {
               targetId: "server-a",
             })
           }
-          relayRpc.mockImplementation(async (relay, operation, query) => {
-            if (operation !== "relay.audit.list") {
-              throw new Error("Snapshot unavailable")
-            }
-            if (relay.id !== "relay-a") return []
-            return [25, 15, 5]
-              .map((occurredAt) => ({
-                id: `relay-${occurredAt}`,
-                clientId: null,
-                details: {
-                  instanceId: "server-b",
-                  operation: "instance.rename",
-                },
-                event: "control.mutation",
-                occurredAt,
-                requestId: null,
-              }))
-              .slice(0, (query as { limit: number }).limit)
+          relayRpc.mockImplementation(async (relay, _operation, query) =>
+            auditPage(audits[relay.id] ?? [], query)
+          )
+
+          const whole = (yield* allActivityFor(user, { limit: 500 })).flat()
+          assert.strictEqual(whole.length, 49)
+          assert.deepEqual(
+            whole.map((entry) => entry.occurredAt),
+            whole.map((entry) => entry.occurredAt).sort((a, b) => b - a)
+          )
+          for (const limit of [1, 2, 7]) {
+            const pages = yield* allActivityFor(user, { limit })
+            assert.deepEqual(
+              pages.flat().map((entry) => entry.id),
+              whole.map((entry) => entry.id)
+            )
+          }
+        })
+    )
+
+    it.effect("finds a match far behind what matches nothing", () =>
+      Effect.gen(function* () {
+        yield* seed([{ permissions: ["relay.audit.read"] }])
+        const audit = Array.from({ length: 4_500 }, (_, index) => ({
+          details: {
+            instanceId: index === 4_400 ? "server-a" : "server-b",
+            operation: "instance.rename",
+          },
+          id: `event-${String(index).padStart(5, "0")}`,
+          occurredAt: 10_000 - index,
+        }))
+        relayRpc.mockImplementation(async (relay, _operation, query) =>
+          auditPage(relay.id === "relay-a" ? audit : [], query)
+        )
+
+        // By the name Hearth keeps for it, which its Relay never sees.
+        const pages = yield* allActivityFor(user, { limit: 50, q: "SERVER-A" })
+
+        assert.deepEqual(
+          pages.flat().map((entry) => entry.id),
+          ["relay-a:event-04400"]
+        )
+      })
+    )
+
+    it.effect(
+      "shows the other Relays' activity when one can't be reached",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([
+            { permissions: ["relay.audit.read"] },
+            { permissions: ["relay.audit.read"], relayId: "relay-b" },
+          ])
+          const audit = [30, 20, 10].map((occurredAt) => ({
+            details: { instanceId: "server-a", operation: "instance.rename" },
+            id: `event-${occurredAt}`,
+            occurredAt,
+          }))
+          relayRpc.mockImplementation(async (relay, _operation, query) => {
+            if (relay.id === "relay-b") throw new Error("Relay is unreachable")
+            return auditPage(audit, query)
           })
 
-          // Two of each, newest first: Hearth's stop at 20 and the Relay's
-          // at 15, so nothing older than 20 can be told complete.
-          const { entries, truncatedRelayIds } = yield* activityFor(user, {
-            limit: 2,
-          })
+          const pages = yield* allActivityFor(user, { limit: 2 })
+          const { relays } = yield* activityFor(user)
 
           assert.deepEqual(
-            entries.map((entry) => entry.id),
+            pages.flat().map((entry) => entry.occurredAt),
+            [30, 20, 10]
+          )
+          assert.deepEqual(
+            relays.map(({ id, unavailable }) => [id, unavailable]),
             [
-              "relay-a:hearth:hearth-30",
-              "relay-a:relay-25",
-              "relay-a:hearth:hearth-20",
+              ["relay-a", false],
+              ["relay-b", true],
             ]
           )
-          assert.deepEqual(truncatedRelayIds, ["relay-a"])
         })
     )
 
@@ -505,7 +631,7 @@ describeMysql("Activity permission boundary", () => {
             updated_at: 50,
             finished_at: 50,
           })
-          for (const occurredAt of [40, 60]) {
+          for (const occurredAt of [30, 40, 60]) {
             yield* hearthRecord({
               id: `source-${occurredAt}`,
               occurredAt,
@@ -536,7 +662,25 @@ describeMysql("Activity permission boundary", () => {
 
           assert.deepEqual(
             entries.map((entry) => [entry.id, entry.target?.id]),
-            [["relay-a:hearth:source-40:relay-b:server-c", "server-c"]]
+            [
+              ["relay-a:hearth:source-40:relay-b:server-c", "server-c"],
+              ["relay-a:hearth:source-30:relay-b:server-c", "server-c"],
+            ]
+          )
+
+          // A page's cursor says where it ended, not which server that was.
+          const first = yield* activityFor(user, { limit: 1 })
+          const rest = yield* activityFor(user, {
+            cursor: first.nextCursor,
+            limit: 1,
+          })
+          assert.deepEqual(
+            [...first.entries, ...rest.entries].map((entry) => entry.id),
+            entries.map((entry) => entry.id)
+          )
+          assert.notInclude(
+            Buffer.from(first.nextCursor ?? "", "base64url").toString(),
+            "server-a"
           )
         })
     )
@@ -579,10 +723,7 @@ describeMysql("Activity permission boundary", () => {
               throw new Error("Snapshot unavailable")
             }
             if (relay.id !== "relay-a") return []
-            const { limit, to } = query as { limit: number; to?: number }
-            return audit
-              .filter(({ occurredAt }) => to === undefined || occurredAt <= to)
-              .slice(0, limit)
+            return auditPage(audit, query)
           })
 
           const { entries } = yield* activityFor(user, { limit: 1 })
@@ -649,17 +790,14 @@ describeMysql("Activity permission boundary", () => {
               throw new Error("Snapshot unavailable")
             }
             if (relay.id !== "relay-a") return []
-            const { limit, to } = query as { limit: number; to?: number }
-            return audit
-              .filter(({ occurredAt }) => to === undefined || occurredAt <= to)
-              .slice(0, limit)
+            return auditPage(audit, query)
           })
 
           const { entries } = yield* activityFor(user, { limit: 2 })
 
           assert.deepEqual(
             entries.map((entry) => entry.id),
-            ["relay-a:hearth:limits", "relay-a:rename-b", "relay-a:rename-a"]
+            ["relay-a:hearth:limits", "relay-a:rename-b"]
           )
         })
     )
@@ -709,11 +847,9 @@ describeMysql("Activity permission boundary", () => {
               throw new Error("Snapshot unavailable")
             }
             if (relay.id !== "relay-a") return []
-            const { limit, to } = query as { limit: number; to?: number }
-            return [
+            const audit = [
               {
                 id: "ports-for-skewed-run",
-                clientId: null,
                 details: {
                   hearthOperation: "instance.port.add",
                   hearthOperationId: "skewed-run",
@@ -721,13 +857,10 @@ describeMysql("Activity permission boundary", () => {
                   operation: "instance.network.ports.write",
                   subject: "actor-a",
                 },
-                event: "control.mutation",
                 occurredAt: 110,
-                requestId: null,
               },
             ]
-              .filter(({ occurredAt }) => to === undefined || occurredAt <= to)
-              .slice(0, limit)
+            return auditPage(audit, query)
           })
 
           const { entries } = yield* activityFor(user, { limit: 1 })
@@ -740,67 +873,115 @@ describeMysql("Activity permission boundary", () => {
     )
 
     it.effect(
-      "keeps what a Relay's audit gave when reading further into it fails",
+      "goes on from where a Relay stopped answering partway through a page",
       () =>
         Effect.gen(function* () {
           yield* seed([{ permissions: ["relay.audit.read"] }])
           yield* hearthRecord({
             id: "config",
             action: "app.config.update",
-            occurredAt: 115,
+            occurredAt: 205,
             operationId: "config-run",
             targetKind: "app",
             targetId: "app-a",
           })
-          relayRpc.mockImplementation(async (relay, operation, query) => {
-            if (operation !== "relay.audit.list") {
-              throw new Error("Snapshot unavailable")
-            }
+          const rename = (id: string, occurredAt: number) => ({
+            details: { instanceId: "server-a", operation: "instance.rename" },
+            id,
+            occurredAt,
+          })
+          // Hearth's record stands for these, so a page has to read past them.
+          const requests = Array.from({ length: 30 }, (_, index) => ({
+            details: {
+              appId: "app-a",
+              hearthOperation: "app.config.update",
+              hearthOperationId: "config-run",
+              operation: "app.volumes.write",
+            },
+            id: `request-${index}`,
+            occurredAt: 150 - index,
+          }))
+          const audit = [rename("newer", 200), ...requests, rename("older", 10)]
+          let isConnected = true
+          relayRpc.mockImplementation(async (relay, _operation, query) => {
             if (relay.id !== "relay-a") return []
-            if ((query as { to?: number }).to !== undefined) {
+            if (query.before && !isConnected) {
               throw new Error("Relay control socket is not connected")
             }
-            return [
-              {
-                id: "volumes-for-config",
-                details: {
-                  appId: "app-a",
-                  hearthOperation: "app.config.update",
-                  hearthOperationId: "config-run",
-                  operation: "app.volumes.write",
-                },
-                occurredAt: 110,
-              },
-              {
-                id: "rename",
-                details: {
-                  instanceId: "server-a",
-                  operation: "instance.rename",
-                },
-                occurredAt: 100,
-              },
-            ].map((record) => ({
-              ...record,
-              clientId: null,
-              event: "control.mutation",
-              requestId: null,
-            }))
+            isConnected = false
+            return auditPage(audit, query)
           })
 
-          const { entries, relays, truncatedRelayIds } = yield* activityFor(
-            user,
-            { limit: 2 }
-          )
+          const first = yield* activityFor(user, { limit: 5 })
+          isConnected = true
+          const rest = yield* activityFor(user, {
+            cursor: first.nextCursor,
+            limit: 50,
+          })
 
           assert.deepEqual(
-            entries.map((entry) => entry.id),
-            ["relay-a:hearth:config", "relay-a:rename"]
+            first.entries.map((entry) => entry.id),
+            ["relay-a:hearth:config", "relay-a:newer"]
           )
-          assert.deepEqual(truncatedRelayIds, ["relay-a"])
           assert.isFalse(
-            relays.find((relay) => relay.id === "relay-a")?.unavailable
+            first.relays.find((relay) => relay.id === "relay-a")?.unavailable
           )
+          assert.deepEqual(
+            rest.entries.map((entry) => entry.id),
+            ["relay-a:older"]
+          )
+          assert.isNull(rest.nextCursor)
         })
+    )
+
+    it.effect("narrows to what's asked for without widening what's seen", () =>
+      Effect.gen(function* () {
+        yield* seed([
+          {
+            permissions: ["instance.read"],
+            resourceType: "instance",
+            resourceId: "server-a",
+          },
+        ])
+        const audit = [
+          {
+            instanceId: "server-a",
+            operation: "instance.rename",
+            subject: "actor-a",
+          },
+          {
+            instanceId: "server-b",
+            operation: "instance.rename",
+            subject: "actor-a",
+          },
+          { instanceId: "server-a", operation: "instance.stop" },
+        ].map((details, index) => ({
+          details,
+          id: `event-${index}`,
+          occurredAt: 100 - index,
+        }))
+        // Whatever a Relay answers, only what the person may see is kept.
+        relayRpc.mockImplementation(async (relay, _operation, query) =>
+          auditPage(relay.id === "relay-a" ? audit : [], {
+            before: query.before,
+            limit: query.limit,
+          })
+        )
+        const ids = (query: Partial<ActivityPageQuery>) =>
+          Effect.map(allActivityFor(user, { limit: 50, ...query }), (pages) =>
+            pages.flat().map((entry) => entry.id)
+          )
+
+        assert.deepEqual(yield* ids({}), ["relay-a:event-0", "relay-a:event-2"])
+        assert.deepEqual(yield* ids({ server: "server-b" }), [])
+        assert.deepEqual(yield* ids({ q: "server-b" }), [])
+        assert.deepEqual(yield* ids({ user: "actor-a" }), ["relay-a:event-0"])
+        assert.deepEqual(yield* ids({ user: "system" }), ["relay-a:event-2"])
+        assert.deepEqual(yield* ids({ server: "server-a", user: "actor-a" }), [
+          "relay-a:event-0",
+        ])
+        assert.deepEqual(yield* ids({ relay: "relay-b" }), [])
+      })
     )
   })
 })

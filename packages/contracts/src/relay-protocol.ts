@@ -218,8 +218,6 @@ const auditedRelayControlOperations = new Set<RelayControlOperation>([
   "relay.volumes.create",
   "relay.volumes.rename",
   "relay.volumes.delete",
-  "relay.volumes.references.import",
-  "relay.volumes.references.hold",
   "tunnel.apply",
   "tunnel.dns",
   "tunnel.remove",
@@ -279,6 +277,16 @@ const auditedRelayControlOperations = new Set<RelayControlOperation>([
   "resource.freeze",
   "resource.unfreeze",
 ])
+
+/**
+ * What Hearth sends on its own each time it connects, and no one asked for.
+ * A Relay used to audit these, and leaves the records it kept out of what it
+ * lists, since they outnumber everything people did.
+ */
+export const unlistedRelayAuditOperations = [
+  "relay.volumes.references.import",
+  "relay.volumes.references.hold",
+] as const satisfies ReadonlyArray<RelayControlOperation>
 
 export function isAuditedRelayControlOperation(
   operation: RelayControlOperation

@@ -111,7 +111,7 @@ import { appMountChangesSchema } from "@/lib/app-mount-changes"
 import type { AppStorageMount } from "@/lib/app-storage"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { BackupRunsQuery } from "@/lib/backup-runs"
-import { getActivityForUser } from "@/server/activity-data.server"
+import { getActivityPage } from "@/server/activity-data.server"
 import {
   backUpTargets,
   downloadBackup,
@@ -2886,11 +2886,13 @@ const activity = HttpApiBuilder.group(CliApi, "activity", (handlers) =>
   handlers.handle("list", ({ query }) =>
     person.pipe(
       Effect.flatMap((user) =>
-        promiseEffect(() => getActivityForUser(user, { limit: query.limit }))
+        promiseEffect(() =>
+          getActivityPage(user, { cursor: null, limit: query.limit })
+        )
       ),
       // Without the raw event, which is the Relay's own record.
-      Effect.map(({ entries }) => ({
-        entries: entries.slice(0, query.limit).map((entry) => ({
+      Effect.map(({ items }) => ({
+        entries: items.slice(0, query.limit).map((entry) => ({
           id: entry.id,
           occurredAt: entry.occurredAt,
           label: entry.label,

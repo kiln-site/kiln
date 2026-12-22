@@ -174,6 +174,16 @@ export const relayFingerprintSchema = z.string().regex(/^[A-Za-z\d_-]{43}$/u)
 
 export const relayAuditQuerySchema = z
   .object({
+    /**
+     * Where to go on from, newest first: after this record, or with no ID,
+     * from before this time.
+     */
+    before: z
+      .strictObject({
+        id: z.string().min(1).max(120).nullable(),
+        occurredAt: z.number().int().nonnegative(),
+      })
+      .optional(),
     from: z.number().int().nonnegative().optional(),
     instanceIds: z
       .array(z.string().min(1).max(120))

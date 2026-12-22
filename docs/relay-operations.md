@@ -511,21 +511,37 @@ audit, every game server's if they read every game server on it, or those
 of the game servers they may read. An App's or a database's shows only to
 whoever reads its Relay's audit. Each is one statement that walks
 `audit_event_activity_idx` (`activity`, `relay_id`, `finished_at`) back from
-the newest on that Relay in the range and stops at the limit: one per Relay
-shown and one per copied server's history, as the Relays' audit is asked,
-and the runs the Relay records in view name are looked up 500 at a time.
+where it's told to and stops at the limit, and the runs the Relay records
+in view name are looked up 500 at a time.
 
-Each Relay's two sources are read newest first up to the same limit, and
-so is each copied server's history. A Relay record that Hearth's stands
-for takes none of it: a full page some of which is replaced is followed by
-up to three more, from where it stopped, for as many as were replaced, all
-within one request's time; one of those that fails leaves what was read.
-What's older than where either source still stopped short is left out of
-the other, and that Relay is marked as having reached the limit, so what's
-shown is everything since then. Hearth's record shows at when its
-operation ended, whatever range it's read in: a change that ended before
-where a source stopped is beyond what's shown, like any older record, and
-narrowing the range shows it.
+Activity is read a page at a time, newest first (`getActivityPage` in
+[`activity-data.server.ts`](../apps/web/src/server/activity-data.server.ts)).
+A page reads back through several histories at once: each Relay's audit,
+Hearth's records for that Relay, and each copied server's own history. All
+of them go on from one cursor: the time, ID and history of the last event
+before it. A history that stopped at the limit is only known down to where
+it stopped, so what's older in the others waits for a later page; that way
+no event is skipped or shown twice. A Relay record that Hearth's stands for
+takes no place on the page, which reads further until it's full.
+
+- **A Relay that can't be reached,** or doesn't answer within two seconds, is
+  left out of the page and named above the list. One that stops answering
+  partway ends the page where it stopped, and the next page goes on from
+  there. All of one page's reads share ten seconds.
+- **Filters and search** run in Hearth, over everything, since names and
+  people are only known there. A filtered page reads up to 2,000 records of
+  each history before it answers, and may find nothing yet still have a
+  next page; the browser asks on until it has a row or reaches the end.
+- **Something new** makes the browser read the newest page again and put it
+  in front of what was already loaded (`withNewestActivity` in
+  [`activity-cache.ts`](../apps/web/src/lib/activity-cache.ts)). A Relay
+  that's away then keeps the events it already shows; a list loaded without
+  one starts again once it's back.
+
+Reads Hearth makes on its own to keep a Relay's volumes in step
+(`relay.volumes.references.import` and `.hold`) aren't audited. Relays
+recorded them until now, so `relay.audit.list` leaves those old records out
+(`unlistedRelayAuditOperations`).
 
 ## Paused Relays
 

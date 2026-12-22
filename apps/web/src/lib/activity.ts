@@ -491,8 +491,6 @@ export function activityLabelForAudit(audit: RelayAuditRecord): string {
     return "Changed an App’s configuration"
   }
   if (operation === "relay.storage.sync") return "Synced Relay storage"
-  if (operation === "relay.volumes.references.import")
-    return "Imported Relay volume references"
   if (operation === "relay.rename") return "Renamed a Relay"
   if (operation === "relay.settings.write") return "Updated Relay settings"
   if (operation === "relay.proxy.write") return "Updated Relay proxy settings"

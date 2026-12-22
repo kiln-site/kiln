@@ -990,7 +990,7 @@ function VirtualDataTableBody<TData extends RowData>({
   virtualization: true | DataTableVirtualizationOptions
 }) {
   const showLoadMoreRow = shouldRenderDataTableLoadMore(loadMoreSource)
-  const virtualizationOptions =
+  const virtualizationOptions: DataTableVirtualizationOptions =
     virtualization === true ? defaultDataTableVirtualization : virtualization
   // Rows are sized in rem, and the root size follows the viewport, so the
   // server cannot know their pixel height. Until hydration, place rows with
@@ -1008,7 +1008,12 @@ function VirtualDataTableBody<TData extends RowData>({
       : hydrated
         ? `${start}px`
         : `calc(${index} * (${rowHeight}))`
+  // At the top, what joins above is what's new, so it's shown instead.
+  const isPlaceHeld =
+    virtualizationOptions.keepsPlace === true &&
+    (scrollElementRef.current?.scrollTop ?? 0) > 0
   const rowVirtualizer = useVirtualizer({
+    anchorTo: isPlaceHeld ? "end" : "start",
     count: rows.length + (showLoadMoreRow ? 1 : 0),
     estimateSize: () =>
       virtualizationOptions.estimateRowHeight ??
