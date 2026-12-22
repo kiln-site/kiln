@@ -34,9 +34,15 @@ function container(seen: Seen): DockerContainerSummary {
 
 // Looks twice, since what Docker is asked about the first arrives for the next.
 async function healthOf(seen: ReadonlyArray<Seen>, deploying = false) {
-  const inspected = new Map(
-    seen.map((one) => [container(one).Id, one.inspect ?? { State: {} }])
-  )
+  return healthAfter([seen], deploying)
+}
+
+// The same, of containers that were each of these in turn.
+async function healthAfter(
+  turns: ReadonlyArray<ReadonlyArray<Seen>>,
+  deploying = false
+) {
+  const inspected = new Map<string, object>()
   const engine = {
     inspectContainer: (id: string) => Effect.succeed(inspected.get(id)),
   } as unknown as Pick<DockerEngine, "inspectContainer">
@@ -45,9 +51,13 @@ async function healthOf(seen: ReadonlyArray<Seen>, deploying = false) {
     engine,
     () => deploying
   )
-  health.observe(seen.map(container))
-  await new Promise((resolve) => setImmediate(resolve))
-  health.observe(seen.map(container))
+  for (const seen of turns) {
+    for (const one of seen)
+      inspected.set(container(one).Id, one.inspect ?? { State: {} })
+    health.observe(seen.map(container))
+    await new Promise((resolve) => setImmediate(resolve))
+    health.observe(seen.map(container))
+  }
   return health.current()?.[0]
 }
 
@@ -122,10 +132,11 @@ describe("an App's health", () => {
       status: "Exited (137) 3 minutes ago",
     })
     expect(await healthOf([killed(false)])).toMatchObject({ state: "stopped" })
-    expect(await healthOf([killed(true)])).toMatchObject({
-      reason: "It ran out of memory",
-      state: "down",
-    })
+    const ranOut = { reason: "It ran out of memory", state: "down" }
+    expect(await healthOf([killed(true)])).toMatchObject(ranOut)
+    // What Docker said of it while it only failed its check is out of date.
+    const failing = { state: "running", status: "Up 2 minutes (unhealthy)" }
+    expect(await healthAfter([[failing], [killed(true)]])).toMatchObject(ranOut)
   })
 
   it("is as bad as its worst service, which it names", async () => {

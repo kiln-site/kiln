@@ -23,6 +23,16 @@ interface ContainerReading {
   readonly wrong: boolean
 }
 
+// Why a container fails its check says nothing of why it then exits, so each
+// is asked about on its own.
+const findingKey = ({ Id, State }: DockerContainerSummary) =>
+  `${Id}:${State === "running" ? "running" : "exited"}`
+
+interface Asked {
+  readonly id: string
+  readonly key: string
+}
+
 interface InspectedContainer {
   readonly HostConfig?: { readonly RestartPolicy?: { readonly Name?: string } }
   readonly State: {
@@ -53,7 +63,8 @@ export class WorkloadHealth {
   readonly #deploying: (appId: string) => boolean
   readonly #engine: Pick<DockerEngine, "inspectContainer">
   #health: ReadonlyArray<InstanceHealth> | null = null
-  // What Docker says of each container that looks wrong, null until it does.
+  // What Docker says of each container that looks wrong, by `findingKey`, null
+  // until it does.
   readonly #findings = new Map<string, ContainerFinding | null>()
 
   constructor(
@@ -81,12 +92,13 @@ export class WorkloadHealth {
         readonly type: "app" | "database"
       }
     >()
-    const wrong = new Set<string>()
+    const wrong: Array<Asked> = []
     for (const container of listed) {
       const owner = this.#owner(container)
       if (!owner) continue
       const reading = this.#read(container, owner.service)
-      if (reading.wrong) wrong.add(container.Id)
+      if (reading.wrong)
+        wrong.push({ id: container.Id, key: findingKey(container) })
       const key = `${owner.type}:${owner.id}`
       const instance = instances.get(key) ?? { ...owner, readings: [] }
       instance.readings.push(reading)
@@ -125,9 +137,10 @@ export class WorkloadHealth {
   }
 
   #read(
-    { Id: id, State: state, Status: status = "" }: DockerContainerSummary,
+    container: DockerContainerSummary,
     service: string | null
   ): ContainerReading {
+    const { State: state, Status: status = "" } = container
     const reading = (state: InstanceHealthState): ContainerReading => ({
       reason: null,
       service,
@@ -135,7 +148,7 @@ export class WorkloadHealth {
       wrong: false,
     })
     const exitCode = Number(/\((\d+)\)/u.exec(status)?.[1] ?? 0)
-    const found = this.#findings.get(id)
+    const found = this.#findings.get(findingKey(container))
     switch (state) {
       case "running":
         if (status.includes("(unhealthy)")) {
@@ -203,21 +216,22 @@ export class WorkloadHealth {
 
   // Asks Docker once about each container something looks wrong with, in the
   // background: the next listing carries it.
-  #look(wrong: ReadonlySet<string>): void {
-    for (const id of this.#findings.keys()) {
-      if (!wrong.has(id)) this.#findings.delete(id)
+  #look(wrong: ReadonlyArray<Asked>): void {
+    const keys = new Set(wrong.map(({ key }) => key))
+    for (const key of this.#findings.keys()) {
+      if (!keys.has(key)) this.#findings.delete(key)
     }
-    for (const id of wrong) {
-      if (this.#findings.has(id)) continue
-      this.#findings.set(id, null)
+    for (const { id, key } of wrong) {
+      if (this.#findings.has(key)) continue
+      this.#findings.set(key, null)
       Effect.runFork(
         this.#engine.inspectContainer<InspectedContainer>(id).pipe(
           Effect.map((inspected) => {
-            if (this.#findings.has(id))
-              this.#findings.set(id, finding(inspected))
+            if (this.#findings.has(key))
+              this.#findings.set(key, finding(inspected))
           }),
           // Looked at again with the next listing.
-          Effect.catch(() => Effect.sync(() => this.#findings.delete(id)))
+          Effect.catch(() => Effect.sync(() => this.#findings.delete(key)))
         )
       )
     }
