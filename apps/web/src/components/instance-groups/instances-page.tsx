@@ -1,6 +1,5 @@
 import { TagButton, TagManager, useTags } from "@/components/tags"
 import * as React from "react"
-import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import {
   useMutation,
   useQuery,
@@ -100,6 +99,7 @@ import {
   WorkspaceCopyLinkButton,
   WorkspaceCopyValueButton,
 } from "@/components/workspace-header"
+import { useLiveSuspenseQuery } from "@/lib/db"
 import {
   infraAppsCollectionOptions,
   infraDatabasesCollectionOptions,

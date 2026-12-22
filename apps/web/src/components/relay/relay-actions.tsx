@@ -29,6 +29,7 @@ import {
 
 import { RelayToastTitle } from "@/components/relay-toast-title"
 import { forkPromise } from "@/effect/promise"
+import { messageFrom } from "@/lib/error-message"
 import { resetActiveBackupRunsToFirstPage } from "@/lib/backup-runs-cache"
 import { queryKeys } from "@/lib/query-options"
 import type { PersistedRelay } from "@/lib/relay-registry"
@@ -522,8 +523,4 @@ function relayResumedToastId(relayId: string): string {
 
 function relayResumeErrorToastId(relayId: string): string {
   return `relay-resume-error:${relayId}`
-}
-
-export function messageFrom(cause: unknown, fallback: string): string {
-  return cause instanceof Error ? cause.message : fallback
 }

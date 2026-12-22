@@ -1,6 +1,5 @@
 import * as React from "react"
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
-import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import { useIsMobile } from "@workspace/ui/hooks/use-mobile"
 
 import { engineLabel } from "@/components/database/database-presentation"
@@ -36,6 +35,7 @@ import {
   AddFirstRelayButton,
   useAwaitingFirstRelay,
 } from "@/components/relay/pair-first-relay"
+import { useLiveSuspenseQuery } from "@/lib/db"
 import {
   infraAppsCollectionOptions,
   infraDatabasesCollectionOptions,

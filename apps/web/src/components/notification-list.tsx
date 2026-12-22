@@ -4,6 +4,7 @@ import type { QueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import {
   ArrowRightLeft,
+  Bell,
   ChevronDown,
   CloudUpload,
   DatabaseBackup,
@@ -24,7 +25,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
-import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { RelativeTime } from "@/components/relative-time"
@@ -39,15 +39,12 @@ import {
   notificationCommands,
   type NotificationCommand,
 } from "@/components/notification-commands"
-import {
-  clearNotificationsMutationOptions,
-  dismissNotificationMutationOptions,
-  markCachedNotificationRead,
-} from "@/lib/collections/notifications"
+import { markCachedNotificationRead } from "@/lib/collections/notifications"
 import {
   notificationDestination,
   notificationResourceHref,
 } from "@/lib/notification-links"
+import { showNotificationFailure } from "@/components/use-notifications"
 import type {
   KilnNotification,
   NotificationContent,
@@ -500,32 +497,6 @@ function selectPlatformAdmin(capabilities: { isPlatformAdmin: boolean }) {
   return capabilities.isPlatformAdmin
 }
 
-function showNotificationFailure(action: string) {
-  return (error: Error) =>
-    showToast({
-      message: `Could not ${action}: ${error.message}`,
-      type: "error",
-    })
-}
-
-/** Clearing one notification, or everything up to the newest one shown. */
-export function useNotificationClearing() {
-  const queryClient = useQueryClient()
-  const { mutate: dismiss } = useMutation(
-    dismissNotificationMutationOptions(
-      queryClient,
-      showNotificationFailure("clear the notification")
-    )
-  )
-  const { mutate: clearThrough } = useMutation(
-    clearNotificationsMutationOptions(
-      queryClient,
-      showNotificationFailure("clear notifications")
-    )
-  )
-  return { clearThrough, dismiss }
-}
-
 const notificationIcons = {
   "access.invited": UserPlus,
   "access.removed": UserMinus,
@@ -542,3 +513,22 @@ const notificationIcons = {
   NotificationContent["kind"],
   React.ComponentType<{ className?: string }>
 >
+
+export function NotificationsEmptyState({ retry }: { retry?: () => void }) {
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
+      <Bell
+        className="size-5 text-muted-foreground/70 light:text-muted-foreground/85"
+        aria-hidden
+      />
+      <p className="text-sm font-medium">
+        {retry ? "Could not load notifications" : "You're all caught up"}
+      </p>
+      {retry ? (
+        <Button size="sm" variant="outline" onClick={retry}>
+          Try again
+        </Button>
+      ) : null}
+    </div>
+  )
+}

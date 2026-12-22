@@ -1,5 +1,13 @@
-import { queryOptions } from "@tanstack/react-query"
-import { getMyInvitations } from "@/server/resource-access"
+import { queryOptions, type QueryClient } from "@tanstack/react-query"
+import {
+  accessCapabilitiesQueryOptions,
+  queryKeys,
+  relayConnectionQueryOptions,
+} from "@/lib/query-options"
+import {
+  getMyInvitations,
+  type decideResourceInvitation,
+} from "@/server/resource-access"
 
 export type ResourceInvitation = Awaited<
   ReturnType<typeof getMyInvitations>
@@ -21,4 +29,37 @@ export function invitationInfrastructureHref(
         ? "databases"
         : "relays"
   return `/infra/${section}?invitation=${encodeURIComponent(invitation.id)}`
+}
+
+/** Refreshes what answering an invitation changed. */
+export function settleResourceInvitationDecision(
+  queryClient: QueryClient,
+  invitationId: string,
+  result: Awaited<ReturnType<typeof decideResourceInvitation>>
+) {
+  queryClient.setQueryData(
+    myInvitationsQueryOptions().queryKey,
+    (previous: Array<ResourceInvitation> | undefined) =>
+      previous?.filter((item) => item.id !== invitationId)
+  )
+  void queryClient.invalidateQueries({
+    queryKey: myInvitationsQueryOptions().queryKey,
+  })
+  void queryClient.invalidateQueries({
+    queryKey: accessCapabilitiesQueryOptions().queryKey,
+  })
+  void queryClient.invalidateQueries({
+    queryKey: ["resource-invitation", invitationId],
+  })
+  if (!result.accepted) return
+  void queryClient.invalidateQueries({
+    queryKey:
+      result.scope.resourceType === "database"
+        ? queryKeys.databases.directory
+        : queryKeys.relays,
+  })
+  if (result.scope.resourceType === "instance")
+    void queryClient.invalidateQueries({
+      queryKey: relayConnectionQueryOptions(queryClient).queryKey,
+    })
 }

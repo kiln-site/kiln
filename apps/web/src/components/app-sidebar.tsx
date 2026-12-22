@@ -50,6 +50,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
+import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 import { AccountAvatar } from "@/components/account-avatar"
 import {
@@ -87,10 +88,8 @@ import {
   DrawerPopoverContent,
   DrawerPopoverTrigger,
 } from "@/components/drawer-popover"
-import {
-  InstancePickerContent,
-  type InstancePickerItem,
-} from "@/components/instance-picker"
+import { SidebarInstancePicker } from "@/components/deferred-parts"
+import type { InstancePickerItem } from "@/components/instance-picker"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { clearAppearanceCache } from "@/lib/appearance"
 import {
@@ -98,7 +97,6 @@ import {
   appDirectoryQueryOptions,
   kilnPlatformQueryOptions,
   managedDatabaseDirectoryQueryOptions,
-  tunnelsQueryOptions,
   relaysQueryOptions,
   serverDirectoryQueryOptions,
   updateIndicatorQueryOptions,
@@ -112,15 +110,8 @@ import type { KilnPlatformHost } from "@/server/platform"
 import { disableDevelopmentBypass } from "@/server/auth"
 import {
   kilnPickerKey,
-  kilnPickerItem,
   sidebarPickerKey,
-  serverPickerItem,
-  relayPickerItem,
-  databasePickerItem,
-  appPickerItem,
-  tunnelPickerItem,
 } from "@/components/instance-picker-items"
-import type { TunnelsResult } from "@/server/tunnels"
 import { engineLabel } from "@/components/database/database-presentation"
 import {
   databaseIdFromSelection,
@@ -1342,6 +1333,7 @@ const InstanceSelector = React.memo(function InstanceSelector({
     navigatedRef.current = true
     setOpen(false)
   }, [])
+  const dismissPicker = React.useCallback(() => setOpen(false), [])
   const handleCloseAutoFocus = React.useCallback((event: Event) => {
     if (navigatedRef.current) event.preventDefault()
     navigatedRef.current = false
@@ -1349,6 +1341,7 @@ const InstanceSelector = React.memo(function InstanceSelector({
   // The picker lists every instance; fetch the lists as the pointer arrives
   // so it opens filled.
   const warmPicker = React.useCallback(() => {
+    void SidebarInstancePicker.preload()
     void queryClient.prefetchQuery(serverDirectoryQueryOptions())
     if (capabilities.isPlatformAdmin) {
       void queryClient.prefetchQuery({
@@ -1585,9 +1578,11 @@ const InstanceSelector = React.memo(function InstanceSelector({
         >
           <SidebarInstancePicker
             capabilities={capabilities}
+            fallback={<div className="h-72" aria-busy />}
             selectedKeys={selectedKeys}
             onNavigate={closePicker}
             onSelect={selectInstance}
+            onUnavailable={dismissPicker}
           />
         </DrawerPopoverContent>
       </DrawerPopover>
@@ -1709,117 +1704,7 @@ function SelectorRelayName({ relay }: { relay: RelayDirectoryEntry }) {
   )
 }
 
-const SidebarInstancePicker = React.memo(function SidebarInstancePicker({
-  capabilities,
-  onNavigate,
-  onSelect,
-  selectedKeys,
-}: {
-  capabilities: NavigationAccessCapabilities
-  onNavigate: () => void
-  onSelect: (item: InstancePickerItem) => void
-  selectedKeys: ReadonlySet<string>
-}) {
-  const destinations = accessibleInfrastructureDestinations(capabilities)
-  const showDatabases = destinations.some(
-    (destination) => destination.to === "/infra/databases"
-  )
-  const showRelays = destinations.some(
-    (destination) => destination.to === "/infra/relays"
-  )
-  const showApps = destinations.some(
-    (destination) => destination.to === "/infra/apps"
-  )
-  const showTunnels = destinations.some(
-    (destination) => destination.to === "/infra/tunnels"
-  )
-  const { data: serverItems = emptyPickerItems } = useQuery({
-    ...serverDirectoryQueryOptions(),
-    select: selectSidebarServerPickerItems,
-  })
-  const { data: relayItems = emptyPickerItems } = useQuery({
-    ...relaysQueryOptions(),
-    enabled: showRelays,
-    select: selectSidebarRelayPickerItems,
-  })
-  const { data: databaseItems = emptyPickerItems } = useQuery({
-    ...managedDatabaseDirectoryQueryOptions(),
-    enabled: showDatabases,
-    select: selectSidebarDatabasePickerItems,
-  })
-  const { data: appItems = emptyPickerItems } = useQuery({
-    ...appDirectoryQueryOptions(),
-    enabled: showApps,
-    select: selectSidebarAppPickerItems,
-  })
-  const { data: tunnelItems = emptyPickerItems } = useQuery({
-    ...tunnelsQueryOptions(),
-    enabled: showTunnels,
-    select: selectSidebarTunnelPickerItems,
-  })
-  const kilnHost = useVisibleKilnHost(capabilities.isPlatformAdmin)
-  const items = React.useMemo(
-    () => [
-      kilnPickerItem(kilnHost),
-      ...serverItems,
-      ...(showDatabases ? databaseItems : emptyPickerItems),
-      ...(showApps ? appItems : emptyPickerItems),
-      ...(showTunnels ? tunnelItems : emptyPickerItems),
-      ...(showRelays ? relayItems : emptyPickerItems),
-    ],
-    [
-      appItems,
-      showTunnels,
-      tunnelItems,
-      databaseItems,
-      kilnHost,
-      relayItems,
-      serverItems,
-      showApps,
-      showDatabases,
-      showRelays,
-    ]
-  )
-
-  return (
-    <InstancePickerContent
-      ariaLabel="Instances"
-      emptyMessage="No managed instances"
-      items={items}
-      selectedKeys={selectedKeys}
-      viewAll={items.length > 1}
-      onNavigate={onNavigate}
-      onSelect={onSelect}
-    />
-  )
-})
-
-const emptyPickerItems: Array<InstancePickerItem> = []
 const kilnPickerStaleTime = 60_000
-
-function selectSidebarServerPickerItems(
-  servers: ReadonlyArray<SidebarInstance>
-) {
-  return servers.map(serverPickerItem)
-}
-
-function selectSidebarRelayPickerItems(relays: Array<RelayDirectoryEntry>) {
-  return relays.map(relayPickerItem)
-}
-
-function selectSidebarDatabasePickerItems(
-  databases: Array<ManagedDatabaseDirectoryEntry>
-) {
-  return databases.map(databasePickerItem)
-}
-
-function selectSidebarAppPickerItems(apps: Array<AppDirectoryEntry>) {
-  return apps.map(appPickerItem)
-}
-
-function selectSidebarTunnelPickerItems(result: TunnelsResult) {
-  return result.tunnels.map(tunnelPickerItem)
-}
 
 const InstanceTabNavigation = React.memo(function InstanceTabNavigation({
   capabilities,
@@ -2188,7 +2073,13 @@ function SignOutMenuItem({
         setSigningOut(true)
         forkPromise(
           () => signOut(developmentBypass),
-          () => setSigningOut(false)
+          () => {
+            setSigningOut(false)
+            showToast({
+              type: "error",
+              message: "Could not sign out. Reload the page and try again.",
+            })
+          }
         )
       }}
     >

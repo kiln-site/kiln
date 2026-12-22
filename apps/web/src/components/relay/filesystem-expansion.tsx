@@ -13,7 +13,7 @@ import {
 } from "@workspace/ui/components/dialog"
 import { showToast } from "@workspace/ui/components/sonner"
 
-import { relayHostAccessQueryOptions } from "@/components/relay/relay-host-access"
+import { relayHostAccessQueryOptions } from "@/lib/relay-host-access"
 import { formatBytes } from "@/lib/format-bytes"
 import { canAccessRelayPermission } from "@/lib/navigation-destinations"
 import { accessCapabilitiesQueryOptions, queryKeys } from "@/lib/query-options"

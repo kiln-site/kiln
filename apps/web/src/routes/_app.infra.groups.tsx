@@ -3,16 +3,16 @@ import { z } from "zod"
 
 import { GroupsPage } from "@/components/instance-groups/groups-page"
 import {
-  infraAppsCollectionOptions,
-  infraDatabasesCollectionOptions,
-  infraServersCollectionOptions,
-} from "@/lib/collections/infra-directories"
-import {
   DATA_TABLE_SEARCH_MAX_LENGTH,
   useDataTableSearchStore,
 } from "@/lib/data-table-search"
 import { pageTitle } from "@/lib/page-title"
-import { instanceGroupsQueryOptions } from "@/lib/query-options"
+import {
+  appDirectoryQueryOptions,
+  instanceGroupsQueryOptions,
+  managedDatabaseDirectoryQueryOptions,
+  serverDirectoryQueryOptions,
+} from "@/lib/query-options"
 import { requireInfrastructureDestinationAccess } from "@/lib/route-access"
 
 export const Route = createFileRoute("/_app/infra/groups")({
@@ -29,9 +29,11 @@ export const Route = createFileRoute("/_app/infra/groups")({
   loader: async ({ context }) => {
     await Promise.all([
       context.queryClient.ensureQueryData(instanceGroupsQueryOptions()),
-      context.dbClient.collection(infraServersCollectionOptions).preload(),
-      context.dbClient.collection(infraAppsCollectionOptions).preload(),
-      context.dbClient.collection(infraDatabasesCollectionOptions).preload(),
+      context.queryClient.ensureQueryData(serverDirectoryQueryOptions()),
+      context.queryClient.ensureQueryData(appDirectoryQueryOptions()),
+      context.queryClient.ensureQueryData(
+        managedDatabaseDirectoryQueryOptions()
+      ),
     ])
   },
   head: () => ({ meta: [{ title: pageTitle("Groups") }] }),

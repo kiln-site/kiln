@@ -1,24 +1,8 @@
 import * as React from "react"
-import { BellRing } from "lucide-react"
 import { Result } from "effect"
 
-import { Button } from "@workspace/ui/components/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@workspace/ui/components/dialog"
-
-import { recoverPromise } from "@/effect/promise"
-import {
-  isInstalledApp,
-  pushSupported,
-  showPushFailure,
-  subscribeThisDevice,
-} from "@/lib/push-subscription"
+import { forkPromise } from "@/effect/promise"
+import { isInstalledApp, pushSupported } from "@/lib/push-subscription"
 
 // Set once the prompt was answered either way, so each device asks once.
 const promptedKey = "kiln:push-prompted"
@@ -35,6 +19,11 @@ const promptDelayMs = 1_500
 export const PushNotificationsPrompt = React.memo(
   function PushNotificationsPrompt() {
     const [open, setOpen] = React.useState(false)
+    // Most visits never ask, so only one that does downloads the dialog.
+    const [Dialog, setDialog] = React.useState<
+      | typeof import("@/components/push-notifications-dialog").PushNotificationsDialog
+      | null
+    >(null)
 
     React.useEffect(() => {
       if (
@@ -47,7 +36,13 @@ export const PushNotificationsPrompt = React.memo(
         )
       )
         return
-      const timer = setTimeout(() => setOpen(true), promptDelayMs)
+      const ask = async () => {
+        const { PushNotificationsDialog } =
+          await import("@/components/push-notifications-dialog")
+        setDialog(() => PushNotificationsDialog)
+        setOpen(true)
+      }
+      const timer = setTimeout(() => forkPromise(ask), promptDelayMs)
       return () => clearTimeout(timer)
     }, [])
 
@@ -56,40 +51,6 @@ export const PushNotificationsPrompt = React.memo(
       Result.try(() => localStorage.setItem(promptedKey, String(Date.now())))
     }
 
-    return (
-      <Dialog open={open} onOpenChange={(next) => !next && close()}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <span className="mb-2 grid size-10 place-items-center rounded-lg border border-primary/30 bg-primary/10 text-primary">
-              <BellRing className="size-5" aria-hidden />
-            </span>
-            <DialogTitle>Get notified on this device?</DialogTitle>
-            <DialogDescription>
-              Kiln can tell you about invitations, Kiln updates, and disk
-              warnings, even when the app is closed. You can change this
-              anytime on the Notifications page.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={close}>
-              Not now
-            </Button>
-            <Button
-              onClick={() => {
-                // Safari asks only from within the tap itself.
-                const permission = Notification.requestPermission()
-                close()
-                void recoverPromise(
-                  () => subscribeThisDevice(permission),
-                  (error) => showPushFailure("turn on notifications", error)
-                )
-              }}
-            >
-              Turn on notifications
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    )
+    return Dialog ? <Dialog open={open} onClose={close} /> : null
   }
 )

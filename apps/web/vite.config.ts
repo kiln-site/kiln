@@ -148,8 +148,29 @@ const config = defineConfig(({ command, mode }) => {
               // Grouped into a few dozen, they compress about a tenth smaller
               // and preload in far fewer requests. Route chunks stay apart,
               // so hovering a link still preloads just that page.
+              //
+              // Libraries change far less often than Hearth, so they have
+              // files of their own, which browsers keep across releases. A
+              // file is named for its content, which includes the names of
+              // the files it imports, so a library's file changes with
+              // every release if it imports one of Hearth's. TanStack Start
+              // imports Hearth's routes, and Effect's Config has Kiln's
+              // version built in, from `import.meta.env`; those stay with
+              // Hearth's own code, with what imports them.
               codeSplitting: {
                 groups: [
+                  startupLibraries(
+                    "react",
+                    /node_modules\/(react|react-dom|scheduler)\//
+                  ),
+                  startupLibraries(
+                    "effect",
+                    /node_modules\/effect\/dist\/(?!Config|observability\/)/
+                  ),
+                  startupLibraries(
+                    "vendor",
+                    /node_modules\/(?!\.pnpm\/|effect\/|@tanstack\/(react-start|start-))|vite\/preload-helper/
+                  ),
                   { name: "startup", tags: ["$initial"], maxSize: 800_000 },
                 ],
               },
@@ -223,6 +244,18 @@ const config = defineConfig(({ command, mode }) => {
 })
 
 export default config
+
+// The startup modules matching `test`, without what they import, which
+// Rolldown would otherwise move along with them. The first group to match a
+// module gets it.
+function startupLibraries(name: string, test: RegExp) {
+  return {
+    name,
+    test,
+    includeDependenciesRecursively: false,
+    tags: ["$initial" as const],
+  }
+}
 
 function resolveBuildCommit(): string {
   const configured = [

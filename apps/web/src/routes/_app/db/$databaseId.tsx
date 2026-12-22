@@ -1,6 +1,8 @@
 import { offerFullView } from "@/lib/route-access"
-import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
+import { createFileRoute, redirect } from "@tanstack/react-router"
 
+import { DatabaseWorkspaceShell } from "@/components/database/database-workspace"
+import { workspaceLayout } from "@/components/workspace-layout"
 import { managedDatabaseDirectoryQueryOptions } from "@/lib/query-options"
 import {
   invitationInfrastructureHref,
@@ -49,5 +51,5 @@ export const Route = createFileRoute("/_app/db/$databaseId")({
       },
     }
   },
-  component: Outlet,
+  component: workspaceLayout(DatabaseWorkspaceShell),
 })

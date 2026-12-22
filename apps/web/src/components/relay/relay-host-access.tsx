@@ -20,19 +20,8 @@ import { useRelayLiveStatus } from "@/components/relay/relay-presentation"
 import { useRelayWorkspace } from "@/components/relay/relay-workspace-context"
 import { canAccessRelayPermission } from "@/lib/navigation-destinations"
 import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
-import { getRelayHostAccess, mountRelayHostFiles } from "@/server/relay-host"
-
-const hostAccessKey = (relayId: string) => ["relay-host-access", relayId]
-
-// Whether the Relay allows host access, and the state of its host files.
-export function relayHostAccessQueryOptions(relayId: string) {
-  return {
-    queryKey: hostAccessKey(relayId),
-    queryFn: () => getRelayHostAccess({ data: { relayId } }),
-    retry: false,
-    staleTime: 30_000,
-  }
-}
+import { relayHostAccessQueryOptions } from "@/lib/relay-host-access"
+import { mountRelayHostFiles } from "@/server/relay-host"
 
 function useRelayHostAccess() {
   const { relay } = useRelayWorkspace()
@@ -154,7 +143,9 @@ function MountHostFiles({
     mutationFn: () => mountRelayHostFiles({ data: { relayId } }),
     onSuccess: async () => {
       setConfirming(false)
-      await queryClient.invalidateQueries({ queryKey: hostAccessKey(relayId) })
+      await queryClient.invalidateQueries({
+        queryKey: relayHostAccessQueryOptions(relayId).queryKey,
+      })
     },
     onError: (cause) =>
       showToast({

@@ -1,11 +1,9 @@
-import { DbClient } from "@tanstack/db"
 import { QueryClient } from "@tanstack/react-query"
 
 import { RenderReadError } from "@/effect/errors"
 import { instanceInventoryScope } from "@/lib/instance-inventory"
 
 export interface AppRouterContext {
-  dbClient: DbClient
   queryClient: QueryClient
 }
 
@@ -39,12 +37,4 @@ export function createAppQueryClient() {
   // retrying, so a read that failed while rendering stays failed until then.
   queryClient.setQueryDefaults(instanceInventoryScope(), { retry: false })
   return queryClient
-}
-
-export function createAppClients(): AppRouterContext {
-  const queryClient = createAppQueryClient()
-  return {
-    dbClient: new DbClient({ queryClient }),
-    queryClient,
-  }
 }

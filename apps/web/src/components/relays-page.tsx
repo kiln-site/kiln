@@ -10,7 +10,6 @@ import {
 } from "@/components/pending-resource-invitations"
 import { HistoryDialog } from "@/components/configuration-history"
 import * as React from "react"
-import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import {
   useMutation,
   useQuery,
@@ -82,7 +81,6 @@ import {
   RelayPauseDialog,
   RemoveRelayDialog,
   invalidateRelayRuntimeQueries,
-  messageFrom,
   showRelayError,
   updateRelayCache,
   useRelayPauseToggle,
@@ -117,6 +115,8 @@ import { IdentityName } from "@/components/identity-name"
 import { InstanceCard, InstanceStatus } from "@/components/instance-card"
 import { statusColumnWidth } from "@/components/instance-name-presentation"
 import { UserIdentity } from "@/components/user-identity"
+import { messageFrom } from "@/lib/error-message"
+import { useLiveSuspenseQuery } from "@/lib/db"
 import { relaysCollectionOptions } from "@/lib/collections/relays"
 import { canAccessRelayPermission } from "@/lib/navigation-destinations"
 import { relayAddress } from "@/lib/relay-route"

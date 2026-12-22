@@ -9,7 +9,6 @@ import {
 } from "@/effect/promise"
 import { refreshAccessQueries } from "@/lib/access-refresh"
 import { recheckServerWorkspaces } from "@/lib/server-workspace"
-import type { RelayInstancesCollection } from "@/lib/collections/relay-instances"
 import {
   authStateQueryOptions,
   type RelayConnection,
@@ -104,13 +103,12 @@ export function refreshViewerAccess(
 }
 
 /**
- * Applies Hearth's realtime stream to the Query and DB caches, recovering
+ * Applies Hearth's realtime stream to the Query cache, recovering
  * with authoritative reads when the stream resets or events cannot apply.
  * Returns a function that closes the stream and clears every timer.
  */
 export function startRealtimeSync(
   queryClient: QueryClient,
-  instances: RelayInstancesCollection,
   options: RealtimeSyncOptions = {}
 ): () => void {
   let source: EventSource | null = null
@@ -384,7 +382,7 @@ export function startRealtimeSync(
               // With nothing on this page reading the fleet, nothing can be
               // stale: its first reader fetches it fresh. Skip the fleet
               // request and recheck the pushed state that is mounted.
-              const connection = fleetCacheInUse(queryClient, instances)
+              const connection = fleetCacheInUse(queryClient)
                 ? await getFreshRelayConnectionState()
                 : null
               if (recoveryEpoch !== activeEpoch) continue
@@ -427,7 +425,7 @@ export function startRealtimeSync(
               // A page may have started reading the fleet while this
               // recovery skipped it. Read it authoritatively before replay
               // so that first read cannot overwrite the replayed changes.
-              if (!connection && fleetCacheInUse(queryClient, instances)) {
+              if (!connection && fleetCacheInUse(queryClient)) {
                 resetRequested = true
                 observationRecheckRequested ||= observations
                 continue
@@ -477,7 +475,6 @@ export function startRealtimeSync(
     applyRealtimeEventSafely(
       {
         event,
-        instances,
         queryClient,
         refreshTopics: requestHearthRefresh,
       },
@@ -570,7 +567,7 @@ export function startRealtimeSync(
     const fleetLoading =
       !resetting &&
       !resetRequested &&
-      fleetEventNeedsRecovery(queryClient, instances, event)
+      fleetEventNeedsRecovery(queryClient, event)
     if (epochChanged || resetting || resetRequested || fleetLoading) {
       if (bufferedEvents.length >= maximumBufferedEvents) {
         bufferedEvents = []

@@ -24,17 +24,13 @@ import {
 import {
   accessCapabilitiesQueryOptions,
   relayConnectionQueryOptions,
-  queryKeys,
 } from "@/lib/query-options"
 import {
   accessibleDestinationsForServer,
   serverDestinationHref,
 } from "@/lib/navigation-destinations"
 import { utcTimestamp } from "@/components/access-format"
-import {
-  myInvitationsQueryOptions,
-  type ResourceInvitation,
-} from "@/lib/resource-invitation-query"
+import { settleResourceInvitationDecision } from "@/lib/resource-invitation-query"
 
 export function ResourceInvitationDialog({
   invitationId,
@@ -185,39 +181,6 @@ export function useResourceInvitationDecision(
     },
     onError: (cause) => showToast({ type: "error", message: cause.message }),
   })
-}
-
-/** Refreshes what answering an invitation changed. */
-export function settleResourceInvitationDecision(
-  queryClient: QueryClient,
-  invitationId: string,
-  result: Awaited<ReturnType<typeof decideResourceInvitation>>
-) {
-  queryClient.setQueryData(
-    myInvitationsQueryOptions().queryKey,
-    (previous: Array<ResourceInvitation> | undefined) =>
-      previous?.filter((item) => item.id !== invitationId)
-  )
-  void queryClient.invalidateQueries({
-    queryKey: myInvitationsQueryOptions().queryKey,
-  })
-  void queryClient.invalidateQueries({
-    queryKey: accessCapabilitiesQueryOptions().queryKey,
-  })
-  void queryClient.invalidateQueries({
-    queryKey: ["resource-invitation", invitationId],
-  })
-  if (!result.accepted) return
-  void queryClient.invalidateQueries({
-    queryKey:
-      result.scope.resourceType === "database"
-        ? queryKeys.databases.directory
-        : queryKeys.relays,
-  })
-  if (result.scope.resourceType === "instance")
-    void queryClient.invalidateQueries({
-      queryKey: relayConnectionQueryOptions(queryClient).queryKey,
-    })
 }
 
 // Prefer the server's own workspace when the cached fleet snapshot can already

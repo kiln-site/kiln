@@ -39,15 +39,15 @@ replace MySQL, Relay state, or high-frequency Relay streams.
 | Files, directory entries, file metadata, and file contents         | Relay     | Read from the Relay; never copied into Hearth collections      |
 | Unsaved forms and open file editor buffers                         | Browser   | Local state until explicitly persisted                         |
 
-Relay registration, schedules, notifications, and the infrastructure
-directories of game servers, Apps, and databases use TanStack DB
-collections; detailed, credential-bearing records stay in queries. Access,
-preferences, domains, databases, backups, Tailscale, activity, and file
-activity retain their existing Query shapes and use the same topic-scoped
-transport. This avoids duplicating nested, secret-bearing, historical, or
-parameterized data in browser memory merely to call it a collection. A Relay
-may retain an applied projection of Hearth intent so it can continue operating
-offline, but it does not become the authority for that intent.
+Relay registration, schedules, and the infrastructure directories of game
+servers, Apps, and databases use TanStack DB collections; detailed,
+credential-bearing records stay in queries. Access, preferences, domains,
+databases, backups, Tailscale, activity, notifications, and file activity
+retain their existing Query shapes and use the same topic-scoped transport.
+This avoids duplicating nested, secret-bearing, historical, or parameterized
+data in browser memory merely to call it a collection. A Relay may retain an
+applied projection of Hearth intent so it can continue operating offline, but
+it does not become the authority for that intent.
 
 ## Browser collections
 
@@ -102,8 +102,15 @@ offline, but it does not become the authority for that intent.
 
 ## Performance and lifecycle
 
-- One `QueryClient` and one dependent `DbClient` exist per SSR request or
-  browser router session. They are never module-global.
+- One `QueryClient` and at most one `DbClient` over it exist per SSR request
+  or browser router session. They are never module-global.
+- TanStack DB is a sizeable download that only pages with live queries need.
+  What every page shows, notifications included, reads queries instead, and
+  only pages with live queries import `lib/db.ts`. Loaders of pages over the
+  Relay and infrastructure directories start them with `preloadCollections`: a
+  live query over a collection that hasn't started suspends, which holds the
+  page back. The server's HTML carries the queries under its collections, not
+  the collections themselves; the browser rebuilds them from those queries.
 - Components subscribe to the smallest live query that can render their view.
 - Invalidation refetches only mounted queries. A database change does not load
   backups, Tailscale, or Activity in a browser that is not displaying them.

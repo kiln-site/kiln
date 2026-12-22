@@ -29,7 +29,7 @@ import {
 } from "@/server/backups"
 import { getTagRetention } from "@/server/backup-tag-retention"
 import { getBackupStorage } from "@/server/backup-storage"
-import { getKilnInstallationId } from "@/server/kiln-settings"
+import { getKilnInstallationId, getKilnSettings } from "@/server/kiln-settings"
 import { getKilnPlatform } from "@/server/platform"
 import { getRecoveryCodeStatus } from "@/server/recovery-code"
 import {
@@ -1151,6 +1151,21 @@ export function kilnPlatformQueryOptions() {
     refetchInterval: 10_000,
     retry: false,
     staleTime: 5_000,
+  })
+}
+
+/**
+ * Kiln's settings, one row each, as the installation's settings table and
+ * the Relays' answers have them. Read again whenever Hearth says one
+ * changed, so a row someone else saved shows at once.
+ */
+export function kilnSettingsQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.kilnSettings.rows,
+    queryFn: () => getKilnSettings(),
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
+    staleTime: Infinity,
   })
 }
 

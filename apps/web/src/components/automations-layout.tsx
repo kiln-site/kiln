@@ -1,7 +1,7 @@
 import { instanceKind } from "@workspace/contracts/instance-kind"
 import * as React from "react"
 import { useSuspenseQuery } from "@tanstack/react-query"
-import { Link, Outlet, useNavigate, useSearch } from "@tanstack/react-router"
+import { Link, useNavigate, useSearch } from "@tanstack/react-router"
 
 import { SectionNavigation } from "@/components/section-navigation"
 import type { ServerPickerOption } from "@/components/server-scope-picker"
@@ -128,10 +128,6 @@ export const AutomationsShell = React.memo(function AutomationsShell({
     </ScheduleScopeContext.Provider>
   )
 })
-
-export function AutomationsRouteOutlet() {
-  return <Outlet />
-}
 
 const AutomationsNavigation = React.memo(function AutomationsNavigation() {
   return (

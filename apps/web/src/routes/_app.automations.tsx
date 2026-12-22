@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router"
 import { z } from "zod"
 
-import { AutomationsRouteOutlet } from "@/components/automations-layout"
+import { AutomationsShell } from "@/components/automations-layout"
+import { workspaceLayout } from "@/components/workspace-layout"
 import {
   relaySnapshotQueryOptions,
   scheduleOptionsQueryOptions,
@@ -28,5 +29,5 @@ export const Route = createFileRoute("/_app/automations")({
       context.queryClient.ensureQueryData(relaySnapshotQueryOptions()),
     ])
   },
-  component: AutomationsRouteOutlet,
+  component: workspaceLayout(AutomationsShell),
 })

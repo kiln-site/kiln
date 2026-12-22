@@ -21,10 +21,10 @@ import { showToast } from "@workspace/ui/components/sonner"
 
 import { InfoFact, InfoHint, InfoSection } from "@/components/info-page"
 import { CleanUpOption } from "@/components/relay/cleanup-option"
-import { messageFrom } from "@/components/relay/relay-actions"
 import { useRelayLiveStatus } from "@/components/relay/relay-presentation"
 import { useRelayPermission } from "@/components/relay/relay-settings"
 import { RelativeTime } from "@/components/relative-time"
+import { messageFrom } from "@/lib/error-message"
 import { formatBytes } from "@/lib/format-bytes"
 import {
   appDirectoryQueryOptions,

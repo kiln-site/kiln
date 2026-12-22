@@ -3,16 +3,11 @@ import { z } from "zod"
 
 import { InfraOverviewPage } from "@/components/infra-map"
 import {
-  infraAppsCollectionOptions,
-  infraDatabasesCollectionOptions,
-  infraServersCollectionOptions,
-} from "@/lib/collections/infra-directories"
-import { relaysCollectionOptions } from "@/lib/collections/relays"
-import {
   canAccessInfrastructureDestination,
   infrastructureDestinations,
 } from "@/lib/navigation-destinations"
 import { pageTitle } from "@/lib/page-title"
+import { preloadCollections } from "@/lib/preload-collections"
 import {
   domainSettingsQueryOptions,
   hearthEdgeQueryOptions,
@@ -41,10 +36,13 @@ export const Route = createFileRoute("/_app/infra/overview")({
         canAccessInfrastructureDestination(capabilities, destination)
     )
     await Promise.all([
-      context.dbClient.collection(relaysCollectionOptions).preload(),
-      context.dbClient.collection(infraServersCollectionOptions).preload(),
-      context.dbClient.collection(infraAppsCollectionOptions).preload(),
-      context.dbClient.collection(infraDatabasesCollectionOptions).preload(),
+      preloadCollections(
+        context.queryClient,
+        "relays",
+        "servers",
+        "apps",
+        "databases"
+      ),
       context.queryClient.ensureQueryData(hearthEdgeQueryOptions()),
       includeDomains
         ? context.queryClient.ensureQueryData(domainSettingsQueryOptions())
@@ -60,9 +58,6 @@ function InfraOverviewRoute() {
   const { includeDomains } = Route.useLoaderData()
   const { scope } = Route.useSearch()
   return (
-    <InfraOverviewPage
-      includeDomains={includeDomains}
-      initialScope={scope}
-    />
+    <InfraOverviewPage includeDomains={includeDomains} initialScope={scope} />
   )
 }

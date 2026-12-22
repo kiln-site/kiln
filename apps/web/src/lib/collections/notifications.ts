@@ -1,11 +1,9 @@
-import { collectionOptions } from "@tanstack/react-db"
 import {
   MutationObserver,
   mutationOptions,
   queryOptions,
 } from "@tanstack/react-query"
 import type { QueryClient } from "@tanstack/react-query"
-import { queryCollectionOptions } from "@tanstack/query-db-collection"
 
 import { forkPromise } from "@/effect/promise"
 import {
@@ -25,30 +23,19 @@ import {
   saveNotificationPreferences,
 } from "@/server/notifications"
 
-// The user's whole (capped) inbox. The bell, popover, and notifications page
-// are live queries over it; realtime invalidates the key when it changes.
+// The user's whole (capped) inbox, newest first, which the bell, popover, and
+// notifications page all read; realtime invalidates the key when it changes.
+// A query rather than a collection, since the bell is on every page and TanStack
+// DB is a large download for one list.
 export function notificationsQueryOptions() {
   return queryOptions({
     queryKey: queryKeys.notifications,
     queryFn: () => getNotifications(),
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
     staleTime: Infinity,
   })
 }
-
-export const notificationsCollectionOptions = collectionOptions(
-  "hearth-notifications",
-  (client) =>
-    queryCollectionOptions({
-      id: "hearth-notifications",
-      getKey: (notification) => notification.id,
-      queryClient: client.requireDependency<QueryClient>("queryClient"),
-      queryFn: () => getNotifications(),
-      queryKey: queryKeys.notifications,
-      refetchOnReconnect: false,
-      refetchOnWindowFocus: false,
-      staleTime: Infinity,
-    })
-)
 
 type NotificationsChange = (
   notifications: Array<KilnNotification>

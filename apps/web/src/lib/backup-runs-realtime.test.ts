@@ -3,14 +3,13 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, expect, test, vi } from "vite-plus/test"
 
-import { getRelayInstancesCollection } from "@/lib/collections/relay-instances"
-import { resetBackupRunsToFirstPage } from "@/lib/backup-runs-cache"
-import { createAppClients } from "@/lib/query-client"
 import type { BackupRun, BackupRunsQuery } from "@/lib/backup-runs"
+import { resetBackupRunsToFirstPage } from "@/lib/backup-runs-cache"
 import {
   useCursorDataTableSource,
   type DataTableSource,
 } from "@/lib/data-table-source"
+import { createAppQueryClient } from "@/lib/query-client"
 import { backupRunsInfiniteQueryOptions } from "@/lib/query-options"
 import { startRealtimeSync } from "@/lib/realtime-sync"
 
@@ -65,7 +64,7 @@ function openList(status?: "active") {
     close() {}
   }
   vi.stubGlobal("EventSource", Source)
-  const { dbClient, queryClient } = createAppClients()
+  const queryClient = createAppQueryClient()
   const input: BackupRunsQuery = {
     direction: "desc",
     search: "",
@@ -75,11 +74,9 @@ function openList(status?: "active") {
   const options = backupRunsInfiniteQueryOptions(input)
   const list = new InfiniteQueryObserver(queryClient, options)
   const epoch = crypto.randomUUID()
-  const stopSync = startRealtimeSync(
-    queryClient,
-    getRelayInstancesCollection(dbClient),
-    { renderCursor: { epoch, sequence: 0 } }
-  )
+  const stopSync = startRealtimeSync(queryClient, {
+    renderCursor: { epoch, sequence: 0 },
+  })
   let sequence = 0
   const send = (event: object) =>
     stream.dispatchEvent(

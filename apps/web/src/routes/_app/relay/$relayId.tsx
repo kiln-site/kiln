@@ -1,6 +1,8 @@
 import { offerFullView } from "@/lib/route-access"
-import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
+import { createFileRoute, redirect } from "@tanstack/react-router"
 
+import { RelayWorkspaceShell } from "@/components/relay/relay-workspace"
+import { workspaceLayout } from "@/components/workspace-layout"
 import {
   relayConnectionQueryOptions,
   relaysQueryOptions,
@@ -36,5 +38,5 @@ export const Route = createFileRoute("/_app/relay/$relayId")({
       renderRead("relay-connection", relayConnectionQueryOptions(queryClient))
     )
   },
-  component: Outlet,
+  component: workspaceLayout(RelayWorkspaceShell),
 })

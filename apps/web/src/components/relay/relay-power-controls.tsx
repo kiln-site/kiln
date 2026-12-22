@@ -33,14 +33,14 @@ import {
 } from "@workspace/ui/components/tooltip"
 
 import {
-  messageFrom,
   RelayPauseDialog,
   useRelayPauseToggle,
 } from "@/components/relay/relay-actions"
 import { AccountUsernameField } from "@/components/account-username-field"
-import { relayHostAccessQueryOptions } from "@/components/relay/relay-host-access"
 import { useRelayLiveStatus } from "@/components/relay/relay-presentation"
 import { PowerActionButton } from "@/components/workspace-power-controls"
+import { relayHostAccessQueryOptions } from "@/lib/relay-host-access"
+import { messageFrom } from "@/lib/error-message"
 import { isDevelopmentBypassIdentity } from "@/lib/development-bypass"
 import type { RelayDirectoryEntry } from "@/lib/relay-route"
 import { restartRelay, restartRelayHost } from "@/server/relay-host"
