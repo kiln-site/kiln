@@ -552,12 +552,18 @@ describeMysql("app config", () => {
     )
 
     it.effect(
-      "keeps a service's health check when something else changes",
+      "keeps a service's health check when another's or something else changes",
       () =>
         Effect.gen(function* () {
           yield* seed
-          const serviceHealthchecks = { web: { http: "/health", port: 80 } }
-          for (const config of [{ serviceHealthchecks }, { command: "serve" }])
+          const web = { http: "/health", port: 80 }
+          const worker = { command: "check" }
+          for (const config of [
+            { serviceHealthchecks: { web } },
+            { serviceHealthchecks: { worker } },
+            { serviceHealthchecks: { worker: null } },
+            { command: "serve" },
+          ])
             yield* Effect.promise(() =>
               updateAppConfigHandler(sessionUser("manager"), {
                 ...target,
@@ -567,10 +573,7 @@ describeMysql("app config", () => {
 
           const config = yield* saved
           assert.strictEqual(config.command, "serve")
-          assert.deepStrictEqual(
-            config.serviceHealthchecks,
-            serviceHealthchecks
-          )
+          assert.deepStrictEqual(config.serviceHealthchecks, { web })
         })
     )
 

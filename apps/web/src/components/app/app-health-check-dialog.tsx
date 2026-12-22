@@ -149,17 +149,12 @@ export function AppHealthCheckDialog({
   const submit = async (next: SaveNext) => {
     if (!canSave) return
     setPending(next)
-    const { [service]: _saved, ...others } = config.serviceHealthchecks
     const done = await recoverPromise(
       () =>
         save
           .mutateAsync({
             config: compose
-              ? {
-                  serviceHealthchecks: check
-                    ? { ...others, [service]: check }
-                    : others,
-                }
+              ? { serviceHealthchecks: { [service]: check ?? null } }
               : { healthcheck: check },
             next,
           })
@@ -297,7 +292,7 @@ export function AppHealthCheckDialog({
             </>
           )}
           <DialogFooter className="items-center">
-            {heldBy || (problem && changed) ? (
+            {heldBy || problem ? (
               <p className="mr-auto text-xs text-muted-foreground">
                 {heldBy ? `Set by ${heldBy}` : problem}
               </p>
