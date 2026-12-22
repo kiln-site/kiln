@@ -19,12 +19,11 @@ import {
   type BackupRunsPage,
 } from "@/lib/backup-runs"
 import {
-  dropPendingBackupRuns,
-  expectBackupRuns,
   patchBackupRunsData,
   rereadBackupRuns,
   rereadShownBackupRuns,
 } from "@/lib/backup-runs-cache"
+import { askForBackupRuns } from "@/lib/pending-backup-runs"
 import { getBackupRunForQuery } from "@/server/backups"
 
 interface HearthRealtimeQueryScope {
@@ -406,7 +405,6 @@ export async function refreshBackupRuns(
       const input = backupRunsInputFromQueryKey(query.queryKey)
       if (!input) return
       if (query.getObserversCount() === 0) {
-        dropPendingBackupRuns(query)
         // A page being opened may be reading this list already. That read can
         // miss this change, and finishing it would clear the mark.
         await queryClient.cancelQueries({
@@ -424,7 +422,7 @@ export async function refreshBackupRuns(
         await rereadBackupRuns(queryClient, input)
         return
       }
-      const isCurrent = expectBackupRuns(query, backupIds)
+      const takeAnswer = askForBackupRuns(query, backupIds)
       const changes = await Promise.all(
         backupIds.map(async (backupId) => ({
           backupId,
@@ -453,7 +451,7 @@ export async function refreshBackupRuns(
       >(query.queryKey)
       let next = current
       for (const { backupId, replacement } of changes) {
-        if (!isCurrent(backupId)) continue
+        if (!takeAnswer(backupId)) continue
         const patch = patchBackupRunsData(next, backupId, replacement, input)
         if (patch.kind === "reread") {
           await rereadBackupRuns(queryClient, input)

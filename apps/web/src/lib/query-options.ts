@@ -16,6 +16,7 @@ import type {
 import type { BackupTarget } from "@workspace/contracts"
 import { getAccessCapabilities, getInvitationPreview } from "@/server/access"
 import type { InvitationReference } from "@/lib/invitation-auth"
+import { outdateBackupRuns } from "@/lib/pending-backup-runs"
 import { getAppDestinations } from "@/server/app-destinations"
 import { getVariableScopes, getVariableTable } from "@/server/shared-values"
 import { listUsers } from "@/server/users"
@@ -515,11 +516,14 @@ export function backupRunsInfiniteQueryOptions(input: BackupRunsQuery) {
   const { cursor: _, ...query } = normalized
   return infiniteQueryOptions({
     queryKey: queryKeys.backups.runs(query),
-    queryFn: ({ pageParam, signal }) =>
-      getBackupRunsPage({
+    queryFn: ({ client, pageParam, queryKey, signal }) => {
+      // Whatever rereads the list starts here, at its first page.
+      if (pageParam === null) outdateBackupRuns(client, queryKey)
+      return getBackupRunsPage({
         data: { ...query, cursor: pageParam },
         signal,
-      }),
+      })
+    },
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.nextCursor,
     placeholderData: (previousData, previousQuery) => {

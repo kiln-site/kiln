@@ -164,6 +164,9 @@ function openList(
     changedHere: (...backupIds: Array<string>) =>
       refreshChangedBackupRuns(queryClient, backupIds),
     hide: () => stopList(),
+    /** Every list is read again, since a search can match a tag. */
+    retag: () =>
+      send({ type: "collections.invalidate", topics: ["instance-tags"] }),
     ids: () =>
       list
         .getCurrentResult()
@@ -463,10 +466,10 @@ test("a backup that belongs where the last loaded one was isn't missed", async (
 test.each([
   ["changed again", (page: ReturnType<typeof openList>) => page.remove(second)],
   [
-    "read again",
+    "read again as tags change",
     (page: ReturnType<typeof openList>) => {
       hearth.statuses.delete(second)
-      return page.reread()
+      page.retag()
     },
   ],
   [
