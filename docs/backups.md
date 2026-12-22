@@ -127,6 +127,22 @@ Create tasks have a bounded runtime. Relay cancels and aborts a backup after
 `KILN_BACKUP_TIMEOUT` minutes; the default is `60`. The timeout starts when the
 worker claims the task, so time spent queued does not consume its runtime.
 
+Time spent queued has no bound: a backup waits for its Relay however long that
+is away. So a person can cancel one whether or not its Relay can be reached.
+When the Relay can't be asked, or says it never received the create, the
+cancel is recorded in Hearth (`cancelCreateInHearthEffect`) and the create is
+never sent. A Relay that has it after all, sent before it went away, is told
+to stop it on the next pass (`createsToStopEffect`); one that had already
+finished it reports so, and the backup is kept, since its data is there and
+whole.
+
+Reserving a backup locks its target's `backup_policy` row, so reservations of
+one target line up behind each other for the few milliseconds each takes.
+Take that lock with `lockBackupPolicy`, before any other: `INSERT IGNORE` or a
+plain read first would let two hold it shared, each waiting for the other to
+let go, and the database would end one. `hearth.database.deadlocks`, by
+`db.operation`, counts any it ends.
+
 ## Catalog and policy
 
 A backup records its Relay, target kind and ID, artifact kind, reason, storage

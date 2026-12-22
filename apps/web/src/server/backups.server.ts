@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 
 import {
   PermissionDeniedError,
+  RelayUnavailableError,
   ResourceNotFoundError,
   StateConflictError,
 } from "@/effect/errors"
@@ -16,6 +17,7 @@ import {
 
 import { createBackupDownloadShareEffect } from "@/effect/backup-download-shares"
 import {
+  cancelCreateInHearthEffect,
   forgetBackupEffect,
   getBackupCatalogRecordEffect,
   linkBackupEffect,
@@ -80,6 +82,7 @@ import {
   reconcileRelayBackups,
   relayHoldsTask,
   relayTaskReply,
+  scheduleBackupReconciliation,
 } from "@/lib/backup-reconciliation"
 import {
   activeRelay,
@@ -262,6 +265,12 @@ export async function getBackupUsageHandler(
   )
 }
 
+const UNREACHED = Symbol("The Relay couldn't be asked")
+
+/**
+ * Stops a backup being made. One its Relay never received, or that waits on
+ * a Relay that's away, is cancelled in Hearth, so it never waits for good.
+ */
 export async function cancelBackupHandler(
   user: AuthenticatedUser,
   data: BackupIdInput,
@@ -290,13 +299,35 @@ export async function cancelBackupHandler(
   }
   const relay = await requireBackupRelay(backup.relayId)
   const target = { id: backup.targetId, kind: backup.targetKind }
-  const reply = await relayRpc(
-    relay,
-    "backup.task.cancel",
-    { backupId: backup.id, target, taskId: backup.taskId },
-    15_000,
-    subject
+  const reply = await recoverPromise(
+    () =>
+      relayRpc(
+        relay,
+        "backup.task.cancel",
+        { backupId: backup.id, target, taskId: backup.taskId },
+        15_000,
+        subject
+      ),
+    (cause) => {
+      // A Relay's refusal carries a code; one that can't be reached has none.
+      if (cause instanceof RelayUnavailableError && !cause.code) {
+        return UNREACHED
+      }
+      throw cause
+    }
   )
+  if (reply === UNREACHED || reply === null || reply === undefined) {
+    const cancelled = await runAppEffect(
+      "backups.cancelInHearth",
+      cancelCreateInHearthEffect(backup.taskId)
+    )
+    // The Relay may have it all the same, sent before it went away or as it
+    // was asked: the next pass has it stop.
+    scheduleBackupReconciliation(relay, subject)
+    if (!cancelled) throw new Error("This backup is no longer being created")
+    publishBackupChange(relay.id, backup.id)
+    return { cancelled: true as const, relayAccepted: reply !== UNREACHED }
+  }
   const task = await runAppEffect(
     "backups.cancelReply",
     relayTaskReply(reply, backup.taskId)
@@ -337,7 +368,7 @@ export async function cancelBackupHandler(
   if (after?.taskId !== backup.taskId || after.taskStatus !== "cancelled") {
     throw new Error("This backup is no longer being created")
   }
-  return { cancelled: true as const }
+  return { cancelled: true as const, relayAccepted: true }
 }
 
 export async function deleteBackupHandler(

@@ -6,6 +6,7 @@ import {
   Effect,
   Exit,
   Layer,
+  Metric,
   Scope,
   ScopedCache,
 } from "effect"
@@ -17,7 +18,17 @@ import type { SqlError } from "effect/sql/SqlError"
 import { databaseConnectionConfig } from "@/lib/database-config"
 
 import { timePoolAcquisition } from "@/observability/database-pool.server"
+import { isDeadlock } from "./database-deadlocks"
 import { DatabaseError } from "./errors"
+
+// A transaction run again leaves no error behind, so this is where locks
+// taken in the wrong order show.
+const deadlocks = Metric.counter("hearth.database.deadlocks", {
+  description:
+    "Statements the database ended to break a deadlock, run again or not",
+  attributes: { unit: "{deadlock}" },
+  incremental: true,
+})
 
 type QueryValue = boolean | Buffer | Date | null | number | string
 
@@ -204,6 +215,14 @@ function databaseQuery<TResult>(
 ): Effect.Effect<TResult, DatabaseError> {
   return query.pipe(
     Effect.mapError((cause) => DatabaseError.make({ operation, cause })),
+    Effect.tapError((error) =>
+      isDeadlock(error)
+        ? Metric.update(
+            Metric.withAttributes(deadlocks, { "db.operation": operation }),
+            1
+          )
+        : Effect.void
+    ),
     // mysql2 cannot cancel a running statement. Wait for active driver work
     // to settle before an interrupt can rollback or release its connection.
     Effect.uninterruptible
