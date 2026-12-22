@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test"
 
 import type { UptimeVantage } from "@/lib/uptime"
 import {
+  chooseVantages,
   judgeCheck,
   nextStanding,
   pausedStanding,
@@ -15,6 +16,24 @@ const saw = (state: UptimeVantage["state"], latencyMs = 40): UptimeVantage => ({
   relayId: "relay",
   self: false,
   state,
+})
+
+describe("which Relays check an App", () => {
+  const relay = (id: string, uptimeChecks = true) => ({ id, uptimeChecks })
+  const asked = (...connected: Array<ReturnType<typeof relay>>) =>
+    chooseVantages({ appId: "app", relayId: "home" }, connected)
+      .map(({ id }) => id)
+      .sort()
+
+  it("never asks one that was opted out about another Relay's App", () => {
+    expect(asked(relay("home"), relay("a"), relay("b", false))).toEqual(["a"])
+    expect(asked(relay("a", false), relay("b", false))).toEqual([])
+  })
+
+  it("asks its own only when no other checks uptime", () => {
+    expect(asked(relay("home"), relay("a"))).toEqual(["a"])
+    expect(asked(relay("home", false), relay("a", false))).toEqual(["home"])
+  })
 })
 
 describe("what several Relays saw", () => {

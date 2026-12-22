@@ -148,6 +148,25 @@ describeMysql("Relay pairing persistence", () => {
         })
     )
 
+    it.effect("keeps a Relay out of uptime checks when it's paired again", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* persistPairedRelayEffect({ ...pairedRelay, uptimeChecks: false })
+        const checks = () =>
+          Effect.promise(async () => {
+            const relay = await loadPersistedRelay(pairedRelay.id)
+            return relay?.uptimeChecks
+          })
+        assert.isFalse(yield* checks())
+        yield* persistPairedRelayEffect({
+          ...pairedRelay,
+          expectedExisting: true,
+          uptimeChecks: true,
+        })
+        assert.isFalse(yield* checks())
+      })
+    )
+
     it.effect("repairs a creator's Relay in place and rotates its issuer", () =>
       Effect.gen(function* () {
         yield* resetDatabase

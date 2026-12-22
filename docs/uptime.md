@@ -17,9 +17,14 @@ Hearth decides what is due and asks; a Relay only asks the address it's given
 - **What:** the App's primary web route, over HTTPS, with its certificate
   checked. Someone can choose another path. While the App's Relay is away,
   Hearth keeps checking the address it last had.
-- **From where:** up to three connected Relays other than the App's own, the
-  same ones each time so their latency compares. An installation with one Relay
-  checks from that one, which says less: it doesn't leave the host's network.
+- **From where:** up to three connected Relays other than the App's own,
+  whoever owns them, the same ones each time so their latency compares. When
+  there is no other, the App's own Relay checks it, which says less: it
+  doesn't leave the host's network.
+- **Opting a Relay out:** someone who may configure a Relay can turn off its
+  uptime checks as they pair it or later (`relay.uptime_checks`, on by
+  default). It's then asked about its own Apps at most, when no other Relay
+  can check them. Pairing it again keeps the choice.
 - **How often:** each minute by default. All Apps one Relay checks go in the same
   requests, 40 to each.
 - **What passes:** any answer under 500, or one exact status when someone set

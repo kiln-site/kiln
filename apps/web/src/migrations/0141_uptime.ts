@@ -1,11 +1,12 @@
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import type { Migration } from "@/effect/migrations"
-import { databaseTable } from "@/lib/database-config"
+import { databaseTable, databaseTableName } from "@/lib/database-config"
 
 // Whether each App answers at its public address. `uptime_monitor` holds only
 // the Apps whose checks someone changed, `uptime_state` how each stands, and
-// `uptime_bucket` its checks counted by the hour and by the day.
+// `uptime_bucket` its checks counted by the hour and by the day. A Relay's
+// `uptime_checks` is whether it checks the Apps of other Relays.
 export const uptime: Migration = {
   id: 141,
   name: "uptime",
@@ -48,5 +49,16 @@ export const uptime: Migration = {
       PRIMARY KEY (app_id, span, starts_at),
       KEY kiln_uptime_bucket_age_idx (span, starts_at)
     )`)
+    const relay = databaseTableName("relay")
+    const found = yield* sql.unsafe<{ found: number }>(
+      `SELECT COUNT(*) AS found FROM information_schema.columns
+        WHERE table_schema = DATABASE() AND table_name = ?
+          AND column_name = 'uptime_checks'`,
+      [relay]
+    )
+    if (Number(found[0]?.found ?? 0) === 0) {
+      yield* sql.unsafe(`ALTER TABLE \`${relay}\`
+        ADD COLUMN uptime_checks tinyint(1) NOT NULL DEFAULT 1`)
+    }
   }),
 }

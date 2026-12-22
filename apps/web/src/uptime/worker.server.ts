@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto"
-
 import {
   relayProxyConfigurationSchema,
   relayUptimeCheckResultSchema,
@@ -38,10 +36,13 @@ import {
   type UptimeSettings,
   type UptimeVantage,
 } from "@/lib/uptime"
-import { judgeCheck, nextStanding, pausedStanding } from "@/uptime/decisions"
+import {
+  chooseVantages,
+  judgeCheck,
+  nextStanding,
+  pausedStanding,
+} from "@/uptime/decisions"
 
-// How many Relays check each App, so one's own trouble is outvoted.
-const vantagesPerApp = 3
 const tickEvery = "5 seconds"
 const readTargetsEveryMs = 60_000
 const requestTimeoutMs = 30_000
@@ -120,26 +121,6 @@ const readTargetsEffect = Effect.fnUntraced(function* (
 /** The address to ask for, with the path someone chose. */
 function checkedUrl(url: string, settings: UptimeSettings): string {
   return settings.path === null ? url : new URL(settings.path, url).href
-}
-
-/**
- * The Relays to ask about an App: others than its own, the same few each
- * time so its latency compares, spread evenly over all Apps. Its own only
- * when there is no other.
- */
-function vantagesFor(
-  target: UptimeTarget,
-  connected: ReadonlyArray<PersistedRelay>
-): Array<PersistedRelay> {
-  const others = connected.filter(({ id }) => id !== target.relayId)
-  if (!others.length) return [...connected]
-  const rank = ({ id }: PersistedRelay) =>
-    createHash("sha1").update(`${target.appId}:${id}`).digest("hex")
-  return others
-    .map((relay) => [rank(relay), relay] as const)
-    .sort(([left], [right]) => (left < right ? -1 : 1))
-    .slice(0, vantagesPerApp)
-    .map(([, relay]) => relay)
 }
 
 /** Asks one Relay about all of these, or answers none if it can't. */
@@ -235,7 +216,7 @@ const checkDueEffect = Effect.fnUntraced(function* (
   const asked = new Map<string, Array<UptimeCheck>>()
   for (const app of due) {
     if (isPaused(app)) continue
-    for (const { id } of vantagesFor(app.target, connected)) {
+    for (const { id } of chooseVantages(app.target, connected)) {
       const list = asked.get(id) ?? []
       asked.set(id, list)
       list.push({

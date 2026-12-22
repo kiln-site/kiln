@@ -70,6 +70,8 @@ const relayRoleSchema = z.enum(["custom", "full_access", "read_only"])
 const createRelaySchema = z.object({
   installation: z.enum(["keep", "use"]),
   pairingUri: z.string().trim().min(64).max(32_768),
+  // On when left out. A Relay Hearth already has keeps what it has.
+  uptimeChecks: z.boolean().optional(),
 })
 const pairingRoleSchema = z.object({
   relayId: relayFingerprintSchema,
@@ -158,7 +160,8 @@ const pairRelay = operation<z.infer<typeof createRelaySchema>>()({
           canManageAnyRelay: isPlatformAdmin(user),
           userId: user.id,
         },
-        input.installation
+        input.installation,
+        input.uptimeChecks
       )
       return {
         installationWarning,

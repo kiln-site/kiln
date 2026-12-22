@@ -37,6 +37,7 @@ export const changeRelayConnectionSchema = z
     controlDial: z.enum(["hearth", "relay"]).optional(),
     controlFallback: z.boolean().optional(),
     controlRoutes: relayRoutesSchema.optional(),
+    uptimeChecks: z.boolean().optional(),
   })
 
 export const renameRelaySchema = z.object({
@@ -52,6 +53,8 @@ export const confirmRelayJoinSchema = relayJoinIdSchema.extend({
   envelopeDigest: z.string().regex(/^[\da-f]{64}$/u),
   installation: z.enum(["keep", "use"]),
   name: z.string().trim().max(120).nullable(),
+  // On when left out. A Relay Hearth already has keeps what it has.
+  uptimeChecks: z.boolean().optional(),
 })
 
 // The person an operation runs for, who may add Relays.
@@ -181,6 +184,7 @@ export const confirmRelayJoinOperation = operation<
           installation: input.installation,
           joinId: input.joinId,
           name: input.name,
+          uptimeChecks: input.uptimeChecks ?? true,
           userId: user.id,
         })
       )

@@ -1,4 +1,9 @@
+import { createHash } from "node:crypto"
+
 import type { UptimeState, UptimeVantage } from "@/lib/uptime"
+
+// How many Relays check each App, so one's own trouble is outvoted.
+const vantagesPerApp = 3
 
 /** Where an App stands between checks. */
 export interface UptimeStanding {
@@ -17,6 +22,31 @@ export interface UptimeVerdict {
   readonly detail: string | null
   readonly latencyMs: number | null
   readonly state: "down" | "unknown" | "up"
+}
+
+/**
+ * The connected Relays to ask about an App: others than its own that check
+ * uptime, the same few each time so its latency compares, spread evenly
+ * over all Apps. Only when there is none does its own Relay check it, even
+ * one that checks nobody else's.
+ */
+export function chooseVantages<
+  Relay extends { readonly id: string; readonly uptimeChecks: boolean },
+>(
+  app: { readonly appId: string; readonly relayId: string },
+  connected: ReadonlyArray<Relay>
+): Array<Relay> {
+  const others = connected.filter(
+    ({ id, uptimeChecks }) => uptimeChecks && id !== app.relayId
+  )
+  if (!others.length) return connected.filter(({ id }) => id === app.relayId)
+  const rank = ({ id }: Relay) =>
+    createHash("sha1").update(`${app.appId}:${id}`).digest("hex")
+  return others
+    .map((relay) => [rank(relay), relay] as const)
+    .sort(([left], [right]) => (left < right ? -1 : 1))
+    .slice(0, vantagesPerApp)
+    .map(([, relay]) => relay)
 }
 
 /**

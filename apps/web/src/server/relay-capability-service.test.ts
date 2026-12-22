@@ -93,6 +93,7 @@ const relay = {
   paired: true,
   port: 4100,
   role: "full_access",
+  uptimeChecks: true,
   useTls: true,
 } satisfies PersistedRelay
 

@@ -111,6 +111,8 @@ export interface PersistedRelay extends RelayControlPolicy {
   paired: true
   port: number
   role: "custom" | "full_access" | "read_only"
+  /** Whether it checks the uptime of Apps on other Relays. */
+  uptimeChecks: boolean
   useTls: boolean
 }
 
@@ -195,6 +197,7 @@ interface RelayMetadataRow extends RowDataPacket {
   node_platform: string | null
   node_version: string | null
   port: number
+  uptime_checks: number
   use_tls: number
 }
 
@@ -314,7 +317,7 @@ export async function findPersistedRelayRowByFingerprint(
     `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
-            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes,
+            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes, uptime_checks,
             relay_public_key, relay_ca_certificate,
             client_public_key, client_private_key_ciphertext, created_by, created_at
        FROM ${databaseTable("relay")}
@@ -347,7 +350,7 @@ export const readRelayDirectory = Effect.fn("relays.directory")(function* (
     `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
-            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes,
+            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes, uptime_checks,
             relay_ca_certificate IS NOT NULL AS managed_tls, created_by, created_at
        FROM ${databaseTable("relay")}
       ${where}
@@ -375,7 +378,7 @@ export const loadEnabledRelayForIssuanceEffect = Effect.fn(
     `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
             client_id, client_role, client_actions, issuer_generation, enabled,
             last_connected_at, last_error, managed_ember_count,
-            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes,
+            node_arch, node_platform, node_version, control_dial, control_fallback, control_routes, uptime_checks,
             relay_public_key, relay_ca_certificate,
             client_public_key, client_private_key_ciphertext, created_by, created_at
        FROM ${databaseTable("relay")}
@@ -410,7 +413,8 @@ export const decryptRelayIssuanceCredentialsEffect = Effect.fn(
 export async function pairPersistedRelay(
   pairingUri: string,
   actor: RelayPairingActor,
-  installation: "keep" | "use"
+  installation: "keep" | "use",
+  uptimeChecks?: boolean
 ): Promise<{ installationWarning: string | null; relay: PersistedRelay }> {
   const envelope = decodePairingUri(pairingUri)
   const relay = await pairWithEnvelope(
@@ -424,7 +428,8 @@ export async function pairPersistedRelay(
     actor.canManageAnyRelay ? null : actor.userId,
     // An older Relay reports no ID, and replaces its own with any it's sent,
     // so it's sent only when someone said to.
-    installation === "use"
+    installation === "use",
+    uptimeChecks
   )
   const reported = envelope.installation
   const hearthInstallationId = loadedKilnInstallationId()
@@ -774,7 +779,8 @@ async function pairWithEnvelope(
   enrollmentOrigin?: URL,
   subject?: string,
   creatorUserId: string | null = null,
-  sendInstallationId?: boolean
+  sendInstallationId?: boolean,
+  uptimeChecks?: boolean
 ) {
   if (envelope.expiresAt <= Date.now()) {
     throw new Error("This Relay pairing invitation has expired")
@@ -940,6 +946,7 @@ async function pairWithEnvelope(
       relayCaCertificate: envelope.caCertificatePem,
       relayPublicKey: envelope.relayPublicKeyPem,
       ...(sendInstallationId === undefined ? {} : { sendInstallationId }),
+      uptimeChecks,
       useTls: controlEndpoint.protocol === "wss:",
     })
   )
@@ -1011,6 +1018,9 @@ export function persistPairedRelayEffect(input: {
   // Whether Hearth sends its installation ID when it connects; left as it
   // was on a saved Relay when not given.
   sendInstallationId?: boolean
+  // Whether it checks the uptime of Apps on other Relays; left as it was on
+  // a saved Relay, and on for a new one when not given.
+  uptimeChecks?: boolean | undefined
   useTls: boolean
 }) {
   return Effect.gen(function* () {
@@ -1108,8 +1118,9 @@ export function persistPairedRelayEffect(input: {
                 relay_public_key, relay_ca_certificate,
                 client_id, client_public_key, client_private_key_ciphertext,
                 client_role, client_actions, enabled, created_by,
-                send_installation_id, control_dial, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?, ?, ?, ?, ?)`,
+                send_installation_id, control_dial, uptime_checks,
+                created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?, ?, ?, ?, ?, ?)`,
             [
               input.id,
               input.fingerprint,
@@ -1128,6 +1139,7 @@ export function persistPairedRelayEffect(input: {
               input.createdBy,
               input.sendInstallationId ?? true,
               input.controlDial ?? "hearth",
+              input.uptimeChecks ?? true,
               now,
               now,
             ]
@@ -1152,6 +1164,7 @@ export async function updatePersistedRelay(input: {
   hostname?: string | undefined
   id: string
   port?: number | undefined
+  uptimeChecks?: boolean | undefined
   useTls?: boolean | undefined
 }): Promise<PersistedRelay> {
   const before = await loadPersistedRelay(input.id)
@@ -1208,7 +1221,8 @@ export async function updatePersistedRelay(input: {
             use_tls = COALESCE(?, use_tls),
             control_dial = COALESCE(?, control_dial),
             control_fallback = COALESCE(?, control_fallback),
-            control_routes = COALESCE(?, control_routes), updated_at = ?
+            control_routes = COALESCE(?, control_routes),
+            uptime_checks = COALESCE(?, uptime_checks), updated_at = ?
       WHERE id = ?`,
     [
       input.hostname ?? null,
@@ -1217,6 +1231,7 @@ export async function updatePersistedRelay(input: {
       changed ? next.controlDial : null,
       input.controlFallback ?? null,
       changed ? JSON.stringify(routes) : null,
+      input.uptimeChecks ?? null,
       Date.now(),
       input.id,
     ]
@@ -1640,7 +1655,7 @@ export const loadRelayCredentialsEffect = Effect.fn("relays.credentials")(
       `SELECT id, fingerprint, name, hostname, port, use_tls, browser_origin,
               client_id, client_role, client_actions, issuer_generation, enabled,
               last_connected_at, last_error, managed_ember_count,
-              node_arch, node_platform, node_version, control_dial, control_fallback, control_routes,
+              node_arch, node_platform, node_version, control_dial, control_fallback, control_routes, uptime_checks,
               relay_public_key, relay_ca_certificate,
               client_public_key, client_private_key_ciphertext,
               send_installation_id
@@ -1947,6 +1962,7 @@ function toPersistedRelay(row: RelayRow | DirectoryRow): PersistedRelay {
     paired: true,
     port: Number(row.port),
     role: row.client_role,
+    uptimeChecks: Boolean(row.uptime_checks),
     useTls: Boolean(row.use_tls),
   }
 }
