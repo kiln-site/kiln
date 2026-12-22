@@ -146,12 +146,13 @@ describe("the files of a restic repository", () => {
 
   it("aren't all listed until the bucket says so", async () => {
     const truncated = "<IsTruncated>true</IsTruncated>"
+    const files = [{ name: "a".repeat(64), size: 1 }]
     await expect(
       list("<IsTruncated>false</IsTruncated>")
-    ).resolves.toMatchObject({ next: null, status: "listed" })
+    ).resolves.toMatchObject({ files, next: null, status: "listed" })
     await expect(
       list(`${truncated}<NextContinuationToken>more</NextContinuationToken>`)
-    ).resolves.toMatchObject({ next: "more", status: "listed" })
+    ).resolves.toMatchObject({ files, next: "more", status: "listed" })
     await expect(list(truncated)).rejects.toMatchObject({
       code: "s3_list_incomplete",
     })
