@@ -93,12 +93,12 @@ export const failedUpdatesSource: AlertSource = {
       for (const component of ["hearth", "relay"] as const) {
         const newest = newestUpdate(updates, component)
         if (newest?.status !== "failed") continue
+        const running =
+          component === "relay"
+            ? relayConnectionNode(relayId)?.version
+            : import.meta.env.VITE_KILN_VERSION
         // It got there another way since.
-        if (
-          component === "relay" &&
-          relayConnectionNode(relayId)?.version === newest.version
-        )
-          continue
+        if (running === newest.version) continue
         const failedAt = Date.parse(newest.finishedAt ?? newest.startedAt)
         conditions.push({
           key: `kiln.update-failed:${relayId}:${component}`,
@@ -122,12 +122,15 @@ export const failedUpdatesSource: AlertSource = {
   }),
 }
 
+// One that still runs doesn't say yet whether it fixed the last failure.
 function newestUpdate(
   updates: ReadonlyArray<RelaySystemUpdate>,
   component: RelaySystemUpdate["component"]
 ) {
   return updates
-    .filter((update) => update.component === component)
+    .filter(
+      (update) => update.component === component && update.status !== "running"
+    )
     .reduce<RelaySystemUpdate | null>(
       (newest, update) =>
         newest && Date.parse(newest.startedAt) >= Date.parse(update.startedAt)

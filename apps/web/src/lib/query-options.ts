@@ -1893,9 +1893,13 @@ export function resolvedAlertsQueryOptions(scope: AlertScope | undefined) {
     queryKey: queryKeys.alerts.resolved(scope),
     queryFn: ({ pageParam }) =>
       getAlerts({ data: { before: pageParam, scope, state: "resolved" } }),
-    getNextPageParam: (page) =>
-      page.length < alertPageSize ? undefined : page.at(-1)?.openedAt,
-    initialPageParam: undefined as number | undefined,
+    getNextPageParam: (page) => {
+      const last = page.length < alertPageSize ? undefined : page.at(-1)
+      return last && { alertId: last.alertId, openedAt: last.openedAt }
+    },
+    initialPageParam: undefined as
+      | { alertId: string; openedAt: number }
+      | undefined,
     staleTime: Infinity,
   })
 }

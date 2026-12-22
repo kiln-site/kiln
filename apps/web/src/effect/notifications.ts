@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 
+import type { AccessPermission } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect, Option, Predicate, Schema } from "effect"
 
@@ -496,20 +497,23 @@ type InboxViewer = Pick<AuthenticatedUser, "id" | "adminView">
 
 /**
  * What the user can read by their own grants, whatever their role: on whole
- * Relays, and single resources elsewhere. `reads` decides for one.
+ * Relays, and single resources elsewhere. `holds` decides for one.
  */
 export const readableResourcesEffect = Effect.fnUntraced(function* (
   userId: string
 ) {
   const grants = yield* loadResourceGrantsEffect(userId)
   return {
-    reads: ({ type, relayId, id }: NotificationResource) =>
+    holds: (
+      { type, relayId, id }: NotificationResource,
+      permission: AccessPermission
+    ) =>
       grants.some(
         (grant) =>
           grant.relayId === relayId &&
           (grant.resourceType === "relay" ||
             (grant.resourceType === type && grant.resourceId === id)) &&
-          grant.permissions.includes(`${type}.read`)
+          grant.permissions.includes(permission)
       ),
     relayIds: grants.flatMap((grant) =>
       grant.resourceType === "relay" ? [grant.relayId] : []
@@ -527,7 +531,9 @@ const personalInbox = Effect.fnUntraced(function* (
   rows: KilnNotification[]
 ) {
   if (!rows.length) return rows
-  const { reads: readable } = yield* readableResourcesEffect(userId)
+  const { holds } = yield* readableResourcesEffect(userId)
+  const readable = (resource: NotificationResource) =>
+    holds(resource, `${resource.type}.read`)
   return rows.filter(({ content }) => {
     switch (content.kind) {
       case "access.invited":

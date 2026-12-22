@@ -69,7 +69,8 @@ A failed backup of a volume only one App uses is that App's alert. Its Relay
 says which Apps use a volume, so nothing changes while it can't.
 
 A `kiln` alert about a Relay names it as its `resource`: those who can read
-the Relay hear that it's offline, and those who can update it hear the rest. One
+the Relay see and hear that it's offline, and those who can update it the rest,
+since why an update failed is for them alone. One
 that names no Relay is about Hearth or all of Kiln, and only platform
 administrators see it or hear of it. A Relay that is updating isn't offline.
 

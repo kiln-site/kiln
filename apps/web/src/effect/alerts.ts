@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 
-import type { ResourceType } from "@workspace/contracts"
+import type { AccessPermission, ResourceType } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect, Option } from "effect"
 
@@ -224,26 +224,26 @@ const alertAudienceEffect = Effect.fnUntraced(function* (
   if (content.kind === "instance.deploy-failed" && type === "app") return []
   return yield* notificationAudienceEffect(
     { relayId, resourceId: id, resourceType: type },
-    // Only whoever runs a Relay can do something about these.
-    content.kind === "kiln.update-failed" ||
-      content.kind === "kiln.backup-cleanup-failed"
-      ? "relay.update"
-      : `${type}.read`,
+    alertPermission(content.kind, type),
     content.kind
   )
 })
 
-function readsAlert(
-  reads: (resource: NotificationResource) => boolean,
-  alert: AlertContent
-) {
-  const resource = alertResource(alert)
-  return resource !== null && reads(resource)
+/** What it takes to see an alert and hear of it, on what it's about. */
+function alertPermission(
+  kind: AlertKind,
+  type: NotificationResource["type"]
+): AccessPermission {
+  // Only whoever runs a Relay can do something about these, and why an
+  // update failed is for them alone, as in its reports.
+  return kind === "kiln.update-failed" || kind === "kiln.backup-cleanup-failed"
+    ? "relay.update"
+    : `${type}.read`
 }
 
 export interface AlertsQuery {
-  /** Before this, for the next page of ended ones. */
-  before?: number | undefined
+  /** After this one, for the next page of ended ones. */
+  before?: Pick<AlertContent, "alertId" | "openedAt"> | undefined
   scope?: AlertScope | undefined
   state: "open" | "resolved"
 }
@@ -261,35 +261,55 @@ export const listAlertsEffect = Effect.fn("alerts.list")(function* (
     return []
   const oneOf = (column: string, ids: ReadonlyArray<string>) =>
     ids.length ? [`${column} IN (${ids.map(() => "?").join(", ")})`] : []
-  const where = [
-    state === "open" ? "open_key IS NOT NULL" : "resolved_at IS NOT NULL",
-    ...(scope ? ["scope = ?"] : []),
-    ...(before ? ["opened_at < ?"] : []),
-    ...(readable
-      ? [
-          `(${[
-            ...oneOf("relay_id", readable.relayIds),
-            ...oneOf("resource_id", readable.resourceIds),
-          ].join(" OR ")})`,
-        ]
-      : []),
-  ]
-  const rows = yield* database.queryRows<AlertRow>(
-    "alerts.list",
-    `SELECT id, kind, content, opened_at, resolved_at
-       FROM ${databaseTable("alert")}
-      WHERE ${where.join(" AND ")}
-      ORDER BY opened_at DESC, id DESC
-      LIMIT ${state === "open" ? 500 : alertPageSize}`,
-    [
-      ...(scope ? [scope] : []),
-      ...(before ? [before] : []),
-      ...(readable ? [...readable.relayIds, ...readable.resourceIds] : []),
-    ]
-  )
-  return rows
-    .flatMap((row) => alertContent(row) ?? [])
-    .filter((content) => !readable || readsAlert(readable.reads, content))
+  const limit = state === "open" ? 500 : alertPageSize
+  const pageEffect = (after: AlertsQuery["before"]) =>
+    database.queryRows<AlertRow>(
+      "alerts.list",
+      `SELECT id, kind, content, opened_at, resolved_at
+         FROM ${databaseTable("alert")}
+        WHERE ${[
+          state === "open" ? "open_key IS NOT NULL" : "resolved_at IS NOT NULL",
+          ...(scope ? ["scope = ?"] : []),
+          ...(after ? ["(opened_at < ? OR (opened_at = ? AND id < ?))"] : []),
+          ...(readable
+            ? [
+                `(${[
+                  ...oneOf("relay_id", readable.relayIds),
+                  ...oneOf("resource_id", readable.resourceIds),
+                ].join(" OR ")})`,
+              ]
+            : []),
+        ].join(" AND ")}
+        ORDER BY opened_at DESC, id DESC
+        LIMIT ${limit}`,
+      [
+        ...(scope ? [scope] : []),
+        ...(after ? [after.openedAt, after.openedAt, after.alertId] : []),
+        ...(readable ? [...readable.relayIds, ...readable.resourceIds] : []),
+      ]
+    )
+  const alerts: Array<AlertContent> = []
+  let after = before
+  // A page says there are more by being full, so what this person can't see
+  // doesn't count towards one.
+  while (alerts.length < limit) {
+    const rows = yield* pageEffect(after)
+    for (const row of rows) {
+      const alert = alertContent(row)
+      if (!alert) continue
+      const resource = alertResource(alert)
+      if (
+        !readable ||
+        (resource &&
+          readable.holds(resource, alertPermission(alert.kind, resource.type)))
+      )
+        alerts.push(alert)
+    }
+    const last = rows.at(-1)
+    if (!last || rows.length < limit) break
+    after = { alertId: last.id, openedAt: Number(last.opened_at) }
+  }
+  return alerts.slice(0, limit)
 })
 
 /**

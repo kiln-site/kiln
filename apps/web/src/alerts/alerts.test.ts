@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto"
+
 import { assert, layer } from "@effect/vitest"
 import { Effect, Ref } from "effect"
 import { TestClock } from "effect/testing"
@@ -24,6 +26,7 @@ import { deleteAlertsEffect, listAlertsEffect } from "@/effect/alerts"
 import { Database } from "@/effect/database"
 import { saveNotificationPreferencesEffect } from "@/effect/notification-preferences"
 import { listNotificationsEffect } from "@/effect/notifications"
+import { alertPageSize } from "@/lib/alerts"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -383,6 +386,73 @@ describeMysql("alerts", () => {
         assert.deepStrictEqual(
           yield* listAlertsEffect(admin, { scope: "instance", state: "open" }),
           []
+        )
+      })
+    )
+
+    it.effect("shows why an update failed only to whoever can update", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        for (const [user, permissions] of [
+          ["reader", ["relay.read"]],
+          ["updater", ["relay.read", "relay.update"]],
+        ] as const) {
+          yield* insertUser(user)
+          const grant = randomUUID()
+          yield* insertGrant({
+            id: grant,
+            relayId,
+            resourceId: relayId,
+            resourceType: "relay",
+            userId: user,
+          })
+          yield* insertRows(
+            "access_selection",
+            permissions.map((permission) => ({
+              access_id: grant,
+              selection_key: permission,
+              selection_kind: "permission",
+            }))
+          )
+        }
+        const row = (at: number, kind: string, content: object) => ({
+          alert_key: `${kind}:${at}`,
+          content: JSON.stringify(content),
+          id: randomUUID(),
+          kind,
+          open_key: null,
+          opened_at: start + at,
+          relay_id: relayId,
+          resolved_at: start + at,
+          resource_id: relayId,
+          scope: "kiln",
+        })
+        const resource = {
+          id: relayId,
+          name: "Home",
+          relayId,
+          type: "relay",
+        }
+        // The one everyone sees is older than a whole page of the others.
+        yield* insertRows("alert", [
+          row(0, "relay.offline", { detail: null, resource }),
+          ...Array.from({ length: alertPageSize }, (_, index) =>
+            row(index + 1, "kiln.update-failed", {
+              detail: "No space left in /srv/kiln",
+              resource,
+              version: "2.0.0",
+            })
+          ),
+        ])
+        const kinds = (id: string) =>
+          Effect.map(
+            listAlertsEffect(person(id), { state: "resolved" }),
+            (alerts) => alerts.map(({ kind }) => String(kind))
+          )
+        assert.deepStrictEqual(yield* kinds("reader"), ["relay.offline"])
+        assert.deepStrictEqual(
+          yield* kinds("updater"),
+          Array.from({ length: alertPageSize }, () => "kiln.update-failed")
         )
       })
     )
