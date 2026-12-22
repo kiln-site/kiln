@@ -1,7 +1,9 @@
 import { assert, layer } from "@effect/vitest"
 import { Effect, Ref } from "effect"
 import { TestClock } from "effect/testing"
+import { vi } from "vite-plus/test"
 
+import type { InstanceHealth } from "@workspace/contracts"
 import type {
   AlertCondition,
   AlertOutcome,
@@ -10,6 +12,7 @@ import type {
 import {
   failedBackupsSource,
   failedDeploymentsSource,
+  instanceHealthSource,
 } from "@/alerts/instance-sources.server"
 import { watchSourceEffect, type AlertSource } from "@/alerts/worker.server"
 import { deleteAlertsEffect, listAlertsEffect } from "@/effect/alerts"
@@ -24,6 +27,13 @@ import {
   insertRows,
   insertUser,
 } from "@/test/seed"
+
+// The Relays are the boundary: what each says of the instances it runs.
+const reported = vi.hoisted(() => new Map<string, Array<InstanceHealth>>())
+vi.mock("@/lib/relay-connection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
+  relayInstanceHealth: (relayId: string) => reported.get(relayId) ?? null,
+}))
 
 const start = Date.parse("2026-12-01T12:00:00.000Z")
 const relayId = "relay0000001"
@@ -159,6 +169,35 @@ describeMysql("alerts", () => {
       })
     )
 
+    it.effect("takes a Relay's word only for instances that are its own", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const other = "relay0000002"
+        yield* insertRelay(other)
+        const isDown: InstanceHealth = {
+          id: lobby,
+          reason: null,
+          service: null,
+          state: "down",
+          type: "instance",
+        }
+        const pending = yield* Ref.make<AlertsPending>(new Map())
+        const watch = watchSourceEffect(instanceHealthSource, pending)
+        reported.set(relayId, []).set(other, [isDown])
+        yield* watch
+        yield* TestClock.adjust("2 minutes")
+        yield* watch
+        assert.deepStrictEqual(yield* openNames(admin), [])
+
+        reported.set(relayId, [isDown])
+        yield* watch
+        yield* TestClock.adjust("2 minutes")
+        yield* watch
+        assert.deepStrictEqual(yield* openNames(admin), ["Lobby"])
+        reported.clear()
+      })
+    )
+
     it.effect("goes with the instance it was about", () =>
       Effect.gen(function* () {
         yield* kiln
@@ -203,8 +242,8 @@ describeMysql("alerts", () => {
         yield* look(failedDeploymentsSource)
         yield* look(failedBackupsSource)
         assert.sameMembers(
-          (yield* listAlertsEffect(owner, { state: "open" })).map(
-            ({ kind }) => String(kind)
+          (yield* listAlertsEffect(owner, { state: "open" })).map(({ kind }) =>
+            String(kind)
           ),
           ["instance.backup-failed", "instance.deploy-failed"]
         )

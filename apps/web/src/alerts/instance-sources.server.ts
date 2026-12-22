@@ -25,32 +25,53 @@ const failureWindow = 30 * day
 export const backupFailureWindow = failureWindow
 const failureIsNews = 3 * day
 
+type NamedInstance = Pick<NotificationResource, "id" | "relayId"> & {
+  readonly type: ResourceType
+}
+
 interface NamedRow extends RowDataPacket {
   id: string
   name: string
+  relay_id: string
+  type: ResourceType
 }
 
-/** The names of these instances, of any kind. One Hearth lacks is left out. */
+const nameKey = ({ id, relayId, type }: NamedInstance) =>
+  `${type}:${relayId}:${id}`
+
+/**
+ * What Hearth calls each of these, for one it has of that kind on that Relay.
+ * A Relay says which instances it runs, and only Hearth knows whose they are:
+ * without this one could have another Relay's named to its own people.
+ */
 export const instanceNamesEffect = Effect.fnUntraced(function* (
-  ids: ReadonlyArray<string>
+  instances: ReadonlyArray<NamedInstance>
 ) {
-  if (!ids.length) return new Map<string, string>()
+  const names = new Map<string, string>()
+  const nameOf = (instance: NamedInstance) => names.get(nameKey(instance))
+  const ids = [...new Set(instances.map(({ id }) => id))]
+  if (!ids.length) return nameOf
   const database = yield* Database
   const list = ids.map(() => "?").join(", ")
   const rows = yield* database.queryRows<NamedRow>(
     "alerts.instanceNames",
-    `SELECT app_id AS id, name FROM ${databaseTable("app")}
+    `SELECT 'app' AS type, relay_id, app_id AS id, name
+       FROM ${databaseTable("app")}
       WHERE app_id IN (${list})
      UNION ALL
-     SELECT database_id, name FROM ${databaseTable("database")}
+     SELECT 'database', relay_id, database_id, name
+       FROM ${databaseTable("database")}
       WHERE database_id IN (${list})
      UNION ALL
-     SELECT instance_id, COALESCE(display_name, source_name, instance_id)
+     SELECT 'instance', relay_id, instance_id,
+            COALESCE(display_name, source_name, instance_id)
        FROM ${databaseTable("instance")}
       WHERE instance_id IN (${list})`,
     [...ids, ...ids, ...ids]
   )
-  return new Map(rows.map(({ id, name }) => [id, name]))
+  for (const { id, name, relay_id: relayId, type } of rows)
+    names.set(nameKey({ id, relayId, type }), name)
+  return nameOf
 })
 
 const unhealthyKey = (relayId: string, id: string) =>
@@ -78,11 +99,11 @@ export const instanceHealthSource: AlertSource = {
           wrong.push({ ...instance, relayId })
       }
     }
-    const names = yield* instanceNamesEffect(wrong.map(({ id }) => id))
+    const nameOf = yield* instanceNamesEffect(wrong)
     return {
       conditions: wrong.flatMap((instance): Array<AlertCondition> => {
         const { id, reason, relayId, service, state, type } = instance
-        const name = names.get(id)
+        const name = nameOf(instance)
         // Not one of Hearth's, such as an App whose delete didn't finish.
         if (name === undefined) return []
         return [
@@ -164,8 +185,9 @@ export const failedDeploymentsSource: AlertSource = {
 }
 
 interface FailedBackupRow extends RowDataPacket {
-  completed_at: number | string | null
   error_code: string | null
+  /** When it was given up on, or made, for one that never ran. */
+  failed_at: number | string
   relay_id: string
   target_id: string
   target_kind: "platform" | "volume" | ResourceType
@@ -186,7 +208,7 @@ export const failedBackupsEffect = Effect.fnUntraced(function* (since: number) {
   return yield* database.queryRows<FailedBackupRow>(
     "alerts.failedBackups",
     `SELECT failed.relay_id, failed.target_kind, failed.target_id,
-            failed.completed_at,
+            COALESCE(failed.completed_at, failed.created_at) AS failed_at,
             (SELECT MAX(artifact.error_code)
                FROM ${databaseTable("backup_artifact")} artifact
               WHERE artifact.backup_id = failed.id
@@ -249,7 +271,7 @@ export const failedBackupsSource: AlertSource = {
           ? [
               {
                 ...target,
-                at: Number(row.completed_at ?? 0),
+                at: Number(row.failed_at),
                 detail: backupFailureTitle(row.error_code),
                 relayId: row.relay_id,
               },
@@ -275,11 +297,11 @@ const failuresReading = Effect.fnUntraced(function* (
   }>,
   now: number
 ) {
-  const names = yield* instanceNamesEffect(failures.map(({ id }) => id))
+  const nameOf = yield* instanceNamesEffect(failures)
   return {
     conditions: failures.flatMap((failure): Array<AlertCondition> => {
       const { actorUserId, at, detail, id, relayId, type } = failure
-      const name = names.get(id)
+      const name = nameOf(failure)
       if (name === undefined) return []
       const resource: NotificationResource = { id, name, relayId, type }
       return [

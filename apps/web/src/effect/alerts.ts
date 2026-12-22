@@ -154,14 +154,7 @@ export const endAlertEffect = Effect.fn("alerts.end")(function* (
   })
   const database = yield* Database
   const resolvedAt = yield* Clock.currentTimeMillis
-  yield* database.execute(
-    "alerts.end",
-    `UPDATE ${databaseTable("alert")}
-        SET open_key = NULL, resolved_at = ?
-      WHERE id = ? AND open_key IS NOT NULL`,
-    [resolvedAt, alert.alertId]
-  )
-  publishAlertChange()
+  // Only opening it tells anyone, so who was told doesn't change meanwhile.
   const rows = yield* database.queryRows<RowDataPacket & { user_id: string }>(
     "alerts.told",
     `SELECT user_id FROM ${databaseTable("notification")}
@@ -169,33 +162,44 @@ export const endAlertEffect = Effect.fn("alerts.end")(function* (
     [sourceKey(alert.alertId)]
   )
   const told = new Set(rows.map((row) => row.user_id))
-  if (!told.size) return
   const same = (content: NotificationContent) =>
     isAlertContent(content) && content.alertId === alert.alertId
   const hears =
-    recovered && recoveryIsNews.has(alert.kind)
+    told.size && recovered && recoveryIsNews.has(alert.kind)
       ? (yield* alertAudienceEffect(alert)).wanted.filter((id) => told.has(id))
       : []
-  const changed = new Set<string>()
-  for (const userId of hears) {
-    const replaced = yield* replaceNotificationEffect(
-      userId,
-      alert.kind,
-      () => ({ ...alert, resolvedAt }),
-      {
-        matches: same,
-        settles: same,
-        sourceKey: `${sourceKey(alert.alertId)}:resolved`,
-      }
-    )
-    if (replaced) changed.add(userId)
-  }
-  const settled = yield* settleNotificationsEffect(
-    [...told].filter((userId) => !hears.includes(userId)),
-    alert.kind,
-    same
+  // Together, or an alert that ended would stay in people's inboxes when
+  // Hearth stops in between: nothing looks at one again once it's over.
+  const changed = yield* database.transaction("alerts.end", (tx) =>
+    Effect.gen(function* () {
+      yield* tx.execute(
+        `UPDATE ${databaseTable("alert")}
+            SET open_key = NULL, resolved_at = ?
+          WHERE id = ? AND open_key IS NOT NULL`,
+        [resolvedAt, alert.alertId]
+      )
+      const replaced = yield* Effect.filter(hears, (userId) =>
+        replaceNotificationEffect(
+          userId,
+          alert.kind,
+          () => ({ ...alert, resolvedAt }),
+          {
+            matches: same,
+            settles: same,
+            sourceKey: `${sourceKey(alert.alertId)}:resolved`,
+          }
+        )
+      )
+      const settled = yield* settleNotificationsEffect(
+        [...told].filter((userId) => !hears.includes(userId)),
+        alert.kind,
+        same
+      )
+      return [...replaced, ...settled]
+    })
   )
-  publishNotificationChange([...changed, ...settled])
+  publishAlertChange()
+  publishNotificationChange(changed)
 })
 
 /** A deployment or backup that works again says so for itself. */
