@@ -260,7 +260,7 @@ function UptimeDetails({ id, uptime }: { id: string; uptime: AppUptime }) {
           </ul>
         ) : (
           <p className="text-xs text-muted-foreground">
-            No Relay is connected to check it.
+            No Relay can check it right now.
           </p>
         )}
       </div>

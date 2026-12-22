@@ -75,6 +75,7 @@ import {
   DialogFeedback,
   Field,
 } from "@/components/relay/add-relay-dialog"
+import { RelayUptimeToggle } from "@/components/relay/relay-uptime-toggle"
 import {
   RelayDeleteButton,
   RelayPauseButton,
@@ -192,6 +193,7 @@ interface RelayEditView {
   id: string
   name: string
   port: number
+  uptimeChecks: boolean
   useTls: boolean
 }
 
@@ -368,6 +370,7 @@ const RelayDialogHost = React.memo(function RelayDialogHost({
             id: relay.id,
             name: relay.name,
             port: relay.port,
+            uptimeChecks: relay.uptimeChecks,
             useTls: relay.useTls,
           }
         : null
@@ -948,6 +951,7 @@ export function EditRelayDialog({
   const queryClient = useQueryClient()
   const [pending, setPending] = React.useState(false)
   const [feedback, setFeedback] = React.useState<string | null>(null)
+  const [uptimeChecks, setUptimeChecks] = React.useState(relay.uptimeChecks)
   const updateConnection = useMutation({
     mutationFn: updateRelay,
     onSuccess: async (updatedRelay) => {
@@ -1028,6 +1032,7 @@ export function EditRelayDialog({
             data: {
               id: relay.id,
               ...parsedConnection.data,
+              ...(uptimeChecks !== relay.uptimeChecks && { uptimeChecks }),
             },
           })
           if (parsedProxy?.success) {
@@ -1119,6 +1124,12 @@ export function EditRelayDialog({
             <p className="type-technical-label mb-3 text-primary-ink">Proxy</p>
             <RelayProxyFields relayEnabled={relay.enabled} relayId={relay.id} />
           </div>
+
+          <RelayUptimeToggle
+            checked={uptimeChecks}
+            disabled={pending}
+            onChange={setUptimeChecks}
+          />
 
           {feedback ? <DialogFeedback message={feedback} /> : null}
 
