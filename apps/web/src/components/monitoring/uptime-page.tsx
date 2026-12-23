@@ -36,11 +36,12 @@ const stateOrder: Record<UptimeState, number> = {
   down: 0,
   unknown: 1,
   up: 2,
-  paused: 3,
+  uncovered: 3,
+  paused: 4,
 }
 
 const appOrder = ({ settings, state }: AppUptime) =>
-  settings.enabled ? stateOrder[state] : 4
+  settings.enabled ? stateOrder[state] : 5
 
 /**
  * Whether Hearth reaches each Relay, and visitors each App, as other Relays
@@ -224,7 +225,7 @@ const AppUptimeRow = React.memo(function AppUptimeRow({
       line={
         state === "down"
           ? downFor(uptime)
-          : state === "unknown" && detail
+          : (state === "unknown" || state === "uncovered") && detail
             ? detail
             : url
               ? checkedUrl(url, settings).replace("https://", "")
@@ -237,9 +238,12 @@ const AppUptimeRow = React.memo(function AppUptimeRow({
         name:
           vantage.name ??
           (vantage.kiln ? "One of Kiln's Relays" : "Another Relay"),
-        note: vantage.self ? "(its own, for want of another)" : undefined,
       }))}
-      unseen="No Relay can check it right now."
+      unseen={
+        state === "uncovered"
+          ? "Its own Relay can't tell whether visitors reach it. Add a second Relay, or let Kiln's fill in if its administrators share any."
+          : "No Relay can check it right now."
+      }
       action={
         canManage ? (
           <Button
@@ -265,7 +269,6 @@ interface Seen {
   detail: string | null
   latencyMs: number | null
   name: string
-  note?: string | undefined
   state: UptimeState
 }
 
@@ -393,7 +396,7 @@ function UptimeDetails({
       <div className="min-w-0">
         <h4 className="type-technical-label mb-2 flex gap-2 text-muted-foreground">
           Checked from
-          {checkedAt === null ? null : (
+          {checkedAt === null || !seen.length ? null : (
             <RelativeTime
               timestamp={checkedAt}
               className="ml-auto normal-case"
@@ -402,17 +405,12 @@ function UptimeDetails({
         </h4>
         {seen.length ? (
           <ul className="divide-y divide-border/60">
-            {seen.map(({ detail, latencyMs, name, note, state }, index) => (
+            {seen.map(({ detail, latencyMs, name, state }, index) => (
               <li
                 key={index}
                 className="flex min-h-8 items-center gap-3 py-1 text-xs"
               >
-                <span className="min-w-0 truncate">
-                  {name}
-                  {note ? (
-                    <span className="text-muted-foreground"> {note}</span>
-                  ) : null}
-                </span>
+                <span className="min-w-0 truncate">{name}</span>
                 <span
                   className={cn(
                     "ml-auto shrink-0 text-right tabular-nums",

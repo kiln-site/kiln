@@ -91,9 +91,8 @@ export function MonitoringSettingsPage() {
                 Apps' public addresses.
               </p>
               <p>
-                When this is off, only your own Relays check them. With just
-                one, it checks its own Apps, which can't show whether the rest
-                of the world reaches it.
+                When this is off, only your own Relays check them. A Relay never
+                checks its own Apps, so with just one they aren't covered.
               </p>
             </InfoHint>
           }

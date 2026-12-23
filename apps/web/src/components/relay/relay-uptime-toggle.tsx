@@ -15,8 +15,7 @@ export function RelayUptimeToggle(props: ToggleProps) {
         checked only from Kiln's own Relays, when an administrator shares them.
       </p>
       <p>
-        When this is off, it only checks its own Apps, and only if no other
-        Relay can.
+        An App is only covered while a Relay other than its own can check it.
       </p>
     </UptimeToggle>
   )

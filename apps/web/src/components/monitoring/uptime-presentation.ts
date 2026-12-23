@@ -41,6 +41,8 @@ function uptimeStatus(
       return { label: "Down", tone: "danger" }
     case "paused":
       return { label: pausedLabel, tone: "neutral" }
+    case "uncovered":
+      return { label: "Not covered", tone: "neutral" }
     case "unknown":
       if (checkedAt === null)
         return { label: "Waiting for a check", tone: "neutral" }
@@ -56,6 +58,5 @@ export function vantageSummary({
   vantages,
 }: Pick<AppUptime, "vantages">): string | null {
   if (!vantages.length) return null
-  if (vantages.some(({ self }) => self)) return "Its own Relay"
   return vantages.length === 1 ? "1 Relay" : `${vantages.length} Relays`
 }

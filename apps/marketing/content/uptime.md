@@ -12,7 +12,7 @@ A Relay is down when Hearth couldn't reach it twice in a row. An App is down whe
 
 The percentages are the share of checks that passed. A single failed check doesn't count, and neither does time when Hearth wasn't running.
 
-With a single Relay, and none of [Kiln's to fill in](#choose-which-relays-check), Kiln checks from that one. It then can't tell you about trouble between your host and the internet, so add a second Relay on another network when that matters.
+A Relay never checks its own Apps, since it can't tell whether anyone outside reaches them. With a single Relay, and none of [Kiln's to fill in](#choose-which-relays-check), they show as **Not covered** and you aren't alerted when they can't be reached. Add a second Relay, on another network if you can, to cover them. [Health checks](/deployments) work either way.
 
 ## Change how an App is checked
 
@@ -32,7 +32,7 @@ Your Apps are checked by your own Relays, never by another customer's, and yours
 - **Let Kiln's Relays fill in**: when you have too few, Relays that this Kiln's administrators share check for the rest. Turn it off to use only your own.
 - **Check every** and **Down after**: the defaults for Apps without their own.
 
-**Use this Relay for uptime checks** is on when you add a Relay. Turn it off while you confirm the Relay, or later with **Configure** on its **Info** page. The Relay then checks only its own Apps, and only if no other Relay can.
+**Use this Relay for uptime checks** is on when you add a Relay. Turn it off while you confirm the Relay, or later with **Configure** on its **Info** page. The Relay then checks no Apps.
 
 ### Share a Relay
 
