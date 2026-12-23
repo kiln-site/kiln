@@ -35,6 +35,8 @@ const server = serve({
     cacheImmutableAssets,
     staticMiddleware({
       dir: fileURLToPath(new URL("../dist/client", import.meta.url)),
+      // The files compress-build-assets.mjs wrote at build.
+      encodings: true,
     }),
     ...(app.middleware ?? []),
   ],

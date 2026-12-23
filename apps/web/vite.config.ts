@@ -75,7 +75,11 @@ const config = defineConfig(({ command, mode }) => {
     run: {
       tasks: {
         build: {
-          command: ["vp build", "node scripts/normalize-build-assets.mjs"],
+          command: [
+            "vp build",
+            "node scripts/normalize-build-assets.mjs",
+            "node scripts/compress-build-assets.mjs",
+          ],
           dependsOn: [{ task: "build", from: "dependencies" }],
           cache: {
             env: [
