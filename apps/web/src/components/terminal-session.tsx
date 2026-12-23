@@ -493,8 +493,9 @@ function NewSessionNotice({
   }, [notice, onDismiss])
   return (
     <OverlayNotice
-      // Another tab may be about to take control of the new session.
-      delayMs={500}
+      // Another tab may be about to take control of the new session, which
+      // takes it about half a second.
+      delayMs={1_500}
       icon={noticeIcon}
       message={`New session · ${
         notice.kind === "relay-restarted"
