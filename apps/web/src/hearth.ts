@@ -58,6 +58,7 @@ import {
   stuckBackupDeletesSource,
 } from "./alerts/kiln-sources.server"
 import { failedSchedulesSource } from "./alerts/schedule-sources.server"
+import { startLogDrain } from "./server/log-drain.server"
 import { startUptimeChecks } from "./uptime/worker.server"
 import { startAlerts } from "./alerts/worker.server"
 import { startDiskLimitWarnings } from "./lib/disk-limit-warnings.server"
@@ -243,6 +244,7 @@ startAlerts([
   stuckBackupDeletesSource,
 ])
 startUptimeChecks()
+startLogDrain()
 startNotificationPushes()
 startBackupMaintenance()
 startDnsWorker()

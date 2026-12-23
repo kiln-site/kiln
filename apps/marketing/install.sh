@@ -1103,13 +1103,23 @@ run_relay() {
       *selinux*) security="label=disable" ;;
     esac
   fi
+  # Docker keeps everything a container prints unless told otherwise, so the
+  # Relay's own logs get Kiln's usual limit. The label says it's Kiln's, so an
+  # update brings the one the installation has set. Other drivers have limits
+  # of their own.
+  log_limit=""
+  case "$(dk info --format '{{.LoggingDriver}}' 2>/dev/null || true)" in
+    json-file | local) log_limit="--log-opt max-size=20m --log-opt max-file=5 --label kiln.log-limit=100m" ;;
+  esac
   propagation=rslave
   run_errors=$(mktemp)
   while :; do
     new_relay_cidfile
+    # shellcheck disable=SC2086 # the log limit's flags and values
     if dk run --detach --cidfile "$relay_cidfile" --name "$container" --restart unless-stopped \
       ${mount_host:+--mount "type=bind,source=/,target=/host,bind-propagation=$propagation"} \
       ${security:+--security-opt "$security"} \
+      $log_limit \
       "$@" 2>"$run_errors"; then
       cat "$run_errors" >&2
       rm -f "$run_errors"

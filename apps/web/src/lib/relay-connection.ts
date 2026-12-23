@@ -2833,6 +2833,20 @@ class RelayConnection {
           )
         )
       )
+      forkAppEffect(
+        "logDrain.offerOnConnect",
+        promiseEffect(async () => {
+          const { offerLogDrain } = await import("@/server/log-drain.server")
+          offerLogDrain(this.#relay.id)
+        }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("The log drain wasn't sent after connect", {
+              cause,
+              relayId: this.#relay.id,
+            })
+          )
+        )
+      )
       // Reconcile fully once per connection, then retry only outstanding
       // changes. Repeated failures matter because a revocation may be pending.
       this.#storageFiber?.interruptUnsafe()

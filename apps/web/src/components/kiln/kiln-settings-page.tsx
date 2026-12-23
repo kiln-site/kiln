@@ -32,6 +32,10 @@ import {
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
 
+import {
+  LogDrainSection,
+  logDrainSearchText,
+} from "@/components/kiln/log-drain-section"
 import { usePersonalViewOutsideKiln } from "@/components/use-personal-view"
 import { HearthMark } from "@/components/hearth-mark"
 import { CopyMetaRow } from "@/components/info-card"
@@ -86,6 +90,7 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
     () => groupsMatching(deferredSearch),
     [deferredSearch]
   )
+  const showsLogDrain = matches(logDrainSearchText, wordsOf(deferredSearch))
 
   const sent = React.useCallback(
     async (send: () => Promise<KilnSettingsSent>, done: string) => {
@@ -162,6 +167,7 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
         ) : (
           groups.map(([group, settings]) => (
             <SettingsPanel key={group} icon={<Settings2 />} title={group}>
+              {group === LOGS && showsLogDrain ? <LogDrainSection /> : null}
               {settings.map((setting) => (
                 <SettingRow
                   key={setting.name}
@@ -459,15 +465,27 @@ function DifferingNotice({
   )
 }
 
+const LOGS = "Logs"
+
+const wordsOf = (search: string) =>
+  search.toLowerCase().split(/\s+/u).filter(Boolean)
+
+const matches = (text: string, words: ReadonlyArray<string>) =>
+  words.every((word) => text.includes(word))
+
 // The groups in the catalog's order, keeping the settings that match the
 // search by variable, description or group.
 function groupsMatching(search: string): Array<[string, Array<KilnSetting>]> {
-  const words = search.toLowerCase().split(/\s+/u).filter(Boolean)
+  const words = wordsOf(search)
   const groups = new Map<string, Array<KilnSetting>>()
   for (const setting of kilnSettings) {
+    // The log drain is in this group, and may match alone.
+    if (setting.group === LOGS && matches(logDrainSearchText, words)) {
+      groups.set(LOGS, groups.get(LOGS) ?? [])
+    }
     const text =
       `${setting.name} ${setting.name.replaceAll("_", " ")} ${setting.description} ${setting.group}`.toLowerCase()
-    if (!words.every((word) => text.includes(word))) continue
+    if (!matches(text, words)) continue
     const group = groups.get(setting.group)
     if (group) group.push(setting)
     else groups.set(setting.group, [setting])

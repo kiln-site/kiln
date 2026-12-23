@@ -14,6 +14,7 @@ import { join } from "node:path"
 
 import {
   compareKilnReleaseVersions,
+  DEFAULT_CONTAINER_LOG_LIMIT,
   DEFAULT_KILN_GIT_REPO,
   isKilnGitRepositorySource,
   isKilnNightlyVersion,
@@ -25,9 +26,14 @@ import {
 } from "@workspace/contracts"
 import { Clock, Effect, Metric, Schedule, Semaphore } from "effect"
 
+import {
+  currentContainerLogLimit,
+  useContainerLogLimit,
+} from "./container-logs.js"
 import { runContainer } from "./docker-container-spec.js"
 import { DockerEngine, isDockerNotFound } from "./docker-engine.js"
 import { RelayNotFoundError, RelaySystemUpdateError } from "./effect/errors.js"
+import { loadInstallationSettings } from "./installation-settings.js"
 import { RELAY_EXECUTABLE } from "./relay-executable.js"
 import {
   KILN_INSTALLATION_LABEL,
@@ -904,6 +910,11 @@ export const replaceRelayEffect = Effect.fn("relay.systemUpdates.replaceRelay")(
       return { current, status: "newer", version } satisfies RelayReplacement
     }
 
+    // This runs apart from the Relay, so it takes its setting from its data.
+    useContainerLogLimit(
+      loadInstallationSettings({ KILN_RELAY_DATA_DIR: dataDirectory })
+        .environment.KILN_CONTAINER_LOG_LIMIT ?? DEFAULT_CONTAINER_LOG_LIMIT
+    )
     const directory = join(dataDirectory, "updates")
     yield* systemUpdateOperation("replace.createDirectory", () =>
       mkdir(directory, { recursive: true, mode: 0o700 })
@@ -1343,6 +1354,7 @@ function launchBatchHelperEffect(
         env: {
           KILN_UPDATE_DATA_DIR: input.operationsDirectory,
           KILN_UPDATE_BATCH_ID: input.batchId,
+          KILN_CONTAINER_LOG_LIMIT: currentContainerLogLimit(),
         },
         // The helper runs the Relay image without its health endpoint.
         healthcheck: "none",

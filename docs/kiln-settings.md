@@ -69,6 +69,12 @@ A Relay checks what it's sent the way it checks its settings starting, and
 keeps nothing it couldn't start with. The save still stands in the table;
 the page says which Relay didn't take it and why.
 
+## Logs
+
+The page's **Logs** panel also holds the [log drain](log-drain.md), which
+isn't a variable: it's saved in a table of its own and sent to Relays apart
+from the settings.
+
 ## Kiln's address
 
 `KILN_URL` is where people open Hearth, and it's a setting like the others:

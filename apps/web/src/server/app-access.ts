@@ -53,6 +53,7 @@ import { databaseTable } from "@/lib/database-config"
 import { databasePool } from "@/lib/database"
 import { transferResourceOwnershipEffect } from "@/lib/platform-access"
 import { accessPermissions, grantHasPermission } from "@/lib/permissions"
+import { brickLogListener } from "@/lib/log-drain"
 import type { AccessPermission } from "@/lib/permissions"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { listPersistedRelays } from "@/lib/relay-registry"
@@ -155,6 +156,8 @@ export async function getAppConfigHandler(
   /** The Brick it follows, for an App that follows one. */
   brick:
     | (Pick<AppBrickRecord, "member" | "name" | "revision"> & {
+        /** Whether it's one of Kiln's that logs can be sent to. */
+        takesLogs: boolean
         /** Whether it carries the file the App runs, which is the Brick's. */
         written: boolean
       })
@@ -190,6 +193,7 @@ export async function getAppConfigHandler(
           member: app.brick.member,
           name: app.brick.name,
           revision: app.brick.revision,
+          takesLogs: brickLogListener(app.brick.source) !== null,
           written: app.brick.written ?? false,
         }
       : null,

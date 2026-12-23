@@ -12,6 +12,10 @@ Saved values take precedence over initial environment variables. Clear a setting
 
 A Relay with its own environment value can differ. Review the named machines before choosing **Sync with the installation**. Confirm each Relay accepted the change.
 
+## Limit container logs
+
+Each container Kiln creates keeps up to 100 MB of logs on its Relay. Set `KILN_CONTAINER_LOG_LIMIT` to another amount, such as `50m` or `1g`. It applies as a container is next created or redeployed. To keep logs for longer, [set up a log drain](/observability).
+
 ## Change the panel URL
 
 Prepare DNS and HTTPS first. Set `KILN_URL` to the address people use, such as `https://hearth.example.com`. Check sign-in, CLI profiles, Relay connectivity and GitHub callbacks. Register passkeys again on the new host.

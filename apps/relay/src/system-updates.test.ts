@@ -65,6 +65,7 @@ describe("system updates", () => {
         expect(operation).toMatchObject({ status: "running", version: "0.1.0" })
         const helper = fakeDocker.container(`kiln-updater-${operation.batchId}`)
         expect(helper?.env).toEqual({
+          KILN_CONTAINER_LOG_LIMIT: "100m",
           KILN_UPDATE_BATCH_ID: operation.batchId,
           KILN_UPDATE_DATA_DIR: join(dataDirectory, "updates"),
         })

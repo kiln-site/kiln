@@ -74,6 +74,7 @@ export function kilnContainerOwner(
   }
   const names = relayResourceNames(config)
   if (name === names.traefikContainer) return relay("Traefik")
+  if (name === names.logDrain) return relay("Log drain")
   if (labels["kiln.relay.infrastructure"] === "desktop") return relay("Desktop")
   const role = labels[PLATFORM_ROLE_LABEL]
   if (config.mode === "platform" && role) {

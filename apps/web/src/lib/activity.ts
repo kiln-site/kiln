@@ -319,6 +319,7 @@ const relayConfigurationChanges = new Set<string>([
   "relay.rename",
   "relay.proxy.write",
   "relay.settings.write",
+  "relay.log-drain.write",
   "tunnel.apply",
   "tunnel.dns",
   "tunnel.remove",
@@ -500,6 +501,7 @@ export function activityLabelForAudit(audit: RelayAuditRecord): string {
   if (operation === "relay.storage.sync") return "Synced Relay storage"
   if (operation === "relay.rename") return "Renamed a Relay"
   if (operation === "relay.settings.write") return "Updated Relay settings"
+  if (operation === "relay.log-drain.write") return "Updated the log drain"
   if (operation === "relay.proxy.write") return "Updated Relay proxy settings"
   if (operation === "relay.proxy.trial") return "Tried a Relay's public route"
   if (operation === "relay.networking.write") {

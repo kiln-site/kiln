@@ -63,6 +63,10 @@ outage affects both ingestion and queries. Monitor the node separately.
   `Authorization=Bearer%20<TOKEN>`, replacing the placeholder. Enable
   `OTEL_METRICS_EXPORTER=otlp` for senders where metrics are disabled.
   Do not put the token in a URL, command history or a public client.
+- That covers Kiln's own telemetry. For the logs of every container and
+  machine, open the collector App's **Info** page and choose **Log drain ·
+  Send logs here**. Kiln reads the token itself. See [Log
+  drain](log-drain.md).
 - Check for HTTP 401 on an unauthenticated POST to `/v1/logs`. Send a
   tagged test for each of `/v1/logs`, `/v1/traces` and `/v1/metrics`
   through the authenticated route. Check the records in Grafana Explore,

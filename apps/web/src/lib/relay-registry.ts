@@ -1307,9 +1307,13 @@ export async function setPersistedRelayEnabled(
   const { setRelayPause } = await import("@/lib/relay-connection")
   await setRelayPause(relay, !enabled)
   if (enabled) {
-    // It took no settings while paused.
-    const { offerKilnSettings } = await import("@/server/kiln-settings.server")
+    // It took no settings while paused, nor a log drain.
+    const [{ offerKilnSettings }, { offerLogDrain }] = await Promise.all([
+      import("@/server/kiln-settings.server"),
+      import("@/server/log-drain.server"),
+    ])
     offerKilnSettings(id)
+    offerLogDrain(id)
   }
   publishRelayCollectionChange(id)
   return relay

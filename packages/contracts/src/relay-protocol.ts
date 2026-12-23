@@ -48,6 +48,8 @@ export const relayControlOperations = [
   "relay.capacity.read",
   "relay.rename",
   "relay.settings.write",
+  "relay.log-drain.read",
+  "relay.log-drain.write",
   "relay.audit.list",
   "tunnel.apply",
   "tunnel.dns",
@@ -377,6 +379,7 @@ export function relayControlOperationChanges(
     case "relay.desktop.detach":
     case "hearth.terminal.output":
     case "sftp.authorization.resolve":
+    case "relay.log-drain.read":
     case "schedule.backup.take":
     case "backup.repository.access":
     case "operation.get":
@@ -386,6 +389,7 @@ export function relayControlOperationChanges(
     case "relay.restart":
     case "relay.rename":
     case "relay.settings.write":
+    case "relay.log-drain.write":
     case "tunnel.apply":
     case "tunnel.dns":
     case "tunnel.remove":

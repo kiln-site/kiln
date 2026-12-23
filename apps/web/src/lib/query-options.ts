@@ -45,6 +45,11 @@ import {
 import { getTagRetention } from "@/server/backup-tag-retention"
 import { getBackupStorage } from "@/server/backup-storage"
 import { getKilnInstallationId, getKilnSettings } from "@/server/kiln-settings"
+import {
+  getLogDrain,
+  getLogDrainApps,
+  getLogDrainRelays,
+} from "@/server/log-drain"
 import { getKilnPlatform } from "@/server/platform"
 import { getRecoveryCodeStatus } from "@/server/recovery-code"
 import {
@@ -410,6 +415,12 @@ export const queryKeys = {
     all: ["kiln-settings"] as const,
     installationId: ["kiln-installation-id"] as const,
     rows: ["kiln-settings", "rows"] as const,
+  },
+  logDrain: {
+    all: ["log-drain"] as const,
+    apps: ["log-drain", "apps"] as const,
+    relays: ["log-drain", "relays"] as const,
+    state: ["log-drain", "state"] as const,
   },
   recoveryCode: ["recovery-code"] as const,
   // The eligibility and latest-release reads sit under the overview, so
@@ -1257,6 +1268,37 @@ export function kilnInstallationIdQueryOptions() {
     queryKey: queryKeys.kilnSettings.installationId,
     queryFn: () => getKilnInstallationId(),
     staleTime: Infinity,
+  })
+}
+
+/** Where the installation's logs go. Read again when Hearth says it changed. */
+export function logDrainQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.logDrain.state,
+    queryFn: () => getLogDrain(),
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
+    staleTime: Infinity,
+  })
+}
+
+/** How each Relay's logs are getting there, asked of them while it's shown. */
+export function logDrainRelaysQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.logDrain.relays,
+    queryFn: () => getLogDrainRelays(),
+    refetchInterval: 5_000,
+    retry: false,
+    staleTime: 3_000,
+  })
+}
+
+/** The Apps the drain could be. */
+export function logDrainAppsQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.logDrain.apps,
+    queryFn: () => getLogDrainApps(),
+    staleTime: 10_000,
   })
 }
 

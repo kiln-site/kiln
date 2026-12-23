@@ -41,6 +41,8 @@ export interface RelayResourceNames {
   limboContainer: string
   relayEdgeAlias: string
   relayEdgeNetwork: string
+  /** The collector that sends logs to the log drain (log-drain.ts). */
+  logDrain: string
   /** Retired: removed as the Relay starts, if still there. */
   tailscaleContainer: string
   tunnelContainer(stackId: string): string
@@ -77,6 +79,7 @@ export function relayResourceNames(
     instanceContainer: (instanceId) =>
       name(`kiln-${physicalShortKey(instanceId)}`),
     limboContainer: name("kiln-limbo"),
+    logDrain: name("kiln-log-drain"),
     relayEdgeAlias: "kiln-relay",
     relayEdgeNetwork: name("kiln-relay-edge"),
     tailscaleContainer: name("kiln-tailscale"),

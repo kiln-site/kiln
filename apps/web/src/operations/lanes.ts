@@ -155,6 +155,12 @@ export const partKey = (whole: string, part: string) => `${whole}#${part}`
 export const settingsKey = partKey(hearthKey, "settings")
 
 /**
+ * The log drain, held by everything that saves it or sends it to a Relay, so
+ * no Relay is left with one a save replaced.
+ */
+export const logDrainKey = partKey(hearthKey, "log-drain")
+
+/**
  * How a change holds what it changes (docs/hearth-operations.md):
  * - `"whole"`: replacing or removing it. Everything else on it is turned
  *   away until it ends.

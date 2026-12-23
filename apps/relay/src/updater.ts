@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Effect } from "effect"
 
+import { useContainerLogLimit } from "./container-logs.js"
 import { DockerEngine } from "./docker-engine.js"
 import { RelaySystemUpdateError } from "./effect/errors.js"
 import { replaceContainerEffect } from "./update-container.js"
@@ -42,6 +43,9 @@ interface UpdateBatch {
 
 const operationsDirectory = requiredEnvironment("KILN_UPDATE_DATA_DIR")
 const batchId = optionalEnvironment("KILN_UPDATE_BATCH_ID")
+// A Relay from before the limit starts its helper without one.
+const logLimit = optionalEnvironment("KILN_CONTAINER_LOG_LIMIT")
+if (logLimit) useContainerLogLimit(logLimit)
 
 const runOperationEffect = Effect.fn("relay.updater.replace")(function* (
   operation: UpdateOperation,

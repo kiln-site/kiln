@@ -66,6 +66,10 @@ import {
   repositoryDigests,
 } from "./image-checks.js"
 import type { RelayConfig } from "./config.js"
+import {
+  containerLogOptions,
+  type ContainerLogOptions,
+} from "./container-logs.js"
 import { consoleLineCharacters } from "./console-frames.js"
 import { parseConsoleLine } from "./console-parsing.js"
 import type { DatabaseConnections } from "./database-connections.js"
@@ -2358,6 +2362,13 @@ export class AppDriver {
             routes,
             serviceHealthchecks: input.config.serviceHealthchecks,
             serviceLimits: input.config.serviceLimits,
+            logging: containerLogOptions(
+              await docker(
+                this.#engine
+                  .loggingDriver()
+                  .pipe(Effect.orElseSucceed(() => undefined))
+              )
+            ),
             startInterval: await this.#takesStartInterval(),
             tailscale,
           }
@@ -2867,6 +2878,8 @@ export class AppDriver {
       deploymentId: string
       /** The Kiln volume each key the file declares is kept on. */
       kept: ReadonlyMap<string, { dockerName: string }>
+      /** How a service that doesn't say keeps its logs (container-logs.ts). */
+      logging: ContainerLogOptions | null
       // The config's mounts, beside the Compose file's own.
       mounts: ReadonlyArray<ConfigMount>
       noCache: boolean
@@ -2987,6 +3000,8 @@ export class AppDriver {
           ...placementLabels,
         },
         restart: service.restart ?? "unless-stopped",
+        ...(options.logging &&
+          service.logging === undefined && { logging: options.logging }),
         ...(service.network_mode ? {} : { networks }),
         ...mounts,
         ...(service.volumes || mounts.volumes || configured.length > 0

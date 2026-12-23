@@ -221,6 +221,15 @@ filesystem. On many hosts, such as Docker Desktop, the login sits in the system
 keychain instead of the file. Mount a config file with inline `auths` into the
 Relay container and point `DOCKER_CONFIG` at its directory.
 
+### Container logs
+
+`DockerEngine.createContainer` limits the logs of every container it creates
+to `KILN_CONTAINER_LOG_LIMIT` (`apps/relay/src/container-logs.ts`), and
+Compose Apps get the same in their project. One that Kiln limited is labelled
+`kiln.log-limit`, so creating it again from what Docker says of it, as an
+update does, takes today's limit and not the one it was made with. See
+[Size limit](log-drain.md#size-limit).
+
 ## Docker cleanup
 
 Kiln removes what it leaves on Docker once it's done with it

@@ -21,6 +21,8 @@ import type {
   ResourceLimits,
 } from "@workspace/contracts"
 import {
+  containerLogLimitSetting,
+  DEFAULT_CONTAINER_LOG_LIMIT,
   DEFAULT_NETWORK_POOL,
   networkPoolSetting,
   decodeRecoveryCode,
@@ -179,6 +181,8 @@ export interface RelayConfig {
   /** Where a Relay in Docker on a Mac reaches the Mac's Screen Sharing. */
   screenSharingAddress: { readonly host: string; readonly port: number }
   networkPool: string
+  /** How much of its logs each container keeps, or `docker`. */
+  containerLogLimit: string
   // Where the host's filesystem is mounted; Files are off when it isn't.
   hostRootDirectory: string
   gameHost: string
@@ -433,6 +437,11 @@ export function loadConfig(
       )
     ),
     screenSharingAddress: read(screenSharingAddress),
+    containerLogLimit: read(
+      containerLogLimitSetting.pipe(
+        Config.withDefault(DEFAULT_CONTAINER_LOG_LIMIT)
+      )
+    ),
     networkPool: read(
       networkPoolSetting.pipe(Config.withDefault(DEFAULT_NETWORK_POOL))
     ),

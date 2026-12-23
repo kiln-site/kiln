@@ -1771,6 +1771,7 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     case "relay.update.status":
     case "relay.resources.read":
     case "relay.capacity.read":
+    case "relay.log-drain.read":
       return "relay.read"
     case "relay.update.apply":
       return "relay.update"
@@ -1784,6 +1785,7 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
       return "relay.configure"
     // Only a Hearth of the Relay's installation, which the handler checks.
     case "relay.settings.write":
+    case "relay.log-drain.write":
       return "relay.configure"
     case "relay.audit.list":
       return "relay.audit.read"

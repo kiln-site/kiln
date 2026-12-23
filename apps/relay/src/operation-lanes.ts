@@ -78,6 +78,8 @@ export const laneKeys = {
   desktop: "relay:desktop",
   /** Downloading the desktop image, which nobody attaching should wait for. */
   desktopImage: "relay:desktop-image",
+  /** The collector that sends logs to the log drain. See log-drain.ts. */
+  logDrain: "relay:log-drain",
   /** The installation's settings as the Relay keeps them. */
   settings: "relay:settings",
 } as const
