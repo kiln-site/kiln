@@ -282,13 +282,15 @@ const NOOP_SERVICE = "noop@internal"
 // The one middleware every compressed route shares.
 const COMPRESS_MIDDLEWARE = "kiln-compress"
 
-// Zstandard is about as small as gzip for less CPU. Brotli is a little
-// smaller still, but takes two or three times the CPU of either, on a host
-// that also runs game servers.
-const COMPRESS_ENCODINGS = ["zstd", "gzip"]
+// Traefik compresses part of a file with Brotli or Zstandard but leaves its
+// byte range as it was, which breaks a resumed download; with gzip it leaves
+// ranges alone. Brotli also takes two or three times the CPU, on a host that
+// runs game servers too.
+const COMPRESS_ENCODINGS = ["gzip"]
 
 // What shrinks. Anything else is sent as it is: images, video and archives
-// are compressed already, and an event stream has to arrive as it's written.
+// are compressed already, and a stream of events or JSON lines has to arrive
+// as it's written.
 const COMPRESSED_CONTENT_TYPES = [
   "application/atom+xml",
   "application/geo+json",
@@ -302,7 +304,6 @@ const COMPRESSED_CONTENT_TYPES = [
   "application/vnd.api+json",
   "application/wasm",
   "application/x-javascript",
-  "application/x-ndjson",
   "application/xhtml+xml",
   "application/xml",
   "font/otf",

@@ -252,16 +252,17 @@ challenge reachable. Check both HTTP and HTTPS through the proxy afterwards.
 ## Compression
 
 A Relay's own Traefik compresses what web routes and Hearth serve, with
-Zstandard or gzip, whichever the browser takes. Each route says whether it
-wants that (`compress`, on unless turned off), and Traefik takes a change
-without a restart. The Network card's switch has no setting of its own: it
-turns every route the instance serves on or off, except a redirect and one
-its Kiln file sets.
+gzip. Each route says whether it wants that (`compress`, on unless turned
+off), and Traefik takes a change without a restart. The Network card's switch
+has no setting of its own: it turns every route the instance serves on or
+off, except a redirect and one its Kiln file sets.
 
 - Only types that shrink are compressed: pages, styles, scripts, JSON, XML,
-  SVG and uncompressed fonts. Images, video, archives, event streams and
-  WebSockets pass through as they are, and so does anything the App already
-  compressed.
+  SVG and uncompressed fonts. Images, video, archives, event streams, JSON
+  lines, WebSockets and part of a file (a range request) pass through as they
+  are, and so does anything the App already compressed.
+- Traefik doesn't look for `Cache-Control: no-transform`: turn it off for a
+  route that relies on that.
 - It takes Traefik v3.6 or later, named in the image's tag. An older Traefik
   refuses its whole file over a setting it doesn't know, so Kiln writes none
   for one, or for a tag such as `latest`, and hides the switches.
