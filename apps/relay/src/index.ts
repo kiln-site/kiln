@@ -3810,13 +3810,13 @@ async function executeControlRequest(
           })
         : undefined
       return scheduleManager.overview(scheduleIds, {
-        finishedSince:
-          typeof payload.finishedSince === "number"
-            ? payload.finishedSince
-            : undefined,
         history: payload.history !== false,
       })
     }
+    case "schedule.finished-runs":
+      return scheduleManager.finishedRuns(
+        requiredNonnegativeInteger(payload, "after")
+      )
     case "instance.create": {
       if (!config.canProvisionInstances) {
         throw RelayRefusalError.make({
@@ -5245,6 +5245,17 @@ function requiredPositiveInteger(
   const field = value[key]
   if (!Number.isSafeInteger(field) || Number(field) <= 0) {
     throw new Error(`${key} must be a positive integer`)
+  }
+  return Number(field)
+}
+
+function requiredNonnegativeInteger(
+  value: Readonly<Record<string, unknown>>,
+  key: string
+): number {
+  const field = value[key]
+  if (!Number.isSafeInteger(field) || Number(field) < 0) {
+    throw new Error(`${key} must be a nonnegative integer`)
   }
   return Number(field)
 }

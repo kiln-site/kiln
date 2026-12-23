@@ -9,6 +9,7 @@ import type { AlertCondition } from "@/alerts/decisions"
 import {
   failureIsNews,
   instanceFailureKey,
+  volumeAppsEffect,
 } from "@/alerts/instance-sources.server"
 import { kilnBackupFailureKey } from "@/alerts/kiln-sources.server"
 import type { AlertSource } from "@/alerts/worker.server"
@@ -19,16 +20,17 @@ import { scheduleReadersEffect } from "@/effect/schedule-readers"
 import { databaseTable } from "@/lib/database-config"
 import { systemOwner } from "@/lib/system-schedules"
 import { jsonValue } from "@/server/schedule-deployment.server"
-import { collectScheduleRuns } from "@/server/schedule-runs.server"
+import {
+  collectScheduleRuns,
+  settledRunStatuses as settled,
+} from "@/server/schedule-runs.server"
 
 // How long the failed backup or deployment a run made has to be told of
 // before the run is: whoever heard of that isn't told twice.
 const stepExplainsFor = 3 * 60_000
 
-// Runs that say how a schedule does. One that was missed, or had nothing to
-// do, says neither that it works nor that it doesn't.
-const settled = "'succeeded', 'failed', 'partial', 'interrupted'"
-
+type FailedRun = ScheduleRun & { readonly since: number }
+type AppOf = (relayId: string, volumeId: string) => string | null | undefined
 type TargetRun = ScheduleRun["targetRuns"][number]
 type Attempt = TargetRun["attempts"][number]
 
@@ -41,7 +43,10 @@ interface NewestRunRow extends RowDataPacket {
 }
 
 interface FailedRunRow extends RowDataPacket {
-  /** When the first of the failures in a row it ends finished. */
+  /**
+   * When the first of the failures in a row it ends finished, of those since
+   * the schedule was last saved.
+   */
   failing_since: unknown
   first_id: string
   id: string
@@ -94,6 +99,8 @@ export const failedSchedulesSource: AlertSource = {
                 WHERE failure.schedule_id = failed.schedule_id
                   AND failure.relay_id <=> failed.relay_id
                   AND failure.status IN (${settled})
+                  AND JSON_EXTRACT(failure.run_json, '$.revision')
+                    = JSON_EXTRACT(failed.run_json, '$.revision')
                   AND failure.scheduled_at > COALESCE((
                     SELECT MAX(good.scheduled_at) FROM ${run} good
                      WHERE good.schedule_id = failed.schedule_id
@@ -109,7 +116,7 @@ export const failedSchedulesSource: AlertSource = {
     const runs = new Map(failed.map((row) => [row.id, row]))
     const failing = new Map<
       string,
-      { runs: Array<ScheduleRun>; schedule: NewestRunRow; since: number }
+      { runs: Array<FailedRun>; schedule: NewestRunRow }
     >()
     for (const schedule of schedules) {
       const row = schedule.run_id && runs.get(schedule.run_id)
@@ -123,30 +130,44 @@ export const failedSchedulesSource: AlertSource = {
       const known = failing.get(schedule.schedule_id) ?? {
         runs: [],
         schedule,
-        since: now,
       }
-      known.runs.push(parsed.data)
-      known.since = Math.min(known.since, Number(row.failing_since))
+      known.runs.push({ ...parsed.data, since: Number(row.failing_since) })
       failing.set(schedule.schedule_id, known)
     }
+    for (const found of failing.values()) {
+      // One failure from before it was last saved keeps an alert open, but
+      // says nothing of one that failed since, as on another Relay.
+      const current = found.runs.filter(
+        ({ revision }) => revision === found.schedule.revision
+      )
+      if (current.length) found.runs = current
+    }
     const readers = yield* scheduleReadersEffect([...failing.keys()])
+    const { appOf } = yield* volumeAppsEffect(
+      new Set(
+        [...failing.values()].flatMap(({ runs }) =>
+          failedTargets(runs).flatMap(({ target }) =>
+            target.kind === "volume" ? [target.relayId] : []
+          )
+        )
+      )
+    )
     return {
       conditions: [...failing].map(([scheduleId, found]): AlertCondition => {
-        const { runs, schedule, since } = found
-        const toldBy = explainedBy(runs)
+        const { runs, schedule } = found
+        const toldBy = explainedBy(runs, appOf)
         const waits = toldBy.length ? stepExplainsFor : 0
         return {
           key: scheduleKey(scheduleId),
           // Saving it again, or turning it back on, doesn't make an earlier
           // failure new. The wait counts from the first failure in a row, or
           // one that runs more often than that would never be told of.
-          news:
-            now - since >= waits &&
-            runs.some(
-              ({ finishedAt, revision }) =>
-                revision === schedule.revision &&
-                now - finishedAt < failureIsNews
-            ),
+          news: runs.some(
+            ({ finishedAt, revision, since }) =>
+              revision === schedule.revision &&
+              now - finishedAt < failureIsNews &&
+              now - since >= waits
+          ),
           subject: {
             detail: failureDetail(runs),
             kiln: readers.get(scheduleId)?.kiln ?? false,
@@ -211,13 +232,16 @@ function failureDetail(runs: ReadonlyArray<ScheduleRun>): string | null {
 
 // The alerts that already say why, when all that failed was backing up and
 // deploying, which have alerts of their own.
-function explainedBy(runs: ReadonlyArray<ScheduleRun>): ReadonlyArray<string> {
+function explainedBy(
+  runs: ReadonlyArray<ScheduleRun>,
+  appOf: AppOf
+): ReadonlyArray<string> {
   const keys = new Set<string>()
   for (const { attempts, target } of failedTargets(runs)) {
     const steps = attempts.filter(didFail)
     if (!steps.length) return []
     for (const { actionType } of steps) {
-      const key = stepFailureKey(actionType, target)
+      const key = stepFailureKey(actionType, target, appOf)
       if (key === null) return []
       keys.add(key)
     }
@@ -227,7 +251,8 @@ function explainedBy(runs: ReadonlyArray<ScheduleRun>): ReadonlyArray<string> {
 
 function stepFailureKey(
   action: Attempt["actionType"],
-  { id, kind, relayId }: TargetRun["target"]
+  { id, kind, relayId }: TargetRun["target"],
+  appOf: AppOf
 ): string | null {
   if (action !== "backup" && action !== "deploy") return null
   switch (kind) {
@@ -247,8 +272,12 @@ function stepFailureKey(
         ? null
         : kilnBackupFailureKey(relayId, "platform", installationId)
     }
-    case "volume":
-      return kilnBackupFailureKey(relayId, "volume", id)
+    case "volume": {
+      const appId = appOf(relayId, id)
+      return appId
+        ? instanceFailureKey("instance.backup-failed", relayId, appId)
+        : kilnBackupFailureKey(relayId, "volume", id)
+    }
     case "all":
     case "node":
       return null

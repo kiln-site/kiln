@@ -27,31 +27,40 @@ import {
 
 // The Relays are the boundary: the runs each has written down.
 const ranOn = vi.hoisted(() => new Map<string, Array<ScheduleRun>>())
-const finished = vi.hoisted(() => (run: ScheduleRun) => run.finishedAt)
+// How many came before a test's own: Hearth remembers how far it got.
+const recorded = vi.hoisted(() => ({ before: 0 }))
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   relayConnected: (relayId: string) => ranOn.has(relayId),
   relayRpc: async (
     relay: { id: string },
     operation: string,
-    payload: { finishedSince?: number; scheduleIds: ReadonlyArray<string> }
+    { after }: { after: number }
   ) => {
-    if (operation !== "schedule.overview") throw new Error("Not expected")
+    if (operation !== "schedule.finished-runs") throw new Error("Not expected")
+    // One at a time, as when each fills a message.
+    const runs = ranOn.get(relay.id) ?? []
+    const at = Math.max(0, after - recorded.before)
     return {
-      deployments: [],
-      readAt: Math.max(0, ...(ranOn.get(relay.id) ?? []).map(finished)),
-      runs: (ranOn.get(relay.id) ?? []).filter(
-        (run) =>
-          payload.scheduleIds.includes(run.scheduleId) &&
-          run.finishedAt >= (payload.finishedSince ?? 0)
-      ),
+      cursor: Math.max(after, recorded.before + Math.min(at + 1, runs.length)),
+      more: at + 1 < runs.length,
+      runs: runs.slice(at, at + 1),
     }
   },
 }))
+// Which App uses the one volume there is.
+const volumeApp = vi.hoisted((): { id: string | null } => ({ id: null }))
+vi.mock("@/lib/volume-reads.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/volume-reads.server")>()),
+  readRelayVolumes: async () => ({
+    protection: { ready: true, reason: null },
+    volumes: [
+      { id: "volume", users: volumeApp.id ? [{ appId: volumeApp.id }] : [] },
+    ],
+  }),
+}))
 
-// Each test has a day of its own: Hearth asks a Relay only for runs since it
-// last did, and remembers that from one test to the next.
-let start = Date.parse("2026-12-01T12:00:00.000Z")
+const start = Date.parse("2026-12-01T12:00:00.000Z")
 const minute = 60_000
 const relayId = "relay0000001"
 const lobby = "server000001"
@@ -71,8 +80,9 @@ const target = (id: string, name: string) => ({
 
 const kiln = Effect.gen(function* () {
   yield* resetDatabase
+  recorded.before += ranOn.get(relayId)?.length ?? 0
   ranOn.clear()
-  start += 86_400_000
+  volumeApp.id = null
   yield* TestClock.setTime(start)
   yield* insertUser("admin", { role: "admin" })
   yield* insertRelay(relayId)
@@ -294,6 +304,54 @@ describeMysql("schedule alerts", () => {
       })
     )
 
+    it.effect("doesn't tell twice of a volume's backup that's an App's", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        yield* nightly()
+        volumeApp.id = "app000000001"
+        const failed = runAt(start, "failed", "backup")
+        ranOn.set(relayId, [
+          {
+            ...failed,
+            targetRuns: failed.targetRuns.map((each) => ({
+              ...each,
+              target: { id: "volume", kind: "volume", name: "Data", relayId },
+            })),
+          },
+        ])
+        yield* openAlertEffect({
+          key: `instance.backup-failed:${relayId}:${volumeApp.id}`,
+          news: true,
+          subject: {
+            detail: null,
+            kind: "instance.backup-failed",
+            resource: { id: volumeApp.id, name: "Shop", relayId, type: "app" },
+          },
+        })
+        yield* TestClock.adjust("3 minutes")
+        yield* look
+        assert.lengthOf(yield* open(admin), 2)
+        assert.deepStrictEqual(yield* heard(admin), ["instance.backup-failed"])
+      })
+    )
+
+    it.effect("goes by the runs since it was last saved", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        yield* nightly({ revision: 2 })
+        ranOn.set(relayId, [
+          runAt(start - 60 * minute, "failed", "backup"),
+          { ...runAt(start, "failed", "backup"), revision: 2 },
+        ])
+        // The backup's own alert still has its moment to come first.
+        yield* look
+        assert.deepStrictEqual(yield* open(admin), [])
+        yield* TestClock.adjust("3 minutes")
+        yield* look
+        assert.lengthOf(yield* open(admin), 1)
+      })
+    )
+
     it.effect("tells of a backup that keeps failing before it's told of", () =>
       Effect.gen(function* () {
         yield* kiln
@@ -327,14 +385,17 @@ describeMysql("schedule alerts", () => {
         yield* insertRows(
           "schedule_run",
           Array.from({ length: 1_002 }, (_, index) =>
-            stored(runAt(start - (index + 1) * minute, "succeeded"))
+            stored(runAt(start - (index + 1) * minute, "noop"))
           )
         )
         yield* insertRows("schedule_run", [
           stored({ ...runAt(1, "failed"), scheduleId: other }),
         ])
-        ranOn.set(relayId, [runAt(start, "succeeded")])
+        // A long run fails once many that found it running were let go.
+        const long = runAt(start - 2_000 * minute, "failed")
+        ranOn.set(relayId, [runAt(start, "noop"), long])
         yield* look
+        assert.lengthOf(yield* open(admin), 1)
         const database = yield* Database
         const kept = yield* database.queryRows<
           RowDataPacket & { oldest: number; runs: number; schedule_id: string }
@@ -347,7 +408,7 @@ describeMysql("schedule alerts", () => {
         assert.deepStrictEqual(
           kept.map(({ oldest, runs }) => [Number(runs), Number(oldest)]),
           [
-            [1_000, start - 999 * minute],
+            [1_000, start - 2_000 * minute],
             [1, 1],
           ]
         )

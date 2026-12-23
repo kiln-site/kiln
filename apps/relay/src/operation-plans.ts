@@ -636,6 +636,7 @@ export function controlRequestLocks(
     case "schedule.run":
     case "schedule.remove":
     case "schedule.overview":
+    case "schedule.finished-runs":
     // Provisioning only records and claims jobs; the worker takes each new
     // instance's locks for the create itself.
     case "instance.provision.prepare":

@@ -328,6 +328,43 @@ interface OwnedFailedBackup {
 }
 
 /**
+ * The one App that uses a volume on these Relays, whose failed backups are the
+ * App's: null when none or several do, undefined for one that isn't there.
+ * Only its Relay knows, and those that can't say now are in `unsure`.
+ */
+export const volumeAppsEffect = Effect.fnUntraced(function* (
+  relayIds: ReadonlySet<string>
+) {
+  const relays = relayIds.size ? yield* listPersistedRelaysEffect() : []
+  const apps = new Map<string, string | null>()
+  const unsure = new Set(relayIds)
+  yield* Effect.forEach(
+    relays.filter(({ enabled, id }) => enabled && relayIds.has(id)),
+    (relay) =>
+      promiseEffect(() => readRelayVolumes(relay, undefined, 15_000)).pipe(
+        Effect.map(({ protection, volumes }) => {
+          if (!protection.ready) return
+          unsure.delete(relay.id)
+          for (const { id, users } of volumes) {
+            if (id === null) continue
+            const [appId, ...others] = new Set(users.map(({ appId }) => appId))
+            apps.set(
+              `${relay.id}:${id}`,
+              appId !== undefined && !others.length ? appId : null
+            )
+          }
+        }),
+        Effect.ignore
+      ),
+    { concurrency: 8, discard: true }
+  )
+  return {
+    appOf: (relayId: string, id: string) => apps.get(`${relayId}:${id}`),
+    unsure,
+  }
+})
+
+/**
  * Failed backups, newest first, with the instance each is of: null for Kiln's
  * own, and for a volume that no App or several use. Only a volume's Relay
  * knows which Apps use it, so those of a Relay that can't say now are left
@@ -342,42 +379,15 @@ export const ownedFailedBackupsEffect = Effect.fnUntraced(function* (
       row.target_kind === "volume" ? [row.relay_id] : []
     )
   )
-  const relays = asked.size ? yield* listPersistedRelaysEffect() : []
-  const users = new Map<string, ReadonlySet<string>>()
-  const unsure = new Set(asked)
-  yield* Effect.forEach(
-    relays.filter(({ enabled, id }) => enabled && asked.has(id)),
-    (relay) =>
-      promiseEffect(() => readRelayVolumes(relay, undefined, 15_000)).pipe(
-        Effect.map(({ protection, volumes }) => {
-          if (!protection.ready) return
-          unsure.delete(relay.id)
-          for (const volume of volumes)
-            if (volume.id !== null)
-              users.set(
-                `${relay.id}:${volume.id}`,
-                new Set(volume.users.map(({ appId }) => appId))
-              )
-        }),
-        Effect.ignore
-      ),
-    { concurrency: 8, discard: true }
-  )
+  const { appOf, unsure } = yield* volumeAppsEffect(asked)
   const backups = failed.flatMap((row): Array<OwnedFailedBackup> => {
     const { relay_id: relayId, target_id: id, target_kind: type } = row
     if (type === "platform") return [{ instance: null, row }]
     if (type !== "volume") return [{ instance: { id, type }, row }]
-    const apps = users.get(`${relayId}:${id}`)
-    if (!apps) return []
-    const [appId] = apps
+    const appId = appOf(relayId, id)
+    if (appId === undefined) return []
     return [
-      {
-        instance:
-          appId !== undefined && apps.size === 1
-            ? { id: appId, type: "app" }
-            : null,
-        row,
-      },
+      { instance: appId === null ? null : { id: appId, type: "app" }, row },
     ]
   })
   return { backups, unsure }

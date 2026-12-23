@@ -2243,6 +2243,25 @@ const migrations = SqliteMigrator.fromRecord({
         CHECK (compress IN (0, 1))
     `
   }),
+  // The order a Relay recorded its finished runs in, for Hearth to ask for
+  // those after the last it has.
+  "59_schedule_run_finished_order": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const columns = yield* sql<{ name: string }>`
+      SELECT name FROM pragma_table_info('relay_schedule_runs')
+    `
+    if (columns.some((column) => column.name === "finished_order")) return
+    yield* sql`ALTER TABLE relay_schedule_runs ADD COLUMN finished_order INTEGER`
+    yield* sql`UPDATE relay_schedule_runs SET finished_order = ordered.position
+      FROM (
+        SELECT run_id, ROW_NUMBER() OVER (ORDER BY finished_at, run_id)
+          AS position
+          FROM relay_schedule_runs WHERE status <> 'running'
+      ) AS ordered
+      WHERE ordered.run_id = relay_schedule_runs.run_id`
+    yield* sql`CREATE UNIQUE INDEX relay_schedule_runs_finished_order
+      ON relay_schedule_runs (finished_order) WHERE finished_order IS NOT NULL`
+  }),
 })
 
 // A public database's names, as saved; none when unreadable, which no

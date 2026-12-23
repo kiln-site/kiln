@@ -36,7 +36,6 @@ import {
   legacyScheduleStateSchema,
   type RelayScheduleState,
   type ScheduleOccurrence,
-  type ScheduleOverviewOptions,
 } from "./effect/schedule-state.js"
 import type {
   ContainerCommandResult,
@@ -304,7 +303,7 @@ export class ScheduleManager {
 
   overview(
     scheduleIds?: ReadonlyArray<string>,
-    options?: ScheduleOverviewOptions
+    options?: { readonly history?: boolean }
   ) {
     return Effect.runPromise(
       this.#options.state.overview(
@@ -312,6 +311,10 @@ export class ScheduleManager {
         options
       )
     )
+  }
+
+  finishedRuns(after: number) {
+    return Effect.runPromise(this.#options.state.finishedRuns(after))
   }
 
   // Storage failures affect every schedule, so one backoff covers them all.

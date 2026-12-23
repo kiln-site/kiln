@@ -1,5 +1,6 @@
 import {
-  relayScheduleOverviewSchema,
+  relayFinishedRunsSchema,
+  type relayScheduleOverviewSchema,
   type ScheduleRun,
 } from "@workspace/contracts/schedules"
 import { Effect } from "effect"
@@ -10,7 +11,7 @@ import { promiseEffect } from "@/effect/promise"
 import { databasePool } from "@/lib/database"
 import { databaseTable } from "@/lib/database-config"
 import { relayConnected, relayRpc } from "@/lib/relay-connection"
-import { listPersistedRelays } from "@/lib/relay-registry"
+import { listPersistedRelays, type PersistedRelay } from "@/lib/relay-registry"
 import {
   groupRows,
   publishScheduleCollectionChange,
@@ -25,20 +26,27 @@ interface StoredScheduleIdRow extends RowDataPacket {
   id: string
 }
 
-// When each Relay was last asked for the runs it finished, by its own clock.
-const collectedUntil = new Map<string, number>()
-
-// A Relay writes a run down just after the time it finished at.
-const collectionOverlapMs = 2 * 60_000
+// The last run each Relay recorded that Hearth has. Forgotten when Hearth
+// restarts, which then goes through what each still keeps once more.
+const collected = new Map<string, number>()
+// Relays whose runs couldn't be collected, to say so once.
+const failing = new Set<string>()
 
 // How many finished runs of a schedule are kept per Relay. A Relay keeps as
 // many in all, so listing its runs never brings back one that was removed.
 const historyLimit = 1_000
 
 /**
- * Brings in the runs that finished on each connected Relay since the last
- * time, so Hearth knows how they went without anyone opening Schedules. A
- * Relay that can't answer now is asked for the same ones the next time.
+ * Runs that say how a schedule does, for SQL. One that was missed, or had
+ * nothing to do, says neither that it works nor that it doesn't.
+ */
+export const settledRunStatuses =
+  "'succeeded', 'failed', 'partial', 'interrupted'"
+
+/**
+ * Brings in the runs each connected Relay finished since the last time, so
+ * Hearth knows how they went without anyone opening Schedules. A Relay that
+ * can't answer now is asked for the same ones the next time.
  */
 export async function collectScheduleRuns(): Promise<void> {
   const [rows] = await databasePool.query<
@@ -60,49 +68,67 @@ export async function collectScheduleRuns(): Promise<void> {
     Effect.forEach(
       relays,
       (relay) =>
-        promiseEffect(async () => {
-          const until = collectedUntil.get(relay.id)
-          const overview = relayScheduleOverviewSchema.parse(
-            await relayRpc(
-              relay,
-              "schedule.overview",
-              {
-                ...(until !== undefined && {
-                  finishedSince: until - collectionOverlapMs,
-                }),
-                scheduleIds: (byRelay.get(relay.id) ?? []).map(
-                  (row) => row.schedule_id
-                ),
-              },
-              15_000
-            )
+        promiseEffect(() =>
+          collectRelayRuns(
+            relay,
+            new Set(byRelay.get(relay.id)?.map((row) => row.schedule_id))
           )
-          const ran = new Set(overview.runs.map((run) => run.scheduleId))
-          if (ran.size) {
-            await importRelayScheduleOverview(relay.id, {
-              deployments: overview.deployments.filter(({ scheduleId }) =>
-                ran.has(scheduleId)
-              ),
-              runs: overview.runs,
-            })
-            for (const scheduleId of ran)
-              await pruneScheduleRuns(relay.id, scheduleId)
-          }
-          collectedUntil.set(relay.id, overview.readAt)
-        }).pipe(Effect.ignore),
+        ).pipe(
+          Effect.andThen(Effect.sync(() => failing.delete(relay.id))),
+          Effect.catchCause((cause) => {
+            if (failing.has(relay.id)) return Effect.void
+            failing.add(relay.id)
+            return Effect.logWarning(
+              "Could not collect a Relay's schedule runs",
+              { "kiln.relay.id": relay.id },
+              cause
+            )
+          })
+        ),
       { concurrency: scheduleReconciliationConcurrency, discard: true }
     )
   )
 }
 
+async function collectRelayRuns(
+  relay: PersistedRelay,
+  scheduleIds: ReadonlySet<string>
+) {
+  for (let more = true; more;) {
+    const page = relayFinishedRunsSchema.parse(
+      await relayRpc(
+        relay,
+        "schedule.finished-runs",
+        { after: collected.get(relay.id) ?? 0 },
+        15_000
+      )
+    )
+    const runs = page.runs.filter((run) => scheduleIds.has(run.scheduleId))
+    if (runs.length) {
+      await importRelayScheduleOverview(relay.id, { deployments: [], runs })
+      for (const scheduleId of new Set(runs.map((run) => run.scheduleId)))
+        await pruneScheduleRuns(relay.id, scheduleId)
+    }
+    collected.set(relay.id, page.cursor)
+    more = page.more
+  }
+}
+
 async function pruneScheduleRuns(relayId: string, scheduleId: string) {
   const table = databaseTable("schedule_run")
+  // Its newest that says how it does stays whatever came since, as
+  // occurrences that overlapped a long run do: its alert goes by that.
   const [expired] = await databasePool.query<StoredScheduleIdRow[]>(
     `SELECT id FROM ${table}
       WHERE schedule_id = ? AND relay_id = ? AND status <> 'running'
+        AND id <> COALESCE((
+          SELECT newest.id FROM ${table} newest
+           WHERE newest.schedule_id = ? AND newest.relay_id = ?
+             AND newest.status IN (${settledRunStatuses})
+           ORDER BY newest.scheduled_at DESC, newest.id DESC LIMIT 1), '')
       ORDER BY scheduled_at DESC, id DESC
-      LIMIT 1000 OFFSET ${historyLimit}`,
-    [scheduleId, relayId]
+      LIMIT 1000 OFFSET ${historyLimit - 1}`,
+    [scheduleId, relayId, scheduleId, relayId]
   )
   if (expired.length)
     await databasePool.query(`DELETE FROM ${table} WHERE id IN (?)`, [

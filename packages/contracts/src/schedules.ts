@@ -697,11 +697,21 @@ export type RelayScheduleDeployment = z.infer<
 export const relayScheduleOverviewSchema = z
   .object({
     deployments: z.array(relayScheduleDeploymentSchema),
-    // When the Relay read these, by its own clock, as its runs' times are.
-    readAt: z.number().int().nonnegative(),
     runs: z.array(scheduleRunSchema),
   })
   .strict()
+
+/**
+ * Some of the runs a Relay recorded as finished after a cursor, in the order
+ * it recorded them: as many as fit one message, with `more` when others wait.
+ */
+export const relayFinishedRunsSchema = z.strictObject({
+  cursor: z.number().int().nonnegative(),
+  more: z.boolean(),
+  runs: z.array(scheduleRunSchema),
+})
+
+export type RelayFinishedRuns = z.infer<typeof relayFinishedRunsSchema>
 
 export function scheduleStableId(...parts: ReadonlyArray<string | number>) {
   const value = parts.map(String).join("\u001f")

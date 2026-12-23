@@ -3,6 +3,7 @@ import type { SqlClient } from "effect/sql/SqlClient"
 import { isSqlError } from "effect/sql/SqlError"
 import { z } from "zod"
 
+import { relayControlMaxFrameBytes } from "@workspace/contracts"
 import {
   nextScheduleOccurrence,
   relayScheduleProjectionSchema,
@@ -54,14 +55,15 @@ export interface ScheduleOccurrence {
   readonly scheduledAt: number
 }
 
-export interface ScheduleOverviewOptions {
-  readonly finishedSince?: number | undefined
-  readonly history?: boolean | undefined
-}
-
 export type RelayScheduleState = ReturnType<typeof makeRelayScheduleState>
 
 const historyLimit = 1_000
+
+// How much of its finished runs a Relay sends at once, well within a control
+// message, which none larger than a whole message could ever reach Hearth in.
+const finishedRunsBytes = relayControlMaxFrameBytes / 2
+const finishedRunMaxBytes = relayControlMaxFrameBytes - 64 * 1024
+const finishedRunsLimit = 200
 
 /**
  * When a schedule a Relay worked out in its own time zone next runs in UTC.
@@ -132,12 +134,17 @@ export function makeRelayScheduleState(sql: SqlClient) {
       ),
       Effect.withSpan(`relay.state.schedules.${operation}`)
     )
+  // Counted as it's recorded, not when it finished: a run whose result
+  // couldn't be saved for a while still comes after those Hearth has.
+  const finishedOrder = sql`(SELECT COALESCE(MAX(finished_order), 0) + 1
+    FROM relay_schedule_runs)`
   const runValues = (record: ScheduleRun) => sql`
     (run_id, schedule_id, revision, scheduled_at, started_at, finished_at,
-     status, sequence_attempts_json, target_runs_json)
+     status, sequence_attempts_json, target_runs_json, finished_order)
     VALUES (${record.id}, ${record.scheduleId}, ${record.revision}, ${record.scheduledAt},
       ${record.startedAt}, ${record.status === "running" ? null : record.finishedAt},
-      ${record.status}, ${JSON.stringify(record.sequenceAttempts)}, ${JSON.stringify(record.targetRuns)})`
+      ${record.status}, ${JSON.stringify(record.sequenceAttempts)}, ${JSON.stringify(record.targetRuns)},
+      ${record.status === "running" ? null : finishedOrder})`
   const insertRun = (record: ScheduleRun) =>
     sql`INSERT INTO relay_schedule_runs ${runValues(record)} ON CONFLICT DO NOTHING`.pipe(
       Effect.asVoid
@@ -147,7 +154,8 @@ export function makeRelayScheduleState(sql: SqlClient) {
     INSERT INTO relay_schedule_runs ${runValues(record)}
     ON CONFLICT(run_id) DO UPDATE SET finished_at = excluded.finished_at,
       status = excluded.status, sequence_attempts_json = excluded.sequence_attempts_json,
-      target_runs_json = excluded.target_runs_json
+      target_runs_json = excluded.target_runs_json,
+      finished_order = excluded.finished_order
   `.pipe(Effect.asVoid)
   // History keeps the most recently finished runs, so a long run that ends
   // after newer ones still reports its result.
@@ -184,9 +192,10 @@ export function makeRelayScheduleState(sql: SqlClient) {
       const inserted = yield* sql<{ run_id: string }>`
         INSERT INTO relay_schedule_runs
           (run_id, schedule_id, revision, scheduled_at, started_at, finished_at,
-           status, sequence_attempts_json, target_runs_json)
+           status, sequence_attempts_json, target_runs_json, finished_order)
         VALUES (${record.id}, ${record.scheduleId}, ${record.revision}, ${record.scheduledAt},
-          ${record.startedAt}, ${missed ? record.finishedAt : null}, ${record.status}, '[]', '[]')
+          ${record.startedAt}, ${missed ? record.finishedAt : null}, ${record.status}, '[]', '[]',
+          ${missed ? finishedOrder : null})
         ON CONFLICT DO NOTHING RETURNING run_id
       `
       yield* sql`UPDATE relay_schedules SET next_run_at = ${occurrence.nextRunAt} WHERE schedule_id = ${row.schedule_id}`
@@ -513,7 +522,8 @@ export function makeRelayScheduleState(sql: SqlClient) {
                   }))
               yield* sql`UPDATE relay_schedule_runs
                 SET status = 'interrupted', finished_at = ${now},
-                  target_runs_json = ${JSON.stringify(targetRuns)}
+                  target_runs_json = ${JSON.stringify(targetRuns)},
+                  finished_order = ${finishedOrder}
                 WHERE run_id = ${row.run_id}`
             }
             return unfinished
@@ -543,18 +553,54 @@ export function makeRelayScheduleState(sql: SqlClient) {
         )
       ),
     /**
-     * Those it has, and unless `history` is off, their latest runs, or with
-     * `finishedSince` only those that finished at or after it.
+     * The runs recorded as finished after `after`, oldest first, as many as fit
+     * one message. A cursor from before this Relay lost its state starts over.
      */
+    finishedRuns: (after: number) =>
+      run(
+        "finished_runs",
+        Effect.gen(function* () {
+          const rows = yield* sql<
+            RunRow & { finished_order: number }
+          >`SELECT * FROM relay_schedule_runs
+            WHERE finished_order > CASE
+              WHEN ${after} > (SELECT COALESCE(MAX(finished_order), 0)
+                                 FROM relay_schedule_runs) THEN 0
+              ELSE ${after} END
+            ORDER BY finished_order LIMIT ${finishedRunsLimit}`
+          const runs: Array<ScheduleRun> = []
+          let cursor = after
+          let bytes = 0
+          for (const row of rows) {
+            const size =
+              Buffer.byteLength(row.sequence_attempts_json) +
+              Buffer.byteLength(row.target_runs_json) +
+              512
+            if (runs.length && bytes + size > finishedRunsBytes)
+              return { cursor, more: true, runs }
+            cursor = row.finished_order
+            const record = Result.try(() => readRun(row))
+            if (Result.isSuccess(record) && size <= finishedRunMaxBytes) {
+              runs.push(record.success)
+              bytes += size
+            } else
+              yield* Effect.logWarning(
+                "Schedule run too large or unreadable to report skipped",
+                { bytes: size, runId: row.run_id, scheduleId: row.schedule_id }
+              )
+          }
+          return { cursor, more: rows.length === finishedRunsLimit, runs }
+        })
+      ),
+    /** Those it has, and unless `history` is off, their latest runs. */
     overview: (
       scheduleIds?: ReadonlyArray<string>,
-      { finishedSince, history = true }: ScheduleOverviewOptions = {}
+      { history = true }: { readonly history?: boolean } = {}
     ) =>
       run(
         "overview",
         sql.withTransaction(
           Effect.gen(function* () {
-            const readAt = yield* Clock.currentTimeMillis
             const ids = scheduleIds ? JSON.stringify(scheduleIds) : null
             // With the generation Hearth last sent each, which Hearth's
             // import acknowledges as a reply to sending it would; an
@@ -569,10 +615,8 @@ export function makeRelayScheduleState(sql: SqlClient) {
             AS generation
         FROM relay_schedules
         WHERE ${ids} IS NULL OR schedule_id IN (SELECT value FROM json_each(${ids}))`
-            const since = finishedSince ?? null
             const rows = yield* sql<RunRow>`SELECT * FROM relay_schedule_runs
-        WHERE (${ids} IS NULL OR schedule_id IN (SELECT value FROM json_each(${ids})))
-          AND (${since} IS NULL OR finished_at >= ${since})
+        WHERE ${ids} IS NULL OR schedule_id IN (SELECT value FROM json_each(${ids}))
         ORDER BY finished_at IS NOT NULL, finished_at DESC, run_id DESC
         LIMIT ${history ? historyLimit : 0}`
             const runs: Array<ScheduleRun> = []
@@ -596,7 +640,6 @@ export function makeRelayScheduleState(sql: SqlClient) {
                     : undefined
                 )
               ),
-              readAt,
               runs,
             }
           })

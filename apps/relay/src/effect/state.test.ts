@@ -11,6 +11,7 @@ import {
   relayCreateInstanceSchema,
   relayInstanceSchema,
   type BackupTaskInput,
+  relayControlMaxFrameBytes,
 } from "@workspace/contracts"
 
 import { ProvisioningConflictError } from "./errors.js"
@@ -415,6 +416,77 @@ describe("Relay state", () => {
           "reserved"
         )
       })
+  )
+
+  it.effect(
+    "hands Hearth every run it finished, however much they say, late it saves one, or old its state",
+    () =>
+      withTemporaryDirectory((directory) =>
+        Effect.gen(function* () {
+          const filename = join(directory, "relay.sqlite")
+          const open = <A, E>(
+            use: Effect.Effect<A, E, RelayStateStore>
+          ): Effect.Effect<A, unknown> =>
+            use.pipe(Effect.provide(makeRelayStateLayer(filename)))
+          const finish = (index: number) =>
+            Effect.flatMap(RelayStateStore, ({ schedules }) =>
+              schedules.completeRun({
+                finishedAt: index,
+                id: `run-${index}`,
+                revision: 1,
+                scheduledAt: index,
+                scheduleId: "14bb1e12-fab9-45f3-8f85-ae22d2f074e5",
+                sequenceAttempts: Array.from({ length: 5 }, (_, attempt) => ({
+                  actionId: "8ff172c1-dc22-45fa-8457-b899ca25a8f8",
+                  actionType: "wait" as const,
+                  error: "x".repeat(2_000),
+                  finishedAt: index,
+                  id: `attempt-${index}-${attempt}`,
+                  startedAt: index,
+                  status: "failed" as const,
+                })),
+                startedAt: index,
+                status: "failed",
+                targetRuns: [],
+              })
+            )
+          const collect = Effect.fnUntraced(function* (after: number) {
+            const { schedules } = yield* RelayStateStore
+            const ids: Array<string> = []
+            let cursor = after
+            for (let more = true; more;) {
+              const page = yield* schedules.finishedRuns(cursor)
+              assert.isBelow(
+                Buffer.byteLength(JSON.stringify(page)),
+                relayControlMaxFrameBytes
+              )
+              ids.push(...page.runs.map(({ id }) => id))
+              ;({ cursor, more } = page)
+            }
+            return { cursor, ids }
+          })
+          const indexes = Array.from({ length: 250 }, (_, index) => index + 10)
+          const all = indexes.map((index) => `run-${index}`)
+          yield* open(Effect.forEach(indexes, finish, { discard: true }))
+          // As a Relay left it before it numbered them.
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient
+            yield* sql`DROP INDEX relay_schedule_runs_finished_order`
+            yield* sql`ALTER TABLE relay_schedule_runs DROP COLUMN finished_order`
+            yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 59`
+          }).pipe(Effect.provide(SqliteClient.layer({ filename })))
+
+          yield* open(
+            Effect.gen(function* () {
+              const { cursor, ids } = yield* collect(0)
+              assert.deepStrictEqual(ids, all)
+              // One that ended before those, saved only now.
+              yield* finish(1)
+              assert.deepStrictEqual((yield* collect(cursor)).ids, ["run-1"])
+            })
+          )
+        })
+      )
   )
 
   stateTest("scrubs repository passwords from terminal journal rows", () =>
