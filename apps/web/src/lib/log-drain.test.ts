@@ -15,6 +15,7 @@ const saved: LogDrain = {
     tenantId: null,
     url: "https://loki.example.com",
   },
+  otherContainers: true,
   systemLogs: true,
 }
 // As the browser sends it back: it never had the password.
@@ -25,6 +26,7 @@ const edited = (url: string): LogDrainWrite => ({
     tenantId: null,
     url,
   },
+  otherContainers: true,
   systemLogs: true,
 })
 
@@ -40,6 +42,7 @@ describe("a log drain's saved credentials", () => {
             tenantId: null,
             url: "https://loki.example.com",
           },
+          otherContainers: true,
           systemLogs: true,
         })
       )
@@ -70,6 +73,7 @@ describe("a log drain's saved credentials", () => {
 describe("where each Relay sends logs for an App", () => {
   const drain: LogDrain = {
     destination: { appId: "aaaaaaaaaaaa", kind: "app", listener: null },
+    otherContainers: true,
     systemLogs: true,
   }
   const app: LogDrainApp = {

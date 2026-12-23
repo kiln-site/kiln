@@ -29,36 +29,48 @@ changed, such as an App's address, its token, or an instance's name.
 
 ## What's sent
 
-Every container on the Relay's Docker host is included, Kiln's own and those
-Kiln doesn't manage. A Relay that shares its Docker host with another
-(`KILN_RELAY_RESOURCE_NAMESPACE`) sends only its own. The collector leaves
-itself out. **System logs** adds the machine's own: journald where it keeps
-one, or else `syslog`, `messages`, `auth.log`, `secure` and `kern.log` from
-`/var/log`. Finding them needs [host access](relay-runtime.md#host-access),
-so a Relay without it sends containers alone and the page says so.
+Each Relay always sends the logs of its game servers, Apps and databases, and
+of Kiln's own containers except the collector. Two switches add the rest,
+both on to begin with:
 
-A new drain starts with what Docker still has from the past week. Loki
-refuses older lines as it's set up by default.
+- **Other containers**: those on the Relay's Docker host that Kiln doesn't
+  manage, such as another platform's. A Relay that shares its Docker host
+  with another (`KILN_RELAY_RESOURCE_NAMESPACE`) never sends these.
+- **System logs**: the machine's own, from journald and the `.log` files
+  directly in `/var/log`, leaving out those syslog copies from the journal,
+  such as `auth.log`. A machine without a journal has all of them read, with
+  `syslog`, `messages` and `secure`. Finding them needs
+  [host access](relay-runtime.md#host-access), so a Relay without it sends
+  containers alone and the page says so.
+
+A new drain starts with what Docker and journald still have from the past
+week. Loki refuses older lines as it's set up by default. Log files start
+with what's written from then on: their lines have no time of their own, so
+old ones would look new.
 
 Logs hold whatever a container prints, secrets included. Choose a
 destination as trusted as the Relays.
 
 ## Finding logs
 
-The labels are the same over either protocol:
+The names are the same over either protocol:
 
-| Label                 | What it holds                                                     |
-| --------------------- | ----------------------------------------------------------------- |
-| `service_name`        | The instance's name in Kiln, or the container's or systemd unit's |
-| `service_instance_id` | The instance's [ID](instance-ids.md)                              |
-| `service_namespace`   | `game-server`, `app`, `database`, `kiln`, `docker` or `system`    |
-| `container_name`      | An App's service, or the container's name                         |
-| `host_name`           | The Relay's name                                                  |
-| `level`               | journald's priority, on system logs                               |
+| Label                 | What it holds                                                  |
+| --------------------- | -------------------------------------------------------------- |
+| `service_name`        | The name of the instance, container, systemd unit or log file  |
+| `service_instance_id` | The instance's [ID](instance-ids.md)                           |
+| `service_namespace`   | `game-server`, `app`, `database`, `kiln`, `docker` or `system` |
+| `container_name`      | An App's service, or the container's name                      |
+| `host_name`           | The Relay's name                                               |
+| `level`               | journald's priority, on system logs                            |
 
 For example, `{service_namespace="app", service_name="Website"}` in Grafana's
 Explore. An instance that's renamed goes on under its new name, with the same
 `service_instance_id`.
+
+Over OTLP, Loki makes labels of some and keeps the rest, `host_name` among
+them, as structured metadata. Filter by those after the braces, which works
+over either protocol: `{service_name="Website"} | host_name="Oslo"`.
 
 ## How it works
 
@@ -73,7 +85,7 @@ The Relay keeps what it was sent in `log-drain/` in its data folder, readable
 by root alone, so logs go on being sent while Hearth is away. A worker keeps
 one container, `kiln-log-drain`, as the drain says. It runs Grafana Alloy
 with 512 MiB of memory, a read-only filesystem and no capabilities, except
-reading `/var/log` where system logs come from files. It has Docker's socket,
+to read the machine's `/var/log` for system logs. It has Docker's socket,
 which Alloy needs to read logs. Nothing reaches Alloy from outside its
 container.
 

@@ -13,6 +13,7 @@ const input = (
       protocol === "otlp"
         ? { kind: "bearer", token: secret }
         : { kind: "basic", password: secret, username: name },
+    otherContainers: true,
     protocol,
     tenantId: protocol === "otlp" ? null : name,
   },

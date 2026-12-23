@@ -24,6 +24,7 @@ const drain: LogDrain = {
     tenantId: "kiln",
     url: "https://loki.example.com",
   },
+  otherContainers: true,
   systemLogs: false,
 }
 

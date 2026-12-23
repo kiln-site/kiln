@@ -80,6 +80,8 @@ export const logDrainSchema = z.object({
       ]),
     }),
   ]),
+  /** Whether containers Kiln doesn't manage send theirs too. */
+  otherContainers: z.boolean(),
   /** Whether each Relay's machine sends its own logs too. */
   systemLogs: z.boolean(),
 })
@@ -102,6 +104,7 @@ export const logDrainWriteSchema = z.object({
       ]),
     }),
   ]),
+  otherContainers: z.boolean(),
   systemLogs: z.boolean(),
 })
 export type LogDrainWrite = z.infer<typeof logDrainWriteSchema>
@@ -135,6 +138,7 @@ export const relayLogDrainSchema = z
     instances: z
       .array(z.object({ id: instanceIdSchema, name: z.string().max(500) }))
       .max(20_000),
+    otherContainers: z.boolean(),
     /** Loki's own push API, or OTLP over HTTP, which a collector takes. */
     protocol: z.enum(["loki", "otlp"]),
     systemLogs: z.boolean(),

@@ -83,6 +83,7 @@ export interface LogDrainRelay extends Omit<RelayLogDrainStatus, "state"> {
 export interface LogDrainAppChoice {
   readonly id: string
   readonly name: string
+  readonly relayId: string
   readonly relayName: string
   /** What its Brick takes logs on, or null when someone has to say. */
   readonly listener: Pick<LogListener, "port" | "protocol" | "service"> | null
@@ -251,6 +252,7 @@ const planFor = Effect.fn("LogDrain.plan")(function* (
             drain: {
               ...reached.target,
               instances: names.get(id) ?? [],
+              otherContainers: drain.otherContainers,
               systemLogs: drain.systemLogs,
             },
             installationId,
@@ -623,6 +625,7 @@ export async function logDrainApps(): Promise<Array<LogDrainAppChoice>> {
               service: known.service,
             },
             name: record.name,
+            relayId: record.relayId,
             relayName: relayNames.get(record.relayId) ?? "",
           } satisfies LogDrainAppChoice as LogDrainAppChoice
         }),

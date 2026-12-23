@@ -10,13 +10,19 @@
  */
 import { LOKI_PUSH_PATH, type RelayLogDrain } from "@workspace/contracts"
 
-/** Where the machine's own logs come from: journald's folder, or files. */
-export type SystemLogs =
-  | { readonly kind: "journal"; readonly directory: string }
-  | { readonly kind: "files"; readonly names: ReadonlyArray<string> }
+/** Where the machine's own logs come from. */
+export interface SystemLogs {
+  /** Whether `/var/log` has any. */
+  readonly files: boolean
+  /** The folder journald keeps its journal in, if it keeps one. */
+  readonly journal: string | null
+}
 
 export interface LogDrainConfigInput {
-  readonly drain: Pick<RelayLogDrain, "auth" | "protocol" | "tenantId">
+  readonly drain: Pick<
+    RelayLogDrain,
+    "auth" | "otherContainers" | "protocol" | "tenantId"
+  >
   /** The drain's address, resolved for an App to its name on its network. */
   readonly url: string
   /** The collector's own container, which it leaves out. */
@@ -163,31 +169,60 @@ function containerRules(input: LogDrainConfigInput): Array<Rule> {
           : []),
       ]
     }),
+    // Still what every container starts as, so nothing above knew it.
+    ...(input.drain.otherContainers
+      ? []
+      : [
+          {
+            action: "drop" as const,
+            from: ["service_namespace"],
+            matching: "docker",
+          },
+        ]),
   ]
 }
 
-function systemSource(system: SystemLogs): string {
-  if (system.kind === "files") {
-    return `
+/** The names in `/var/log` that hold logs, with no `.log` to say so. */
+export const SYSTEM_LOG_FILES = ["syslog", "messages", "secure"]
+
+// What syslog copies out of the journal, which is read itself.
+const JOURNAL_COPIES = ["auth", "cron", "daemon", "kern", "mail", "ufw", "user"]
+
+function fileSource(besideJournal: boolean): string {
+  const names = besideJournal
+    ? "*.log"
+    : `{${[...SYSTEM_LOG_FILES, "*.log"].join(",")}}`
+  return `
 local.file_match "system" {
-  path_targets = [
-${system.names
-  .map(
-    (name) =>
-      `    { "__path__" = ${quote(`${COLLECTOR_LOG_DIRECTORY}/${name}`)}, "service_name" = ${quote(name)}, "service_namespace" = "system" },`
-  )
-  .join("\n")}
-  ]
+  path_targets = [{
+    "__path__"          = ${quote(`${COLLECTOR_LOG_DIRECTORY}/${names}`)},
+    "__path_exclude__"  = ${quote(besideJournal ? `${COLLECTOR_LOG_DIRECTORY}/{${JOURNAL_COPIES.join(",")}}.log` : "")},
+    "service_namespace" = "system",
+  }]
+}
+
+discovery.relabel "system" {
+  targets = local.file_match.system.targets
+${rule({
+  from: ["__path__"],
+  matching: `${escapeRegex(COLLECTOR_LOG_DIRECTORY)}/(.+)`,
+  to: "service_name",
+})}
 }
 
 loki.source.file "system" {
-  targets    = local.file_match.system.targets
+  targets    = discovery.relabel.system.output
   forward_to = [loki.process.drain.receiver]
+  // A line in a file has no time but the one it's read at, so old ones would
+  // all arrive as if they were new.
+  tail_from_end = true
 }
 `
-  }
+}
+
+function journalSource(directory: string): string {
   return `
-loki.relabel "system" {
+loki.relabel "journal" {
   forward_to = []
 ${[
   // Docker's journald driver writes containers there too, which the
@@ -209,14 +244,20 @@ ${[
 }
 
 loki.source.journal "system" {
-  path          = ${quote(system.directory)}
+  path          = ${quote(directory)}
   max_age       = ${quote(OLDEST)}
   labels        = { "service_namespace" = "system" }
-  relabel_rules = loki.relabel.system.rules
+  relabel_rules = loki.relabel.journal.rules
   forward_to    = [loki.process.drain.receiver]
 }
 `
 }
+
+const systemSources = ({ files, journal }: SystemLogs) =>
+  [
+    ...(journal === null ? [] : [journalSource(journal)]),
+    ...(files ? [fileSource(journal !== null)] : []),
+  ].join("")
 
 /** Where Loki takes logs, given its address with or without the path. */
 export function lokiPushUrl(address: string): string {
@@ -295,7 +336,11 @@ ${labels
   }
   log_statements {
     context    = "log"
-    statements = [${quote(`delete_key(attributes, "loki.attribute.labels")`)}]
+    statements = [
+      ${quote(`delete_key(attributes, "loki.attribute.labels")`)},
+      // When a line was read would make the same one, sent again, another.
+      ${quote("set(observed_time_unix_nano, 0)")},
+    ]
   }
   output {
     logs = [otelcol.exporter.otlphttp.drain.input]
@@ -352,7 +397,7 @@ loki.source.docker "containers" {
   targets    = discovery.relabel.containers.output
   forward_to = [loki.process.drain.receiver]
 }
-${input.systemLogs ? systemSource(input.systemLogs) : ""}
+${input.systemLogs ? systemSources(input.systemLogs) : ""}
 loki.process "drain" {
   stage.drop {
     older_than          = ${quote(OLDEST)}

@@ -157,11 +157,10 @@ export function withSavedSecrets(
   write: LogDrainWrite,
   saved: LogDrain | null
 ): LogDrain | null {
-  const { destination, systemLogs } = write
-  if (destination.kind === "app") return { destination, systemLogs }
+  const { destination, ...sends } = write
+  if (destination.kind === "app") return { destination, ...sends }
   const { auth, ...rest } = destination
-  if (auth.kind === "none")
-    return { destination: { ...rest, auth }, systemLogs }
+  if (auth.kind === "none") return { destination: { ...rest, auth }, ...sends }
   const before =
     saved?.destination.kind === "loki" &&
     new URL(saved.destination.url).origin === new URL(destination.url).origin
@@ -172,18 +171,18 @@ export function withSavedSecrets(
       auth.password ?? (before?.kind === "basic" ? before.password : null)
     return password === null
       ? null
-      : { destination: { ...rest, auth: { ...auth, password } }, systemLogs }
+      : { destination: { ...rest, auth: { ...auth, password } }, ...sends }
   }
   const token = auth.token ?? (before?.kind === "bearer" ? before.token : null)
   return token === null
     ? null
-    : { destination: { ...rest, auth: { ...auth, token } }, systemLogs }
+    : { destination: { ...rest, auth: { ...auth, token } }, ...sends }
 }
 
 /** A drain as the browser may have it: without its secrets. */
 export function withoutSecrets(drain: LogDrain): LogDrainWrite {
-  const { destination, systemLogs } = drain
-  if (destination.kind === "app") return { destination, systemLogs }
+  const { destination, ...sends } = drain
+  if (destination.kind === "app") return { destination, ...sends }
   const { auth } = destination
   return {
     destination: {
@@ -195,6 +194,6 @@ export function withoutSecrets(drain: LogDrain): LogDrainWrite {
             ? { ...auth, token: null }
             : auth,
     },
-    systemLogs,
+    ...sends,
   }
 }

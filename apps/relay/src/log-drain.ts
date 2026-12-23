@@ -45,6 +45,7 @@ import {
   COLLECTOR_JOURNAL_DIRECTORY,
   COLLECTOR_LOG_DIRECTORY,
   logDrainConfig,
+  SYSTEM_LOG_FILES,
   type SystemLogs,
 } from "./log-drain-config.js"
 import {
@@ -87,24 +88,19 @@ cat <&3`,
 
 const SYSTEM_LOGS_RETRY_MS = 60 * 60_000
 
-const SYSTEM_LOG_FILES = [
-  "syslog",
-  "messages",
-  "auth.log",
-  "secure",
-  "kern.log",
-]
-
 // journald keeps its journal in the first folder, or in memory in the second
 // where the first doesn't exist.
 const SYSTEM_LOGS_SCRIPT = `for directory in /var/log/journal /run/log/journal; do
   if [ -n "$(ls -A "$directory" 2>/dev/null)" ]; then
     echo "journal $directory"
-    exit 0
+    break
   fi
 done
-for name in ${SYSTEM_LOG_FILES.join(" ")}; do
-  if [ -f "/var/log/$name" ]; then echo "file $name"; fi
+for file in ${SYSTEM_LOG_FILES.map((name) => `/var/log/${name}`).join(" ")} /var/log/*.log; do
+  if [ -f "$file" ]; then
+    echo files
+    break
+  fi
 done`
 
 type Config = Pick<
@@ -227,7 +223,9 @@ export class LogDrain {
         ? "off"
         : this.#systemLogs === undefined || this.#systemLogs === null
           ? "unavailable"
-          : this.#systemLogs.kind
+          : this.#systemLogs.journal === null
+            ? "files"
+            : "journal"
       const answer = (
         state: Pick<RelayLogDrainStatus, "problem" | "state">
       ): RelayLogDrainStatus => ({
@@ -484,10 +482,10 @@ export class LogDrain {
       relayName: this.#options.relayName(),
       resourceNamespace: this.#config.resourceNamespace,
       serverIdLabel: this.#config.serverIdLabel,
-      systemLogs:
-        systemLogs?.kind === "journal"
-          ? { directory: COLLECTOR_JOURNAL_DIRECTORY, kind: "journal" }
-          : systemLogs,
+      systemLogs: systemLogs && {
+        ...systemLogs,
+        journal: systemLogs.journal && COLLECTOR_JOURNAL_DIRECTORY,
+      },
       url:
         address.kind === "app"
           ? `http://${names.appAlias(address.appId, address.service)}:${address.port}`
@@ -516,27 +514,30 @@ export class LogDrain {
           target: "/var/run/docker.sock",
           type: "bind",
         },
-        ...(systemLogs
+        ...(systemLogs?.journal
           ? [
-              systemLogs.kind === "journal"
-                ? {
-                    readOnly: true,
-                    source: systemLogs.directory,
-                    target: COLLECTOR_JOURNAL_DIRECTORY,
-                    type: "bind" as const,
-                  }
-                : {
-                    readOnly: true,
-                    source: "/var/log",
-                    target: COLLECTOR_LOG_DIRECTORY,
-                    type: "bind" as const,
-                  },
+              {
+                readOnly: true,
+                source: systemLogs.journal,
+                target: COLLECTOR_JOURNAL_DIRECTORY,
+                type: "bind" as const,
+              },
+            ]
+          : []),
+        ...(systemLogs?.files
+          ? [
+              {
+                readOnly: true,
+                source: "/var/log",
+                target: COLLECTOR_LOG_DIRECTORY,
+                type: "bind" as const,
+              },
             ]
           : []),
       ]
       const spec: ContainerSpec = {
         // Log files belong to groups of the host's; the journal is root's.
-        capAdd: systemLogs?.kind === "files" ? ["CAP_DAC_READ_SEARCH"] : [],
+        capAdd: systemLogs?.files ? ["CAP_DAC_READ_SEARCH"] : [],
         capDrop: ["ALL"],
         command: [
           "run",
@@ -616,12 +617,10 @@ const destinationOf = ({ address, protocol, tenantId }: RelayLogDrain) =>
 
 function parseSystemLogs(output: string): SystemLogs | null {
   const found = output.trim().split("\n")
-  const directory = found
-    .find((line) => line.startsWith("journal "))
-    ?.slice("journal ".length)
-  if (directory) return { directory, kind: "journal" }
-  const names = SYSTEM_LOG_FILES.filter((name) =>
-    found.includes(`file ${name}`)
-  )
-  return names.length > 0 ? { kind: "files", names } : null
+  const journal =
+    found
+      .find((line) => line.startsWith("journal "))
+      ?.slice("journal ".length) ?? null
+  const files = found.includes("files")
+  return journal !== null || files ? { files, journal } : null
 }

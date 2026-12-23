@@ -23,6 +23,7 @@ const drain = (change: Partial<RelayLogDrain> = {}): RelayLogDrain => ({
   auth: { kind: "basic", password: "first-secret", username: "kiln" },
   instances: [],
   protocol: "loki",
+  otherContainers: true,
   systemLogs: false,
   tenantId: null,
   ...change,

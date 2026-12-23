@@ -22,9 +22,7 @@ import { Input } from "@workspace/ui/components/input"
 import {
   Select,
   SelectContent,
-  SelectGroup,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select"
@@ -32,6 +30,16 @@ import { showToast } from "@workspace/ui/components/sonner"
 import { Switch } from "@workspace/ui/components/switch"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { InstanceCard } from "@/components/instance-card"
+import { AppKindIcon } from "@/components/instance-kind-icon"
+import {
+  InstancePickerContent,
+  type InstancePickerItem,
+} from "@/components/instance-picker"
+import {
+  InstancePickerField,
+  PickerPlaceholder,
+} from "@/components/instance-picker-field"
 import { digits, Field } from "@/components/network/fields"
 import { ConfirmDialog } from "@/components/network/network-page"
 import { notALoginField } from "@/lib/not-a-login-field"
@@ -48,6 +56,20 @@ type AuthKind = "none" | "basic" | "bearer"
 const kinds = [
   ["app", "An App", "Observability or Loki, run by Kiln"],
   ["loki", "A Loki address", "Grafana Cloud, or one of your own"],
+] as const
+
+// What goes with the logs of Kiln and everything it runs.
+const sources = [
+  [
+    "otherContainers",
+    "Other containers",
+    "Those on each Relay’s host that Kiln doesn’t manage.",
+  ],
+  [
+    "systemLogs",
+    "System logs",
+    "Each Relay’s own machine too, from journald and /var/log.",
+  ],
 ] as const
 
 const authKinds = [
@@ -68,6 +90,7 @@ function draftOf(drain: LogDrainWrite | null, chosenAppId: string | null) {
     appId: chosenAppId ?? app?.appId ?? "",
     auth: (auth?.kind ?? "none") as AuthKind,
     kind: (loki && !chosenAppId ? "loki" : "app") as "app" | "loki",
+    otherContainers: drain?.otherContainers ?? true,
     password: "",
     port: String(listener?.port ?? LOKI_PORT),
     service: listener?.service ?? "",
@@ -96,8 +119,11 @@ export function LogDrainDialog({
 }) {
   const { data: apps } = useQuery(logDrainAppsQueryOptions())
   const [draft, setDraft] = React.useState(() => draftOf(drain, chosenAppId))
-  const update = (change: Partial<Draft>) =>
-    setDraft((current) => ({ ...current, ...change }))
+  const update = React.useCallback(
+    (change: Partial<Draft>) =>
+      setDraft((current) => ({ ...current, ...change })),
+    []
+  )
   // Until someone picks one, the App Kiln would.
   const appId =
     draft.appId || (apps?.find(({ listener }) => listener)?.id ?? "")
@@ -135,6 +161,7 @@ export function LogDrainDialog({
             tenantId: draft.tenantId.trim() || null,
             url: draft.url,
           },
+    otherContainers: draft.otherContainers,
     systemLogs: draft.systemLogs,
   } satisfies LogDrainWrite)
   const missingSecret =
@@ -194,13 +221,7 @@ export function LogDrainDialog({
             ))}
           </div>
           {draft.kind === "app" ? (
-            <AppFields
-              app={app}
-              appId={appId}
-              apps={apps}
-              draft={draft}
-              onChange={update}
-            />
+            <AppFields app={app} apps={apps} draft={draft} onChange={update} />
           ) : (
             <LokiFields
               draft={draft}
@@ -208,20 +229,27 @@ export function LogDrainDialog({
               onChange={update}
             />
           )}
-          <label className="flex items-center justify-between gap-4 border px-3 py-2.5">
-            <span>
-              <span className="block text-[0.8125rem] font-medium">
-                System logs
-              </span>
-              <span className="mt-0.5 block text-xs text-muted-foreground">
-                Each Relay’s own machine too, from journald or /var/log.
-              </span>
-            </span>
-            <Switch
-              checked={draft.systemLogs}
-              onCheckedChange={(systemLogs) => update({ systemLogs })}
-            />
-          </label>
+          <div className="divide-y border">
+            {sources.map(([source, label, detail]) => (
+              <label
+                key={source}
+                className="flex items-center justify-between gap-4 px-3 py-2.5"
+              >
+                <span>
+                  <span className="block text-[0.8125rem] font-medium">
+                    {label}
+                  </span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    {detail}
+                  </span>
+                </span>
+                <Switch
+                  checked={draft[source]}
+                  onCheckedChange={(checked) => update({ [source]: checked })}
+                />
+              </label>
+            ))}
+          </div>
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={onClose}>
               Cancel
@@ -241,20 +269,17 @@ export function LogDrainDialog({
 
 function AppFields({
   app,
-  appId,
   apps,
   draft,
   onChange,
 }: {
   app: LogDrainAppChoice | undefined
-  appId: string
   apps: ReadonlyArray<LogDrainAppChoice> | undefined
   draft: Draft
   onChange: (change: Partial<Draft>) => void
 }) {
   const known = apps?.filter(({ listener }) => listener) ?? []
-  const others = apps?.filter(({ listener }) => !listener) ?? []
-  if (apps && known.length === 0 && others.length === 0) {
+  if (apps?.length === 0) {
     return (
       <p className="text-xs leading-5 text-muted-foreground">
         There are no Apps yet. <InstallObservability />
@@ -263,21 +288,7 @@ function AppFields({
   }
   return (
     <>
-      <Field label="App">
-        <Select
-          disabled={!apps}
-          value={appId}
-          onValueChange={(value) => onChange({ appId: value })}
-        >
-          <SelectTrigger className="w-full">
-            <SelectValue placeholder={apps ? "Choose an App" : "Loading…"} />
-          </SelectTrigger>
-          <SelectContent>
-            <AppGroup apps={known} label="Takes logs" />
-            <AppGroup apps={others} label="Other Apps" />
-          </SelectContent>
-        </Select>
-      </Field>
+      <AppField app={app} apps={apps} onChange={onChange} />
       {apps && known.length === 0 ? (
         <p className="text-xs leading-5 text-muted-foreground">
           None of these is from a Brick Kiln knows takes logs.{" "}
@@ -328,26 +339,77 @@ function AppFields({
   )
 }
 
-function AppGroup({
+const appIdentity = ({ id, relayId }: LogDrainAppChoice) =>
+  ({ id, kind: "app", relayId }) as const
+
+const appMeta = ({ listener, relayName }: LogDrainAppChoice) =>
+  listener ? `Takes logs · ${relayName}` : relayName
+
+// Its App, as every other form picks an instance. Those that take logs come
+// first, as Hearth lists them.
+const AppField = React.memo(function AppField({
+  app,
   apps,
-  label,
+  onChange,
 }: {
-  apps: ReadonlyArray<LogDrainAppChoice>
-  label: string
+  app: LogDrainAppChoice | undefined
+  apps: ReadonlyArray<LogDrainAppChoice> | undefined
+  onChange: (change: Partial<Draft>) => void
 }) {
-  if (apps.length === 0) return null
-  return (
-    <SelectGroup>
-      <SelectLabel>{label}</SelectLabel>
-      {apps.map((app) => (
-        <SelectItem key={app.id} value={app.id}>
-          {app.name}
-          <span className="ml-2 text-muted-foreground">{app.relayName}</span>
-        </SelectItem>
-      ))}
-    </SelectGroup>
+  const items = React.useMemo(
+    () =>
+      (apps ?? []).map((choice): InstancePickerItem => ({
+        identity: appIdentity(choice),
+        key: choice.id,
+        meta: appMeta(choice),
+        name: choice.name,
+        searchText: choice.id,
+      })),
+    [apps]
   )
-}
+  const selectedKeys = React.useMemo(() => new Set(app ? [app.id] : []), [app])
+  return (
+    <InstancePickerField
+      disabled={!apps}
+      label="App"
+      labelClassName="type-label mb-1.5 block"
+      title="Apps"
+      value={
+        app ? (
+          <InstanceCard
+            className="min-w-0 flex-1 gap-2 text-left"
+            iconClassName="size-7 border-0 bg-muted/55"
+            instance={appIdentity(app)}
+            meta={appMeta(app)}
+            name={app.name}
+            nameClassName="type-control-sm"
+          />
+        ) : (
+          <PickerPlaceholder
+            icon={<AppKindIcon className="size-3.5" />}
+            meta={apps ? "It has to take Loki’s push API" : "Loading…"}
+            name="Choose an App"
+          />
+        )
+      }
+    >
+      {(close) => (
+        <InstancePickerContent
+          ariaLabel="Apps"
+          favoritesFilter={false}
+          filterBar={false}
+          filters="none"
+          items={items}
+          selectedKeys={selectedKeys}
+          onSelect={(item) => {
+            onChange({ appId: item.key })
+            close()
+          }}
+        />
+      )}
+    </InstancePickerField>
+  )
+})
 
 function InstallObservability() {
   return (
