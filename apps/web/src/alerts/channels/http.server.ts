@@ -28,7 +28,7 @@ export const requestChannel = Effect.fnUntraced(function* (
     // The cause can quote the address, which is a secret.
     catch: () =>
       AlertChannelError.make({
-        message: `${request.url.hostname} couldn't be reached at a public address`,
+        message: "Not reachable at a public address",
         permanent: false,
       }),
   }).pipe(
@@ -36,7 +36,7 @@ export const requestChannel = Effect.fnUntraced(function* (
       duration: "15 seconds",
       orElse: () =>
         AlertChannelError.make({
-          message: `${request.url.hostname} didn't answer`,
+          message: "Didn't answer in time",
           permanent: false,
         }),
     })

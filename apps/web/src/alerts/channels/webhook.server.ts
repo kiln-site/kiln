@@ -61,7 +61,7 @@ const deliver = Effect.fnUntraced(function* (
   })
   if (answer.status >= 200 && answer.status < 300) return
   return yield* AlertChannelError.make({
-    message: `${url.hostname} answered HTTP ${answer.status}`,
+    message: `Answered HTTP ${answer.status}`,
     // Gone, which is how it says it wants no more.
     permanent: answer.status === 410,
     retryAfterMs: retryAfterMs(answer),

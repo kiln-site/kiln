@@ -32,6 +32,10 @@ import {
 // Both steps of adding one take the same room, so nothing moves between them.
 const bodyClassName = "grid min-h-61 content-start gap-4"
 
+// In a toast, so the dialog keeps its height.
+const showFailure = (error: Error) =>
+  showToast({ message: error.message, type: "error" })
+
 function useChannelsChanged() {
   const queryClient = useQueryClient()
   return () =>
@@ -55,7 +59,7 @@ export function AddAlertChannelDialog({ onClose }: { onClose: () => void }) {
       await changed()
       if (added.signingSecret) return
       showToast({
-        message: `${added.name} is connected. Kiln said hello there.`,
+        message: `${added.name} connected`,
         type: "success",
       })
       onClose()
@@ -72,7 +76,7 @@ export function AddAlertChannelDialog({ onClose }: { onClose: () => void }) {
         <DialogHeader>
           <DialogTitle>Add channel</DialogTitle>
           <DialogDescription>
-            Everyone there sees each alert as it opens and once it’s over.
+            Alerts are posted there as they open and resolve.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -121,7 +125,7 @@ export function AddAlertChannelDialog({ onClose }: { onClose: () => void }) {
                 {add.error?.message ??
                   problem ??
                   (type === "webhook" ? (
-                    "Kiln posts signed JSON there, as Standard Webhooks describes."
+                    "Kiln posts JSON signed with Standard Webhooks."
                   ) : (
                     <DiscordSteps />
                   ))}
@@ -198,7 +202,7 @@ function SigningSecretDialog({
         <DialogHeader>
           <DialogTitle>Webhook connected</DialogTitle>
           <DialogDescription>
-            Copy its signing secret now: Kiln won’t show it again.
+            Copy its signing secret now. It’s shown only once.
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
@@ -213,8 +217,7 @@ function SigningSecretDialog({
                 />
               </div>
               <p className="text-xs leading-4.5 text-muted-foreground">
-                What receives alerts can check they’re from Kiln with it, using
-                any Standard Webhooks library.
+                Verify alerts with it, using any Standard Webhooks library.
               </p>
             </div>
           </div>
@@ -242,6 +245,7 @@ export function EditAlertChannelDialog({
   const save = useMutation({
     mutationFn: () =>
       saveAlertChannel({ data: { id: channel.id, name, scope } }),
+    onError: showFailure,
     onSuccess: async () => {
       await changed()
       onClose()
@@ -267,11 +271,6 @@ export function EditAlertChannelDialog({
         >
           <ChannelName disabled={pending} value={name} onChange={setName} />
           <ChannelScope disabled={pending} value={scope} onChange={setScope} />
-          {save.error ? (
-            <p className="text-xs text-destructive" role="alert">
-              {save.error.message}
-            </p>
-          ) : null}
           <DialogFooter>
             <Button
               disabled={pending}
@@ -302,6 +301,7 @@ export function DeleteAlertChannelDialog({
   const changed = useChannelsChanged()
   const remove = useMutation({
     mutationFn: () => removeAlertChannel({ data: { id: channel.id } }),
+    onError: showFailure,
     onSuccess: async () => {
       await changed()
       onClose()
@@ -310,7 +310,7 @@ export function DeleteAlertChannelDialog({
   return (
     <ConfirmDialog
       action="Delete channel"
-      error={remove.error?.message ?? null}
+      error={null}
       pending={remove.isPending}
       title={`Delete ${channel.name}?`}
       onConfirm={() => remove.mutate()}
@@ -318,7 +318,7 @@ export function DeleteAlertChannelDialog({
         if (!open && !remove.isPending) onClose()
       }}
     >
-      Kiln stops sending alerts there. What it already sent stays as it is.
+      Alerts stop going there. Those already sent stay.
     </ConfirmDialog>
   )
 }

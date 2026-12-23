@@ -19,6 +19,11 @@ import {
 } from "@workspace/ui/components/dropdown-menu"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { showToast } from "@workspace/ui/components/sonner"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { InfoRailCard } from "@/components/info-page"
@@ -67,6 +72,10 @@ export function AlertChannelIcon({
   )
 }
 
+// As tall as one channel, so nothing moves as they load.
+const placeholderClassName =
+  "flex h-14 items-center text-xs text-muted-foreground"
+
 /** Where alerts are sent for everyone who's there, such as a Discord channel. */
 export const AlertChannelsCard = React.memo(function AlertChannelsCard() {
   const { data: channels, isError } = useQuery(alertChannelsQueryOptions())
@@ -99,16 +108,16 @@ export const AlertChannelsCard = React.memo(function AlertChannelsCard() {
             ))}
           </ul>
         ) : (
-          <p className="py-3 text-xs leading-5 text-muted-foreground">
-            Send alerts to a Discord channel or a webhook, for everyone there.
+          <p className={placeholderClassName}>
+            Send alerts to Discord or a webhook.
           </p>
         )
       ) : isError ? (
-        <p className="py-3 text-xs text-muted-foreground">
-          Could not load channels.
-        </p>
+        <p className={placeholderClassName}>Could not load channels.</p>
       ) : (
-        <Skeleton className="my-3 h-8" />
+        <div className={placeholderClassName}>
+          <Skeleton className="h-8 w-full" />
+        </div>
       )}
       <React.Suspense fallback={null}>
         {dialog?.kind === "add" ? (
@@ -123,8 +132,9 @@ export const AlertChannelsCard = React.memo(function AlertChannelsCard() {
   )
 })
 
-const scopeNotes = { instance: "Instances", kiln: "Kiln" } as const
+const scopeLabels = { instance: "Instances", kiln: "Kiln" } as const
 
+/** Two lines whatever state it's in, so a failure never changes its height. */
 const ChannelRow = React.memo(function ChannelRow({
   channel,
   onDialog,
@@ -140,37 +150,35 @@ const ChannelRow = React.memo(function ChannelRow({
       showToast({ message: `Test sent to ${name}`, type: "success" }),
   })
   return (
-    <li className="flex items-start gap-2.5 py-2.5 pr-1.5 pl-3">
+    <li className="flex h-14 items-center gap-2.5 pr-1.5 pl-3">
       <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
         <AlertChannelIcon className="size-4" type={type} />
+        <span className="sr-only">{alertChannelLabels[type]}</span>
       </span>
       <div className="min-w-0 flex-1">
         <p className="truncate text-[0.8125rem] font-medium" title={name}>
           {name}
         </p>
-        <p
-          className={cn(
-            "text-xs",
-            failure
-              ? "leading-4.5 text-destructive"
-              : "truncate text-muted-foreground"
-          )}
-        >
-          {failure ? (
-            failure.message
-          ) : (
-            <>
-              {alertChannelLabels[type]}
-              {scope ? ` · ${scopeNotes[scope]} only` : null}
-              {lastSentAt === null ? null : (
-                <>
-                  {" · Sent "}
-                  <RelativeTime timestamp={lastSentAt} />
-                </>
-              )}
-            </>
-          )}
-        </p>
+        {failure ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <p className="truncate text-xs text-destructive">
+                {failure.message}
+              </p>
+            </TooltipTrigger>
+            <TooltipContent side="top">{failure.message}</TooltipContent>
+          </Tooltip>
+        ) : (
+          <p className="truncate text-xs text-muted-foreground">
+            {scope ? scopeLabels[scope] : "All alerts"}
+            {lastSentAt === null ? null : (
+              <>
+                {" · "}
+                <RelativeTime timestamp={lastSentAt} />
+              </>
+            )}
+          </p>
+        )}
       </div>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>

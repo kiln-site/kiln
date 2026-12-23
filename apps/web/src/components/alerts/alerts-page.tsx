@@ -78,7 +78,7 @@ export function AlertsPage({ scope }: { scope: AlertScope | undefined }) {
         ) : null}
         <InfoSectionLink to="/settings/notifications" className="ml-auto">
           <Settings2 />
-          What you hear about
+          Notification settings
         </InfoSectionLink>
       </div>
       <div
@@ -115,7 +115,7 @@ export function AlertsPage({ scope }: { scope: AlertScope | undefined }) {
           <InfoSection title="Resolved" icon={<History />} content="flush">
             <AlertList
               alerts={history}
-              empty="Alerts that are over stay here for 90 days."
+              empty="Nothing in the last 90 days."
               failed={resolved.isError}
               platformAdmin={platformAdmin}
             />
@@ -157,15 +157,17 @@ function AlertList({
 }) {
   if (!alerts)
     return failed ? (
-      <p className="px-4 py-6 text-sm text-muted-foreground">
+      <p className="flex h-15 items-center px-4 text-sm text-muted-foreground">
         Could not load alerts.
       </p>
     ) : (
-      <Skeleton className="m-4 h-8" />
+      <div className="flex h-15 items-center px-4">
+        <Skeleton className="h-8 w-full" />
+      </div>
     )
   if (!alerts.length)
     return (
-      <p className="flex items-center gap-2 px-4 py-6 text-sm text-muted-foreground">
+      <p className="flex h-15 items-center gap-2 px-4 text-sm text-muted-foreground">
         {empty}
       </p>
     )

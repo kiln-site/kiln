@@ -83,7 +83,6 @@ const gib = 1024 ** 3
 const hostResources = [
   {
     kind: "relay.disk-low",
-    left: "free",
     most: 20 * gib,
     read: ({ storage }: RelayNode) => storage,
     step: gib,
@@ -91,7 +90,6 @@ const hostResources = [
   {
     // What programs could still get, caches the host would give up included.
     kind: "relay.memory-low",
-    left: "available",
     most: 2 * gib,
     read: ({ memory }: RelayNode) => memory,
     step: gib / 2,
@@ -111,7 +109,7 @@ export const lowHostResourcesSource: AlertSource = {
     const conditions: Array<AlertCondition> = []
     for (const [id, name] of relays) {
       const node = relayConnectionNode(id)
-      for (const { kind, left, most, read, step } of hostResources) {
+      for (const { kind, most, read, step } of hostResources) {
         const key = `${kind}:${id}`
         const reading = node && read(node)
         // Away, its Relay can't say.
@@ -127,7 +125,7 @@ export const lowHostResourcesSource: AlertSource = {
             key,
             news: true,
             subject: {
-              detail: `Less than ${under} of ${formatBytes(reading.totalBytes)} ${left}`,
+              detail: `Under ${under} of ${formatBytes(reading.totalBytes)} free`,
               kind,
               resource: relayResource(id, name),
             },

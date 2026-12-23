@@ -187,8 +187,7 @@ const openAddress = Effect.fnUntraced(
   // Not the cause, which could quote the address.
   Effect.mapError(() =>
     AlertChannelError.make({
-      message:
-        "Hearth can't read this channel's address. Delete it and add it again.",
+      message: "Address can't be read. Add it again.",
       permanent: true,
     })
   )

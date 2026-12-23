@@ -252,7 +252,7 @@ export const NotificationRow = React.memo(function NotificationRow({
       <a
         href={`/notifications/${notification.id}`}
         aria-label={title}
-        title={title}
+        title={detail ? `${title}\n${detail}` : title}
         className="absolute inset-0 focus-visible:outline-none"
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey) return
@@ -300,11 +300,7 @@ export const NotificationRow = React.memo(function NotificationRow({
               <span aria-hidden className="opacity-60">
                 ·
               </span>
-              <span
-                className={variant === "page" ? "wrap-anywhere" : "truncate"}
-              >
-                {detail}
-              </span>
+              <span className="truncate">{detail}</span>
             </>
           ) : null}
         </p>

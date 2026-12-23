@@ -261,12 +261,11 @@ function refusal(answer: PublicHttpsAnswer) {
     })
   if (answer.status === 401 || answer.status === 404)
     return AlertChannelError.make({
-      message:
-        "Discord doesn't know this webhook anymore. Delete the channel and add it again with a new one.",
+      message: "Webhook deleted. Add a new one.",
       permanent: true,
     })
   return AlertChannelError.make({
-    message: `Discord refused the message${reason ? `: ${reason}` : ` (HTTP ${answer.status})`}`,
+    message: reason ? `Refused: ${reason}` : `Answered HTTP ${answer.status}`,
     permanent: answer.status >= 400 && answer.status < 500,
   })
 }
