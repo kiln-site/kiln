@@ -437,7 +437,9 @@ KILN_WEB_ANALYTICS_WEBSITE_ID=your-umami-website-id
 Use the full tracker script URL from Umami's website settings, including any
 custom `TRACKER_SCRIPT_NAME`, and that website's ID. Both values are public.
 The script loads with `defer` and Umami tracks client-side page navigations
-automatically. Leaving either variable unset disables tracking; invalid or
+automatically. It also reports each page's web vitals (`data-performance`),
+which Umami shows under the website's **Performance**. Leaving either variable
+unset disables tracking; invalid or
 non-HTTP(S) URLs also disable it. No rebuild is needed when changing these
 variables; restart the marketing app. Umami's database URL and authentication
 secrets belong on the Umami app, not the marketing app.

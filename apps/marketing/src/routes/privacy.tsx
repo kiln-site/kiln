@@ -22,7 +22,7 @@ export const Route = createFileRoute("/privacy")({
 
 function PrivacyRoute() {
   return (
-    <LegalPage title="Privacy Policy" updated="December 10, 2026">
+    <LegalPage title="Privacy Policy" updated="December 23, 2026">
       <LegalSection title="What Hearth handles">
         <p>
           Hearth processes the information needed to authenticate users and
@@ -144,8 +144,8 @@ function PrivacyRoute() {
         </p>
         <p>
           This website uses self-hosted, cookieless web analytics to count page
-          visits and copies of the install command. It does not set tracking
-          cookies.
+          visits and copies of the install command, and to measure how quickly
+          pages load and respond. It does not set tracking cookies.
         </p>
       </LegalSection>
 

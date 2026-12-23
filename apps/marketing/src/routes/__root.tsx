@@ -68,6 +68,8 @@ function RootDocument({ children }: { children: ReactNode }) {
             defer
             src={analytics.scriptUrl}
             data-website-id={analytics.websiteId}
+            // Umami reports each page's web vitals only when asked to.
+            data-performance="true"
           />
         )}
       </head>
