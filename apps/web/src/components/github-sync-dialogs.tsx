@@ -52,6 +52,7 @@ import {
 } from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { GitHubAppUpdateButton } from "@/components/github-app-update-button"
 import { GitHubMark } from "@/components/github-mark"
 import {
   AppKindIcon,
@@ -219,37 +220,47 @@ export function GitHubSyncEditorDialog({
         >
           <div className="-mx-1 min-h-0 space-y-5 overflow-y-auto px-1 pb-1">
             <div className="space-y-3">
-              <Field label="Source">
-                <Select
-                  value={connectionId}
-                  disabled={sync !== null}
-                  onValueChange={(value) => {
-                    if (!value || value === connectionId) return
-                    setConnectionId(value)
-                    setRepository("")
-                    setBranch("")
-                    setSourcePath("")
-                  }}
-                >
-                  <SelectTrigger className="h-10 w-full">
-                    <SelectValue placeholder="Choose a source" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {usable.map((item) => (
-                      <SelectItem key={item.id} value={item.id}>
-                        {/* One account can back several sources; their apps
+              <div className="flex items-end gap-2">
+                <Field className="flex-1" label="Source">
+                  <Select
+                    value={connectionId}
+                    disabled={sync !== null}
+                    onValueChange={(value) => {
+                      if (!value || value === connectionId) return
+                      setConnectionId(value)
+                      setRepository("")
+                      setBranch("")
+                      setSourcePath("")
+                    }}
+                  >
+                    <SelectTrigger className="h-10 w-full">
+                      <SelectValue placeholder="Choose a source" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {usable.map((item) => (
+                        <SelectItem key={item.id} value={item.id}>
+                          {/* One account can back several sources; their apps
                             tell them apart. */}
-                        <span className="flex min-w-0 items-center gap-2">
-                          <SourceAccount source={item} showType={false} />
-                          <span className="type-meta truncate font-mono text-muted-foreground">
-                            {item.appName}
+                          <span className="flex min-w-0 items-center gap-2">
+                            <SourceAccount source={item} showType={false} />
+                            <span className="type-meta truncate font-mono text-muted-foreground">
+                              {item.appName}
+                            </span>
                           </span>
-                        </span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                {connectionId ? (
+                  <GitHubAppUpdateButton
+                    className="size-10 shrink-0"
+                    size="icon"
+                    sourceId={connectionId}
+                    variant="outline"
+                  />
+                ) : null}
+              </div>
               <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
                 <Field label="Repository">
                   <RepositoryPicker
@@ -773,15 +784,17 @@ export function SwitchRow({
 
 export function Field({
   children,
+  className,
   hint,
   label,
 }: {
   children: React.ReactNode
+  className?: string
   hint?: string
   label: string
 }) {
   return (
-    <label className="block min-w-0">
+    <label className={cn("block min-w-0", className)}>
       <span className="mb-1.5 flex items-center justify-between gap-3 text-xs font-medium">
         {label}
         {hint ? (

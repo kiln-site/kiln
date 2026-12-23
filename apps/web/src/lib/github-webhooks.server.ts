@@ -61,22 +61,27 @@ export const githubReachesHearth = () => githubCanReach(kilnPublicUrl())
 // failing to answer once doesn't leave one missed.
 const catchUpSeconds = 5 * 60
 // By this process's uptime: as Hearth starts, and again once it has moved an
-// app's webhooks, which may be long after.
+// app's webhooks or someone updated an app, which may be long after.
 let catchUpUntil = catchUpSeconds
 
 /**
  * Which auto-deploying sources Hearth asks for new commits each minute:
  * those that get no webhooks, or every one, as it starts, after it moves an
- * app's webhooks, and while GitHub can't reach it.
+ * app's webhooks or someone updates an app, and while GitHub can't reach it.
  */
 export const polledGitHubSources = (): "every" | "unhooked" =>
   process.uptime() < catchUpUntil || !githubReachesHearth()
     ? "every"
     : "unhooked"
 
+/** Has the next few polls check every source for a push that never came. */
+export function catchUpOnPushes(): void {
+  catchUpUntil = process.uptime() + catchUpSeconds
+}
+
 /**
  * Has GitHub send one connection's webhooks to Kiln's address, when it
- * sends them elsewhere.
+ * sends them elsewhere. Whether it did.
  */
 export const pointGitHubWebhookEffect = Effect.fn("github.webhook.point")(
   function* (connectionId: string) {
@@ -85,12 +90,13 @@ export const pointGitHubWebhookEffect = Effect.fn("github.webhook.point")(
     const connection = yield* loadGitHubConnectionCredentialEffect({
       id: connectionId,
     })
-    if ((yield* getGitHubWebhookUrlEffect(connection)) === url) return
+    if ((yield* getGitHubWebhookUrlEffect(connection)) === url) return false
     yield* setGitHubWebhookUrlEffect(connection, url)
-    catchUpUntil = process.uptime() + catchUpSeconds
+    catchUpOnPushes()
     yield* Effect.logInfo("Moved a GitHub App's webhooks to Kiln's address", {
       connectionId,
     })
+    return true
   }
 )
 

@@ -6,6 +6,7 @@ import { Effect, Result, Schema } from "effect"
 import {
   convertGitHubManifestEffect,
   deleteGitHubInstallationEffect,
+  findGitHubInstallationEffect,
   forgetGitHubInstallationToken,
   getGitHubBranchHeadEffect,
   getGitHubInstallationEffect,
@@ -68,6 +69,8 @@ import { betterAuthSecrets, kilnPublicUrl } from "@/lib/environment"
 import {
   githubCanReach,
   githubReachesHearth,
+  catchUpOnPushes,
+  pointGitHubWebhookEffect,
 } from "@/lib/github-webhooks.server"
 import { deployPushedAppsEffect } from "@/lib/app-deployments.server"
 import { githubConnectionKey, githubSyncKey } from "@/lib/github-lanes"
@@ -530,6 +533,67 @@ async function deleteGitHubConnectionHandler(
   publishGitHubSyncChange()
   return { deleted: true }
 }
+
+/** What checking a source's GitHub App found. */
+export type GitHubAppUpdate = {
+  readonly installation: "installed" | "missing" | "suspended"
+  /**
+   * How pushes reach this Kiln: GitHub sent them here already, sends them
+   * here from now on, or can't, so Hearth polls.
+   */
+  readonly pushes: "current" | "moved" | "polled"
+}
+
+/**
+ * Brings a source's GitHub App up to date on request, as Hearth does when it
+ * starts: where it sends its webhooks, and what its webhooks would have said
+ * of its installation meanwhile.
+ */
+export const updateConnectionApp = operation<{ id: string }>()({
+  name: "github.connection.update",
+  doing: "Updating this GitHub App",
+  authorize: ({ input, user }) =>
+    signedIn(user).pipe(
+      Effect.flatMap((person) =>
+        promiseEffect(() => usableConnection(person, input.id))
+      )
+    ),
+  locks: ({ input }) => [
+    exclusive(partKey(githubConnectionKey(input.id), "installation")),
+  ],
+  run: ({ context: connection }) =>
+    Effect.gen(function* () {
+      // Asked for afresh: it may have been installed again since, or its
+      // setup sent to an address Kiln has left.
+      const installation = yield* findGitHubInstallationEffect(
+        connection,
+        connection.installation?.id ?? null
+      )
+      if (installation) forgetGitHubInstallationToken(installation.id)
+      yield* saveGitHubInstallationEffect(
+        connection.id,
+        installation && installationRecord(installation)
+      )
+      const pushes =
+        connection.webhookActive && githubReachesHearth()
+          ? (yield* pointGitHubWebhookEffect(connection.id))
+            ? "moved"
+            : "current"
+          : "polled"
+      // GitHub sends nothing for an app while it's suspended or uninstalled,
+      // so there may be pushes to find wherever its webhooks went.
+      if (installation && !installation.suspended_at) catchUpOnPushes()
+      return {
+        installation: !installation
+          ? "missing"
+          : installation.suspended_at
+            ? "suspended"
+            : "installed",
+        pushes,
+      } satisfies GitHubAppUpdate
+    }).pipe(Effect.ensuring(Effect.sync(publishGitHubSyncChange))),
+  audit: ({ input }) => ({ id: input.id, kind: "github-connection" }),
+})
 
 // Holds the source's trusted accounts, so two changes don't cross.
 export const addSourceTrustedAccount =

@@ -52,7 +52,11 @@ and Hearth checks each automatic sync's branch for a new commit every minute.
 An app is created with the address Kiln has then. Each time Hearth starts,
 which is when it takes up a new [address](kiln-settings.md#kilns-address), it
 asks GitHub where each app sends its webhooks and moves those that go
-elsewhere (`apps/web/src/lib/github-webhooks.server.ts`). While Kiln's address
+elsewhere (`apps/web/src/lib/github-webhooks.server.ts`). **Update GitHub App**,
+beside the source in a sync's dialog and on **Sources**, does the same at any
+time, and records whether the app is still installed, suspended, or changed
+which repositories it reads. While it's installed, it also catches up on missed
+pushes, wherever its webhooks went. While Kiln's address
 is one GitHub can't reach, Hearth polls for every source instead. GitHub has no
 API for the rest of an app's settings: after a move, change the **Callback
 URL** and **Setup URL** to the new address in the app's settings on GitHub, or
