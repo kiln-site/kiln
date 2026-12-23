@@ -114,5 +114,8 @@ they were told. A deployment, backup or schedule that works again only clears it
 
 Deleting an instance or a Relay removes its alerts.
 
+Hearth finds and sends all of these, so none can say that Hearth is down. A
+[heartbeat](heartbeat.md) has a monitor outside Kiln say so.
+
 **Monitoring → Alerts** lists the open and the ended ones, everything each
 person can see. Those who can see a Relay can look at the two scopes apart.

@@ -8,6 +8,8 @@ import {
 } from "@workspace/contracts"
 import { Effect } from "effect"
 
+import { heartbeatState, wakeHeartbeat } from "@/alerts/heartbeat.server"
+import type { HeartbeatState } from "@/alerts/heartbeat.server"
 import { kilnInstallationId } from "@/effect/installation"
 import {
   keepRelaySettingsAnswer,
@@ -136,6 +138,12 @@ export async function kilnSettingStates(): Promise<Array<KilnSettingState>> {
   return runAppEffect("kilnSettings.list", settingStates())
 }
 
+/** How the heartbeat is getting there, for a platform administrator. */
+export async function kilnHeartbeat(): Promise<HeartbeatState> {
+  await requirePlatformAdministrator()
+  return heartbeatState()
+}
+
 /** This installation's ID, for a platform administrator. */
 export async function installationId(): Promise<string> {
   await requirePlatformAdministrator()
@@ -220,6 +228,7 @@ const save = operation<KilnSettingWrite>()({
   run: ({ input, subject }) =>
     Effect.gen(function* () {
       yield* saveSetting(input.name, input.value)
+      if (input.name === "KILN_HEARTBEAT_URL") wakeHeartbeat()
       // The table has it now, whatever a Relay makes of it. A Relay whose
       // own container sets it keeps its own and says so; one that isn't
       // connected is sent it when it joins.
@@ -313,6 +322,7 @@ export function offerKilnSettings(relayId: string): void {
 export const kilnSettingsReplaced = Effect.fn("KilnSettings.replaced")(
   function* () {
     yield* reloadKilnSettings()
+    wakeHeartbeat()
     for (const relay of yield* connectedRelays()) offerKilnSettings(relay.id)
     publishKilnSettings()
   }

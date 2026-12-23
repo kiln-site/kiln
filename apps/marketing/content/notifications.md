@@ -34,6 +34,16 @@ Kiln watches itself too. These alerts go to whoever runs it, and **Monitoring �
 
 Choose which you hear about under **Settings → Notifications → Kiln**, or for one Relay on its **Info** page.
 
+## Hear when Kiln is down
+
+Kiln can't send you anything while it's down, so have a monitor outside it do that:
+
+1. Create a check with a monitor that waits for a heartbeat, such as [Healthchecks.io](https://healthchecks.io), a **Push** monitor in Uptime Kuma, or a heartbeat in Better Stack. Have it expect one every minute, and allow about ten minutes for updates and restarts.
+2. Copy the address it gives you.
+3. As a platform admin, open **Kiln → Info → Settings** and save it as `KILN_HEARTBEAT_URL`.
+
+Kiln then asks for that address every minute while it works, and the page shows whether that gets there. When it stops, the monitor tells you however you set it to, such as by email or text. Run a monitor of your own somewhere other than Kiln's machine, or they go down together.
+
 ## Read the inbox
 
 Open the bell for recent events. Expand grouped updates to act on individual instances. A successful deployment can clear an earlier failure. Look in **Deployments** or **Activity** for the full history. Invitations and results of moves or copies always reach the inbox.

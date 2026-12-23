@@ -132,6 +132,18 @@ const webUrl: Rule = (name) =>
     `${name} must be an http or https URL`
   )
 
+// One that's asked as it's written, which can't be done with a password in it.
+const askedUrl: Rule = (name) =>
+  matching(
+    name,
+    (value) => {
+      if (!URL.canParse(value)) return false
+      const { password, protocol, username } = new URL(value)
+      return /^https?:$/u.test(protocol) && !username && !password
+    },
+    `${name} must be an http or https URL without a username or password`
+  )
+
 // Where Hearth is opened, which every address Kiln gives out is built on.
 const address: Rule = (name) =>
   matching(
@@ -277,6 +289,14 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     description:
       "The address email sent through the SMTP server comes from. Unset, it's kiln@ Kiln's own domain.",
     kind: "text",
+    hearth: true,
+  }),
+  // A secret, since whoever has it can say Kiln is up when it isn't.
+  define("KILN_HEARTBEAT_URL", askedUrl, {
+    group: "Outages",
+    description:
+      "An address from a monitor outside Kiln, such as Healthchecks.io, Uptime Kuma or Better Stack. Hearth asks for it every minute while Kiln works, and the monitor tells you when that stops.",
+    kind: "secret",
     hearth: true,
   }),
   define("KILN_RELAY_CRASH_RETRY_LIMIT", whole(0, 10), {
