@@ -4,10 +4,11 @@ import { Search } from "lucide-react"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { OnDemand } from "~/components/on-demand"
+import { withStyles } from "~/lib/styles-ready"
 
 import { preloadSearchIndex } from "./search-index"
 
-const loadDialog = () => import("./search-dialog")
+const loadDialog = () => withStyles(() => import("./search-dialog"))
 const SearchDialog = React.lazy(loadDialog)
 
 const SearchContext = React.createContext<(() => void) | null>(null)

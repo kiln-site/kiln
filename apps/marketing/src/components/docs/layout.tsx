@@ -1,10 +1,11 @@
 import { lazy, useRef, useState, type ReactNode } from "react"
 import { PanelLeft } from "lucide-react"
 import { OnDemand } from "~/components/on-demand"
+import { withStyles } from "~/lib/styles-ready"
 import { DocsNav } from "./docs-nav"
 import { SearchButton, SearchProvider } from "./search"
 
-const loadMenu = () => import("./menu-drawer")
+const loadMenu = () => withStyles(() => import("./menu-drawer"))
 const DocsMenuDrawer = lazy(loadMenu)
 
 export function DocsLayout({ children }: { children: ReactNode }) {

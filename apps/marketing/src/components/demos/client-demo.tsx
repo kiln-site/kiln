@@ -1,5 +1,7 @@
 import * as React from "react"
 
+import { stylesReady } from "~/lib/styles-ready"
+
 // A demo further down the page loads only in the browser, once it's about to
 // scroll into view, so its code and data never hold up the first view.
 export function ClientDemo({
@@ -19,7 +21,7 @@ export function ClientDemo({
       ([entry]) => {
         if (!entry?.isIntersecting) return
         observer.disconnect()
-        setMounted(true)
+        void stylesReady().then(() => setMounted(true))
       },
       { rootMargin: "600px 0px" }
     )

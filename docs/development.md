@@ -421,7 +421,8 @@ Pages paint from their own HTML. Keep it that way:
   `apps/web/scripts/browser-contracts-by-module.ts`, which Hearth's build uses
   too). Hearth's components can bring either in.
 - Load what opens on a click, like menus and search, on demand
-  (`src/components/on-demand.tsx`).
+  (`src/components/on-demand.tsx`). Anything drawn only in the browser waits for
+  the full stylesheet (`src/lib/styles-ready.ts`).
 
 ### Writing guides
 
