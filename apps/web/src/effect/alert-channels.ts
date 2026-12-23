@@ -413,7 +413,10 @@ const deliverTo = Effect.fnUntraced(function* (
         "kiln.alert.id": row.alert_id,
       })
     )
-    yield* recordFailure(channel.id, failure)
+    // Several alerts at once can meet a service's limit for a moment, which is
+    // only worth showing once waiting as asked didn't help.
+    if (failure.problem !== "rate-limited" || row.attempts)
+      yield* recordFailure(channel.id, failure)
     // What's wrong with one message needn't be wrong with the next, but what
     // the service can't take now it can't take from any of them.
     if (yield* retryLater(row, failure)) return

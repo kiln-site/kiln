@@ -98,7 +98,9 @@ function message(
                 },
               ]
             : []),
-          ...(footer ? [{ type: SEPARATOR }, text(`-# ${footer}`)] : []),
+          // A collapsible draws a line below itself.
+          ...(footer && !output ? [{ type: SEPARATOR }] : []),
+          ...(footer ? [text(`-# ${footer}`)] : []),
           ...(!links.length
             ? []
             : buttons
@@ -141,6 +143,9 @@ const plain = (value: string) =>
     .replace(/\s+/gu, " ")
     .trim()
     .replace(/[\\*_~`|<>#[\]()]/gu, "\\$&")
+    // Discord pings nobody for these, but would still show "@everyone" as if it
+    // had. A backslash doesn't stop it; a zero-width space does.
+    .replaceAll("@", "@\u200b")
 
 const clipped = (value: string, length: number) =>
   value.length > length ? `${value.slice(0, length)}…` : value
@@ -310,8 +315,8 @@ const submit = Effect.fnUntraced(function* (
       ),
     })
   const answer = yield* attempt(true)
-  // Discord's docs leave open whether a person's own webhook may send link
-  // buttons, and an alert matters more than how its links look.
+  // Discord refuses the whole message over a button to a host without a dot,
+  // such as http://kiln:3000. An alert matters more than how its links look.
   return answer.status === 400 && card.links.length
     ? yield* attempt(false)
     : answer
@@ -322,6 +327,9 @@ const post = Effect.fnUntraced(function* (address: Address, card: Card) {
   if (!succeeded(answer)) return yield* refusal(answer)
   return read(answer).id ?? null
 })
+
+// What Discord calls a webhook nobody named, which says nothing of it here.
+const unnamed: ReadonlySet<string> = new Set(["Captain Hook", "Spidey Bot"])
 
 export const discordConnector: AlertConnector<Address> = {
   type: "discord",
@@ -350,6 +358,7 @@ export const discordConnector: AlertConnector<Address> = {
             problem: "deleted",
           })
         : refusal(answer)
+    const name = read(answer).name?.trim()
     yield* post(address, {
       color: colors.kiln,
       footer: null,
@@ -360,7 +369,7 @@ export const discordConnector: AlertConnector<Address> = {
     })
     return {
       address,
-      name: read(answer).name?.trim() || "Discord",
+      name: name && !unnamed.has(name) ? name : "Discord",
       signingSecret: null,
     }
   }),

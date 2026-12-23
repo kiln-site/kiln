@@ -162,8 +162,9 @@ full what happened and what to do, on hover and when the channel is opened.
 - **Discord** keeps one message per alert, laid out with
   [its components](https://docs.discord.com/developers/components/reference),
   and edits it as the alert changes and ends. An edit pings nobody. Names and
-  errors are escaped and can mention no one. If Discord refuses the link
-  buttons, the same links are sent as text.
+  errors are escaped and can mention no one. Discord refuses a link button
+  to a host without a dot, such as `http://kiln:3000`, so then the same links
+  are sent as text.
 - **Webhook** posts signed JSON as
   [Standard Webhooks](https://www.standardwebhooks.com) describes. People build
   on what it sends, which the
