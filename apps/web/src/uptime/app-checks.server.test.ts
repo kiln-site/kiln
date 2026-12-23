@@ -385,7 +385,7 @@ describeMysql("checking Apps", () => {
       Effect.gen(function* () {
         const { aWhile } = yield* watched
         yield* execute(
-          `UPDATE ${databaseTable("app")} SET owner_id = 'owner'`,
+          `UPDATE ${databaseTable("relay")} SET created_by = 'owner'`,
           []
         )
         yield* saveUptimePreferencesEffect("owner", { failures: 6 })
@@ -449,6 +449,36 @@ describeMysql("checking Apps", () => {
         fake.stopped.clear()
         yield* aWhile
         assert.strictEqual(yield* stateOf(app), "up")
+      })
+    )
+
+    it.effect("isn't covered without another Relay, and knows it again", () =>
+      Effect.gen(function* () {
+        const { aWhile } = yield* watched
+        yield* saveUptimeSettingsEffect(
+          { appId: app, relayId: oldRelay },
+          { intervalSeconds: 3_600 }
+        )
+        const check = (checks: number) =>
+          execute(
+            `UPDATE ${databaseTable("relay")} SET uptime_checks = ?
+              WHERE id <> ?`,
+            [checks, oldRelay]
+          )
+        yield* check(0)
+        yield* TestClock.adjust("1 hour")
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(app), "uncovered")
+        // Not even by its own Relay, which still checks.
+        assert.strictEqual(fake.asked.size, 0)
+        yield* check(1)
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(app), "up")
+        // Ones that are only away may be back in a minute.
+        for (const id of [newRelay, ...others]) fake.away.add(id)
+        yield* TestClock.adjust("1 hour")
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(app), "unknown")
       })
     )
 

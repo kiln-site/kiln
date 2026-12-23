@@ -30,7 +30,7 @@ export const uptime: Migration = {
       relay_id char(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       routed tinyint(1) NOT NULL,
       url varchar(2048) NOT NULL,
-      state enum('up','down','paused','unknown') NOT NULL,
+      state enum('up','down','paused','uncovered','unknown') NOT NULL,
       detail varchar(200) NULL,
       since bigint unsigned NOT NULL,
       failures int unsigned NOT NULL,

@@ -19,7 +19,6 @@ const saw = (state: UptimeVantage["state"], latencyMs = 40): UptimeVantage => ({
   detail: state === "up" ? null : `it was ${state}`,
   latencyMs: state === "up" ? latencyMs : null,
   relayId: "relay",
-  self: false,
   state,
 })
 
@@ -31,8 +30,9 @@ describe("which Relays check an App", () => {
   const kilns = (id: string) =>
     relay(id, { createdBy: "admin", uptimePool: true })
   const asked = (
-    connected: Array<ReturnType<typeof relay>>,
-    preferences: Partial<UptimePreferences> = {}
+    relays: Array<ReturnType<typeof relay>>,
+    preferences: Partial<UptimePreferences> = {},
+    away: ReadonlyArray<string> = []
   ) =>
     chooseVantages(
       { appId: "app", relayId: "home" },
@@ -40,17 +40,20 @@ describe("which Relays check an App", () => {
         ownerId: "me",
         preferences: { ...uptimePreferenceDefaults, ...preferences },
       },
-      connected,
-      ({ createdBy }) => createdBy === "admin"
+      relays,
+      {
+        connected: ({ id }) => !away.includes(id),
+        kilnOwned: ({ createdBy }) => createdBy === "admin",
+      }
     )
-      .map(({ id }) => id)
+      ?.map(({ id }) => id)
       .sort()
 
   it("never asks anyone else's", () => {
     const theirs = relay("x", { createdBy: "x", uptimePool: true })
     const notShared = relay("y", { createdBy: "admin" })
     expect(asked([relay("a"), theirs, notShared])).toEqual(["a"])
-    expect(asked([theirs, notShared])).toEqual([])
+    expect(asked([theirs, notShared])).toBeUndefined()
   })
 
   it("has Kiln's fill in only for as many as are missing", () => {
@@ -66,15 +69,17 @@ describe("which Relays check an App", () => {
   it("asks none of Kiln's when its owner doesn't want them", () => {
     const pool = [kilns("k1"), kilns("k2")]
     expect(asked([...pool, relay("a")], { kilnRelays: false })).toEqual(["a"])
-    expect(asked([...pool, relay("home")], { kilnRelays: false })).toEqual([
-      "home",
-    ])
+    expect(
+      asked([...pool, relay("home")], { kilnRelays: false })
+    ).toBeUndefined()
   })
 
-  it("asks its own only when no other checks uptime", () => {
-    const off = { uptimeChecks: false }
+  it("never asks its own, and tells one that's away from none at all", () => {
     expect(asked([relay("home"), relay("a")])).toEqual(["a"])
-    expect(asked([relay("home", off), relay("a", off)])).toEqual(["home"])
+    expect(asked([relay("home"), relay("a")], {}, ["a"])).toEqual([])
+    expect(
+      asked([relay("home"), relay("a", { uptimeChecks: false })])
+    ).toBeUndefined()
   })
 })
 

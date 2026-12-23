@@ -37,9 +37,10 @@ export interface UptimeVerdict {
 /**
  * The connected Relays to ask about an App: its owner's others, and where
  * those are too few and they allow it, Kiln's that fill in. Nobody else's is
- * ever asked. They're the same few each time so its latency compares, spread
- * over all Apps. Only when there is none does the App's own Relay check it,
- * even one that checks nothing else.
+ * ever asked, nor the App's own, which can't tell whether anyone outside
+ * reaches it. They're the same few each time so its latency compares, spread
+ * over all Apps. Null when none may check it, connected or not: it isn't
+ * covered.
  */
 export function chooseVantages<
   Relay extends {
@@ -51,16 +52,23 @@ export function chooseVantages<
 >(
   app: { readonly appId: string; readonly relayId: string },
   { ownerId, preferences }: UptimeOwner,
-  connected: ReadonlyArray<Relay>,
-  kilnOwned: (relay: Relay) => boolean
-): Array<Relay> {
-  const others = connected.filter(
+  relays: ReadonlyArray<Relay>,
+  {
+    connected,
+    kilnOwned,
+  }: {
+    readonly connected: (relay: Relay) => boolean
+    readonly kilnOwned: (relay: Relay) => boolean
+  }
+): Array<Relay> | null {
+  const others = relays.filter(
     ({ id, uptimeChecks }) => uptimeChecks && id !== app.relayId
   )
   const rank = ({ id }: Relay) =>
     createHash("sha1").update(`${app.appId}:${id}`).digest("hex")
-  const ranked = (relays: ReadonlyArray<Relay>) =>
-    relays
+  const ranked = (some: ReadonlyArray<Relay>) =>
+    some
+      .filter(connected)
       .map((relay) => [rank(relay), relay] as const)
       .sort(([left], [right]) => (left < right ? -1 : 1))
       .map(([, relay]) => relay)
@@ -71,10 +79,9 @@ export function chooseVantages<
           relay.createdBy !== ownerId && relay.uptimePool && kilnOwned(relay)
       )
     : []
-  const chosen = [...ranked(own), ...ranked(pool)].slice(0, preferences.relays)
-  return chosen.length
-    ? chosen
-    : connected.filter(({ id }) => id === app.relayId)
+  return own.length || pool.length
+    ? [...ranked(own), ...ranked(pool)].slice(0, preferences.relays)
+    : null
 }
 
 /**
@@ -113,8 +120,7 @@ export function judgeCheck(
  * Where an App stands after a check, and what the check adds to its history.
  * Failures count once enough came in a row to call it down, all of them
  * then, so one dropped request is never downtime. An address that never
- * answered isn't down yet: its DNS may not be there, or this network may not
- * reach its own public address.
+ * answered isn't down yet: its DNS may not be there.
  */
 export function nextStanding(
   previous: UptimeStanding | null,
@@ -188,13 +194,23 @@ export function pausedStanding(
   /** Why, when it isn't what someone stopped itself. */
   detail: string | null = null
 ): UptimeStanding {
+  return restingStanding("paused", previous, now, detail)
+}
+
+/** Where something stands while it isn't checked, and when it last answered. */
+export function restingStanding(
+  state: "paused" | "uncovered",
+  previous: UptimeStanding | null,
+  now: number,
+  detail: string | null
+): UptimeStanding {
   return {
     detail,
     failures: 0,
     failingSince: null,
     latencyMs: null,
-    since: previous?.state === "paused" ? previous.since : now,
-    state: "paused",
+    since: previous?.state === state ? previous.since : now,
+    state,
     upAt: previous?.upAt ?? null,
   }
 }

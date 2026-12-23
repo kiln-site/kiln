@@ -18,6 +18,7 @@ import {
   forgetUptimeRecordsEffect,
   nobodysUptime,
   noDomain,
+  notCovered,
   publishUptimeChange,
   recordUptimeEffect,
   uptimeMonitorsEffect,
@@ -47,6 +48,7 @@ import {
   nextStanding,
   pausedStanding,
   relaysConnectWithinMs,
+  restingStanding,
   uptimeChecks,
 } from "@/uptime/decisions"
 
@@ -278,17 +280,25 @@ const checkDueEffect = Effect.fnUntraced(function* (
       previous.detail === null &&
       relayInstanceHealth(target.relayId) === null)
 
+  const vantagesOf = (target: UptimeTarget) =>
+    chooseVantages(target, ownerOf(target.appId), relays, {
+      connected: ({ id }) => relayConnected(id),
+      kilnOwned,
+    })
+
   const due = watched.flatMap((target) => {
     const { intervalSeconds } = timingOf(target.appId)
     const url = checkedUrl(target.url, settingsOf(target.appId))
     const record = records.get(target.appId)
     // What another address did says nothing about this one.
     const previous = record?.url === target.url ? record : null
-    // At once when it's no longer paused, however long it is between checks:
-    // resting counted as one. Otherwise a tick early rather than one late.
+    // At once when it's no longer paused, or covered again, however long it is
+    // between checks: resting counted as one. Otherwise a tick early rather
+    // than one late.
     const isDue =
       !previous ||
       (previous.state === "paused" && !isPaused({ previous, target })) ||
+      (previous.state === "uncovered" && vantagesOf(target) !== null) ||
       startedAt - previous.checkedAt >= intervalSeconds * 1000 - 2_500
     return isDue ? [{ previous, target, url }] : []
   })
@@ -298,16 +308,13 @@ const checkDueEffect = Effect.fnUntraced(function* (
     previous?.state === "up" && previous.failures === 0
   due.sort((left, right) => Number(likelyUp(right)) - Number(likelyUp(left)))
 
-  const connected = relays.filter(({ id }) => relayConnected(id))
+  const uncovered = new Set<string>()
   const asked = new Map<string, Array<UptimeCheck>>()
   for (const app of due) {
     if (isPaused(app)) continue
-    for (const { id } of chooseVantages(
-      app.target,
-      ownerOf(app.target.appId),
-      connected,
-      kilnOwned
-    )) {
+    const vantages = vantagesOf(app.target)
+    if (vantages === null) uncovered.add(app.target.appId)
+    for (const { id } of vantages ?? []) {
       const list = asked.get(id) ?? []
       asked.set(id, list)
       list.push({
@@ -318,20 +325,15 @@ const checkDueEffect = Effect.fnUntraced(function* (
     }
   }
   const answers = new Map<string, Array<UptimeVantage>>()
-  const relayOf = new Map(due.map(({ target }) => [target.appId, target]))
   yield* Effect.forEach(
-    connected.filter(({ id }) => asked.has(id)),
+    relays.filter(({ id }) => asked.has(id)),
     (relay) =>
       askRelayEffect(relay, asked.get(relay.id) ?? []).pipe(
         Effect.map((results) => {
           for (const { id, status: _status, ...result } of results) {
             const seen = answers.get(id) ?? []
             answers.set(id, seen)
-            seen.push({
-              ...result,
-              relayId: relay.id,
-              self: relayOf.get(id)?.relayId === relay.id,
-            })
+            seen.push({ ...result, relayId: relay.id })
           }
         })
       ),
@@ -362,12 +364,22 @@ const checkDueEffect = Effect.fnUntraced(function* (
             relayPaused(target) ? "Its Relay is paused" : null
           ),
         }
-      : nextStanding(
-          previous,
-          judgeCheck(vantages),
-          startedAt,
-          timingOf(target.appId).failures
-        )
+      : uncovered.has(target.appId)
+        ? {
+            counts: { down: 0, up: 0 },
+            standing: restingStanding(
+              "uncovered",
+              previous,
+              startedAt,
+              notCovered
+            ),
+          }
+        : nextStanding(
+            previous,
+            judgeCheck(vantages),
+            startedAt,
+            timingOf(target.appId).failures
+          )
     changed ||= previous?.state !== standing.state
     found.push({
       ...standing,

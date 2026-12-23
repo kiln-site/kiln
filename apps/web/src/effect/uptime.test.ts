@@ -64,7 +64,6 @@ const checked = (
       detail: null,
       latencyMs: counts.latencyMs,
       relayId: "relay0000002",
-      self: false,
       state: "up",
     },
   ],

@@ -29,6 +29,9 @@ const bucketTable = databaseTable("uptime_bucket")
 const settingTable = databaseTable("setting")
 const preferencesKey = "uptime"
 
+/** Why an App nobody may check from outside isn't checked. */
+export const notCovered = "No other Relay can check it"
+
 /** Why an App without a web route isn't checked. */
 export const noDomain = "It has no domain"
 

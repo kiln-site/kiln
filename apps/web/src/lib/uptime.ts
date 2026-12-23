@@ -7,10 +7,11 @@ import { z } from "zod"
  */
 
 /**
- * `unknown` when nothing can tell, as before it was first reached, and
- * `paused` while someone has the App stopped or the Relay paused.
+ * `unknown` when nothing can tell, as before it was first reached, `paused`
+ * while someone has the App stopped or the Relay paused, and `uncovered` for an
+ * App no Relay but its own may check.
  */
-export type UptimeState = "down" | "paused" | "unknown" | "up"
+export type UptimeState = "down" | "paused" | "uncovered" | "unknown" | "up"
 
 /** The least and the most of each number someone can choose. */
 export const uptimeLimits = {
@@ -94,8 +95,6 @@ export interface UptimeVantage {
   detail: string | null
   latencyMs: number | null
   relayId: string
-  /** Whether it's the App's own Relay, for want of another. */
-  self: boolean
   state: "down" | "unknown" | "up"
 }
 

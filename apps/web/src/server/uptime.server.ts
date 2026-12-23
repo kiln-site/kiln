@@ -140,10 +140,7 @@ export async function listUptimeHandler(
             const relay = allRelays.find(({ id }) => id === vantage.relayId)
             return {
               ...vantage,
-              kiln:
-                !vantage.self &&
-                relay !== undefined &&
-                relay.createdBy !== ownerId,
+              kiln: relay !== undefined && relay.createdBy !== ownerId,
               name,
               relayId: name === null ? "" : vantage.relayId,
             }

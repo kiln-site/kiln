@@ -21,8 +21,9 @@ Hearth decides what is due and asks; a Relay only asks the address it's given
 - **From where:** connected Relays of the App's owner other than its own, three
   unless they chose from one to five, the same ones each time so their latency
   compares. Nobody else's Relay is asked. An App without an owner goes by its
-  Relay's. When there is no other, the App's own Relay checks it, which says
-  less: it doesn't leave the host's network.
+  Relay's. The App's own is never asked: it can't tell
+  whether anyone outside its host's network reaches it, and what it can tell, a
+  health check does. An App no other Relay may check is `uncovered`.
 - **Kiln's Relays fill in:** a platform administrator can have a Relay of Kiln's
   own, one an administrator or nobody owns, check for everyone
   (`relay.uptime_pool`, off by default). It's asked only for as many as an
@@ -32,8 +33,7 @@ Hearth decides what is due and asks; a Relay only asks the address it's given
   longer shared.
 - **Opting a Relay out:** someone who may configure a Relay can turn off its
   uptime checks as they pair it or later (`relay.uptime_checks`, on by
-  default). It's then asked about its own Apps at most, when no other Relay
-  can check them. Pairing it again keeps the choice.
+  default). It's then asked about no App. Pairing it again keeps the choice.
 - **How often:** each minute, or every 30 seconds to an hour as the App or its owner says,
   and at once when an App is no longer paused. All Apps
   one Relay checks go in the same requests, 40 to each, four at a time. A Relay
@@ -64,9 +64,14 @@ last two for that App when they're filled in; blank follows its owner's.
 - It is `down` after two such checks in a row, or as many as someone chose, and
   has been since the first of them. Each counts in the hour it was asked. A
   failure that doesn't last counts as nothing.
-- It isn't down before its address answered once. DNS may not be there yet, or
-  a network with one Relay may not reach its own public address. It is
-  `unknown`, and says why.
+- It isn't down before its address answered once: DNS may not be there yet. It
+  is `unknown`, and says why.
+- It is `uncovered` while no Relay but its own may check it: its owner has no
+  other that checks uptime, and none of Kiln's may fill in. That ends an open
+  alert without calling it a recovery. Its owner adds a Relay, lets Kiln's fill
+  in where one is shared, or goes without. When all that may check it are only
+  away, it's `unknown` instead. Covered again, it's checked at once, and
+  goes down if it answered before.
 - One that someone stopped is `paused`, as are the Apps of a Relay this Hearth
   or another one paused, and one without a domain, which isn't shown. That isn't downtime.
 - Only deleting an App, or opting it out, forgets how it stood. Not finding it
