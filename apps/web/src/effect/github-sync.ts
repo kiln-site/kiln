@@ -383,9 +383,12 @@ export const loadGitHubSyncsEffect = Effect.fn("github.syncs.load")(function* (
   return rows.map(publicSync)
 })
 
-/** Auto syncs whose connection gets no webhooks, so Kiln polls them. */
+/**
+ * Auto syncs Kiln polls: those whose connection gets no webhooks, or every
+ * one.
+ */
 export const loadPolledGitHubSyncsEffect = Effect.fn("github.syncs.polled")(
-  function* () {
+  function* (polled: "every" | "unhooked") {
     const database = yield* Database
     const rows = yield* database.queryRows<SyncRow>(
       "github.syncs.polled",
@@ -397,7 +400,7 @@ export const loadPolledGitHubSyncsEffect = Effect.fn("github.syncs.polled")(
          JOIN ${databaseTable("github_connection")} c
            ON c.id = s.connection_id
         WHERE s.auto_sync = 1
-          AND c.webhook_active = 0
+          ${polled === "every" ? "" : "AND c.webhook_active = 0"}
           AND c.installation_id IS NOT NULL
           AND c.suspended = 0`
     )

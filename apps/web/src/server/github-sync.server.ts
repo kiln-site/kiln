@@ -1,6 +1,5 @@
 import { instanceKind, scopeType } from "@workspace/contracts"
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto"
-import { isIP } from "node:net"
 
 import { Effect, Result, Schema } from "effect"
 
@@ -66,6 +65,10 @@ import {
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { resolveDisplayName } from "@/lib/display-name"
 import { betterAuthSecrets, kilnPublicUrl } from "@/lib/environment"
+import {
+  githubCanReach,
+  githubReachesHearth,
+} from "@/lib/github-webhooks.server"
 import { deployPushedAppsEffect } from "@/lib/app-deployments.server"
 import { githubConnectionKey, githubSyncKey } from "@/lib/github-lanes"
 import { exclusive, partKey, shared } from "@/operations/lanes"
@@ -362,7 +365,7 @@ async function sourceViews(
     syncCount: syncCounts.get(connection.id) ?? 0,
     trustedAccounts: trustedAccounts.get(connection.id) ?? [],
     trustMaintainers: connection.trustMaintainers,
-    webhookActive: connection.webhookActive,
+    webhookActive: connection.webhookActive && githubReachesHearth(),
   }))
 }
 
@@ -838,33 +841,6 @@ export const deleteSync = operation<{ id: string }>()({
     }),
   audit: ({ input }) => ({ id: input.id, kind: "github-sync" }),
 })
-
-/**
- * Whether GitHub can deliver webhooks to Hearth: a public HTTPS address.
- * Elsewhere, connections poll for new commits instead.
- */
-export function githubCanReach(url: URL): boolean {
-  if (url.protocol !== "https:") return false
-  const hostname = url.hostname.replace(/^\[|\]$/gu, "").toLowerCase()
-  if (isIP(hostname)) return !privateAddress(hostname)
-  return (
-    hostname.includes(".") &&
-    !/\.(?:local|localhost|internal|lan|home\.arpa|ts\.net)$/u.test(hostname)
-  )
-}
-
-function privateAddress(address: string): boolean {
-  return (
-    /^(?:10|127)\./u.test(address) ||
-    /^192\.168\./u.test(address) ||
-    /^172\.(?:1[6-9]|2\d|3[01])\./u.test(address) ||
-    /^169\.254\./u.test(address) ||
-    /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./u.test(address) ||
-    address === "::1" ||
-    /^f[cd]/u.test(address) ||
-    /^fe80:/u.test(address)
-  )
-}
 
 async function saveInstallation(
   connectionId: string,

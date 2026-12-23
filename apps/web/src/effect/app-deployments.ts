@@ -225,20 +225,22 @@ export const appRunsComposeEffect = Effect.fn("apps.runsCompose")(function* (
 export const loadAutoDeployGitHubSourcesEffect = Effect.fn(
   "apps.github.sources.autoDeploy"
 )(function* (
-  where: { connectionId: string; repositoryId: number } | { polled: true }
+  where:
+    | { connectionId: string; repositoryId: number }
+    /** Those GitHub sends no pushes for, or every one. */
+    | { polled: "every" | "unhooked" }
 ) {
   const database = yield* Database
   const rows =
     "polled" in where
-      ? // Connections GitHub can't deliver pushes to.
-        yield* database.queryRows<SourceRow>(
+      ? yield* database.queryRows<SourceRow>(
           "apps.github.sources.polled",
           `SELECT ${sourceColumns}
              FROM ${sourceTable()}
              JOIN ${databaseTable("github_connection")} connection
                ON connection.id = source.connection_id
             WHERE source.auto_deploy = 1
-              AND connection.webhook_active = 0`
+              ${where.polled === "every" ? "" : "AND connection.webhook_active = 0"}`
         )
       : yield* database.queryRows<SourceRow>(
           "apps.github.sources.pushed",

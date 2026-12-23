@@ -37,6 +37,7 @@ import {
   githubSyncKey,
   githubSyncTargetKey,
 } from "@/lib/github-lanes"
+import { githubReachesHearth } from "@/lib/github-webhooks.server"
 import { outsideOperation } from "@/operations/current"
 import { durableOperation, queueDurableOperation } from "@/operations/durable"
 import { Activity } from "effect/workflow"
@@ -493,11 +494,14 @@ const runQueuedSync = (syncId: string, next: GitHubSyncTrigger) =>
 
 /**
  * Connections created where GitHub can't reach Hearth get no webhooks, so
- * their auto syncs check for a new commit every minute instead.
+ * their auto syncs check for a new commit every minute instead, as every
+ * auto sync does while Kiln's address is one GitHub can't reach.
  */
 export function startGitHubSyncPolling(): void {
   globalThis.kilnGitHubSyncPoller ??= forkAppWorker(
-    loadPolledGitHubSyncsEffect().pipe(
+    Effect.suspend(() =>
+      loadPolledGitHubSyncsEffect(githubReachesHearth() ? "unhooked" : "every")
+    ).pipe(
       Effect.tap((polled) =>
         Effect.sync(() => {
           for (const sync of polled) pollGitHubSync(sync.id)

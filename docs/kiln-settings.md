@@ -103,6 +103,8 @@ moves with it:
   as it does on a first start. Its game servers, Apps and databases keep
   running. One that can't restart just then, during an update for one, is
   named under **Restart to apply** and moves Kiln when it next restarts.
+- **GitHub sources** have their webhooks moved as Hearth starts at the new
+  address (see [GitHub sync](github-sync.md#webhooks-or-polling)).
 - **A Kiln no Relay runs** (Hearth from Compose or another platform) takes
   the address when Hearth next restarts. Its proxy is yours to point there.
 

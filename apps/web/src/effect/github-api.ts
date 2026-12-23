@@ -139,6 +139,10 @@ const ActivitySchema = Schema.Struct({
   after: Schema.String,
 })
 
+const WebhookConfigSchema = Schema.Struct({
+  url: Schema.optionalKey(Schema.String),
+})
+
 const ErrorBodySchema = Schema.Struct({ message: Schema.String })
 const decodeErrorBody = Schema.decodeUnknownOption(ErrorBodySchema)
 
@@ -210,6 +214,40 @@ export const deleteGitHubInstallationEffect = Effect.fn("github.app.uninstall")(
       Schema.Unknown,
       { token: jwt }
     )
+  }
+)
+
+/** Where GitHub sends the app's webhooks. */
+export const getGitHubWebhookUrlEffect = Effect.fn("github.app.webhook.get")(
+  function* (credentials: GitHubAppCredentials) {
+    const jwt = yield* githubAppJwt(credentials)
+    const config = yield* githubRequest(
+      "GET",
+      "/app/hook/config",
+      WebhookConfigSchema,
+      { token: jwt }
+    )
+    return config.url ?? null
+  }
+)
+
+/**
+ * Has GitHub send the app's webhooks to `url` from now on, signed with the
+ * secret Kiln checks them with.
+ */
+export const setGitHubWebhookUrlEffect = Effect.fn("github.app.webhook.set")(
+  function* (
+    credentials: GitHubAppCredentials & { webhookSecret: string | null },
+    url: string
+  ) {
+    const jwt = yield* githubAppJwt(credentials)
+    yield* githubRequest("PATCH", "/app/hook/config", WebhookConfigSchema, {
+      body: {
+        ...(credentials.webhookSecret && { secret: credentials.webhookSecret }),
+        url,
+      },
+      token: jwt,
+    })
   }
 )
 
@@ -609,7 +647,7 @@ const isRetryableRequest = (error: unknown) =>
         error.reason.response.status >= 500)))
 
 function githubRequest<S extends Schema.Constraint>(
-  method: "DELETE" | "GET" | "POST",
+  method: "DELETE" | "GET" | "PATCH" | "POST",
   path: string,
   schema: S,
   options: {

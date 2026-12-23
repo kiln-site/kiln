@@ -7,6 +7,7 @@ import { afterAll, beforeAll, vi } from "vite-plus/test"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { betterAuthSecrets } from "@/lib/environment"
+import { pointGitHubWebhookEffect } from "@/lib/github-webhooks.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRows, selectRows } from "@/test/seed"
 
@@ -88,8 +89,19 @@ const uninstalled = {
 // it. Effect's fetch client keeps the first `fetch` it sees, so the fake is
 // installed once and its answer changes instead.
 let installationOwnerAppId = appId
-const github = vi.fn(async (input: RequestInfo | URL) => {
-  const url = new URL(input instanceof Request ? input.url : String(input))
+// Where the app sends its webhooks, and with what secret.
+let hook = { secret: webhookSecret, url: "https://old.test/api/github/webhook" }
+const github = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  const request = new Request(input, init)
+  const url = new URL(request.url)
+  if (url.pathname === "/app/hook/config") {
+    // As GitHub's repository webhooks do, a change without the secret drops it.
+    if (request.method === "PATCH") {
+      const change = (await request.json()) as { secret?: string; url: string }
+      hook = { secret: change.secret ?? "", url: change.url }
+    }
+    return Response.json({ secret: "********", url: hook.url })
+  }
   if (url.pathname === `/app/installations/${installationId + 1}`) {
     return Response.json({
       account: { login: "someone-else", type: "Organization" },
@@ -112,6 +124,21 @@ afterAll(async () => {
 
 describeMysql("GitHub webhooks", () => {
   layer(TestDatabase)((it) => {
+    it.effect("follow Kiln to its new address, still signed", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* insertConnection
+        vi.stubEnv("KILN_URL", "https://panel.test")
+
+        yield* pointGitHubWebhookEffect(connectionId)
+
+        assert.deepStrictEqual(hook, {
+          secret: webhookSecret,
+          url: "https://panel.test/api/github/webhook",
+        })
+      })
+    )
+
     it.effect("ignores a delivery signed with the wrong secret", () =>
       Effect.gen(function* () {
         yield* resetDatabase
