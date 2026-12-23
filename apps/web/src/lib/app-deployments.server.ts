@@ -39,6 +39,7 @@ import {
   claimImageUpdateEffect,
   loadInstanceUpdateEffect,
 } from "@/effect/instance-updates"
+import { Database } from "@/effect/database"
 import { DatabaseError, ExternalServiceError } from "@/effect/errors"
 import {
   findGitHubBranchActorEffect,
@@ -1637,27 +1638,28 @@ const deployRequest = ({ appId, ...deploy }: DeployPlan["payload"]) => ({
   kind: "app" as const,
 })
 
-// The registry logins the app pulls its images with, read as it's sent and
-// kept nowhere else. One that can't be read says which: without it the app's
-// image would only be reported as missing.
-const appRegistryLogins = Effect.fnUntraced(
+// The app's configuration and the registry logins it pulls its images with,
+// as one save left them, so an old image is never sent with a new login. The
+// logins are read as it's sent and kept nowhere else.
+const configWithLogins = Effect.fnUntraced(
   function* ({ appId, relayId }: { appId: string; relayId: string }) {
-    const opened = yield* openAppRegistryLoginsEffect(relayId, [appId])
-    return yield* Effect.all(
-      (opened.get(appId) ?? []).map(({ login }) => login)
+    const database = yield* Database
+    return yield* database.transaction("app_deploy_config", () =>
+      Effect.gen(function* () {
+        const app = yield* loadAppConfigEffect(relayId, appId)
+        const opened = yield* openAppRegistryLoginsEffect(relayId, [appId])
+        return { app, logins: opened.get(appId) ?? [] }
+      })
     )
   },
-  Effect.mapError((cause) => sendError("registry_login")(cause))
+  Effect.mapError((cause) => sendError("app_config")(cause))
 )
 
 // The payload as it's sent: the app's saved configuration, read now, a
 // token made now to check out its commit, and its registry logins.
 const asSent = (plan: DeployPlan) =>
   Effect.gen(function* () {
-    const app = yield* loadAppConfigEffect(
-      plan.record.relayId,
-      plan.record.appId
-    ).pipe(Effect.mapError(sendError("app_config")))
+    const { app, logins } = yield* configWithLogins(plan.record)
     if (!app) {
       return yield* sendError("app_config")(new Error("App not found"))
     }
@@ -1719,7 +1721,11 @@ const asSent = (plan: DeployPlan) =>
     const { deploymentValues } = yield* Effect.promise(
       () => import("@/server/shared-values.server")
     )
-    const registryLogins = yield* appRegistryLogins(plan.record)
+    // One that can't be read says which: without it the app's image would
+    // only be reported as missing.
+    const registryLogins = yield* Effect.all(
+      logins.map(({ login }) => login)
+    ).pipe(Effect.mapError(sendError("registry_login")))
     const payload = {
       ...plan.payload,
       ...(registryLogins.length > 0 ? { registryLogins } : {}),

@@ -97,6 +97,9 @@ type AppConfigChange = Omit<
 }
 export type SaveNext = "deploy" | "stay"
 
+/** The repository was refused after the rest of the change was saved. */
+class RepositoryNotSavedError extends Error {}
+
 export function useAppConfigSave(
   app: Pick<App, "id" | "permissions" | "relayId">
 ) {
@@ -127,15 +130,23 @@ export function useAppConfigSave(
         },
       })
       if (github) {
-        const saved = await saveAppGitHubSource({
-          data: {
-            ...github,
-            appId: app.id,
-            deploy: next === "deploy",
-            path: github.path.trim(),
-            relayId: app.relayId,
-          },
-        })
+        const saved = await recoverPromise(
+          () =>
+            saveAppGitHubSource({
+              data: {
+                ...github,
+                appId: app.id,
+                deploy: next === "deploy",
+                path: github.path.trim(),
+                relayId: app.relayId,
+              },
+            }),
+          (cause) => {
+            throw new RepositoryNotSavedError(
+              cause instanceof Error ? cause.message : String(cause)
+            )
+          }
+        )
         return { config: saved.config, next }
       }
       if (next === "deploy") await deployAgain(app)
@@ -156,7 +167,19 @@ export function useAppConfigSave(
         })
       }
     },
-    onError: (error) => showAppOperationError("Could not save", error),
+    onError: (error) => {
+      if (!(error instanceof RepositoryNotSavedError)) {
+        showAppOperationError("Could not save", error)
+        return
+      }
+      showAppOperationError(
+        "Your other changes were saved, but not the repository",
+        error
+      )
+      void saved.queryClient.invalidateQueries({
+        queryKey: queryKeys.apps.config(app.relayId, app.id),
+      })
+    },
     onSettled: (_saved, _error, { registryLogins }) => {
       if (registryLogins) {
         void saved.queryClient.invalidateQueries({

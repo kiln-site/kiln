@@ -120,13 +120,15 @@ export const managesLogin = (
 export const listRegistryLoginsEffect = Effect.fn("registryLogins.list")(
   function* (viewer: RegistryLoginViewer) {
     const database = yield* Database
-    const [rows, relays, used] = yield* Effect.all(
+    // Read before the Relays: a login changed in between is then listed with
+    // its old revision, and an edit made from it is refused.
+    const rows = yield* database.queryRows<LoginRow>(
+      "registry_logins",
+      `SELECT id, name, registry, username, all_relays, created_by, updated_at
+         FROM ${logins()} ORDER BY name, id`
+    )
+    const [relays, used] = yield* Effect.all(
       [
-        database.queryRows<LoginRow>(
-          "registry_logins",
-          `SELECT id, name, registry, username, all_relays, created_by, updated_at
-             FROM ${logins()} ORDER BY name, id`
-        ),
         database.queryRows<
           RowDataPacket & { login_id: string; relay_id: string }
         >(
@@ -142,7 +144,7 @@ export const listRegistryLoginsEffect = Effect.fn("registryLogins.list")(
             GROUP BY p.login_id, a.relay_id`
         ),
       ],
-      { concurrency: 3 }
+      { concurrency: 2 }
     )
     const theirs = new Set(viewer.relayIds)
     return rows.flatMap((row): Array<RegistryLoginView> => {
