@@ -11,8 +11,8 @@
  * Execs that stream stdio (database clients, backups, terminals) run over
  * connections Docker upgrades, as `docker exec` does.
  *
- * Pulls read registry credentials from the Docker config file (see
- * `./registry-auth.js`).
+ * Pulls take registry credentials from their caller, or else from the Docker
+ * config file (see `./registry-auth.js`).
  *
  * Containers Relay creates are described in its own terms (see
  * `./docker-container-spec.js`).
@@ -25,6 +25,8 @@ import { type Duplex, PassThrough, type Readable, Writable } from "node:stream"
 import { StringDecoder } from "node:string_decoder"
 import { Bytes, Effect, Predicate, Result, Stream } from "effect"
 import { Tar } from "effect/encoding"
+
+import type { RegistryLogin } from "@workspace/contracts"
 
 import {
   normalizedReference,
@@ -1366,13 +1368,14 @@ export class DockerEngine {
 
   /**
    * Pulls an image, as `docker pull`, with credentials for its registry from
-   * the Docker config file (see `./registry-auth.js`). Each progress
+   * `logins`, or else the Docker config file (`./registry-auth.js`). Each progress
    * message goes to `onLine` the way the CLI printed it without a terminal,
    * ending with the image's full reference.
    */
   pullImage(
     image: string,
     options: {
+      readonly logins?: ReadonlyArray<RegistryLogin> | undefined
       readonly onLine?: (line: string) => void
       readonly timeout?: number
     } = {}
@@ -1387,7 +1390,7 @@ export class DockerEngine {
             reason: cause instanceof Error ? cause.message : String(cause),
           }),
       })
-      const auth = yield* registryAuthHeader(reference)
+      const auth = yield* registryAuthHeader(reference, options.logins)
       const progress = progressReader(options.onLine)
       yield* this.#exchange({
         ...(auth && { headers: { "X-Registry-Auth": auth } }),
@@ -1416,7 +1419,10 @@ export class DockerEngine {
    * the daemon reads it from the registry with the same credentials a pull
    * sends. Docker Hub doesn't count this against its pull limits.
    */
-  distributionDigest(image: string): Effect.Effect<string, DockerEngineError> {
+  distributionDigest(
+    image: string,
+    logins?: ReadonlyArray<RegistryLogin>
+  ): Effect.Effect<string, DockerEngineError> {
     const operation = "GET /distribution/{name}/json"
     return Effect.gen({ self: this }, function* () {
       const reference = yield* Effect.try({
@@ -1428,7 +1434,7 @@ export class DockerEngine {
             reason: cause instanceof Error ? cause.message : String(cause),
           }),
       })
-      const auth = yield* registryAuthHeader(reference)
+      const auth = yield* registryAuthHeader(reference, logins)
       const answer = yield* this.#json<{
         Descriptor?: { digest?: unknown }
       } | null>({

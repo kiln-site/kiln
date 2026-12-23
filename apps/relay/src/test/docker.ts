@@ -269,6 +269,16 @@ export class FakeDocker {
    * it carried (`X-Registry-Auth`, decoded), or null for an anonymous pull.
    */
   readonly pulls = new Map<string, unknown>()
+  /** The only username a registry answers digest lookups for, by host. */
+  readonly allowedLogins = new Map<string, string>()
+  /**
+   * The registry logins each run of buildx or Compose found in its Docker
+   * config, as `username:password` by server.
+   */
+  readonly toolLogins: Array<{
+    logins: Record<string, string>
+    tool: "buildx" | "compose"
+  }> = []
   /** Image config beyond labels, such as `Healthcheck`, by image. */
   readonly imageConfigs = new Map<string, Record<string, unknown>>()
   /** What each tag points at (`docker image tag`), by full reference. */
@@ -342,6 +352,8 @@ export class FakeDocker {
     this.apiVersion = "1.47"
     this.buildCache = []
     this.pulls.clear()
+    this.toolLogins.length = 0
+    this.allowedLogins.clear()
     this.imageConfigs.clear()
     this.imageTags.clear()
     this.#digestImages.clear()
@@ -573,9 +585,15 @@ export class FakeDocker {
   async run(
     executable: string,
     arguments_: ReadonlyArray<string>,
-    _options: CommandOptions = {},
+    options: CommandOptions = {},
     input?: string
   ): Promise<CommandResult> {
+    const tool =
+      posix.basename(executable) === "docker-buildx" ? "buildx" : "compose"
+    if (tool === "buildx" || executable === "docker-compose") {
+      this.toolLogins.push({ logins: await dockerLogins(options.env), tool })
+      await this.#checkpoint(tool, arguments_.join(" "))
+    }
     if (
       posix.basename(executable) === "docker-buildx" &&
       arguments_[0] === "build"
@@ -2256,6 +2274,18 @@ export class FakeDocker {
     ) {
       const [reference = ""] = parameters
       await this.#checkpoint("distribution", reference)
+      const allowed = this.allowedLogins.get(
+        parseImageReference(reference).domain
+      )
+      const auth = headers["x-registry-auth"]
+      if (
+        allowed !== undefined &&
+        (typeof auth !== "string" ||
+          JSON.parse(Buffer.from(auth, "base64").toString("utf8")).username !==
+            allowed)
+      ) {
+        throw new DockerFailure("denied: requested access is denied", 403)
+      }
       const digest = this.#registryDigest(reference)
       this.#digestImages.set(
         digest,
@@ -2796,6 +2826,25 @@ export const fakeDocker = new FakeDocker()
 
 // ------------------------------------------- `./command.js` replacement API
 
+// What Docker's own tools read their registry logins from.
+async function dockerLogins(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<Record<string, string>> {
+  const text = await readFile(
+    join(env.DOCKER_CONFIG ?? "/nonexistent", "config.json"),
+    "utf8"
+  ).catch(() => "{}")
+  const { auths = {} } = JSON.parse(text) as {
+    auths?: Record<string, { auth: string }>
+  }
+  return Object.fromEntries(
+    Object.entries(auths).map(([server, { auth }]) => [
+      server,
+      Buffer.from(auth, "base64").toString("utf8"),
+    ])
+  )
+}
+
 export function command(
   executable: string,
   arguments_: Array<string>,
@@ -2833,12 +2882,18 @@ export async function commandLines(
   executable: string,
   arguments_: ReadonlyArray<string>,
   onLine: (line: string) => void,
-  options: { input?: string; signal?: AbortSignal; timeout?: number } = {}
+  options: {
+    env?: NodeJS.ProcessEnv
+    input?: string
+    signal?: AbortSignal
+    timeout?: number
+  } = {}
 ): Promise<void> {
   const result = await fakeDocker.run(
     executable,
     arguments_,
     {
+      env: options.env,
       maxBuffer: Number.POSITIVE_INFINITY,
       signal: options.signal,
       timeout: options.timeout,

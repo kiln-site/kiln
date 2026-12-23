@@ -225,6 +225,7 @@ import {
   appRouteOwner,
   relayResourceNames,
 } from "./relay-resources.js"
+import { clearRegistryLogins } from "./registry-auth.js"
 import {
   isPlatformHostname,
   platformHostnameClaim,
@@ -846,6 +847,16 @@ const volumes = new RelayVolumes(
   new DockerEngine(config.dockerSocket),
   startupCore.state,
   () => lifecycle.hostDataDirectory()
+)
+// Before anything deploys: a Relay that stopped mid-deployment may have left
+// the registry logins it was using.
+await runRelayEffect(
+  "relay.apps.registryLogins.clear",
+  clearRegistryLogins(config.dataDirectory).pipe(
+    Effect.catch((cause) =>
+      Effect.logError("Could not remove old registry logins", cause)
+    )
+  )
 )
 const apps = new AppDriver(
   config,
@@ -3426,12 +3437,9 @@ async function executeControlRequest(
           recoverPromise(
             () => databases.delete({ ...input, deleteData: true }),
             (cause) => {
-              if (
-                !(
-                  cause instanceof Error &&
-                  cause.message === "Database not found"
-                )
-              )
+              if (!(
+                cause instanceof Error && cause.message === "Database not found"
+              ))
                 throw cause
             }
           )
@@ -3642,9 +3650,10 @@ async function executeControlRequest(
           // An App is asked about the image its config names, or with
           // none about the Brick it runs.
           return apps.checkImages(
-            input.instances.map(({ id, image }) => ({
+            input.instances.map(({ id, image, registryLogins }) => ({
               appId: id,
               image: image ?? null,
+              registryLogins,
             })),
             signal
           )

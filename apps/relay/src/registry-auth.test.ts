@@ -54,4 +54,43 @@ describe("registry credentials for pulls", () => {
     })
     expect(fakeDocker.pulls.get("quay.io/a/b:1")).toBeNull()
   })
+
+  it("finds the Relay's own under another name for Docker Hub", async () => {
+    await login({
+      "registry-1.docker.io": { auth: basic("hub-user", "hub-secret") },
+    })
+
+    await pull("registry-1.docker.io/acme/site:1")
+
+    expect(
+      fakeDocker.pulls.get("registry-1.docker.io/acme/site:1")
+    ).toMatchObject({ username: "hub-user" })
+  })
+
+  it("sends a login given with the pull to its own registry alone, in place of the Relay's", async () => {
+    await login({
+      "ghcr.io": { auth: basic("relay-user", "relay-secret") },
+      "quay.io": { auth: basic("quay-user", "quay-secret") },
+    })
+    const engine = new DockerEngine(await fakeDocker.listen())
+    const logins = [
+      { password: "app:secret", registry: "ghcr.io", username: "app-user" },
+    ]
+    for (const image of [
+      "ghcr.io/a/b:1",
+      "quay.io/a/b:1",
+      "ghcr.io.evil.test/a:1",
+    ])
+      await Effect.runPromise(engine.pullImage(image, { logins }))
+
+    expect(fakeDocker.pulls.get("ghcr.io/a/b:1")).toEqual({
+      password: "app:secret",
+      serveraddress: "ghcr.io",
+      username: "app-user",
+    })
+    expect(fakeDocker.pulls.get("quay.io/a/b:1")).toMatchObject({
+      username: "quay-user",
+    })
+    expect(fakeDocker.pulls.get("ghcr.io.evil.test/a:1")).toBeNull()
+  })
 })
