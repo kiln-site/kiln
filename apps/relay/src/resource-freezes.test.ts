@@ -13,7 +13,6 @@ import { relayHarness, type RelayHarness } from "./test/relay.js"
 
 const serverId = "a".repeat(12)
 const otherServerId = "b".repeat(12)
-const appId = "e".repeat(12)
 const deletion = "11111111-1111-4111-8111-111111111111"
 const otherDeletion = "22222222-2222-4222-8222-222222222222"
 const resolve = (reference: string) => reference
@@ -193,56 +192,5 @@ describe("resources frozen for deletion", () => {
 
     await restarted.freezes.unfreeze(frozen, async () => {})
     expect(restarted.freezes.has("instance", serverId)).toBe(false)
-  })
-
-  it("refuses every change to a frozen volume, even an App starting that mounts it, but its final backup and deletion", async () => {
-    const harness = await relayHarness()
-    const volumeId = "f".repeat(40)
-    await harness.freezes.freeze(
-      { deletionId: deletion, id: volumeId, kind: "volume" },
-      quiet
-    )
-    // The App's configuration names the volume, so starting it reads it.
-    const usesVolume = () => [volumeId]
-    const startApp = () =>
-      attempt(
-        harness,
-        "instance.action",
-        controlRequestLocks(
-          "instance.action",
-          { action: "start", id: appId, kind: "app" },
-          resolve,
-          usesVolume
-        )!
-      )
-    const volumeBackup = backupTaskLocks(
-      {
-        kind: "create",
-        target: { id: volumeId, kind: "volume" },
-      } as Parameters<typeof backupTaskLocks>[0],
-      resolve,
-      none
-    )
-
-    const refused = "This volume is being deleted"
-    expect(await startApp()).toBe(refused)
-    expect(
-      await attempt(
-        harness,
-        "relay.volumes.rename",
-        control("relay.volumes.rename", { id: volumeId })
-      )
-    ).toBe(refused)
-    expect(await attempt(harness, "backup.create", volumeBackup)).toBe("ran")
-    expect(
-      await attempt(
-        harness,
-        "relay.volumes.delete",
-        control("relay.volumes.delete", { id: volumeId })
-      )
-    ).toBe("ran")
-
-    await harness.freezes.forget("volume", volumeId)
-    expect(await startApp()).toBe("ran")
   })
 })

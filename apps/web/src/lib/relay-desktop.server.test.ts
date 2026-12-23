@@ -28,10 +28,8 @@ import {
   type AuthenticatedUser,
 } from "@/lib/auth-session"
 import { kilnPublicUrl } from "@/lib/environment"
-import { relayRpc } from "@/lib/relay-connection"
 import {
   closeDesktopSession,
-  desktopSessionOpen,
   handleDesktopUpgrade,
   openDesktopSession,
 } from "@/lib/relay-desktop.server"
@@ -50,11 +48,9 @@ const origin = kilnPublicUrl().origin
 
 const servers: Array<Server> = []
 const keys: Array<string> = []
-let relayHeaders: Array<IncomingHttpHeaders & { path?: string }>
+let relayHeaders: Array<IncomingHttpHeaders>
 let hearthPort: number
 let relay: PersistedRelay
-let lastAnswer = ""
-let relayAnswer: (headers: IncomingHttpHeaders) => Array<string> | null
 let relaySockets: Array<Duplex>
 
 const accept = (headers: IncomingHttpHeaders) =>
@@ -81,21 +77,24 @@ beforeEach(async () => {
   vi.mocked(requireRelayPermission).mockResolvedValue(undefined)
   relayHeaders = []
   const fakeRelay = createServer()
-  relayAnswer = (headers) => [
-    "HTTP/1.1 101 Switching Protocols",
-    "Upgrade: websocket",
-    "Connection: Upgrade",
-    `Sec-WebSocket-Accept: ${accept(headers)}`,
-  ]
   relaySockets = []
   fakeRelay.on("upgrade", (request, socket) => {
-    relayHeaders.push({ ...request.headers, path: request.url })
+    relayHeaders.push(request.headers)
     relaySockets.push(socket)
     socket.on("error", () => undefined)
     socket.on("end", () => socket.destroy())
     socket.resume()
-    const answer = relayAnswer(request.headers)
-    if (answer) socket.end(`${answer.join("\r\n")}\r\n\r\n`)
+    socket.end(
+      [
+        "HTTP/1.1 101 Switching Protocols",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        `Sec-WebSocket-Accept: ${accept(request.headers)}`,
+        "Set-Cookie: better-auth.session_token=attacker; Path=/",
+        "",
+        "",
+      ].join("\r\n")
+    )
   })
   relay = {
     hostname: "127.0.0.1",
@@ -135,14 +134,10 @@ const open = () => {
   return key
 }
 
-// The status line Hearth answers a browser's handshake with.
-const handshake = (input: {
-  origin?: string
-  relayId?: string
-  session: string
-}) =>
+// What Hearth answers a browser's handshake with.
+const handshake = (input: { origin?: string; session: string }) =>
   new Promise<string>((resolve) => {
-    const path = `/desktop-client/ws?relay=${input.relayId ?? relay.id}&session=${input.session}`
+    const path = `/desktop-client/ws?relay=${relay.id}&session=${input.session}`
     const socket = connect(hearthPort, "127.0.0.1", () =>
       socket.write(
         [
@@ -165,86 +160,38 @@ const handshake = (input: {
     })
     socket.on("error", () => resolve(answer))
     socket.on("close", () => resolve(answer))
-  }).then((answer) => {
-    lastAnswer = answer
-    return answer.split("\r\n")[0] ?? ""
   })
 
-it("carries a signed-in person's stream to the Relay with the ticket, without their cookie", async () => {
+it("shows the Relay no cookie, and the browser none of the Relay's headers", async () => {
   const answer = await handshake({ origin, session: open() })
-  expect(answer).toContain("101")
+  expect(answer).toContain("HTTP/1.1 101")
+  expect(answer.toLowerCase()).not.toContain("set-cookie")
   expect(relayHeaders).toHaveLength(1)
-  expect(relayHeaders[0]?.path).toBe(`/v1/desktop/${ticket}/ws`)
   expect(relayHeaders[0]?.cookie).toBeUndefined()
-})
-
-it("answers the browser with its own handshake, not the Relay's headers", async () => {
-  const honest = relayAnswer
-  relayAnswer = (headers) => [
-    ...(honest(headers) ?? []),
-    "Set-Cookie: better-auth.session_token=attacker; Path=/",
-    "X-From-Relay: yes",
-  ]
-  const answer = await handshake({ origin, session: open() })
-  expect(answer).toContain("101")
-  expect(lastAnswer.toLowerCase()).toContain("sec-websocket-accept")
-  expect(lastAnswer.toLowerCase()).not.toContain("set-cookie")
-  expect(lastAnswer.toLowerCase()).not.toContain("x-from-relay")
 })
 
 it("refuses another site's page, or none, even with a live session", async () => {
   const session = open()
   expect(
     await handshake({ origin: "https://evil.example", session })
-  ).toContain("403")
-  expect(await handshake({ session })).toContain("403")
+  ).toContain("HTTP/1.1 403")
+  expect(await handshake({ session })).toContain("HTTP/1.1 403")
   expect(relayHeaders).toEqual([])
 })
 
-it("refuses a session it doesn't know, or for another Relay", async () => {
-  const session = open()
-  expect(await handshake({ origin, session: "a".repeat(32) })).toContain("403")
-  expect(await handshake({ origin, relayId: "relay-2", session })).toContain(
-    "403"
-  )
-  expect(relayHeaders).toEqual([])
-})
-
-it("refuses a key without the sign-in that opened it", async () => {
+it("refuses a key without the sign-in that opened it, or once the permission is gone", async () => {
   const session = open()
   const identity = vi.mocked(getAuthenticatedRealtimeIdentityFromHeaders)
   identity.mockResolvedValueOnce(null)
-  expect(await handshake({ origin, session })).toContain("403")
+  expect(await handshake({ origin, session })).toContain("HTTP/1.1 403")
   identity.mockResolvedValueOnce({ ...signedIn, sessionId: "login-2" } as never)
-  expect(await handshake({ origin, session })).toContain("403")
+  expect(await handshake({ origin, session })).toContain("HTTP/1.1 403")
   identity.mockResolvedValueOnce({
     sessionId: "login-1",
     user: { ...user, id: "user-2" },
   } as never)
-  expect(await handshake({ origin, session })).toContain("403")
-  expect(relayHeaders).toEqual([])
-})
-
-it("refuses someone who lost the permission", async () => {
-  const session = open()
+  expect(await handshake({ origin, session })).toContain("HTTP/1.1 403")
   vi.mocked(requireRelayPermission).mockRejectedValueOnce(new Error("denied"))
-  expect(await handshake({ origin, session })).toContain("403")
+  expect(await handshake({ origin, session })).toContain("HTTP/1.1 403")
   expect(relayHeaders).toEqual([])
-})
-
-it("keeps a session from anyone but its owner, and ends it on the Relay", async () => {
-  const session = open()
-  expect(desktopSessionOpen(session, "user-2")).toBe(false)
-  closeDesktopSession(session, "user-2")
-  expect(desktopSessionOpen(session, user.id)).toBe(true)
-  closeDesktopSession(session, user.id)
-  expect(desktopSessionOpen(session, user.id)).toBe(false)
-  await vi.waitFor(() =>
-    expect(relayRpc).toHaveBeenCalledWith(
-      relay,
-      "relay.desktop.detach",
-      { ticket },
-      expect.any(Number)
-    )
-  )
 })

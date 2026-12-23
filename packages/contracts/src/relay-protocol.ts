@@ -977,8 +977,7 @@ export const relayRefusalOf = (
     ? relayRefusals[code as keyof typeof relayRefusals]
     : null
 export type RelayControlEvent = typeof RelayControlEventSchema.Type
-export type RelayControlClientMessage =
-  typeof RelayControlClientMessageSchema.Type
+
 export type RelayControlServerMessage =
   typeof RelayControlServerMessageSchema.Type
 

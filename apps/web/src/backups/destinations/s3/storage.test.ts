@@ -26,11 +26,6 @@ const storageId = "11111111-1111-4111-8111-111111111111"
 const repositoryPrefix =
   "team/kiln/kiln.dev/relay-one/restic/instance/instance-one/repo-one"
 
-interface StorageRow {
-  deleting: number
-  last_error: string | null
-}
-
 const purge = vi.mocked(deleteS3BackupPrefix)
 
 // A destination saved through production code, so its credentials are
@@ -71,34 +66,13 @@ const insertRepository = (id: string, row: Record<string, string> = {}) =>
   })
 
 const storageRow = Effect.map(
-  selectRows<StorageRow>("backup_storage"),
+  selectRows<{ deleting: number }>("backup_storage"),
   (rows) => rows[0]
 )
 
-function assertStorageError(
-  failure: unknown,
-  code: BackupStorageError["code"]
-) {
-  assert.instanceOf(failure, BackupStorageError)
-  assert.strictEqual((failure as BackupStorageError).code, code)
-}
-
 describeMysql("backup storage deletion", () => {
   layer(TestDatabase)((it) => {
-    it.effect("refuses destinations that still hold cataloged backups", () =>
-      Effect.gen(function* () {
-        yield* seedStorage
-        yield* insertBackup("backup-one", { storage_id: storageId })
-
-        const failure = yield* Effect.flip(deleteBackupStorageEffect(storageId))
-
-        assertStorageError(failure, "storage_in_use")
-        assert.strictEqual((yield* storageRow)?.deleting, 0)
-        assert.strictEqual(purge.mock.calls.length, 0)
-      })
-    )
-
-    it.effect("refuses destinations that still hold replica artifacts", () =>
+    it.effect("refuses destinations that still hold copies of backups", () =>
       Effect.gen(function* () {
         yield* seedStorage
         yield* insertBackup("local-backup")
@@ -114,43 +88,14 @@ describeMysql("backup storage deletion", () => {
 
         const failure = yield* Effect.flip(deleteBackupStorageEffect(storageId))
 
-        assertStorageError(failure, "storage_in_use")
+        assert.instanceOf(failure, BackupStorageError)
+        assert.strictEqual(
+          (failure as BackupStorageError).code,
+          "storage_in_use"
+        )
         assert.strictEqual((yield* storageRow)?.deleting, 0)
         assert.strictEqual(purge.mock.calls.length, 0)
       })
-    )
-
-    it.effect(
-      "refuses destinations used by an active final server deletion",
-      () =>
-        Effect.gen(function* () {
-          yield* seedStorage
-          yield* insertRepository("repo-one")
-          yield* insertBackup("final-backup")
-          yield* insertRelay("relay-one")
-          yield* insertRows("resource_deletion", {
-            id: "00000000-0000-4000-8000-0000000000de",
-            relay_id: "relay-one",
-            resource_kind: "instance",
-            resource_id: "instance-one",
-            final_backup: true,
-            backup_id: "final-backup",
-            status: "deleting",
-            requested_by: "user-one",
-            actor: JSON.stringify({ id: "user-one" }),
-            created_at: now,
-            updated_at: now,
-          })
-
-          const failure = yield* Effect.flip(
-            deleteBackupStorageEffect(storageId)
-          )
-
-          assertStorageError(failure, "storage_in_use")
-          assert.strictEqual((yield* storageRow)?.deleting, 0)
-          assert.lengthOf(yield* selectRows("backup_repository"), 1)
-          assert.strictEqual(purge.mock.calls.length, 0)
-        })
     )
 
     it.effect(

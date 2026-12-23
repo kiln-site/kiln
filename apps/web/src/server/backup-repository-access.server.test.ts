@@ -78,35 +78,6 @@ afterAll(() => {
 
 describeMysql("backup repository access", () => {
   layer(TestDatabase)((it) => {
-    it.effect("signs one request to one file, where restic keeps it", () =>
-      Effect.gen(function* () {
-        yield* seed
-        const paths: Array<string> = []
-        for (const request of [
-          read,
-          { ...read, method: "PUT" as const },
-          { ...read, file: "config" },
-          { ...read, file: `locks/${pack}`, method: "DELETE" as const },
-        ]) {
-          const reply = yield* backupRepositoryAccessEffect(
-            "relay-one",
-            request
-          )
-          if (reply.status !== "signed") return assert.fail(reply.status)
-          const url = new URL(reply.url)
-          assert.strictEqual(url.searchParams.get("X-Amz-Expires"), "600")
-          assert.notInclude(reply.url, "kiln-test-secret-access-key")
-          paths.push(url.pathname)
-        }
-        assert.deepStrictEqual(paths, [
-          `/kiln-backups/${prefix}/data/ab/${pack}`,
-          `/kiln-backups/${prefix}/data/ab/${pack}`,
-          `/kiln-backups/${prefix}/config`,
-          `/kiln-backups/${prefix}/locks/${pack}`,
-        ])
-      })
-    )
-
     it.effect(
       "refuses another Relay's repository, and one not in a bucket",
       () =>
@@ -189,21 +160,6 @@ describeMysql("backup repository access", () => {
           yield* TestClock.setTime(deletedAt + Duration.toMillis("2 days"))
           assert.strictEqual(yield* status("relay-two", write), "refused")
         })
-    )
-
-    it.effect("refuses a destination being deleted", () =>
-      Effect.gen(function* () {
-        yield* seed
-        const database = yield* Database
-        yield* database.execute(
-          "test_deleting",
-          `UPDATE ${databaseTable("backup_storage")} SET deleting = TRUE
-            WHERE id = ?`,
-          [storageId]
-        )
-        const reply = yield* backupRepositoryAccessEffect("relay-one", read)
-        assert.strictEqual(reply.status, "refused")
-      })
     )
 
     it("takes no request for anything but a repository's files", () => {

@@ -42,11 +42,6 @@ function documentFormat(document: unknown): unknown {
     : undefined
 }
 
-/** A v1 recipe as the v2 recipe that runs the same thing. */
-export function brickRecipeFromV1(recipe: BrickRecipeV1): BrickRecipe {
-  return brickRecipeSchema.parse(convertedFromV1(recipe))
-}
-
 // Which Java each release needs was written into Kiln for these four Bricks,
 // keyed by their ID. A v2 Brick says it in `suggest`; a converted one gets
 // the rules Kiln used. They are a record of what v1 did, not a list to keep

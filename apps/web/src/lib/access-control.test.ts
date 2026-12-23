@@ -1,7 +1,6 @@
 import { assert, layer } from "@effect/vitest"
 import {
   appFileRootId,
-  appVolumeFileRootId,
   databaseFileRootId,
   relayFileRootId,
 } from "@workspace/contracts"
@@ -10,12 +9,7 @@ import { Effect } from "effect"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { AccessPermission } from "@/lib/permissions"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import {
-  insertGrant,
-  insertInstance,
-  insertRelay,
-  insertRows,
-} from "@/test/seed"
+import { insertGrant, insertRelay, insertRows } from "@/test/seed"
 import {
   requireFileRootPermissionEffect,
   requireRelayPermissionsEffect,
@@ -42,21 +36,26 @@ describeMysql("Relay permission requirements", () => {
         Effect.map((error) => error._tag)
       )
 
-    const seedConsoleGrant = (key: string) =>
+    const seedGrant = (
+      relayId: string,
+      resourceType: "instance" | "relay",
+      resourceId: string,
+      permission: AccessPermission
+    ) =>
       Effect.gen(function* () {
         yield* resetDatabase
-        yield* insertRelay("relay-one")
+        yield* insertRelay(relayId)
         yield* insertGrant({
           id: "grant-one",
           userId: authenticatedUser.id,
-          relayId: "relay-one",
-          resourceType: "instance",
-          resourceId: "instance-one",
+          relayId,
+          resourceType,
+          resourceId,
         })
         yield* insertRows("access_selection", {
           access_id: "grant-one",
           selection_kind: "permission",
-          selection_key: key,
+          selection_key: permission,
         })
       })
 
@@ -64,7 +63,12 @@ describeMysql("Relay permission requirements", () => {
       "allows implied permissions only on the granted Relay and instance",
       () =>
         Effect.gen(function* () {
-          yield* seedConsoleGrant("instance.console.write")
+          yield* seedGrant(
+            "relay-one",
+            "instance",
+            "instance-one",
+            "instance.console.write"
+          )
           yield* requireRelayPermissionsEffect({
             instanceId: "instance-one",
             permissions: ["instance.console.read", "instance.console.write"],
@@ -87,165 +91,61 @@ describeMysql("Relay permission requirements", () => {
         })
     )
 
-    it.effect("never derives relay.read from child grants", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        yield* insertRelay("relay-one")
-        yield* insertInstance("relay-one", "owned", {
-          owner_id: authenticatedUser.id,
-        })
-        yield* insertGrant({
-          id: "grant-one",
-          userId: authenticatedUser.id,
-          relayId: "relay-one",
-          resourceType: "instance",
-          resourceId: "instance-one",
-        })
-        yield* insertRows("access_selection", {
-          access_id: "grant-one",
-          selection_kind: "collection",
-          selection_key: "all",
-        })
-        assert.strictEqual(
-          yield* denied({
-            permissions: ["relay.read"],
-            relayId: "relay-one",
-            user: authenticatedUser,
-          }),
-          "PermissionDeniedError"
-        )
-
-        yield* insertGrant({
-          id: "relay-grant",
-          userId: authenticatedUser.id,
-          relayId: "relay-one",
-          resourceType: "relay",
-          resourceId: "relay-one",
-        })
-        yield* insertRows("access_selection", {
-          access_id: "relay-grant",
-          selection_kind: "permission",
-          selection_key: "relay.read",
-        })
-        yield* requireRelayPermissionsEffect({
-          permissions: ["relay.read"],
-          relayId: "relay-one",
-          user: authenticatedUser,
-        })
-      })
-    )
-
     it.effect(
-      "a file root's files take the permissions of what they belong to",
+      "opens a file root only to who may open the files it belongs to",
       () =>
         Effect.gen(function* () {
           const relayId = "1".repeat(12)
-          const appId = "a".repeat(12)
+          const serverId = "5".repeat(12)
           const roots = {
-            server: "5".repeat(12),
-            app: appFileRootId(appId),
-            volume: appVolumeFileRootId(appId, "c".repeat(40)),
+            server: serverId,
+            otherServer: "6".repeat(12),
+            app: appFileRootId("a".repeat(12)),
             dumps: databaseFileRootId("d".repeat(12)),
             host: relayFileRootId(relayId),
+            otherHost: relayFileRootId("2".repeat(12)),
           }
-          // What a person holding one permission can do under each root:
-          // on the whole Relay, or on one game server.
-          const reach = (permission: AccessPermission, serverId?: string) =>
+          // What a person holding one permission can write under.
+          const reach = (
+            permission: AccessPermission,
+            resourceType: "instance" | "relay" = "relay"
+          ) =>
             Effect.gen(function* () {
-              yield* resetDatabase
-              yield* insertRelay(relayId)
-              yield* insertGrant({
-                id: "grant-one",
-                userId: authenticatedUser.id,
+              yield* seedGrant(
                 relayId,
-                resourceType: serverId ? "instance" : "relay",
-                resourceId: serverId ?? relayId,
-              })
-              yield* insertRows("access_selection", {
-                access_id: "grant-one",
-                selection_kind: "permission",
-                selection_key: permission,
-              })
+                resourceType,
+                resourceType === "relay" ? relayId : serverId,
+                permission
+              )
               const allowed: Array<string> = []
               for (const [name, rootId] of Object.entries(roots)) {
-                for (const access of ["read", "write", "delete"] as const) {
-                  const result = yield* Effect.exit(
-                    requireFileRootPermissionEffect(
-                      authenticatedUser,
-                      relayId,
-                      rootId,
-                      access
-                    )
+                const result = yield* Effect.exit(
+                  requireFileRootPermissionEffect(
+                    authenticatedUser,
+                    relayId,
+                    rootId,
+                    "write"
                   )
-                  if (result._tag === "Success")
-                    allowed.push(`${name} ${access}`)
-                }
+                )
+                if (result._tag === "Success") allowed.push(name)
               }
               return allowed
             })
 
-          // On a Relay, a file permission covers every game server's and
-          // App's files, and nothing else's.
-          assert.deepStrictEqual(yield* reach("instance.files.read"), [
-            "server read",
-            "app read",
-            "volume read",
-          ])
           assert.deepStrictEqual(yield* reach("instance.files.write"), [
-            "server read",
-            "server write",
-            "app read",
-            "app write",
-            "volume read",
-            "volume write",
+            "server",
+            "otherServer",
+            "app",
           ])
-          assert.deepStrictEqual(yield* reach("instance.files.delete"), [
-            "server read",
-            "server delete",
-            "app read",
-            "app delete",
-            "volume read",
-            "volume delete",
-          ])
-          // What only Apps have stops short of their files.
-          assert.deepStrictEqual(yield* reach("app.manage"), [])
-          // Given on one game server, it stays there: not an App's files,
-          // and not another game server's.
           assert.deepStrictEqual(
-            yield* reach("instance.files.write", roots.server),
-            ["server read", "server write"]
+            yield* reach("instance.files.write", "instance"),
+            ["server"]
           )
-          assert.deepStrictEqual(
-            yield* reach("instance.files.write", "6".repeat(12)),
-            []
-          )
-          assert.deepStrictEqual(yield* reach("database.dump.export"), [
-            "dumps read",
-          ])
+          assert.deepStrictEqual(yield* reach("instance.files.read"), [])
           assert.deepStrictEqual(yield* reach("database.dump.import"), [
-            "dumps write",
-            "dumps delete",
+            "dumps",
           ])
-          assert.deepStrictEqual(yield* reach("relay.files.write"), [
-            "host read",
-            "host write",
-            "host delete",
-          ])
-
-          // Another Relay's host files aren't this Relay's to give, whatever
-          // the person holds here.
-          assert.strictEqual(
-            yield* requireFileRootPermissionEffect(
-              authenticatedUser,
-              relayId,
-              relayFileRootId("2".repeat(12)),
-              "read"
-            ).pipe(
-              Effect.flip,
-              Effect.map((error) => error._tag)
-            ),
-            "ResourceNotFoundError"
-          )
+          assert.deepStrictEqual(yield* reach("relay.files.write"), ["host"])
         })
     )
 

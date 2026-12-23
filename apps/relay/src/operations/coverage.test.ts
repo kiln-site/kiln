@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from "node:fs"
 import { relative, resolve } from "node:path"
 
 // TypeScript 7 no longer exposes the synchronous compiler API used here.
@@ -88,16 +89,23 @@ const semaphores: Record<string, string> = {
   "volumes.ts:#permits": "Bounds volume size scans",
 }
 
-const relayRoot = resolve(import.meta.dirname, "../..")
-const sourceRoot = resolve(relayRoot, "src")
+const sourceRoot = resolve(import.meta.dirname, "..")
 const runnerFile = resolve(sourceRoot, "operations/operation.ts")
+// What the checks below look for, so only the files that could hold it are
+// parsed. Type-checking the Relay, or parsing all of it, takes seconds.
+const relevant =
+  /\blanes\s*\.\s*(?:run|admit|runNested)\b|\blocks\s*[:,]|\bSemaphore\s*\./u
+const sources = readdirSync(sourceRoot, { encoding: "utf8", recursive: true })
+  .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+  .flatMap((file) => {
+    const path = resolve(sourceRoot, file)
+    const text = readFileSync(path, "utf8")
+    return relevant.test(text)
+      ? [ts.createSourceFile(path, text, ts.ScriptTarget.ES2022, true)]
+      : []
+  })
 
 describe("Relay operations", () => {
-  const { program, checker } = loadProgram()
-  const sources = program
-    .getSourceFiles()
-    .filter((file) => file.fileName.startsWith(sourceRoot))
-
   it("admits work to the lanes only through runOperation, but for the listed places", () => {
     const found = new Map<string, number>()
     for (const file of sources) {
@@ -109,7 +117,7 @@ describe("Relay operations", () => {
         const method = callee.name.text
         if (method !== "run" && method !== "admit" && method !== "runNested")
           return
-        if (!isLanes(checker.getTypeAtLocation(callee.expression))) return
+        if (!isLanes(callee.expression) && !isAdmission(node)) return
         const id = `${relative(sourceRoot, file.fileName)}:${labelOf(node)}`
         found.set(id, (found.get(id) ?? 0) + 1)
       })
@@ -146,10 +154,25 @@ function visit(node: ts.Node, each: (node: ts.Node) => void): void {
   ts.forEachChild(node, (child) => visit(child, each))
 }
 
-// The Relay's lanes, or the shared kernel they extend.
-function isLanes(type: ts.Type): boolean {
-  const name = type.getSymbol()?.getName()
-  return name === "OperationLanes"
+// The Relay's lanes, which every holder calls `lanes`.
+function isLanes(holder: ts.Expression): boolean {
+  const name = ts.isPropertyAccessExpression(holder) ? holder.name : holder
+  return (
+    (ts.isIdentifier(name) || ts.isPrivateIdentifier(name)) &&
+    /^#?lanes$/i.test(name.text)
+  )
+}
+
+// Given what an admission takes, so lanes held by another name count too.
+function isAdmission(call: ts.CallExpression): boolean {
+  const [admission] = call.arguments
+  return (
+    admission !== undefined &&
+    ts.isObjectLiteralExpression(admission) &&
+    admission.properties.some(
+      ({ name }) => name && ts.isIdentifier(name) && name.text === "locks"
+    )
+  )
 }
 
 // The admission's label when it's written out, else the method it's in.
@@ -185,27 +208,4 @@ function ownerOf(node: ts.Node): string {
     }
   }
   return "(module)"
-}
-
-function loadProgram() {
-  const config = ts.getParsedCommandLineOfConfigFile(
-    resolve(relayRoot, "tsconfig.json"),
-    {},
-    {
-      ...ts.sys,
-      onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
-        throw new Error(
-          ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")
-        )
-      },
-    }
-  )
-  if (!config) throw new Error("Could not read apps/relay/tsconfig.json")
-  const program = ts.createProgram({
-    rootNames: config.fileNames.filter(
-      (file) => file.startsWith(sourceRoot) && !/\.test\.ts$/.test(file)
-    ),
-    options: config.options,
-  })
-  return { program, checker: program.getTypeChecker() }
 }

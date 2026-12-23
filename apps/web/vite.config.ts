@@ -15,7 +15,6 @@ import viteReact from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 
 import { emailTheme } from "./scripts/email-theme"
-import { EvenShards } from "./scripts/test-shards"
 
 const repositoryRoot = resolve(import.meta.dirname, "../..")
 const release = JSON.parse(
@@ -231,15 +230,21 @@ const config = defineConfig(({ command, mode }) => {
           extends: true,
           test: { name: "unit", include: testFiles, exclude: mysqlTestFiles },
         },
-        { extends: true, test: { name: "mysql", include: mysqlTestFiles } },
+        {
+          extends: true,
+          test: {
+            name: "mysql",
+            include: mysqlTestFiles,
+            globalSetup: ["src/test/global-setup.ts"],
+          },
+        },
       ],
-      sequence: { sequencer: EvenShards },
       setupFiles: ["src/test/setup.ts"],
       // Worker threads start faster than forked processes.
       pool: "threads",
       // These only catch hangs. Tests share the box's MySQL with every other
       // stack and test run, so the same test can take many times as long
-      // while they're busy, and building a fresh per-worker database most of
+      // while they're busy, and copying a fresh per-worker database most of
       // all.
       testTimeout: 60_000,
       hookTimeout: 300_000,

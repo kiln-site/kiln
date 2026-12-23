@@ -44,7 +44,7 @@ jobs:
               ':!apps/bricks/current.yml' ':!apps/bricks/index.yml' \
               ':!apps/bricks/current/**' ':!apps/bricks/versions/**' \
               ':!apps/bricks/icons/**' ':!apps/bricks/docs/**' ':!apps/bricks/*.md' \
-              ':!apps/bricks/tests/**' ':!apps/relay/src/bricks.test.ts' ':!apps/web/src/lib/*-catalog.test.ts'; then
+              ':!apps/bricks/tests/**'; then
               release=false
             fi
           fi

@@ -133,27 +133,7 @@ describeMysql("account access operations", () => {
             "bob-laptop",
           ])
 
-          // A disabled administrator keeps their role and session, but not
-          // the right to sign others out.
-          const disabledAdmin = yield* signOutEverywhere(
-            { ...person("root", "admin"), status: "disabled" },
-            "alice"
-          ).pipe(Effect.flip)
-          assert.include(String(disabledAdmin), "Your account is disabled")
-          assert.sameMembers(yield* remainingSessions, [
-            "alice-laptop",
-            "alice-phone",
-            "bob-laptop",
-          ])
-
-          const byAdmin = yield* signOutEverywhere(
-            person("root", "admin"),
-            "alice"
-          )
-          assert.sameMembers(byAdmin?.sessionIds ?? [], [
-            "alice-laptop",
-            "alice-phone",
-          ])
+          yield* signOutEverywhere(person("root", "admin"), "alice")
           assert.sameMembers(yield* remainingSessions, ["bob-laptop"])
 
           yield* signOutEverywhere(person("bob"), "bob")

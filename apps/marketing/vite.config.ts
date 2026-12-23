@@ -23,8 +23,6 @@ const config = defineConfig(({ command }) => ({
         dependsOn: [{ task: "build", from: "dependencies" }],
         cache: { env: ["GITHUB_SHA", "SOURCE_COMMIT"] },
       },
-      // Tests read the workspace packages' source, so nothing is built first.
-      test: { command: "vp test run" },
       typecheck: {
         command: "node ../../scripts/typecheck.mjs",
         dependsOn: [{ task: "build", from: "dependencies" }],

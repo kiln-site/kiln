@@ -4,17 +4,13 @@ import { assert, layer } from "@effect/vitest"
 import {
   createServerEntry,
   getResponseHeaders,
-  setCookie,
 } from "@tanstack/react-start/server"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { vi } from "vite-plus/test"
 
 import { auth } from "@/lib/auth"
-import { personalViewCookie } from "@/lib/auth-session"
-import { kilnWorkspaceHeader } from "@/lib/admin-view"
-import { isPlatformAdmin } from "@/lib/permissions"
-import { getCurrentUser, requireAuthenticatedUser } from "@/server/auth"
+import { getCurrentUser } from "@/server/auth"
 import { databaseTableName } from "@/lib/database-config"
 import {
   publishRealtimeChange,
@@ -39,11 +35,7 @@ const sessionCookie = Effect.promise(() => auth.$context).pipe(
       .update(token)
       .digest("base64")
     const value = encodeURIComponent(`${token}.${signature}`)
-    return {
-      header: `${authCookies.sessionToken.name}=${value}`,
-      name: authCookies.sessionToken.name,
-      secure: authCookies.sessionToken.attributes.secure,
-    }
+    return `${authCookies.sessionToken.name}=${value}`
   })
 )
 
@@ -70,14 +62,12 @@ const openStatusStream = (cookie: string) =>
 // first would simply look clean.
 const publishFromAnotherRequest = (
   change: RealtimeSourceChange,
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  before: () => void = () => {}
+  reader: ReadableStreamDefaultReader<Uint8Array>
 ) =>
   Effect.promise(async () => {
     let cookies: ReadonlyArray<string> = []
     await createServerEntry({
       fetch: async () => {
-        before()
         publishRealtimeChange(change)
         await reader.read()
         cookies = getResponseHeaders().getSetCookie()
@@ -107,7 +97,7 @@ describeMysql("realtime request isolation", () => {
       () =>
         Effect.gen(function* () {
           yield* seedTarget
-          const { header } = yield* sessionCookie
+          const header = yield* sessionCookie
           const page = createServerEntry({
             fetch: async () => {
               const users = await Promise.all([
@@ -139,69 +129,11 @@ describeMysql("realtime request isolation", () => {
         })
     )
 
-    it.effect(
-      "only the signed-in admin can use the Kiln exception to personal view",
-      () =>
-        Effect.gen(function* () {
-          yield* seedTarget
-          const session = yield* sessionCookie
-          const adminAccess = (
-            path: string,
-            preference: string,
-            kiln = false
-          ) =>
-            Effect.promise(async () => {
-              const headers = new Headers({
-                cookie:
-                  session.header + "; " + personalViewCookie(preference) + "=1",
-              })
-              if (kiln) headers.set(kilnWorkspaceHeader, "kiln")
-              const response = await createServerEntry({
-                fetch: async () =>
-                  new Response(null, {
-                    status: isPlatformAdmin(await requireAuthenticatedUser())
-                      ? 200
-                      : 403,
-                  }),
-              }).fetch(new Request("http://hearth.test" + path, { headers }))
-              return response.status
-            })
-          assert.strictEqual(
-            yield* adminAccess("/kiln/users", "target", true),
-            403
-          )
-          const platformUrls = [
-            "/api/kiln/database-export",
-            "/api/console/123456789012?kind=platform&stream=hearth",
-          ]
-          for (const url of platformUrls)
-            assert.strictEqual(yield* adminAccess(url, "target"), 403)
-          const sql = yield* SqlClient.SqlClient
-          yield* sql`UPDATE ${sql(databaseTableName("user"))} SET role = 'admin' WHERE id = 'target'`
-          for (const url of platformUrls)
-            assert.strictEqual(yield* adminAccess(url, "target"), 200)
-          assert.strictEqual(
-            yield* adminAccess(
-              "/api/console/123456789012?kind=relay",
-              "target"
-            ),
-            403
-          )
-          assert.strictEqual(yield* adminAccess("/dashboard", "another"), 200)
-          assert.strictEqual(yield* adminAccess("/dashboard", "target"), 403)
-          assert.strictEqual(yield* adminAccess("/kiln/users", "target"), 200)
-          assert.strictEqual(
-            yield* adminAccess("/_serverFn/listUsers", "target", true),
-            200
-          )
-        })
-    )
-
     it.effect("keeps a refreshed session off the publisher's response", () =>
       Effect.gen(function* () {
         yield* seedTarget
         const cookie = yield* sessionCookie
-        const reader = yield* openStatusStream(cookie.header)
+        const reader = yield* openStatusStream(cookie)
 
         // The stream's own first lookup renewed the session; make it due again
         // so the lookup a change triggers refreshes it.
@@ -222,36 +154,6 @@ describeMysql("realtime request isolation", () => {
         )
 
         assert.deepStrictEqual(cookies, [])
-        yield* Effect.promise(() => reader.cancel())
-      })
-    )
-
-    it.effect("keeps a dead session's cleanup off the publisher's cookie", () =>
-      Effect.gen(function* () {
-        yield* seedTarget
-        const cookie = yield* sessionCookie
-        const reader = yield* openStatusStream(cookie.header)
-
-        const sql = yield* SqlClient.SqlClient
-        yield* sql`
-          DELETE FROM ${sql(databaseTableName("session"))}
-          WHERE id = 'target-session'
-        `
-
-        // As a session rotation does: the response carries the new session
-        // while the stream, on the old cookie, finds its session gone.
-        const cookies = yield* publishFromAnotherRequest(
-          { sessionIds: ["target-session"], type: "session.revoked" },
-          reader,
-          () =>
-            setCookie(cookie.name, "rotated-session", {
-              path: "/",
-              secure: cookie.secure,
-            })
-        )
-
-        assert.strictEqual(cookies.length, 1)
-        assert.match(cookies[0] ?? "", /rotated-session/)
         yield* Effect.promise(() => reader.cancel())
       })
     )

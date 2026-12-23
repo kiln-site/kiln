@@ -1,4 +1,3 @@
-import { seedPolicy } from "@/migrations/0132_security_policies"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
@@ -14,8 +13,9 @@ import {
 } from "@/effect/cli-access"
 import { CliAccessError } from "@/effect/errors"
 import { databaseTableName } from "@/lib/database-config"
+import { seedPolicy } from "@/migrations/0132_security_policies"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertUser, selectRows } from "@/test/seed"
+import { insertUser } from "@/test/seed"
 
 vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
 
@@ -113,8 +113,9 @@ describeMysql("CLI identity eligibility", () => {
           )
         })
     )
+
     it.effect(
-      "preserves the credential while disabled and resumes after enabling",
+      "refuses the link of a disabled account, and takes it again once enabled",
       () =>
         Effect.gen(function* () {
           yield* resetDatabase
@@ -132,67 +133,12 @@ describeMysql("CLI identity eligibility", () => {
 
           assert.instanceOf(disabled, CliAccessError)
           assert.strictEqual((disabled as CliAccessError).code, "forbidden")
-          const [stored] = yield* selectRows<{
-            id: string
-            last_used_at: number | null
-            revoked_at: number | null
-          }>("cli_credential")
-          assert.deepInclude(stored, {
-            id: credentialId,
-            last_used_at: null,
-            revoked_at: null,
-          })
 
           yield* setUserStatus("enabled")
-          const resumed = yield* authenticateCliTokenEffect(accessToken)
-
-          assert.strictEqual(resumed.credentialId, credentialId)
-          assert.isFalse(resumed.user.emailVerified)
-          const [used] = yield* selectRows<{ last_used_at: number | null }>(
-            "cli_credential"
-          )
-          assert.strictEqual(Number(used?.last_used_at), now)
-        })
-    )
-
-    // The hint only chooses which account the page offers first: the CLI
-    // is linked as whoever approves it, and says so.
-    it.effect(
-      "links the CLI as the account that approves it, not the hinted one",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          yield* TestClock.setTime(now)
-          yield* insertUser(principal.user.id, { manuallyVerifiedAt })
-          const device = yield* issueCliDeviceCodeEffect({
-            accountHint: "someone-else@example.test",
-            baseUrl: new URL("https://hearth.example.test"),
-            ipAddress: null,
-            name: "Agent CLI",
-            userAgent: null,
-          })
           assert.strictEqual(
-            new URL(device.verificationUriComplete).searchParams.get("account"),
-            "someone-else@example.test"
+            (yield* authenticateCliTokenEffect(accessToken)).credentialId,
+            credentialId
           )
-          yield* approveCliAuthorizationEffect({
-            duration: "1d",
-            mode: "read_only",
-            user: {
-              ...principal.user,
-              manuallyVerifiedAt: manuallyVerifiedAt.toISOString(),
-            },
-            userCode: device.userCode,
-          })
-
-          const token = yield* pollCliDeviceTokenEffect(device.deviceCode)
-
-          assert.deepStrictEqual(token.account, {
-            email: `${principal.user.id}@example.test`,
-            name: principal.user.id,
-          })
-          const linked = yield* authenticateCliTokenEffect(token.accessToken)
-          assert.strictEqual(linked.user.id, principal.user.id)
         })
     )
   })

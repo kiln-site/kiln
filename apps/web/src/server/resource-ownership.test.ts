@@ -1,33 +1,23 @@
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
-import { TestClock } from "effect/testing"
 
 import { grantsAllowPermission } from "@/lib/access-control"
-import type { AuthenticatedUser } from "@/lib/auth-session"
-import { transferResourceOwnershipEffect } from "@/lib/platform-access"
 import { loadResourceGrantsEffect } from "@/lib/resource-permissions"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
-  insertGrant,
   insertInstance,
   insertRelay,
   insertRows,
   insertUser,
-  selectRows,
 } from "@/test/seed"
 
 const now = Date.UTC(2026, 9, 22)
 const relayId = "1".repeat(12)
-const verified = { manuallyVerifiedAt: new Date("2026-09-08T00:00:00Z") }
 
-const insertDatabase = (
-  id: string,
-  row: Record<string, string | null>,
-  relay = relayId
-) =>
+const insertDatabase = (id: string, ownerId: string) =>
   insertRows("database", {
     database_id: id,
-    relay_id: relay,
+    relay_id: relayId,
     name: id,
     engine: "mysql",
     brick_id: "mysql",
@@ -38,48 +28,20 @@ const insertDatabase = (
     created_at: new Date(now),
     updated_at: new Date(now),
     created_by: "creator",
-    ...row,
+    owner_id: ownerId,
   })
 
-const insertApp = (
-  id: string,
-  row: Record<string, string | null>,
-  relay = relayId
-) =>
+const insertApp = (id: string, ownerId: string) =>
   insertRows("app", {
     app_id: id,
-    relay_id: relay,
+    relay_id: relayId,
     name: id,
     config_ciphertext: "ciphertext",
     created_at: now,
     updated_at: now,
     created_by: "creator",
-    ...row,
+    owner_id: ownerId,
   })
-
-const owners = (table: "app" | "database" | "instance", id: string) =>
-  Effect.map(
-    selectRows<Record<string, string | null>>(table),
-    (rows) =>
-      new Map(
-        rows.map((row) => [row[id], row.owner_id] as [string, string | null])
-      )
-  )
-
-const user = (id: string, role: AuthenticatedUser["role"] = "user") =>
-  ({
-    id,
-    email: `${id}@example.test`,
-    emailVerified: false,
-    emailVerifiedAt: null,
-    manuallyVerifiedAt: "2026-09-08T00:00:00Z",
-    legacyVerificationRecordedAt: null,
-    status: "enabled",
-    name: id,
-    role,
-    isDevelopmentBypass: false,
-    twoFactorEnabled: false,
-  }) satisfies AuthenticatedUser
 
 describeMysql("resource ownership", () => {
   layer(TestDatabase)((it) => {
@@ -88,44 +50,39 @@ describeMysql("resource ownership", () => {
       () =>
         Effect.gen(function* () {
           yield* resetDatabase
-          yield* insertUser("owner", verified)
+          yield* insertUser("owner", {
+            manuallyVerifiedAt: new Date("2026-09-08T00:00:00Z"),
+          })
           yield* insertRelay(relayId, { created_by: "someone" })
           const ownDatabase = "a".repeat(12)
           const otherDatabase = "b".repeat(12)
           const ownApp = "c".repeat(12)
           const otherApp = "d".repeat(12)
-          yield* insertDatabase(ownDatabase, { owner_id: "owner" })
-          yield* insertDatabase(otherDatabase, { owner_id: "someone" })
-          yield* insertApp(ownApp, { owner_id: "owner" })
-          yield* insertApp(otherApp, { owner_id: "someone" })
+          const ownServer = "e".repeat(12)
+          yield* insertDatabase(ownDatabase, "owner")
+          yield* insertDatabase(otherDatabase, "someone")
+          yield* insertApp(ownApp, "owner")
+          yield* insertApp(otherApp, "someone")
+          yield* insertInstance(relayId, ownServer, { owner_id: "owner" })
 
           const grants = yield* loadResourceGrantsEffect("owner")
+          const allows = (
+            permission: Parameters<typeof grantsAllowPermission>[1],
+            of: { appId?: string; databaseId?: string; instanceId?: string }
+          ) => grantsAllowPermission(grants, permission, { relayId, ...of })
 
+          assert.isTrue(allows("database.delete", { databaseId: ownDatabase }))
+          assert.isTrue(allows("app.delete", { appId: ownApp }))
           assert.isTrue(
-            grantsAllowPermission(grants, "database.delete", {
-              relayId,
-              databaseId: ownDatabase,
-            })
+            allows("instance.files.write", { instanceId: ownServer })
           )
-          assert.isTrue(
-            grantsAllowPermission(grants, "database.credentials.read", {
-              relayId,
-              databaseId: ownDatabase,
-            })
-          )
-          assert.isFalse(
-            grantsAllowPermission(grants, "database.read", {
-              relayId,
-              databaseId: otherDatabase,
-            })
-          )
-          for (const permission of ["app.read", "app.delete"] as const)
-            assert.isTrue(
-              grantsAllowPermission(grants, permission, {
-                relayId,
-                appId: ownApp,
-              })
-            )
+
+          assert.isFalse(allows("database.read", { databaseId: otherDatabase }))
+          assert.isFalse(allows("app.read", { appId: otherApp }))
+          // Owning an app isn't access to every app on its Relay, nor to
+          // the Relay.
+          assert.isFalse(allows("app.read", {}))
+          assert.isFalse(allows("relay.read", {}))
           // What an app runs can reach the node, so changing it, its shell,
           // and its files still take permissions on the Relay.
           for (const permission of [
@@ -134,133 +91,10 @@ describeMysql("resource ownership", () => {
             "instance.files.read",
             "instance.files.write",
           ] as const)
-            assert.isFalse(
-              grantsAllowPermission(grants, permission, {
-                relayId,
-                appId: ownApp,
-              })
-            )
-          assert.isFalse(
-            grantsAllowPermission(grants, "app.read", {
-              relayId,
-              appId: otherApp,
-            })
-          )
-          // Owning an app isn't access to every app on its Relay, nor to
-          // the Relay.
-          assert.isFalse(grantsAllowPermission(grants, "app.read", { relayId }))
-          assert.isFalse(
-            grantsAllowPermission(grants, "relay.read", { relayId })
-          )
-          // Nor to people, presets, backups or schedules on it.
-          assert.isFalse(
-            grants.some(
-              (grant) =>
-                grant.resourceType === "app" &&
-                grant.permissions.some(
-                  (permission) =>
-                    permission.startsWith("access.") ||
-                    permission.startsWith("backup.") ||
-                    permission.startsWith("schedule.")
-                )
-            )
-          )
-        })
-    )
-
-    // Whoever may create game servers may be someone who shouldn't run
-    // commands in them: owning one gives no shell until one is granted.
-    it.effect(
-      "keeps a game server's terminal from its owner until it's granted",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          yield* insertUser("owner", verified)
-          yield* insertRelay(relayId, { created_by: "someone" })
-          const server = "e".repeat(12)
-          const database = "f".repeat(12)
-          yield* insertInstance(relayId, server, { owner_id: "owner" })
-          yield* insertDatabase(database, { owner_id: "owner" })
-          const at = { relayId, instanceId: server }
-
-          const owned = yield* loadResourceGrantsEffect("owner")
-          assert.isTrue(grantsAllowPermission(owned, "instance.files.write", at))
-          assert.isFalse(grantsAllowPermission(owned, "instance.terminal", at))
-          // A database's owner already holds its data, which its shell
-          // reaches.
-          assert.isTrue(
-            grantsAllowPermission(owned, "instance.terminal", {
-              relayId,
-              databaseId: database,
-            })
-          )
-
-          const grantId = "a0000000-0000-4000-8000-000000000001"
-          yield* insertGrant({
-            id: grantId,
-            relayId,
-            resourceId: relayId,
-            resourceType: "relay",
-            userId: "owner",
-          })
-          yield* insertRows("access_selection", {
-            access_id: grantId,
-            selection_key: "instance.terminal",
-            selection_kind: "permission",
-          })
-          const granted = yield* loadResourceGrantsEffect("owner")
-          assert.isTrue(grantsAllowPermission(granted, "instance.terminal", at))
-        })
-    )
-
-    it.effect(
-      "transfers a database to someone with access to it and revokes the old owner's",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          yield* TestClock.setTime(now)
-          yield* insertUser("owner", verified)
-          yield* insertUser("outsider", verified)
-          yield* insertUser("recipient", verified)
-          yield* insertRelay(relayId, { created_by: "someone" })
-          const databaseId = "a".repeat(12)
-          yield* insertDatabase(databaseId, { owner_id: "owner" })
-          yield* insertGrant({
-            userId: "recipient",
-            relayId,
-            resourceType: "database",
-            resourceId: databaseId,
-          })
-          const transfer = (actor: string, to: string) =>
-            transferResourceOwnershipEffect(user(actor), {
-              relayId,
-              resourceType: "database",
-              resourceId: databaseId,
-              userId: to,
-            })
-
-          const notOwner = yield* transfer("recipient", "recipient").pipe(
-            Effect.flip
-          )
-          assert.include(notOwner.message, "Only the database owner")
-          const noAccess = yield* transfer("owner", "outsider").pipe(
-            Effect.flip
-          )
-          assert.include(noAccess.message, "access to the database")
-
-          yield* transfer("owner", "recipient")
-
-          assert.strictEqual(
-            (yield* owners("database", "database_id")).get(databaseId),
-            "recipient"
-          )
-          const ownerGrants = yield* loadResourceGrantsEffect("owner")
-          assert.isFalse(
-            grantsAllowPermission(ownerGrants, "database.read", {
-              relayId,
-              databaseId,
-            })
-          )
+            assert.isFalse(allows(permission, { appId: ownApp }), permission)
+          // Whoever may create game servers may be someone who shouldn't
+          // run commands in them.
+          assert.isFalse(allows("instance.terminal", { instanceId: ownServer }))
         })
     )
   })

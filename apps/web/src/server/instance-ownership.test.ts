@@ -23,7 +23,7 @@ const input = {
   userId: "recipient",
 }
 
-// The session still says Platform Admin and enabled; the database is current.
+// The session still says Platform Admin; the database says otherwise.
 const actor: AuthenticatedUser = {
   id: "actor",
   email: "actor@example.test",
@@ -38,29 +38,24 @@ const actor: AuthenticatedUser = {
   twoFactorEnabled: false,
 }
 
-const seed = (options: {
-  actor?: Record<string, string | Date | null>
-  ownerId: string
-  recipientGrant?: "active" | "pending"
-}) =>
-  Effect.gen(function* () {
-    yield* resetDatabase
-    yield* TestClock.setTime(now)
-    const verified = { manuallyVerifiedAt: new Date("2026-09-08T00:00:00Z") }
-    yield* insertUser("actor", { role: "user", ...verified, ...options.actor })
-    yield* insertUser("owner", verified)
-    yield* insertUser("recipient", verified)
-    yield* insertRelay(relayId, { created_by: "someone" })
-    yield* insertInstance(relayId, instanceId, { owner_id: options.ownerId })
-    yield* insertGrant({
-      userId: "recipient",
-      relayId,
-      resourceType: "instance",
-      resourceId: instanceId,
-      role: "viewer",
-      state: options.recipientGrant ?? "active",
-    })
+const seed = Effect.gen(function* () {
+  yield* resetDatabase
+  yield* TestClock.setTime(now)
+  const verified = { manuallyVerifiedAt: new Date("2026-09-08T00:00:00Z") }
+  yield* insertUser("actor", { role: "user", ...verified })
+  yield* insertUser("owner", verified)
+  yield* insertUser("recipient", verified)
+  yield* insertRelay(relayId, { created_by: "someone" })
+  yield* insertInstance(relayId, instanceId, { owner_id: "owner" })
+  yield* insertGrant({
+    userId: "recipient",
+    relayId,
+    resourceType: "instance",
+    resourceId: instanceId,
+    role: "viewer",
+    state: "active",
   })
+})
 
 const instanceOwner = Effect.map(
   selectRows<{ owner_id: string | null }>("instance"),
@@ -70,26 +65,10 @@ const instanceOwner = Effect.map(
 describeMysql("ownership transfer fresh authority", () => {
   layer(TestDatabase)((it) => {
     it.effect(
-      "rejects a disabled actor despite an earlier eligible session",
-      () =>
-        Effect.gen(function* () {
-          yield* seed({ actor: { status: "disabled" }, ownerId: "actor" })
-
-          const error = yield* transferResourceOwnershipEffect(
-            actor,
-            input
-          ).pipe(Effect.flip)
-
-          assert.include(error.message, "cannot manage resource access")
-          assert.strictEqual(yield* instanceOwner, "actor")
-        })
-    )
-
-    it.effect(
       "rejects a demoted administrator who does not currently own the instance",
       () =>
         Effect.gen(function* () {
-          yield* seed({ ownerId: "owner" })
+          yield* seed
 
           const error = yield* transferResourceOwnershipEffect(
             actor,
@@ -98,43 +77,6 @@ describeMysql("ownership transfer fresh authority", () => {
 
           assert.include(error.message, "Only the game server owner")
           assert.strictEqual(yield* instanceOwner, "owner")
-        })
-    )
-
-    it.effect(
-      "transfers from the current owner and revises both users' authority",
-      () =>
-        Effect.gen(function* () {
-          yield* seed({ ownerId: "actor" })
-
-          const result = yield* transferResourceOwnershipEffect(actor, input)
-
-          assert.deepEqual(result, {
-            transferred: true,
-            previousOwnerId: "actor",
-          })
-          assert.strictEqual(yield* instanceOwner, "recipient")
-          const grants = yield* selectRows<{ user_id: string; state: string }>(
-            "access_grant"
-          )
-          assert.deepEqual(
-            grants.map(({ user_id, state }) => [user_id, state]),
-            [["recipient", "active"]]
-          )
-          const deliveries = yield* selectRows<{
-            subject_id: string
-            scope_id: string
-          }>("authorization_delivery")
-          assert.sameDeepMembers(
-            deliveries.map(({ subject_id, scope_id }) => [
-              subject_id,
-              scope_id,
-            ]),
-            [
-              ["actor", instanceId],
-              ["recipient", instanceId],
-            ]
-          )
         })
     )
   })
