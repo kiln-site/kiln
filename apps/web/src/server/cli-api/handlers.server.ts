@@ -87,6 +87,10 @@ import {
   findResourceMigrationEffect,
   type ResourceMigrationView,
 } from "@/lib/resource-migrations.server"
+import {
+  createRegistryLoginSchema,
+  updateRegistryLoginSchema,
+} from "@/lib/registry-logins"
 import { revokeCliCredentialOperation } from "@/server/account-access.server"
 import { createAppFor } from "@/server/app-create.server"
 import {
@@ -254,6 +258,14 @@ import {
   relayAddressDetails,
 } from "@/server/relay-snapshots.server"
 import { relayCapacityFor } from "@/server/relay-capacity.server"
+import {
+  appRegistryLoginsFor,
+  changeAppRegistryLogins,
+  createRegistryLogin,
+  deleteRegistryLogin,
+  listRegistryLoginsFor,
+  updateRegistryLogin,
+} from "@/server/registry-logins.server"
 import { requestMove } from "@/server/resource-migrations.server"
 
 import { cliRefusal, refusals } from "./errors.server"
@@ -1253,6 +1265,76 @@ const sources = HttpApiBuilder.group(CliApi, "sources", (handlers) =>
     )
 )
 
+// A saved login, by its ID, as the caller sees it.
+const registryLoginOf = (id: string) =>
+  person.pipe(
+    Effect.flatMap(listRegistryLoginsFor),
+    Effect.flatMap((logins) => {
+      const login = logins.find((candidate) => candidate.id === id)
+      return login
+        ? Effect.succeed(login)
+        : Effect.fail(
+            new CliNotFound({
+              message: "This registry login no longer exists.",
+              retryable: false,
+            })
+          )
+    })
+  )
+
+const registries = HttpApiBuilder.group(CliApi, "registries", (handlers) =>
+  handlers
+    .handle("list", () =>
+      person.pipe(
+        Effect.flatMap(listRegistryLoginsFor),
+        Effect.map((logins) => ({
+          logins: logins.map((login) => ({
+            id: login.id,
+            name: login.name,
+            registry: login.registry,
+            username: login.username,
+            relays: login.allRelays ? ("all" as const) : login.relayIds,
+            apps: login.appCount,
+            canManage: login.canManage,
+          })),
+        })),
+        refusals
+      )
+    )
+    .handle("add", ({ payload }) =>
+      validated(createRegistryLoginSchema, {
+        ...payload,
+        name: payload.name ?? payload.username.slice(0, 100),
+      }).pipe(
+        Effect.flatMap((input) => operationFor(createRegistryLogin, input)),
+        refusals
+      )
+    )
+    // Those who may change a login see every Relay it is offered to, so
+    // keeping the ones shown keeps them all.
+    .handle("update", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const saved = yield* registryLoginOf(params.id)
+        const input = yield* validated(updateRegistryLoginSchema, {
+          id: saved.id,
+          name: saved.name,
+          relays: saved.allRelays ? "all" : saved.relayIds,
+          username: saved.username,
+          ...payload,
+        })
+        const { detached } = yield* operationFor(updateRegistryLogin, input)
+        return { id: saved.id, detachedApps: detached }
+      }).pipe(refusals)
+    )
+    .handle("remove", ({ params }) =>
+      Effect.gen(function* () {
+        const { id } = yield* registryLoginOf(params.id)
+        const { detached } = yield* operationFor(deleteRegistryLogin, { id })
+        return { id, detachedApps: detached }
+      }).pipe(refusals)
+    )
+)
+
 // What the CLI is told of a source or a first deployment the App didn't
 // get: a refusal in its own words, anything else only that it failed.
 const failureFor = (failure: unknown, otherwise: string) =>
@@ -1284,15 +1366,18 @@ const appConfigShown = Effect.fnUntraced(function* (app: {
   relayId: string
 }) {
   const user = yield* person
-  const [{ read, source }, deployed] = yield* Effect.all(
+  const [{ read, registryLogins, source }, deployed] = yield* Effect.all(
     [
       promiseEffect(async () => {
         const read = await getAppConfigHandler(user, app)
-        const source =
+        const [source, registryLogins] = await Promise.all([
           read.config.sourceType === "github"
-            ? await readAppGitHubSource(user, app)
-            : null
-        return { read, source }
+            ? readAppGitHubSource(user, app)
+            : null,
+          // Only for those who may configure it, as its environment is.
+          read.environmentHidden ? null : appRegistryLoginsFor(user, app),
+        ])
+        return { read, registryLogins, source }
       }),
       // The saved configuration stays readable when the Relay can't answer.
       observeApp(user, { id: app.appId, relayId: app.relayId }).pipe(
@@ -1309,6 +1394,7 @@ const appConfigShown = Effect.fnUntraced(function* (app: {
   return {
     ...read,
     deployed,
+    registryLogins,
     source,
     runsCompose:
       read.config.sourceType === "compose" || source?.build === "compose",
@@ -1322,10 +1408,12 @@ const appConfigAnswer = ({
   config,
   deployed,
   kilnFile,
+  registryLogins,
   runsCompose,
   source,
 }: AppConfigRead & {
   deployed: CliAppConfig["deployed"]
+  registryLogins: CliAppConfig["registryLogins"]
   runsCompose: boolean
   source: CliAppConfig["source"]
 }): CliAppConfig => ({
@@ -1354,6 +1442,9 @@ const appConfigAnswer = ({
       }
     : null,
   containerSettingsApply: !runsCompose,
+  registryLogins:
+    registryLogins?.map(({ id, name, registry }) => ({ id, name, registry })) ??
+    null,
 })
 
 // Its variables by name, as the page shows them to those who manage it,
@@ -1429,6 +1520,7 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
         const input = yield* validated(createAppInputSchema, {
           references: payload.references,
           sharedVariables: payload.sharedVariables,
+          registryLogins: payload.registryLogins,
           alias: payload.alias,
           brick,
           ...(database ? { database } : {}),
@@ -1482,6 +1574,7 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
         const input = yield* validated(createKilnFileAppInputSchema, {
           references: payload.references,
           variables: payload.sharedVariables,
+          registryLogins: payload.registryLogins,
           alias: payload.alias,
           ...(payload.autoDeploy === undefined
             ? {}
@@ -1612,9 +1705,20 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
                     : writtenHealthCheck(payload.healthCheck),
               }),
         })
+        // Its logins first, as its page saves them. A request for them
+        // alone leaves the rest of its configuration out of it.
+        const { registryLogins } = payload
+        if (registryLogins !== undefined) {
+          yield* operationFor(changeAppRegistryLogins, {
+            ...app,
+            registryLogins,
+          })
+        }
         // A health check removed is named as one left undefined, which the
         // save spreads over the one saved.
-        yield* operationFor(changeAppConfig, { ...app, config })
+        if (registryLogins === undefined || Object.keys(config).length > 0) {
+          yield* operationFor(changeAppConfig, { ...app, config })
+        }
         return appConfigAnswer(yield* appConfigShown(app))
       }).pipe(refusals)
     )
@@ -3783,6 +3887,7 @@ export const CliApiHandlersLive = Layer.mergeAll(
   servers,
   bricks,
   sources,
+  registries,
   apps,
   databases,
   logs,

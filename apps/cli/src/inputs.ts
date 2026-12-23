@@ -11,6 +11,7 @@ import {
   CliSourceId,
   CliFilePath,
   CliKilnDatabaseKey,
+  CliRegistryLoginId,
   CliVariableName,
   isInstanceId,
   MINIMUM_CPU_LIMIT_MILLIS,
@@ -392,6 +393,20 @@ export const readText = Effect.fn("cli.text.read")(function* (
     tooLarge
   )
 })
+
+export const isRegistryLoginId = Schema.is(CliRegistryLoginId)
+
+/** `--registry-login <id>`, repeatable: saved logins an App pulls with. */
+export const registryLoginFlag = Flag.String("registry-login").pipe(
+  Flag.withDescription(
+    "Pull its private images with this saved login, by its ID from `kiln registries list`; repeat it for several registries"
+  ),
+  Flag.filter(
+    isRegistryLoginId,
+    () => "a login's ID. Run `kiln registries list` to find it"
+  ),
+  Flag.atLeast(0)
+)
 
 // Include the field as well as its destination so a recipe changing
 // between review and creation can't substitute a password.

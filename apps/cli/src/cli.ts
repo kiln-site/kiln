@@ -26,6 +26,7 @@ import { logs } from "./commands/logs.js"
 import { mounts } from "./commands/mounts.js"
 import { move, moves } from "./commands/move.js"
 import { ports } from "./commands/ports.js"
+import { registries } from "./commands/registries.js"
 import { relay, relays } from "./commands/relays.js"
 import { brick, consoleCommand, create, startup } from "./commands/servers.js"
 import { deploy, limits, power, remove, rename } from "./commands/verbs.js"
@@ -151,6 +152,7 @@ export const kiln = Command.make("kiln").pipe(
         backup,
         bricks,
         sources,
+        registries,
       ],
     },
   ]),

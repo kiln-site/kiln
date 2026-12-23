@@ -18,7 +18,7 @@ import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { commandError, usageError } from "../errors.js"
-import { readText } from "../inputs.js"
+import { readText, registryLoginFlag } from "../inputs.js"
 import { answer, line, lines, tableOr } from "../output.js"
 import { instanceId } from "../params.js"
 import { deployedLines, sourceLines } from "./instances.js"
@@ -386,6 +386,16 @@ const configLines = (config: CliAppConfig) => [
   `Dockerfile: ${characters(config.dockerfileLength)}`,
   ...(config.brick ? [`Brick: ${config.brick.name}`] : []),
   ...(config.kilnFile ? [kilnFileLine(config.kilnFile)] : []),
+  // Not said to someone who can't configure it.
+  ...(config.registryLogins === null
+    ? []
+    : [
+        `Registry logins: ${
+          config.registryLogins
+            .map(({ name, registry }) => `${name} (${registry})`)
+            .join(", ") || "none"
+        }`,
+      ]),
   ...(config.containerSettingsApply ? [] : [composeNote]),
 ]
 
@@ -442,6 +452,11 @@ export const config = Command.make(
       "no-health-check",
       "Check it with the image's own health check, if it has one"
     ),
+    registryLogin: registryLoginFlag,
+    noRegistryLogins: switchFlag(
+      "no-registry-logins",
+      "Pull its images without any saved login"
+    ),
     // An App's ports are changed one at a time, with `kiln ports`; these
     // are kept out of its help only to say so to a hand used to them.
     publish: Flag.String("publish").pipe(Flag.withHidden, Flag.atLeast(0)),
@@ -480,6 +495,12 @@ export const config = Command.make(
           input.noHealthCheck,
           "--health-check",
           "--no-health-check",
+        ],
+        [
+          input.registryLogin.length > 0,
+          input.noRegistryLogins,
+          "--registry-login",
+          "--no-registry-logins",
         ],
       ] as const) {
         if (given && clears) {
@@ -548,6 +569,9 @@ export const config = Command.make(
           : input.noHealthCheck
             ? { healthCheck: null }
             : {}),
+        ...(input.registryLogin.length > 0 || input.noRegistryLogins
+          ? { registryLogins: input.registryLogin }
+          : {}),
       }
       const { api } = yield* Hearth
       if (Object.keys(payload).length === 0) {
@@ -559,7 +583,10 @@ export const config = Command.make(
         .pipe(Effect.provideService(RequestTimeout, longRequest))
       // Nothing to deploy for when all it changed is what a Compose App
       // doesn't use, which the note under its configuration says.
-      const unused = !changed.containerSettingsApply && !("runs" in payload)
+      const unused =
+        !changed.containerSettingsApply &&
+        !("runs" in payload) &&
+        !("registryLogins" in payload)
       return answer(changed, (shown) =>
         lines([
           "Saved.",
@@ -572,7 +599,7 @@ export const config = Command.make(
 ).pipe(
   Command.withShortDescription("Show or change what an App runs and how"),
   Command.withDescription(
-    "Show the deployed commit and images alongside the App's saved configuration, or change its configuration. This includes its source, saved image, start command, health check, published ports and the lengths of its saved Compose file and Dockerfile. It omits environment variables (`kiln app env`) and mounted files. Change ports with `kiln ports`. --image, --compose and --dockerfile each make it run that, keeping the others saved. A setting its Brick or its Kiln file sets is refused, saying where to change it. Changes take effect when it next deploys."
+    "Show the deployed commit and images alongside the App's saved configuration, or change its configuration. This includes its source, saved image, start command, health check, published ports, registry logins and the lengths of its saved Compose file and Dockerfile. It omits environment variables (`kiln app env`) and mounted files. Change ports with `kiln ports`. --image, --compose and --dockerfile each make it run that, keeping the others saved. --registry-login replaces the logins it pulls private images with. A setting its Brick or its Kiln file sets is refused, saying where to change it. Changes take effect when it next deploys."
   ),
   Command.withExamples([
     {

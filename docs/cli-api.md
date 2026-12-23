@@ -824,6 +824,24 @@ its Relay doesn't know yet which volumes its Apps use or a volume it mounts
 is missing, so its backup never leaves data out without saying; the answer
 lists every backup it started.
 
+## Registry logins
+
+`/registry-logins` lists, saves, changes and deletes the logins of the
+Registries page, through the operations it runs (`registryLogin.create`,
+`.update` and `.delete`), so the same people may do each. `list` answers the
+logins the caller may use, on read-only links too, and never a password. A
+password's schema checks nothing, since a refusal would quote it: Hearth
+checks it and says only what is wrong. `PATCH` keeps what it isn't sent, and
+a change of username takes a password with it. Changing and deleting answer
+`detachedApps`, how many Apps stopped using the login.
+
+Both App creation endpoints take `registryLogins`, the IDs of the logins the
+App pulls with. `PATCH /instances/:id/config` takes it too, replacing the ones
+it uses (`app.registryLogins.update`), before the rest of its configuration is
+saved. The configuration answers `registryLogins` as null to a caller who
+can't configure the App. The CLI never picks a login by itself, as the form
+does for a typed image.
+
 ## Saved variables
 
 `GET /variables` lists the saved variables in the authenticated user's

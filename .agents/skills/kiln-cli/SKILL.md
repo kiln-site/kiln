@@ -41,7 +41,7 @@ with the filename minus `.md`. Prefer the installed CLI's bundled version
 when this copy differs.
 
 - [hearth](references/hearth.md) — panel features, Cloudflare tokens, Tailscale, GitHub access, automation and admin tasks
-- [apps](references/apps.md) — GitHub, Dockerfile, Compose, images, Kiln files, aliases, variable references and deploys
+- [apps](references/apps.md) — GitHub, Dockerfile, Compose, images, private registries, Kiln files, aliases, variable references and deploys
 - [bricks](references/bricks.md) — recipe inputs and GitHub source access
 - [servers](references/servers.md) — game servers, versions and startup
 - [databases](references/databases.md) — connections, imports and SQL
