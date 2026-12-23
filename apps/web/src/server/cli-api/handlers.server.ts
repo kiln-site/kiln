@@ -1310,20 +1310,17 @@ const registries = HttpApiBuilder.group(CliApi, "registries", (handlers) =>
         refusals
       )
     )
-    // Those who may change a login see every Relay it is offered to, so
-    // keeping the ones shown keeps them all.
+    // What isn't sent is left out, to stay as it's saved when the change
+    // takes its turn.
     .handle("update", ({ params, payload }) =>
       Effect.gen(function* () {
-        const saved = yield* registryLoginOf(params.id)
+        const { id } = yield* registryLoginOf(params.id)
         const input = yield* validated(updateRegistryLoginSchema, {
-          id: saved.id,
-          name: saved.name,
-          relays: saved.allRelays ? "all" : saved.relayIds,
-          username: saved.username,
+          id,
           ...payload,
         })
         const { detached } = yield* operationFor(updateRegistryLogin, input)
-        return { id: saved.id, detachedApps: detached }
+        return { id, detachedApps: detached }
       }).pipe(refusals)
     )
     .handle("remove", ({ params }) =>
@@ -1705,19 +1702,24 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
                     : writtenHealthCheck(payload.healthCheck),
               }),
         })
-        // Its logins first, as its page saves them. A request for them
-        // alone leaves the rest of its configuration out of it.
+        // A health check removed is named as one left undefined, which the
+        // save spreads over the one saved. Its logins are saved with the
+        // rest, so a refusal of either changes neither; alone, they leave
+        // the rest of its configuration out of it.
         const { registryLogins } = payload
-        if (registryLogins !== undefined) {
+        if (registryLogins === undefined) {
+          yield* operationFor(changeAppConfig, { ...app, config })
+        } else if (Object.keys(config).length === 0) {
           yield* operationFor(changeAppRegistryLogins, {
             ...app,
             registryLogins,
           })
-        }
-        // A health check removed is named as one left undefined, which the
-        // save spreads over the one saved.
-        if (registryLogins === undefined || Object.keys(config).length > 0) {
-          yield* operationFor(changeAppConfig, { ...app, config })
+        } else {
+          yield* operationFor(changeAppConfig, {
+            ...app,
+            config,
+            registryLogins,
+          })
         }
         return appConfigAnswer(yield* appConfigShown(app))
       }).pipe(refusals)

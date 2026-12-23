@@ -5,8 +5,12 @@ import { Effect } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
 import { InstanceDirectory } from "@/effect/instance-ids"
-import { createAppRecordEffect } from "@/effect/managed-apps"
 import {
+  createAppRecordEffect,
+  loadAppConfigEffect,
+} from "@/effect/managed-apps"
+import {
+  listAppRegistryLoginsEffect,
   openAppRegistryLoginsEffect,
   saveAppRegistryLoginsEffect,
 } from "@/effect/registry-logins"
@@ -23,6 +27,7 @@ afterAll(() => disposeAppRuntime())
 
 const relayId = "1".repeat(12)
 const app = "a".repeat(12)
+const followed = "b".repeat(12)
 const password = "kiln-marker-7f3a"
 
 // Alice manages the Apps on a Relay, and linked a CLI.
@@ -51,6 +56,7 @@ const seed = Effect.gen(function* () {
   const directory = yield* InstanceDirectory
   yield* directory.claim("relay", relayId, relayId)
   yield* directory.claim("app", app, relayId)
+  yield* directory.claim("app", followed, relayId)
   yield* createAppRecordEffect({
     appId: app,
     createdBy: "alice",
@@ -119,6 +125,73 @@ describeMysql("registry logins over the CLI API", () => {
           assert.strictEqual((yield* kept.login).password, password)
         }),
       60_000
+    )
+
+    it.effect(
+      "keeps an App's logins when the rest of a change is refused",
+      () =>
+        Effect.gen(function* () {
+          const token = yield* seed
+          const added = yield* askCliApi("/registry-logins", {
+            body: {
+              password,
+              registry: "ghcr.io",
+              relays: [relayId],
+              username: "octocat",
+            },
+            method: "POST",
+            token,
+          })
+          const id = String(added.body?.id)
+          yield* createAppRecordEffect({
+            appId: followed,
+            brick: {
+              answers: {},
+              environment: [],
+              name: "Site",
+              revision: 1,
+              source: "https://bricks.test/site.yml",
+              volumes: [],
+            },
+            createdBy: "alice",
+            deploys: { image: "ghcr.io/acme/site:1", sourceType: "image" },
+            name: "From a Brick",
+            registryLogins: [id],
+            relayId,
+          })
+          const configure = (appId: string, body: object) =>
+            askCliApi(`/instances/${appId}/config`, {
+              body,
+              method: "PATCH",
+              token,
+            })
+          const used = (appId: string) =>
+            listAppRegistryLoginsEffect(relayId, appId).pipe(
+              Effect.map((logins) => logins.map((login) => login.id))
+            )
+
+          const held = yield* configure(followed, {
+            registryLogins: [],
+            runs: { image: "nginx" },
+          })
+          assert.notStrictEqual(held.status, 200, held.text)
+          assert.deepStrictEqual(yield* used(followed), [id])
+
+          const unusable = yield* configure(app, {
+            registryLogins: [randomUUID()],
+            runs: { image: "ghcr.io/acme/site:1" },
+          })
+          assert.notStrictEqual(unusable.status, 200, unusable.text)
+          const saved = yield* loadAppConfigEffect(relayId, app)
+          assert.strictEqual(saved?.config.image, "")
+
+          const both = yield* configure(app, {
+            registryLogins: [id],
+            runs: { image: "ghcr.io/acme/site:1" },
+          })
+          assert.strictEqual(both.status, 200, both.text)
+          assert.deepStrictEqual(yield* used(app), [id])
+        })
     )
   })
 })

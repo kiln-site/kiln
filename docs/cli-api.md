@@ -58,7 +58,7 @@ CLI is shown to what its caller may see, and each does only its part:
   `CliNotFound`, `invalid_input` is `CliInvalid`, `operation_refused`,
   `state_conflict` and a busy Relay are `CliConflict`). A file too large
   to read whole (`file_too_large`) is `CliInvalid` with `reason:
-"too_large"`, so the CLI can offer another way to fetch it without
+  "too_large"`, so the CLI can offer another way to fetch it without
   reading the words. The Relay gives a
   refusal's code only to words its own code wrote for whoever asked, marked
   where they are written (`refusal` on its Brick and file errors, and
@@ -580,7 +580,7 @@ takes both:
   named after the App unless named, or one on its Relay. An App whose
   Brick builds a file takes where the file is, in the same request: a
   repository, read through one of the caller's GitHub sources (`GET
-/sources`), which saves it as the App's source and deploys its branch
+  /sources`), which saves it as the App's source and deploys its branch
   (`app.source.save`); or the file itself, saved as its Compose file or
   Dockerfile (`app.config.update`) and deployed (`app.deploy.ask`). What
   the dialog picks in the browser is decided by Hearth when it isn't
@@ -837,8 +837,8 @@ a change of username takes a password with it. Changing and deleting answer
 
 Both App creation endpoints take `registryLogins`, the IDs of the logins the
 App pulls with. `PATCH /instances/:id/config` takes it too, replacing the ones
-it uses (`app.registryLogins.update`), before the rest of its configuration is
-saved. The configuration answers `registryLogins` as null to a caller who
+it uses: alone as `app.registryLogins.update`, and beside other settings in
+the same save, so a refusal of either changes neither. The configuration answers `registryLogins` as null to a caller who
 can't configure the App. The CLI never picks a login by itself, as the form
 does for a typed image.
 
