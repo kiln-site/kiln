@@ -673,6 +673,8 @@ export interface JoinAddresses {
 }
 
 interface Draft extends WebOptionValues {
+  /** Whether compression was switched by hand. */
+  compressChosen: boolean
   domain: string
   name: string
   /** Whether Cloudflare's proxy was switched by hand. */
@@ -757,13 +759,8 @@ export function DomainPane({
       null
     const to = editing?.redirect?.to
     return {
-      // A new one starts as the rest are, once every one of them is off.
-      compress:
-        editing?.compress ??
-        !(
-          redirectTargets.length > 0 &&
-          others.every((route) => route.redirect !== null || !route.compress)
-        ),
+      compress: editing?.compress ?? true,
+      compressChosen: editing !== null,
       domain: join?.editing
         ? `${join.editing.label}.${join.editing.domain}`
         : (editing?.hostname ?? start),
@@ -799,7 +796,11 @@ export function DomainPane({
   }, [])
   const changeOptions = React.useCallback(
     (values: Partial<WebOptionValues>) =>
-      change("proxied" in values ? { ...values, proxyChosen: true } : values),
+      change({
+        ...values,
+        ...("compress" in values ? { compressChosen: true } : {}),
+        ...("proxied" in values ? { proxyChosen: true } : {}),
+      }),
     [change]
   )
 
@@ -823,7 +824,16 @@ export function DomainPane({
   const unmanaged =
     editing !== null && editing.hostname === hostname && knownProxied === null
   const proxied = draft.proxyChosen ? draft.proxied : (knownProxied ?? false)
-  const options = React.useMemo(() => ({ ...draft, proxied }), [draft, proxied])
+  // Until it's switched, a new one is as the rest are once they're all off,
+  // which may load after the form opens.
+  const serving = others.filter((route) => route.redirect === null)
+  const compress = draft.compressChosen
+    ? draft.compress
+    : serving.length === 0 || serving.some((route) => route.compress)
+  const options = React.useMemo(
+    () => ({ ...draft, compress, proxied }),
+    [compress, draft, proxied]
+  )
   const suggestions = React.useMemo(
     () =>
       completeDomain(
@@ -896,7 +906,7 @@ export function DomainPane({
     if (kind === "app" && typedService && !redirect && !draft.service?.trim())
       return "Enter the service this domain reaches."
     const route = {
-      compress: draft.compress,
+      compress,
       hostname,
       httpsRedirect: redirect ? true : draft.httpsRedirect,
       name: draft.name.trim(),
