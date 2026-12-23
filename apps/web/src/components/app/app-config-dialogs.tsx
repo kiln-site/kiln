@@ -97,7 +97,7 @@ type AppConfigChange = Omit<
 }
 export type SaveNext = "deploy" | "stay"
 
-/** The repository was refused after the rest of the change was saved. */
+/** Saving the repository failed after the rest of the change was saved. */
 class RepositoryNotSavedError extends Error {}
 
 export function useAppConfigSave(
@@ -173,12 +173,15 @@ export function useAppConfigSave(
         return
       }
       showAppOperationError(
-        "Your other changes were saved, but not the repository",
+        "Your other changes were saved, but the repository may not be",
         error
       )
-      void saved.queryClient.invalidateQueries({
-        queryKey: queryKeys.apps.config(app.relayId, app.id),
-      })
+      for (const queryKey of [
+        queryKeys.apps.config(app.relayId, app.id),
+        queryKeys.appDeployments.summary(app.relayId, app.id),
+      ]) {
+        void saved.queryClient.invalidateQueries({ queryKey })
+      }
     },
     onSettled: (_saved, _error, { registryLogins }) => {
       if (registryLogins) {
@@ -715,7 +718,10 @@ export function AppSourceDialog({
   const validAlias = !aliasChanged || alias.valid
   const sourceReady =
     draft.sourceType !== "github" || githubSourceDraftReady(githubDraft)
-  const ready = pending === null && validAlias
+  // What's picked is saved only once those it uses are known, so until then
+  // it's never deployed without a login shown here.
+  const loginsKnown = savedLogins !== undefined || logins.ids.length === 0
+  const ready = pending === null && validAlias && loginsKnown
   const canSave =
     ready && (sourceChanged ? sourceReady : aliasChanged || logins.changed)
   const canDeploy = ready && sourceReady && !deploying
