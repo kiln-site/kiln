@@ -34,7 +34,14 @@ const day = 86_400_000
 // alert, so a Hearth that starts watching doesn't tell of old ones.
 const failureWindow = 30 * day
 export const backupFailureWindow = failureWindow
-const failureIsNews = 3 * day
+export const failureIsNews = 3 * day
+
+/** The key of an instance's failed backup or deployment. */
+export const instanceFailureKey = (
+  kind: "instance.backup-failed" | "instance.deploy-failed",
+  relayId: string,
+  id: string
+) => `${kind}:${relayId}:${id}`
 
 type NamedInstance = Pick<NotificationResource, "id" | "relayId"> & {
   readonly type: ResourceType
@@ -435,7 +442,7 @@ const failuresReading = Effect.fnUntraced(function* (
     conditions: failures.flatMap((failure): Array<AlertCondition> => {
       const { actorUserId, at, detail, id, relayId, type } = failure
       const name = nameOf(failure)
-      const key = `${kind}:${relayId}:${id}`
+      const key = instanceFailureKey(kind, relayId, id)
       // Several of an App's volumes can fail, and its alert tells of the newest.
       if (name === undefined || seen.has(key)) return []
       seen.add(key)

@@ -11,12 +11,13 @@ import type {
  * notices, and resolves when it's over (docs/alerts.md). Whoever should
  * hear of one is notified, by a notification of the same kind.
  *
- * `instance` alerts are about one game server, App or database, for whoever
- * can see it. `kiln` alerts are about Kiln itself, for those who run it.
+ * `instance` alerts are about a game server, App or database, or a schedule of
+ * them, for whoever can see it. `kiln` alerts are about Kiln itself, for those
+ * who run it.
  */
 export type AlertScope = "instance" | "kiln"
 
-export const alertScopes = {
+const alertScopes = {
   "instance.backup-failed": "instance",
   "instance.deploy-failed": "instance",
   "instance.unhealthy": "instance",
@@ -24,12 +25,22 @@ export const alertScopes = {
   "kiln.backup-cleanup-failed": "kiln",
   "kiln.backup-failed": "kiln",
   "kiln.update-failed": "kiln",
+  "relay.disk-low": "kiln",
+  "relay.memory-low": "kiln",
   "relay.offline": "kiln",
+  "schedule.failed": "instance",
 } satisfies Record<AlertKind, AlertScope>
 
+export function alertScope(alert: AlertContent | AlertSubject): AlertScope {
+  return alert.kind === "schedule.failed" && alert.kiln
+    ? "kiln"
+    : alertScopes[alert.kind]
+}
+
 /**
- * The instance or Relay an alert is about. Without one it's about Hearth or
- * all of Kiln, and only platform administrators see it.
+ * The instance or Relay an alert is about. Without one it's about a schedule,
+ * for whoever can see that, or about Hearth or all of Kiln, and only platform
+ * administrators see it.
  */
 export function alertResource(
   alert: AlertContent | AlertSubject

@@ -54,6 +54,11 @@ export interface ScheduleOccurrence {
   readonly scheduledAt: number
 }
 
+export interface ScheduleOverviewOptions {
+  readonly finishedSince?: number | undefined
+  readonly history?: boolean | undefined
+}
+
 export type RelayScheduleState = ReturnType<typeof makeRelayScheduleState>
 
 const historyLimit = 1_000
@@ -537,10 +542,13 @@ export function makeRelayScheduleState(sql: SqlClient) {
           })
         )
       ),
-    /** Those it has, and unless `history` is off, their latest runs. */
+    /**
+     * Those it has, and unless `history` is off, their latest runs, or with
+     * `finishedSince` only those that finished at or after it.
+     */
     overview: (
       scheduleIds?: ReadonlyArray<string>,
-      { history = true }: { readonly history?: boolean } = {}
+      { finishedSince, history = true }: ScheduleOverviewOptions = {}
     ) =>
       run(
         "overview",
@@ -560,8 +568,10 @@ export function makeRelayScheduleState(sql: SqlClient) {
             AS generation
         FROM relay_schedules
         WHERE ${ids} IS NULL OR schedule_id IN (SELECT value FROM json_each(${ids}))`
+            const since = finishedSince ?? null
             const rows = yield* sql<RunRow>`SELECT * FROM relay_schedule_runs
-        WHERE ${ids} IS NULL OR schedule_id IN (SELECT value FROM json_each(${ids}))
+        WHERE (${ids} IS NULL OR schedule_id IN (SELECT value FROM json_each(${ids})))
+          AND (${since} IS NULL OR finished_at >= ${since})
         ORDER BY finished_at IS NOT NULL, finished_at DESC, run_id DESC
         LIMIT ${history ? historyLimit : 0}`
             const runs: Array<ScheduleRun> = []

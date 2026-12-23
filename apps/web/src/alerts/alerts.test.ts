@@ -7,6 +7,7 @@ import { vi } from "vite-plus/test"
 
 import type {
   InstanceHealth,
+  RelayNode,
   RelaySystemUpdate,
   RelayVolumes,
 } from "@workspace/contracts"
@@ -24,6 +25,7 @@ import {
 import {
   failedKilnBackupsSource,
   failedUpdatesSource,
+  lowHostResourcesSource,
   offlineRelaysSource,
   stuckBackupDeletesSource,
 } from "@/alerts/kiln-sources.server"
@@ -60,11 +62,16 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   relayInstanceHealth: (relayId: string) => reported.get(relayId) ?? null,
   relayConnectionNode: (relayId: string) => {
+    const host = hostOf.get(relayId)
+    if (host) return host
     const version = versionOf.get(relayId)
     return version === undefined ? null : { version }
   },
   relaySystemUpdates: (relayId: string) => updatesOf.get(relayId) ?? null,
 }))
+const hostOf = vi.hoisted(
+  () => new Map<string, Pick<RelayNode, "memory" | "storage">>()
+)
 const versionOf = vi.hoisted(() => new Map<string, string>())
 const volumesOf = vi.hoisted(() => new Map<string, RelayVolumes>())
 vi.mock("@/lib/volume-reads.server", async (importOriginal) => ({
@@ -561,6 +568,58 @@ describeMysql("alerts", () => {
         assert.lengthOf(yield* openNames(admin), 0)
         assert.deepStrictEqual(yield* inbox(admin), [])
       })
+    )
+
+    it.effect(
+      "tells when a host stays low on disk, until it clearly isn't",
+      () =>
+        Effect.gen(function* () {
+          yield* kiln
+          const gib = 1024 ** 3
+          const free = (disk: number, memory = 16) =>
+            hostOf.set(relayId, {
+              memory: {
+                assignableBytes: 32 * gib,
+                totalBytes: 32 * gib,
+                usedBytes: (32 - memory) * gib,
+              },
+              storage: { totalBytes: 100 * gib, usedBytes: (100 - disk) * gib },
+            })
+          const pending = yield* Ref.make<AlertsPending>(new Map())
+          const watch = watchSourceEffect(lowHostResourcesSource, pending)
+          const stays = Effect.gen(function* () {
+            yield* watch
+            yield* TestClock.adjust("5 minutes")
+            yield* watch
+          })
+          const open = Effect.map(
+            listAlertsEffect(admin, { state: "open" }),
+            (alerts) => alerts.map(({ kind }) => String(kind))
+          )
+          free(9)
+          yield* watch
+          assert.deepStrictEqual(yield* open, [])
+          yield* stays
+          assert.deepStrictEqual(yield* open, ["relay.disk-low"])
+
+          // Hovering at the limit, or away: nothing says it's over.
+          free(11)
+          yield* stays
+          assert.deepStrictEqual(yield* open, ["relay.disk-low"])
+          hostOf.clear()
+          yield* stays
+          assert.deepStrictEqual(yield* open, ["relay.disk-low"])
+
+          free(40, 1)
+          yield* stays
+          assert.deepStrictEqual(yield* open, ["relay.memory-low"])
+          assert.sameDeepMembers(yield* inbox(admin), [
+            { kind: "relay.disk-low", name: relayId, resolved: true },
+            { kind: "relay.memory-low", name: relayId, resolved: false },
+          ])
+          assert.deepStrictEqual(yield* inbox(owner), [])
+          hostOf.clear()
+        })
     )
 
     it.effect("doesn't tell those who know why an App can't be reached", () =>

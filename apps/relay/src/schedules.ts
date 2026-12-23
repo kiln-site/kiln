@@ -36,6 +36,7 @@ import {
   legacyScheduleStateSchema,
   type RelayScheduleState,
   type ScheduleOccurrence,
+  type ScheduleOverviewOptions,
 } from "./effect/schedule-state.js"
 import type {
   ContainerCommandResult,
@@ -303,7 +304,7 @@ export class ScheduleManager {
 
   overview(
     scheduleIds?: ReadonlyArray<string>,
-    options?: { readonly history?: boolean }
+    options?: ScheduleOverviewOptions
   ) {
     return Effect.runPromise(
       this.#options.state.overview(

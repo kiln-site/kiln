@@ -9,6 +9,7 @@ import { isPlatformAdmin } from "@/lib/permissions"
 import { loadResourceGrantsEffect } from "@/lib/resource-permissions"
 import { Database } from "@/effect/database"
 import { alertPermission, alertResource } from "@/lib/alerts"
+import { readableSchedulesEffect } from "@/effect/schedule-readers"
 import { databaseTable } from "@/lib/database-config"
 import { developmentBypassUserId } from "@/lib/development-bypass"
 import {
@@ -23,6 +24,7 @@ import {
   formerNotificationKinds,
   isAlertContent,
   notificationHistoryLimit,
+  scheduleIdsOf,
   storedNotificationContentSchema,
   type InvitationOutcome,
   type KilnNotification,
@@ -553,10 +555,16 @@ const inboxOf = Effect.fnUntraced(function* (
   )
     return rows
   const { holds } = yield* readableResourcesEffect(user.id)
+  const schedules = yield* readableSchedulesEffect(
+    user,
+    scheduleIdsOf(rows.map(({ content }) => content))
+  )
   const readable = (resource: NotificationResource) =>
     holds(resource, `${resource.type}.read`)
   return rows.filter(({ content }) => {
     if (isAlertContent(content)) {
+      if (content.kind === "schedule.failed")
+        return schedules.has(content.scheduleId)
       const resource = alertResource(content)
       return (
         resource !== null &&

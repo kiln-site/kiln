@@ -3810,6 +3810,10 @@ async function executeControlRequest(
           })
         : undefined
       return scheduleManager.overview(scheduleIds, {
+        finishedSince:
+          typeof payload.finishedSince === "number"
+            ? payload.finishedSince
+            : undefined,
         history: payload.history !== false,
       })
     }

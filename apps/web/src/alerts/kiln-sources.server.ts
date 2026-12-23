@@ -1,4 +1,4 @@
-import type { RelaySystemUpdate } from "@workspace/contracts"
+import type { RelayNode, RelaySystemUpdate } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
@@ -6,11 +6,13 @@ import type { AlertCondition, AlertOutcome } from "@/alerts/decisions"
 import {
   backupFailureTitle,
   backupFailureWindow,
+  failureIsNews,
   ownedFailedBackupsEffect,
 } from "@/alerts/instance-sources.server"
 import type { AlertSource } from "@/alerts/worker.server"
 import { Database } from "@/effect/database"
 import { databaseTable } from "@/lib/database-config"
+import { formatBytes } from "@/lib/format-bytes"
 import {
   isRelayUpdating,
   relayConnectionNode,
@@ -21,8 +23,6 @@ import { listPersistedRelaysEffect } from "@/lib/relay-registry"
 
 const minute = 60_000
 const day = 86_400_000
-
-const failureIsNews = 3 * day
 
 /** What each enabled Relay is called, by its ID. */
 const enabledRelaysEffect = Effect.fnUntraced(function* () {
@@ -68,6 +68,78 @@ export const offlineRelaysSource: AlertSource = {
     return {
       conditions,
       // One removed or turned off has no outcome of its own.
+      outcome: (key) => outcomes.get(key) ?? "ended",
+    }
+  }),
+}
+
+const gib = 1024 ** 3
+
+/**
+ * How little is little: a tenth of what the host has, but no more than `most`,
+ * since a tenth of a large disk is still plenty. What it says is rounded up to
+ * `step`, so an alert doesn't change with every reading.
+ */
+const hostResources = [
+  {
+    kind: "relay.disk-low",
+    left: "free",
+    most: 20 * gib,
+    read: ({ storage }: RelayNode) => storage,
+    step: gib,
+  },
+  {
+    // What programs could still get, caches the host would give up included.
+    kind: "relay.memory-low",
+    left: "available",
+    most: 2 * gib,
+    read: ({ memory }: RelayNode) => memory,
+    step: gib / 2,
+  },
+] as const
+
+/** Relays whose host is running out of disk space or memory. */
+export const lowHostResourcesSource: AlertSource = {
+  every: "30 seconds",
+  kinds: hostResources.map(({ kind }) => kind),
+  name: "host resources",
+  // Builds, backups and starting game servers use a lot for a moment.
+  patience: { opensAfterMs: 5 * minute, recoversAfterMs: 5 * minute },
+  read: Effect.gen(function* () {
+    const relays = yield* enabledRelaysEffect()
+    const outcomes = new Map<string, AlertOutcome>()
+    const conditions: Array<AlertCondition> = []
+    for (const [id, name] of relays) {
+      const node = relayConnectionNode(id)
+      for (const { kind, left, most, read, step } of hostResources) {
+        const key = `${kind}:${id}`
+        const reading = node && read(node)
+        // Away, its Relay can't say.
+        if (!reading || reading.totalBytes <= 0) {
+          outcomes.set(key, "unknown")
+          continue
+        }
+        const free = Math.max(0, reading.totalBytes - reading.usedBytes)
+        const little = Math.min(reading.totalBytes / 10, most)
+        if (free < little) {
+          const under = formatBytes(Math.max(1, Math.ceil(free / step)) * step)
+          conditions.push({
+            key,
+            news: true,
+            subject: {
+              detail: `Less than ${under} of ${formatBytes(reading.totalBytes)} ${left}`,
+              kind,
+              resource: relayResource(id, name),
+            },
+          })
+        } else {
+          // Only clearly more ends it, so hovering at the limit doesn't.
+          outcomes.set(key, free < little * 1.25 ? "unknown" : "recovered")
+        }
+      }
+    }
+    return {
+      conditions,
       outcome: (key) => outcomes.get(key) ?? "ended",
     }
   }),
@@ -141,6 +213,13 @@ function newestUpdate(
     )
 }
 
+/** The key of a failed backup of Kiln, or of a volume no one App owns. */
+export const kilnBackupFailureKey = (
+  relayId: string,
+  kind: string,
+  id: string
+) => `kiln.backup-failed:${relayId}:${kind}:${id}`
+
 /**
  * Backups of Kiln itself, and of volumes that belong to no one App, whose
  * newest failed.
@@ -162,7 +241,11 @@ export const failedKilnBackupsSource: AlertSource = {
           const failedAt = Number(row.failed_at)
           return [
             {
-              key: `kiln.backup-failed:${row.relay_id}:${row.target_kind}:${row.target_id}`,
+              key: kilnBackupFailureKey(
+                row.relay_id,
+                row.target_kind,
+                row.target_id
+              ),
               news: now - failedAt < failureIsNews,
               subject: {
                 detail: backupFailureTitle(row.error_code),

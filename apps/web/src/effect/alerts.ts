@@ -16,13 +16,14 @@ import {
   resolveNotificationsEffect,
   settleNotificationsEffect,
 } from "@/effect/notifications"
+import { readableSchedulesEffect } from "@/effect/schedule-readers"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   alertHistoryDays,
   alertPageSize,
   alertPermission,
   alertResource,
-  alertScopes,
+  alertScope,
   openAlertLimit,
   type AlertScope,
   type AlertSubject,
@@ -30,13 +31,17 @@ import {
 import { databaseTable } from "@/lib/database-config"
 import {
   isAlertContent,
+  scheduleIdsOf,
   type AlertContent,
   type AlertKind,
   type NotificationContent,
 } from "@/lib/notifications"
 import { isPlatformAdmin } from "@/lib/permissions"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
-import { notificationAudienceEffect } from "@/lib/resource-audience.server"
+import {
+  notificationAudienceEffect,
+  scheduleAudienceEffect,
+} from "@/lib/resource-audience.server"
 
 interface AlertRow extends RowDataPacket {
   content: unknown
@@ -122,6 +127,7 @@ export const openAlertEffect = Effect.fn("alerts.open")(function* (
     (userId) => !know.has(userId)
   )
   const { kind, ...data } = subject
+  const scope = alertScope(subject)
   const resource = alertResource(subject)
   const told = yield* database.transaction("alerts.open", (tx) =>
     Effect.gen(function* () {
@@ -135,7 +141,7 @@ export const openAlertEffect = Effect.fn("alerts.open")(function* (
           alertId,
           key,
           key,
-          alertScopes[kind],
+          scope,
           kind,
           resource?.relayId ?? null,
           resource?.id ?? null,
@@ -232,10 +238,12 @@ export const endAlertEffect = Effect.fn("alerts.end")(function* (
   publishNotificationChange(changed)
 })
 
-/** A deployment or backup that works again says so for itself. */
+/** A deployment, backup or schedule that works again says so for itself. */
 const recoveryIsNews: ReadonlySet<AlertKind> = new Set([
   "instance.unhealthy",
   "instance.unreachable",
+  "relay.disk-low",
+  "relay.memory-low",
   "relay.offline",
 ])
 
@@ -243,6 +251,8 @@ const recoveryIsNews: ReadonlySet<AlertKind> = new Set([
 const alertAudienceEffect = Effect.fnUntraced(function* (
   content: AlertContent
 ) {
+  if (content.kind === "schedule.failed")
+    return yield* scheduleAudienceEffect(content.scheduleId)
   const resource = alertResource(content)
   if (!resource) return yield* platformAdminIdsEffect()
   const { id, relayId, type } = resource
@@ -293,6 +303,8 @@ export const listAlertsEffect = Effect.fn("alerts.list")(function* (
                 `(${[
                   ...oneOf("relay_id", readable.relayIds),
                   ...oneOf("resource_id", readable.resourceIds),
+                  // Whose these are takes more than an ID to tell.
+                  "kind = 'schedule.failed'",
                 ].join(" OR ")})`,
               ]
             : []),
@@ -314,12 +326,16 @@ export const listAlertsEffect = Effect.fn("alerts.list")(function* (
     // doesn't count towards one.
     while (alerts.length < limit) {
       const rows = yield* pageEffect(after, scope)
-      for (const row of rows) {
-        const alert = alertContent(row)
-        if (!alert) continue
+      const found = rows.flatMap((row) => alertContent(row) ?? [])
+      const schedules = readable
+        ? yield* readableSchedulesEffect(user, scheduleIdsOf(found))
+        : null
+      for (const alert of found) {
         const resource = alertResource(alert)
         if (
           !readable ||
+          (alert.kind === "schedule.failed" &&
+            schedules?.has(alert.scheduleId)) ||
           (resource &&
             readable.holds(
               resource,

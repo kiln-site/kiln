@@ -183,6 +183,26 @@ export const notificationContentSchema = z.discriminatedUnion("kind", [
     kind: z.literal("relay.offline"),
     resource: notificationResourceSchema,
   }),
+  // A Relay's host has little disk space or memory left.
+  z.object({
+    ...alertFields,
+    kind: z.literal("relay.disk-low"),
+    resource: notificationResourceSchema,
+  }),
+  z.object({
+    ...alertFields,
+    kind: z.literal("relay.memory-low"),
+    resource: notificationResourceSchema,
+  }),
+  // A schedule's newest run failed, or part of it did. `kiln` marks one of
+  // Kiln's own, or of no instance, only Kiln, Relays or shared volumes.
+  z.object({
+    ...alertFields,
+    kiln: z.boolean(),
+    kind: z.literal("schedule.failed"),
+    name: z.string(),
+    scheduleId: z.string(),
+  }),
   // The newest update of a Relay failed, or of Hearth, which names none.
   z.object({
     ...alertFields,
@@ -216,6 +236,15 @@ export function isAlertContent(
   content: NotificationContent
 ): content is AlertContent {
   return "alertId" in content
+}
+
+/** The schedules these are about, which decide who may see them. */
+export function scheduleIdsOf(
+  contents: ReadonlyArray<NotificationContent>
+): Array<string> {
+  return contents.flatMap((content) =>
+    content.kind === "schedule.failed" ? [content.scheduleId] : []
+  )
 }
 
 // Before reports, Kiln told of vulnerabilities in one notification per

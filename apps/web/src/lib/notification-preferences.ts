@@ -68,6 +68,8 @@ export const resourceNotificationKinds = {
   ],
   relay: [
     "relay.offline",
+    "relay.disk-low",
+    "relay.memory-low",
     "kiln.updated",
     "kiln.update-failed",
     "kiln.backup-cleanup-failed",
@@ -146,6 +148,11 @@ export const notificationPreferenceGroups = [
         label: "Failed backups",
       },
       {
+        description: "A schedule, or one of its actions, failed.",
+        kind: "schedule.failed",
+        label: "Failed schedules",
+      },
+      {
         description: "An instance's image has a newer version.",
         kind: "instance.image-update",
         label: "Updates available",
@@ -202,6 +209,16 @@ export const notificationPreferenceGroups = [
         description: "Hearth can't reach a Relay.",
         kind: "relay.offline",
         label: "Relay offline",
+      },
+      {
+        description: "A Relay's host is running out of disk space.",
+        kind: "relay.disk-low",
+        label: "Low disk space",
+      },
+      {
+        description: "A Relay's host is running out of memory.",
+        kind: "relay.memory-low",
+        label: "Low memory",
       },
       {
         description: "Hearth or a Relay couldn't be updated.",
@@ -285,8 +302,11 @@ const emailedByDefault: ReadonlySet<NotificationKind> = new Set([
   "kiln.backup-failed",
   "kiln.backup-overdue",
   "kiln.update-failed",
+  "relay.disk-low",
+  "relay.memory-low",
   "relay.offline",
   "resource.disk-limit",
+  "schedule.failed",
 ])
 
 const allKinds: ReadonlyArray<NotificationKind> = [
@@ -305,7 +325,10 @@ const allKinds: ReadonlyArray<NotificationKind> = [
   "instance.unreachable",
   "instance.deploy-failed",
   "instance.backup-failed",
+  "schedule.failed",
   "relay.offline",
+  "relay.disk-low",
+  "relay.memory-low",
   "kiln.update-failed",
   "kiln.backup-failed",
   "kiln.backup-cleanup-failed",

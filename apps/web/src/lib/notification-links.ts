@@ -103,7 +103,11 @@ export function notificationHref(
       return `/backups/runs?status=failed${content.target === "kiln" ? "&kind=relay" : ""}`
     case "kiln.backup-cleanup-failed":
       return `/backups/runs?relay=${encodeURIComponent(content.resource.id)}`
+    case "schedule.failed":
+      return `/automations/history?schedule=${encodeURIComponent(content.scheduleId)}`
     case "relay.offline":
+    case "relay.disk-low":
+    case "relay.memory-low":
     case "instance.unhealthy":
     case "instance.unreachable":
       return notificationResourceHref(content.resource)

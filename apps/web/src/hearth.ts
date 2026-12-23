@@ -53,9 +53,11 @@ import {
 import {
   failedKilnBackupsSource,
   failedUpdatesSource,
+  lowHostResourcesSource,
   offlineRelaysSource,
   stuckBackupDeletesSource,
 } from "./alerts/kiln-sources.server"
+import { failedSchedulesSource } from "./alerts/schedule-sources.server"
 import { startUptimeChecks } from "./uptime/worker.server"
 import { startAlerts } from "./alerts/worker.server"
 import { startDiskLimitWarnings } from "./lib/disk-limit-warnings.server"
@@ -233,7 +235,9 @@ startAlerts([
   failedDeploymentsSource,
   failedBackupsSource,
   unreachableAppsSource,
+  failedSchedulesSource,
   offlineRelaysSource,
+  lowHostResourcesSource,
   failedUpdatesSource,
   failedKilnBackupsSource,
   stuckBackupDeletesSource,
