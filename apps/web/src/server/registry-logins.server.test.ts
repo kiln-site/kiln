@@ -12,8 +12,10 @@ import {
   openAppRegistryLoginsEffect,
   registryLoginsForCopyEffect,
 } from "@/effect/registry-logins"
+import { Database } from "@/effect/database"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTable } from "@/lib/database-config"
 import { deletePersistedRelayEffect } from "@/lib/relay-registry"
 import type {
   CreateRegistryLogin,
@@ -194,6 +196,41 @@ describeMysql("Registry logins", () => {
         assert.isTrue(changed._tag === "Failure")
         assert.isTrue(deleted._tag === "Failure")
         assert.lengthOf(yield* sent, 1)
+      })
+    )
+
+    it.effect("are out of reach once whoever added them loses a Relay", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const id = yield* add({ relays: [relayOne, relayTwo] })
+        yield* pick([id])
+        const database = yield* Database
+        yield* database.execute(
+          "revoke",
+          `UPDATE ${databaseTable("access_grant")} SET state = 'revoked'
+            WHERE user_id = ? AND relay_id = ?`,
+          ["alice", relayOne]
+        )
+        const rotated = { id, name: "GitHub", username: "acme" }
+        yield* change(
+          { ...rotated, password: "new", relays: [relayOne, relayTwo] },
+          admin
+        )
+
+        // Keeping it for only her own Relay would hand her the new password.
+        const taken = yield* Effect.exit(
+          change({ ...rotated, relays: [relayTwo] })
+        )
+        const deleted = yield* Effect.exit(
+          runOperation(deleteRegistryLogin, { id }, { user: person("alice") })
+        )
+        assert.isTrue(taken._tag === "Failure")
+        assert.isTrue(deleted._tag === "Failure")
+        assert.deepInclude((yield* listRegistryLoginsFor(person("alice")))[0], {
+          canManage: false,
+          relayIds: [relayTwo],
+        })
+        assert.strictEqual((yield* sent)[0]?.password, "new")
       })
     )
 

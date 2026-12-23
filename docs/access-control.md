@@ -156,12 +156,16 @@ A saved login for a private registry (see
 [Registry logins](app-deployments.md#registry-logins)) is offered to the Apps
 of the Relays it names:
 
-| To                                      | Takes                                                                                        |
-| --------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Save one, or offer it to more Relays    | `app.manage` on each Relay                                                                   |
-| Offer it to every Relay, later ones too | A platform administrator                                                                     |
-| Pick it for an App                      | `app.manage` on the App's Relay                                                              |
-| Change or delete it                     | Whoever saved it, or an administrator; an administrator alone for one offered to every Relay |
+| To                                      | Takes                                                                            |
+| --------------------------------------- | -------------------------------------------------------------------------------- |
+| Save one, or offer it to more Relays    | `app.manage` on each Relay                                                       |
+| Offer it to every Relay, later ones too | A platform administrator                                                         |
+| Pick it for an App                      | `app.manage` on the App's Relay                                                  |
+| Change or delete it                     | Whoever saved it, with `app.manage` on every Relay it names; or an administrator |
+
+Someone who saved a login and then lost one of its Relays can't change it, so
+they can't move a password an administrator has since saved to a Relay of
+their own. Only administrators change a login offered to every Relay.
 
 Nobody is shown a saved password. It can still reach those who may pick it: an
 App can be given its Relay's host, and the login passes through there as the

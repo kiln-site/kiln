@@ -268,7 +268,6 @@ const LoginActions = React.memo(function LoginActions({
   login: RegistryLoginView
   onDialog: (dialog: OpenDialog) => void
 }) {
-  // Whoever added it, or an administrator, changes it.
   if (!login.canManage) return null
   return (
     <DataTableActionGroup>

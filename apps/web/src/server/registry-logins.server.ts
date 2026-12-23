@@ -19,6 +19,7 @@ import {
   registryLoginAccessEffect,
   saveAppRegistryLoginsEffect,
   updateRegistryLoginEffect,
+  type RegistryLoginViewer,
 } from "@/effect/registry-logins"
 import { runAppEffect } from "@/effect/runtime"
 import {
@@ -45,12 +46,12 @@ import { resourceOperation } from "@/server/resource-operation.server"
 
 const loginKey = (id: string) => `registry-login:${id}`
 
-export const listRegistryLoginsFor = Effect.fnUntraced(function* (
+const viewerFor = Effect.fnUntraced(function* (
   user: AuthenticatedUser
-): Effect.fn.Return<Array<RegistryLoginView>, DatabaseError, Database> {
+): Effect.fn.Return<RegistryLoginViewer, DatabaseError, Database> {
   const admin = isPlatformAdmin(user)
   const grants = admin ? [] : yield* listUserGrantsEffect(user.id)
-  return yield* listRegistryLoginsEffect({
+  return {
     admin,
     relayIds: grants.flatMap((grant) =>
       grant.resourceType === "relay" && grantHasPermission(grant, "app.manage")
@@ -58,15 +59,20 @@ export const listRegistryLoginsFor = Effect.fnUntraced(function* (
         : []
     ),
     userId: user.id,
-  })
+  }
+})
+
+export const listRegistryLoginsFor = Effect.fnUntraced(function* (
+  user: AuthenticatedUser
+): Effect.fn.Return<Array<RegistryLoginView>, DatabaseError, Database> {
+  return yield* listRegistryLoginsEffect(yield* viewerFor(user))
 })
 
 // Offering a login to a Relay's Apps takes managing them all; to every
 // Relay's, administering Kiln.
 const requireOffering = Effect.fnUntraced(function* (
   user: AuthenticatedUser,
-  relays: CreateRegistryLogin["relays"],
-  already: ReadonlyArray<string> = []
+  relays: CreateRegistryLogin["relays"]
 ) {
   if (relays === "all") {
     if (isPlatformAdmin(user)) return
@@ -75,7 +81,6 @@ const requireOffering = Effect.fnUntraced(function* (
     })
   }
   for (const relayId of relays) {
-    if (already.includes(relayId)) continue
     yield* requireRelayPermissionEffect({
       permission: "app.manage",
       relayId,
@@ -89,13 +94,12 @@ const requireManaging = Effect.fnUntraced(function* (
   id: string
 ) {
   const login = yield* registryLoginAccessEffect(id)
-  if (!managesLogin(login, { admin: isPlatformAdmin(user), userId: user.id })) {
+  if (!managesLogin(login, yield* viewerFor(user))) {
     return yield* new PermissionDeniedError({
       message:
-        "Only an administrator or whoever added this login can change it.",
+        "Only an administrator can change this login, or whoever added it while they manage Apps on all its Relays.",
     })
   }
-  return login
 })
 
 export const createRegistryLogin = operation<CreateRegistryLogin>()<
@@ -135,8 +139,8 @@ export const updateRegistryLogin = operation<UpdateRegistryLogin>()<
   authorize: ({ input, user }) =>
     Effect.gen(function* () {
       const person = yield* signedIn(user)
-      const login = yield* requireManaging(person, input.id)
-      yield* requireOffering(person, input.relays, login.relayIds)
+      yield* requireManaging(person, input.id)
+      yield* requireOffering(person, input.relays)
       return person
     }),
   locks: ({ input }) => [exclusive(loginKey(input.id))],

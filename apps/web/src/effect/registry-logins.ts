@@ -92,11 +92,24 @@ export interface RegistryLoginViewer {
   userId: string
 }
 
-/** Whether a person may change or delete a login. */
+/**
+ * Whether a person may change or delete a login. Whoever added it may while
+ * they manage the Apps of every Relay it's offered to. After that its
+ * password may be one an administrator saved, which they could otherwise
+ * read by offering it to a Relay of their own.
+ */
 export const managesLogin = (
-  login: { allRelays: boolean; createdBy: string },
-  viewer: { admin: boolean; userId: string }
-) => viewer.admin || (login.createdBy === viewer.userId && !login.allRelays)
+  login: {
+    allRelays: boolean
+    createdBy: string
+    relayIds: ReadonlyArray<string>
+  },
+  viewer: RegistryLoginViewer
+) =>
+  viewer.admin ||
+  (login.createdBy === viewer.userId &&
+    !login.allRelays &&
+    login.relayIds.every((id) => viewer.relayIds.includes(id)))
 
 export const listRegistryLoginsEffect = Effect.fn("registryLogins.list")(
   function* (viewer: RegistryLoginViewer) {
@@ -128,15 +141,16 @@ export const listRegistryLoginsEffect = Effect.fn("registryLogins.list")(
     const theirs = new Set(viewer.relayIds)
     return rows.flatMap((row): Array<RegistryLoginView> => {
       const allRelays = Boolean(row.all_relays)
+      const offered = relays.flatMap((relay) =>
+        relay.login_id === row.id ? [relay.relay_id] : []
+      )
       const canManage = managesLogin(
-        { allRelays, createdBy: row.created_by },
+        { allRelays, createdBy: row.created_by, relayIds: offered },
         viewer
       )
-      const relayIds = relays.flatMap((relay) =>
-        relay.login_id === row.id && (canManage || theirs.has(relay.relay_id))
-          ? [relay.relay_id]
-          : []
-      )
+      const relayIds = canManage
+        ? offered
+        : offered.filter((id) => theirs.has(id))
       if (!canManage && relayIds.length === 0 && !(allRelays && theirs.size)) {
         return []
       }
