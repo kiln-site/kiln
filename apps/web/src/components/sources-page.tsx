@@ -35,6 +35,7 @@ import {
   DataTableWorkspace,
 } from "@/components/data-table-workspace"
 import { AccountAvatar } from "@/components/account-avatar"
+import { GitHubAppUpdateButton } from "@/components/github-app-update-button"
 import { GitHubMark } from "@/components/github-mark"
 import { IdentityName } from "@/components/identity-name"
 import type { IdentityStatusPresentation } from "@/components/identity-name"
@@ -334,7 +335,7 @@ const SourcesTable = React.memo(function SourcesTable({
           <SourceActions source={row.original} onDialog={onDialog} />
         ),
         meta: dataTableColumnMeta(
-          { width: "6.5rem" },
+          { width: "8.5rem" },
           { cellClassName: "px-1 sm:px-2", headerClassName: "px-1 sm:px-2" }
         ),
       }),
@@ -518,6 +519,13 @@ const SourceActions = React.memo(function SourceActions({
   const name = source.installation?.accountLogin ?? source.appName
   return (
     <DataTableActionGroup>
+      <GitHubAppUpdateButton
+        aria-label={`Update the GitHub App for ${name}`}
+        className="text-muted-foreground hover:text-primary-ink"
+        size="icon-sm"
+        sourceId={source.id}
+        variant="ghost"
+      />
       <Tooltip>
         <TooltipTrigger asChild>
           <Button

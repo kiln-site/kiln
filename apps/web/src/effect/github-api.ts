@@ -205,6 +205,26 @@ export const getGitHubInstallationEffect = Effect.fn("github.app.installation")(
   }
 )
 
+/**
+ * Where the app is installed: the installation Kiln knows, if it's still
+ * there, or another, or null. Kiln creates its apps private, which GitHub
+ * installs only on the account that owns them.
+ */
+export const findGitHubInstallationEffect = Effect.fn(
+  "github.app.installation.find"
+)(function* (credentials: GitHubAppCredentials, knownId: number | null) {
+  const jwt = yield* githubAppJwt(credentials)
+  const installations = yield* githubRequest(
+    "GET",
+    "/app/installations?per_page=100",
+    Schema.Array(InstallationSchema),
+    { token: jwt }
+  )
+  return (
+    installations.find(({ id }) => id === knownId) ?? installations[0] ?? null
+  )
+})
+
 export const deleteGitHubInstallationEffect = Effect.fn("github.app.uninstall")(
   function* (credentials: GitHubAppCredentials, installationId: number) {
     const jwt = yield* githubAppJwt(credentials)

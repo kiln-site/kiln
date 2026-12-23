@@ -24,6 +24,7 @@ import {
   setSourceTrustMaintainers,
   saveSync,
   startGitHubConnectionHandler,
+  updateConnectionApp,
 } from "@/server/github-sync.server"
 
 const connectionIdSchema = z.uuid()
@@ -151,6 +152,14 @@ export const deleteGitHubConnection = createServerFn({ method: "POST" })
   .validator(connectionInputSchema)
   .handler(async ({ data }) =>
     runOperationPromise(deleteConnection, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+export const updateGitHubApp = createServerFn({ method: "POST" })
+  .validator(connectionInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(updateConnectionApp, data, {
       user: await requireEligibleResourceUser(),
     })
   )
