@@ -2883,16 +2883,13 @@ async function executeControlRequest(
     case "relay.restart": {
       const container = await reserveRelayRestart()
       const begin = () => restartRelayContainer(container)
-      if (
-        !restartAfterWork(
-          "restart",
-          requestedWaitMs(payload),
-          Effect.sync(begin)
-        )
-      ) {
-        begin()
-      }
-      return { restarting: true }
+      const waits = restartAfterWork(
+        "restart",
+        requestedWaitMs(payload),
+        Effect.sync(begin)
+      )
+      if (!waits) begin()
+      return { restarting: true, waits }
     }
     case "relay.restart.wait.end":
       return {
@@ -2903,15 +2900,19 @@ async function executeControlRequest(
       }
     case "relay.host.restart": {
       const begin = rebootHost
+      let waits = false
       await reserveRestart(
         "relay.host.restart",
-        Effect.suspend(() =>
-          restartAfterWork("hostRestart", requestedWaitMs(payload), begin)
-            ? Effect.void
-            : begin
-        )
+        Effect.suspend(() => {
+          waits = restartAfterWork(
+            "hostRestart",
+            requestedWaitMs(payload),
+            begin
+          )
+          return waits ? Effect.void : begin
+        })
       )
-      return { restarting: true }
+      return { restarting: true, waits }
     }
     case "relay.resources.read":
       return { history: docker.relayResourceHistory() }

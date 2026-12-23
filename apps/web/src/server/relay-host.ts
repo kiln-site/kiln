@@ -30,7 +30,13 @@ import { relayWorkWait } from "@/server/relay-work.server"
 import { mountRelayHostFilesOperation } from "@/server/relay-host-files.server"
 
 const targetSchema = z.object({ relayId: relayIdSchema })
-const restartHostSchema = targetSchema.extend({
+const restartSchema = targetSchema.extend({
+  // Without waiting for the Relay's deployments and restores.
+  now: z.boolean().optional(),
+})
+// `waits` when it lets what's running there finish first.
+const restartResultSchema = z.object({ waits: z.boolean() })
+const restartHostSchema = restartSchema.extend({
   password: z.string().max(128),
 })
 
@@ -79,28 +85,29 @@ export const mountRelayHostFiles = createServerFn({ method: "POST" })
 
 // Requires `relay.update`, as updating already restarts the Relay. Game
 // servers, apps, and databases keep running.
-const restartRelayProcess = operation<z.infer<typeof targetSchema>>()({
+const restartRelayProcess = operation<z.infer<typeof restartSchema>>()({
   name: "relay.restart",
   doing: "Restarting this Relay",
   authorize: ({ input, user }) => relayFor(user, input.relayId, "relay.update"),
   locks: ({ input }) => [relayProcess(input.relayId)],
-  run: ({ context: { relay }, subject }) =>
+  run: ({ context: { relay }, input, subject }) =>
     promiseEffect(async () => {
       await requireRelayNotUpdating(relay)
-      await databaseRpc(
-        relay,
-        "relay.restart",
-        { waitMs: await relayWorkWait(relay.id) },
-        30_000,
-        subject
+      return restartResultSchema.parse(
+        await databaseRpc(
+          relay,
+          "relay.restart",
+          { waitMs: input.now ? 0 : await relayWorkWait(relay.id) },
+          30_000,
+          subject
+        )
       )
-      return { restarting: true }
     }),
   audit: ({ input }) => relayAudit(input.relayId),
 })
 
 export const restartRelay = createServerFn({ method: "POST" })
-  .validator(targetSchema)
+  .validator(restartSchema)
   .handler(async ({ data }) =>
     runOperationPromise(restartRelayProcess, data, {
       user: await requireEligibleResourceUser(),
@@ -122,17 +129,18 @@ const rebootRelayHost = operation<z.infer<typeof restartHostSchema>>()({
       )
     ),
   locks: ({ input }) => [relayProcess(input.relayId)],
-  run: ({ context: { relay }, subject }) =>
+  run: ({ context: { relay }, input, subject }) =>
     promiseEffect(async () => {
       await requireRelayNotUpdating(relay)
-      await databaseRpc(
-        relay,
-        "relay.host.restart",
-        { waitMs: await relayWorkWait(relay.id) },
-        120_000,
-        subject
+      return restartResultSchema.parse(
+        await databaseRpc(
+          relay,
+          "relay.host.restart",
+          { waitMs: input.now ? 0 : await relayWorkWait(relay.id) },
+          120_000,
+          subject
+        )
       )
-      return { restarting: true }
     }),
   audit: ({ input }) => relayAudit(input.relayId),
 })

@@ -1,4 +1,5 @@
 import * as React from "react"
+import { updateWaitingPhase } from "@workspace/contracts/relay-instance"
 import {
   keepPreviousData,
   queryOptions,
@@ -61,11 +62,19 @@ import {
 
 import { RelayKindIcon } from "@/components/instance-kind-icon"
 import {
+  cutOffWarning,
+  describeWork,
+  RelayWorkNotice,
+  relaysAreBusy,
+  useRelaysWork,
+} from "@/components/relay/relay-work-notice"
+import {
   HearthReloadCountdown,
   useHearthUpdateReload,
 } from "@/components/hearth-update-reload"
 import type { PublicKilnRelease } from "@/effect/github-releases"
 import type { InfraUpdateDialogView } from "@/components/infra-update-dialog-provider"
+import { messageFrom } from "@/lib/error-message"
 import { useKilnGitRepository } from "@/lib/git-repository"
 import {
   changelogTimeline,
@@ -142,6 +151,7 @@ import {
   getSystemUpdateStatus,
   startSystemUpdates,
 } from "@/server/updates"
+import { endRelayWait } from "@/server/relay-work"
 
 type UpdateTarget = {
   // Its Relay hasn't said yet whether it can update.
@@ -176,6 +186,8 @@ type ActiveUpdate = {
 type PendingUpdate = {
   latestVersion: string
   latestVersionName: string
+  /** Without waiting for the deployments running on its Relays. */
+  now: boolean
   targets: ReadonlyArray<UpdateTarget>
 }
 
@@ -489,6 +501,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
         now,
         update.latestVersion,
         update.latestVersionName,
+        update.now,
         registerStartedUpdate
       )
     },
@@ -766,6 +779,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
         latestVersion,
         latestVersionName:
           latestVersionName ?? friendlyVersionName(latestVersion),
+        now: false,
         targets,
       })
     },
@@ -802,6 +816,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
         versionName: latestVersionName,
       })) satisfies Array<ActiveUpdate>
       const phases = [
+        updateWaitingPhase,
         "replace.inspectContainer",
         "replace.tagTarget",
         "replace.stopCurrent",
@@ -1048,6 +1063,9 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
               mutateUpdateAsync({
                 latestVersion: latest.version,
                 latestVersionName: latest.name,
+                // Going ahead at once was about what ran back then, not
+                // what these Relays began since.
+                now: false,
                 targets,
               })
             ).pipe(Effect.ignore)
@@ -1056,7 +1074,9 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
             }
           }
           if (pending.size === 0) clearRelaysAfterHearth()
-          else saveRelaysAfterHearth(saved.version, [...pending], saved.savedAt)
+          else {
+            saveRelaysAfterHearth(saved.version, [...pending], saved.savedAt)
+          }
           if (pending.size > 0) yield* Effect.sleep(relaysAfterHearthPollMs)
         }
       })
@@ -1069,19 +1089,22 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
   React.useEffect(() => {
     pendingRef.current = pending
   }, [pending])
-  const confirmPendingUpdate = React.useCallback(() => {
-    const update = pendingRef.current
-    if (
-      update &&
-      canStartSystemUpdate({
-        hearthReloadRequired: activityStore.getHearthReloadRequiredSnapshot(),
-        mutationPending: updateMutationPendingRef.current,
-      })
-    ) {
-      setPending(null)
-      mutateUpdate(update)
-    }
-  }, [activityStore, mutateUpdate])
+  const confirmPendingUpdate = React.useCallback(
+    (now: boolean) => {
+      const update = pendingRef.current
+      if (
+        update &&
+        canStartSystemUpdate({
+          hearthReloadRequired: activityStore.getHearthReloadRequiredSnapshot(),
+          mutationPending: updateMutationPendingRef.current,
+        })
+      ) {
+        setPending(null)
+        mutateUpdate({ ...update, now })
+      }
+    },
+    [activityStore, mutateUpdate]
+  )
   const cancelPendingUpdate = React.useCallback(() => {
     if (updateMutationPendingRef.current) return
     resetUpdate()
@@ -1159,7 +1182,7 @@ const UpdaterDialog = React.memo(function UpdaterDialog({
   open: boolean
   store: UpdateDialogViewStore
   onCancelUpdate: () => void
-  onConfirmUpdate: () => void
+  onConfirmUpdate: (now: boolean) => void
   onMockUpdate: MockUpdateHandler
   onOpenChange: (open: boolean) => void
   onUpdate: UpdateHandler
@@ -1382,7 +1405,7 @@ const UpdateDialogData = React.memo(function UpdateDialogData({
   open: boolean
   store: UpdateDialogViewStore
   onCancelUpdate: () => void
-  onConfirmUpdate: () => void
+  onConfirmUpdate: (now: boolean) => void
   onMockUpdate: MockUpdateHandler
   onUpdate: UpdateHandler
 }) {
@@ -2245,7 +2268,7 @@ function UpdateTargetOwner({
   )
 }
 
-type TargetUpdateState = "done" | "failed" | "idle" | "running"
+type TargetUpdateState = "done" | "failed" | "idle" | "running" | "waiting"
 
 function useTargetUpdateState(
   activityStore: SystemUpdateActivityStore,
@@ -2284,10 +2307,10 @@ function useTargetUpdateState(
   const getSnapshot = React.useCallback((): TargetUpdateState => {
     const activity = activityStore.getTargetActivitySnapshot(targetKey)
     if (activity) {
-      const progress = systemUpdateProgress(
-        activityStore.getPhaseSnapshot(activity.operationId) ?? activity.phase,
-        false
-      )
+      const phase =
+        activityStore.getPhaseSnapshot(activity.operationId) ?? activity.phase
+      if (phase === updateWaitingPhase) return "waiting"
+      const progress = systemUpdateProgress(phase, false)
       return progress.step >= systemUpdateSteps.length ? "done" : "running"
     }
     return activityStore.getTargetFailureSnapshot(targetKey) ? "failed" : "idle"
@@ -2400,6 +2423,7 @@ const UpdateTargetStatus = React.memo(function UpdateTargetStatus({
         activityStore={activityStore}
         initialPhase={activity.phase}
         operationId={activity.operationId}
+        relayId={activity.relayId}
       />
     )
   }
@@ -2444,10 +2468,12 @@ const UpdateTargetProgress = React.memo(function UpdateTargetProgress({
   activityStore,
   initialPhase,
   operationId,
+  relayId,
 }: {
   activityStore: SystemUpdateActivityStore
   initialPhase: string | undefined
   operationId: string
+  relayId: string
 }) {
   const subscribe = React.useCallback(
     (listener: () => void) =>
@@ -2488,11 +2514,38 @@ const UpdateTargetProgress = React.memo(function UpdateTargetProgress({
         ))}
       </span>
       <span className="type-meta min-w-0 truncate text-muted-foreground">
-        {progress.label}
+        {phase === updateWaitingPhase ? (
+          <WaitingForWork operationId={operationId} relayId={relayId} />
+        ) : (
+          progress.label
+        )}
       </span>
     </>
   )
 })
+
+// A mock update names a real Relay, which has nothing to do with it.
+const isMockUpdate = (operationId: string) => operationId.startsWith("mock:")
+
+// What a waiting update would cut off by going ahead now, as far as Kiln can
+// tell: null for nothing, and undefined until it's asked.
+function useWaitedWork(operationId: string | undefined, relayId = "") {
+  const mock = operationId === undefined || isMockUpdate(operationId)
+  const work = useRelaysWork(mock ? [] : [relayId])
+  if (mock) return null
+  return work && !work.unread && !relaysAreBusy(work) ? null : work
+}
+
+function WaitingForWork({
+  operationId,
+  relayId,
+}: {
+  operationId: string
+  relayId: string
+}) {
+  const work = useWaitedWork(operationId, relayId)
+  return <>Waiting for {work ? describeWork(work) : "running work"}</>
+}
 
 const UpdateTargetAction = React.memo(function UpdateTargetAction({
   activityStore,
@@ -2516,6 +2569,11 @@ const UpdateTargetAction = React.memo(function UpdateTargetAction({
   const latest =
     compareLatestReleaseVersion(target.currentVersion, releases) === 0
 
+  if (state === "waiting") {
+    return (
+      <EndUpdateWait activityStore={activityStore} targetKey={target.key} />
+    )
+  }
   if (state === "running") {
     return (
       <Button
@@ -2600,6 +2658,84 @@ const UpdateTargetAction = React.memo(function UpdateTargetAction({
   )
 })
 
+// The update waits for what its Relay is doing; this has it go ahead. A
+// restore can't be made again, so cutting one off, or what may be one, is
+// asked about first.
+function EndUpdateWait({
+  activityStore,
+  targetKey,
+}: {
+  activityStore: SystemUpdateActivityStore
+  targetKey: string
+}) {
+  const activity = useTargetActivity(activityStore, targetKey)
+  const work = useWaitedWork(activity?.operationId, activity?.relayId)
+  const warning = work ? cutOffWarning(work) : null
+  const end = useMutation({
+    mutationFn: async () => {
+      if (activity && !isMockUpdate(activity.operationId)) {
+        await endRelayWait({
+          data: { before: "update", relayId: activity.relayId },
+        })
+      }
+    },
+    onError: (cause) =>
+      showToast({
+        type: "error",
+        message: messageFrom(cause, "Could not start the update now."),
+      }),
+  })
+  // Until its Relay reports it under way, asking again would do nothing.
+  const pending = end.isPending || end.isSuccess
+  if (work && warning && !pending) {
+    return (
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button className="w-24" size="sm" type="button" variant="outline">
+            Update now
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="grid w-72 gap-3 p-3">
+          <p className="type-support text-muted-foreground">
+            <span className="font-medium text-foreground">
+              Updating now cuts off {describeWork(work)}.
+            </span>{" "}
+            {warning}
+          </p>
+          <Button
+            size="sm"
+            type="button"
+            variant="destructive"
+            onClick={() => end.mutate()}
+          >
+            Update now
+          </Button>
+        </PopoverContent>
+      </Popover>
+    )
+  }
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          className="w-24"
+          disabled={pending || work === undefined}
+          size="sm"
+          type="button"
+          variant="outline"
+          onClick={() => end.mutate()}
+        >
+          {pending ? <LoaderCircle className="animate-spin" /> : null}
+          Update now
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>
+        Cuts off {work ? describeWork(work) : "what’s still running"}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
 const UpdaterFooter = React.memo(function UpdaterFooter({
   activityStore,
   checkFailed,
@@ -2620,7 +2756,7 @@ const UpdaterFooter = React.memo(function UpdaterFooter({
   releases: ReadonlyArray<PublicKilnRelease>
   targets: Array<UpdateTarget>
   onCancelUpdate: () => void
-  onConfirmUpdate: () => void
+  onConfirmUpdate: (now: boolean) => void
   onMockUpdate: MockUpdateHandler
   onRetryCheck: () => void
   onUpdate: UpdateHandler
@@ -2654,55 +2790,14 @@ const UpdaterFooter = React.memo(function UpdaterFooter({
   }
 
   if (confirmation.update) {
-    const { targets: pendingTargets } = confirmation.update
-    const label =
-      pendingTargets.length === 1
-        ? (pendingTargets[0]?.name ?? "1 component")
-        : `${pendingTargets.length} components`
     return (
-      <UpdaterFooterBar tone="primary">
-        <span className="flex min-w-0 items-center gap-2">
-          <ShieldCheck className="size-4 shrink-0 text-primary-ink" />
-          <span className="truncate">
-            <span className="font-medium text-foreground">
-              Update {label} to{" "}
-              {compactReleaseName(confirmation.update.latestVersionName)}?
-            </span>{" "}
-            {confirmation.error ? (
-              <span className="text-destructive">{confirmation.error}</span>
-            ) : pendingTargets.length === 1 &&
-              pendingTargets[0]?.ownerName &&
-              !pendingTargets[0].ownedByViewer ? (
-              `Brought by ${pendingTargets[0].ownerName}. Game servers keep running.`
-            ) : (
-              "Game servers keep running."
-            )}
-          </span>
-        </span>
-        <span className="flex shrink-0 items-center gap-1.5">
-          <Button
-            disabled={confirmation.starting}
-            type="button"
-            variant="ghost"
-            onClick={onCancelUpdate}
-          >
-            Cancel
-          </Button>
-          <Button
-            autoFocus
-            disabled={confirmation.starting}
-            type="button"
-            onClick={onConfirmUpdate}
-          >
-            {confirmation.starting ? (
-              <LoaderCircle className="animate-spin" />
-            ) : (
-              <CloudDownload />
-            )}
-            Confirm
-          </Button>
-        </span>
-      </UpdaterFooterBar>
+      <UpdateConfirmationBar
+        error={confirmation.error}
+        starting={confirmation.starting}
+        update={confirmation.update}
+        onCancel={onCancelUpdate}
+        onConfirm={onConfirmUpdate}
+      />
     )
   }
 
@@ -2822,6 +2917,101 @@ const UpdaterFooter = React.memo(function UpdaterFooter({
     </UpdaterFooterBar>
   )
 })
+
+// Its own component, so following what its Relays do renders only this.
+function UpdateConfirmationBar({
+  error,
+  starting,
+  update,
+  onCancel,
+  onConfirm,
+}: {
+  error: string | null
+  starting: boolean
+  update: PendingUpdate
+  onCancel: () => void
+  onConfirm: (now: boolean) => void
+}) {
+  const { targets } = update
+  const label =
+    targets.length === 1
+      ? (targets[0]?.name ?? "1 component")
+      : `${targets.length} components`
+  // Updating Hearth alone leaves every Relay's deployments running, and the
+  // Relays it holds back wait for theirs once it's their turn.
+  const relayIds = updatePhases(targets).now.flatMap(({ component, relayId }) =>
+    component === "relay" && relayId ? [relayId] : []
+  )
+  const work = useRelaysWork(relayIds)
+  const busyWork = work && relaysAreBusy(work) ? work : null
+  const noticed = busyWork !== null || work?.unread === true
+  const question = (
+    <span className="flex min-w-0 items-center gap-2">
+      <ShieldCheck className="size-4 shrink-0 text-primary-ink" />
+      <span className="truncate">
+        <span className="font-medium text-foreground">
+          Update {label} to {compactReleaseName(update.latestVersionName)}?
+        </span>{" "}
+        {error ? (
+          <span className="text-destructive">{error}</span>
+        ) : targets.length === 1 &&
+          targets[0]?.ownerName &&
+          !targets[0].ownedByViewer ? (
+          `Brought by ${targets[0].ownerName}. Game servers keep running.`
+        ) : (
+          "Game servers keep running."
+        )}
+      </span>
+    </span>
+  )
+  return (
+    <div>
+      {noticed ? (
+        <div className="type-support grid gap-2 border-t border-primary/30 bg-primary/[0.07] px-5 py-3 text-muted-foreground">
+          {/* A third button leaves the question no room beside them. */}
+          {question}
+          <RelayWorkNotice action="update" relayIds={relayIds} work={work} />
+        </div>
+      ) : null}
+      <UpdaterFooterBar tone="primary">
+        {noticed ? <span /> : question}
+        <span className="flex shrink-0 items-center gap-1.5">
+          <Button
+            disabled={starting}
+            type="button"
+            variant="ghost"
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+          {busyWork ? (
+            <Button
+              disabled={starting}
+              type="button"
+              variant="outline"
+              onClick={() => onConfirm(true)}
+            >
+              Update now
+            </Button>
+          ) : null}
+          <Button
+            autoFocus
+            disabled={starting}
+            type="button"
+            onClick={() => onConfirm(false)}
+          >
+            {starting ? (
+              <LoaderCircle className="animate-spin" />
+            ) : (
+              <CloudDownload />
+            )}
+            {busyWork ? "Wait and update" : "Confirm"}
+          </Button>
+        </span>
+      </UpdaterFooterBar>
+    </div>
+  )
+}
 
 type FooterTone = "default" | "primary" | "warning"
 
@@ -4029,6 +4219,7 @@ const ActiveUpdatesFallback = React.memo(function ActiveUpdatesFallback({
                 activityStore={activityStore}
                 initialPhase={update.phase}
                 operationId={update.operationId}
+                relayId={update.relayId}
               />
             </div>
           </div>
@@ -4189,6 +4380,7 @@ async function startUpdates(
   targets: ReadonlyArray<UpdateTarget>,
   latestVersion: string,
   latestVersionName: string,
+  now: boolean,
   onStarted: (update: ActiveUpdate) => void
 ): Promise<{
   failures: Array<{ message: string; target: UpdateTarget }>
@@ -4213,6 +4405,7 @@ async function startUpdates(
       const result = yield* Effect.tryPromise(() =>
         startSystemUpdates({
           data: {
+            now,
             requestId,
             targets: targets.map(({ component, relayId }) => ({
               component,
