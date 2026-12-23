@@ -23,6 +23,8 @@ export interface RegistryLoginView {
   registry: string
   /** The Relays whose Apps may use it, of those the viewer may see. */
   relayIds: ReadonlyArray<string>
+  /** Changes whenever the login does. */
+  revision: number
   username: string
 }
 
@@ -62,6 +64,11 @@ export const updateRegistryLoginSchema = z.strictObject({
   /** Needed with another username. */
   password: registryPasswordSchema.optional(),
   relays: relays.optional(),
+  /**
+   * The one it was edited from. Refused if it has changed since, so a new
+   * password only goes to the Relays its editor saw.
+   */
+  revision: z.number().int().optional(),
   username: registryUsernameSchema.optional(),
 })
 export type UpdateRegistryLogin = z.infer<typeof updateRegistryLoginSchema>

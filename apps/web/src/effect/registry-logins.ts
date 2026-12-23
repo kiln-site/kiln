@@ -12,6 +12,7 @@ import {
   CredentialError,
   InvalidRequestError,
   ResourceNotFoundError,
+  StateConflictError,
 } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
@@ -35,7 +36,11 @@ interface LoginRow extends RowDataPacket {
   password_ciphertext: string
   all_relays: number
   created_by: string
+  updated_at: number
 }
+
+/** The lane a login is changed in, shared by what picks it. */
+export const registryLoginKey = (id: string) => `registry-login:${id}`
 
 const logins = () => databaseTable("registry_login")
 const loginRelays = () => databaseTable("registry_login_relay")
@@ -119,7 +124,7 @@ export const listRegistryLoginsEffect = Effect.fn("registryLogins.list")(
       [
         database.queryRows<LoginRow>(
           "registry_logins",
-          `SELECT id, name, registry, username, all_relays, created_by
+          `SELECT id, name, registry, username, all_relays, created_by, updated_at
              FROM ${logins()} ORDER BY name, id`
         ),
         database.queryRows<
@@ -171,6 +176,7 @@ export const listRegistryLoginsEffect = Effect.fn("registryLogins.list")(
           name: row.name,
           registry: row.registry,
           relayIds,
+          revision: Number(row.updated_at),
           username: row.username,
         },
       ]
@@ -274,6 +280,12 @@ export const updateRegistryLoginEffect = Effect.fn("registryLogins.update")(
           [input.id]
         )
         if (!row) return yield* notFound()
+        const saved = Number(row.updated_at)
+        if (input.revision !== undefined && input.revision !== saved)
+          return yield* new StateConflictError({
+            message:
+              "This login changed while you were editing it. Close this and open it again to see how it is now.",
+          })
         const { password, relays, username = row.username } = input
         if (password === undefined && username !== row.username)
           return yield* new InvalidRequestError({
@@ -291,7 +303,8 @@ export const updateRegistryLoginEffect = Effect.fn("registryLogins.update")(
               ? row.password_ciphertext
               : yield* seal(row.id, row.registry, password),
             relays === undefined ? row.all_relays : relays === "all",
-            now,
+            // Never the one before, however soon it follows.
+            Math.max(now, saved + 1),
             row.id,
           ]
         )
@@ -426,26 +439,13 @@ export const pickRegistryLogins = Effect.fnUntraced(function* (
   )
 })
 
-/** Has a saved App use exactly the logins named. */
-export const saveAppRegistryLoginsEffect = Effect.fn(
-  "apps.registryLogins.save"
+/** Whether using exactly the logins named would change what an App uses. */
+export const changesAppRegistryLoginsEffect = Effect.fn(
+  "apps.registryLogins.changes"
 )(function* (relayId: string, appId: string, ids: ReadonlyArray<string>) {
-  const database = yield* Database
-  yield* database.transaction("app_registry_logins_save", (tx) =>
-    Effect.gen(function* () {
-      const [app] = yield* tx.queryRows<RowDataPacket>(
-        `SELECT app_id FROM ${apps()}
-          WHERE relay_id = ? AND app_id = ? FOR UPDATE`,
-        [relayId, appId]
-      )
-      if (!app)
-        return yield* new ResourceNotFoundError({
-          message: "App not found",
-          resource: "app",
-        })
-      yield* pickRegistryLogins(tx, relayId, appId, ids)
-    })
-  )
+  const used = yield* listAppRegistryLoginsEffect(relayId, appId)
+  const wanted = new Set(ids)
+  return wanted.size !== used.length || used.some(({ id }) => !wanted.has(id))
 })
 
 /**

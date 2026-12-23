@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { KeyRound, LoaderCircle } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -11,8 +11,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@workspace/ui/components/dialog"
-import { showToast } from "@workspace/ui/components/sonner"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
 
+import { useAppConfigSave } from "@/components/app/app-config-dialogs"
 import type { App } from "@/components/app/app-presentation"
 import {
   RegistryLoginField,
@@ -21,22 +26,7 @@ import {
 import {
   appConfigQueryOptions,
   appRegistryLoginsQueryOptions,
-  queryKeys,
 } from "@/lib/query-options"
-import { updateAppRegistryLogins } from "@/server/registry-logins"
-
-/** Saves which registry logins an App pulls its images with. */
-export function useSaveAppRegistryLogins(app: Pick<App, "id" | "relayId">) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (registryLogins: string[]) =>
-      updateAppRegistryLogins({
-        data: { appId: app.id, registryLogins, relayId: app.relayId },
-      }),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: queryKeys.registryLogins.all }),
-  })
-}
 
 /**
  * Picks the registry logins of an App that follows a Brick. What it deploys
@@ -46,15 +36,20 @@ export function AppRegistryLoginsButton({ app }: { app: App }) {
   const [open, setOpen] = React.useState(false)
   return (
     <>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        onClick={() => setOpen(true)}
-      >
-        <KeyRound />
-        Registry logins
-      </Button>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            aria-label="Registry logins"
+            size="icon-sm"
+            type="button"
+            variant="outline"
+            onClick={() => setOpen(true)}
+          >
+            <KeyRound />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">Registry logins</TooltipContent>
+      </Tooltip>
       {open ? (
         <AppRegistryLoginsDialog app={app} onClose={() => setOpen(false)} />
       ) : null}
@@ -81,7 +76,7 @@ function AppRegistryLoginsDialog({
     saved,
     typedImage: "",
   })
-  const save = useSaveAppRegistryLogins(app)
+  const save = useAppConfigSave(app)
   return (
     <Dialog open onOpenChange={(open) => !open && !save.isPending && onClose()}>
       <DialogContent className="sm:max-w-md">
@@ -94,14 +89,10 @@ function AppRegistryLoginsDialog({
         <RegistryLoginField
           disabled={save.isPending || saved === undefined}
           image={image}
+          labelClassName="sr-only"
           picks={picks}
           relayId={app.relayId}
         />
-        {save.error ? (
-          <p role="alert" className="text-xs text-destructive">
-            {save.error.message}
-          </p>
-        ) : null}
         <DialogFooter>
           <Button
             disabled={save.isPending}
@@ -115,16 +106,10 @@ function AppRegistryLoginsDialog({
             disabled={!picks.changed || save.isPending}
             type="button"
             onClick={() =>
-              save.mutate(picks.ids, {
-                onSuccess: () => {
-                  showToast({
-                    message:
-                      "Registry logins saved. They apply on the next deploy.",
-                    type: "success",
-                  })
-                  onClose()
-                },
-              })
+              save.mutate(
+                { config: {}, next: "stay", registryLogins: picks.ids },
+                { onSuccess: onClose }
+              )
             }
           >
             {save.isPending ? <LoaderCircle className="animate-spin" /> : null}

@@ -9,6 +9,7 @@ import {
   type DatabaseError,
   type InvalidRequestError,
   type ResourceNotFoundError,
+  type StateConflictError,
 } from "@/effect/errors"
 import {
   createRegistryLoginEffect,
@@ -17,7 +18,7 @@ import {
   listRegistryLoginsEffect,
   managesLogin,
   registryLoginAccessEffect,
-  saveAppRegistryLoginsEffect,
+  registryLoginKey,
   updateRegistryLoginEffect,
   type RegistryLoginViewer,
 } from "@/effect/registry-logins"
@@ -35,16 +36,12 @@ import type {
   RegistryLoginView,
   UpdateRegistryLogin,
 } from "@/lib/registry-logins"
-import { exclusive, shared } from "@/operations/lanes"
+import { exclusive } from "@/operations/lanes"
 import { operation, signedIn } from "@/operations/operation"
-import { publishAppChange } from "@/server/app-access"
-import { resourceOperation } from "@/server/resource-operation.server"
 
 // Who may do what with saved registry logins. Managing Apps on a Relay is
 // access to all of it, so whoever may there may save a login for it and use
 // one offered to it. Nobody is ever sent a password back.
-
-const loginKey = (id: string) => `registry-login:${id}`
 
 const viewerFor = Effect.fnUntraced(function* (
   user: AuthenticatedUser
@@ -129,6 +126,7 @@ type Changing =
   | InvalidRequestError
   | PermissionDeniedError
   | ResourceNotFoundError
+  | StateConflictError
 
 export const updateRegistryLogin = operation<UpdateRegistryLogin>()<
   { detached: number },
@@ -145,7 +143,7 @@ export const updateRegistryLogin = operation<UpdateRegistryLogin>()<
       if (input.relays) yield* requireOffering(person, input.relays)
       return person
     }),
-  locks: ({ input }) => [exclusive(loginKey(input.id))],
+  locks: ({ input }) => [exclusive(registryLoginKey(input.id))],
   run: ({ context, input }) =>
     requireManaging(context, input.id).pipe(
       Effect.andThen(updateRegistryLoginEffect(input))
@@ -165,7 +163,7 @@ export const deleteRegistryLogin = operation<{ id: string }>()<
     signedIn(user).pipe(
       Effect.tap((person) => requireManaging(person, input.id))
     ),
-  locks: ({ input }) => [exclusive(loginKey(input.id))],
+  locks: ({ input }) => [exclusive(registryLoginKey(input.id))],
   run: ({ context, input }) =>
     requireManaging(context, input.id).pipe(
       Effect.andThen(deleteRegistryLoginEffect(input.id))
@@ -184,39 +182,3 @@ export async function appRegistryLoginsFor(
     listAppRegistryLoginsEffect(app.relayId, app.appId)
   )
 }
-
-// Which logins an App's next deployment pulls with. Managing an App is
-// managing every App on its Relay, which is who a login there is offered to.
-export const changeAppRegistryLogins = resourceOperation({
-  kind: "app",
-  id: (input: {
-    appId: string
-    registryLogins: ReadonlyArray<string>
-    relayId: string
-  }) => input.appId,
-  name: "app.registryLogins.update",
-  lock: { part: "config" },
-  alsoLocks: (input) =>
-    [...new Set(input.registryLogins)].map((id) => shared(loginKey(id))),
-  doing: "Changing this App's registry logins",
-  permission: () => "app.manage",
-  run: async (_user, { appId, registryLogins, relayId }) => {
-    const changed = await runAppEffect(
-      "apps.registryLogins.change",
-      Effect.gen(function* () {
-        const used = (yield* listAppRegistryLoginsEffect(relayId, appId)).map(
-          ({ id }) => id
-        )
-        const wanted = new Set(registryLogins)
-        if (wanted.size === used.length && used.every((id) => wanted.has(id))) {
-          return false
-        }
-        yield* saveAppRegistryLoginsEffect(relayId, appId, registryLogins)
-        return true
-      })
-    )
-    if (changed) publishAppChange(relayId, false)
-    return { changed }
-  },
-  changed: ({ changed }) => changed,
-})

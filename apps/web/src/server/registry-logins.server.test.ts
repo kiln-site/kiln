@@ -31,9 +31,9 @@ import {
   insertUser,
   selectRows,
 } from "@/test/seed"
+import { changeAppConfig } from "./app-access"
 import {
   appRegistryLoginsFor,
-  changeAppRegistryLogins,
   createRegistryLogin,
   deleteRegistryLogin,
   listRegistryLoginsFor,
@@ -130,8 +130,8 @@ const pick = (
   appId = app
 ) =>
   runOperation(
-    changeAppRegistryLogins,
-    { appId, registryLogins, relayId: relayOne },
+    changeAppConfig,
+    { appId, config: {}, registryLogins, relayId: relayOne },
     { user }
   )
 
@@ -257,6 +257,21 @@ describeMysql("Registry logins", () => {
         })
         yield* pick([id])
         assert.strictEqual((yield* sent)[0]?.password, "new")
+      })
+    )
+
+    it.effect("take no password meant for the Relays they had before", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const id = yield* add()
+        const [seen] = yield* listRegistryLoginsFor(admin)
+        yield* change({ id, relays: "all" }, admin)
+        const stale = yield* Effect.exit(
+          change({ id, password: "new", revision: seen!.revision }, admin)
+        )
+        assert.isTrue(stale._tag === "Failure")
+        const [now] = yield* listRegistryLoginsFor(admin)
+        yield* change({ id, password: "new", revision: now!.revision }, admin)
       })
     )
 

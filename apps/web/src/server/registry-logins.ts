@@ -4,7 +4,6 @@ import { z } from "zod"
 
 import { runAppEffect } from "@/effect/runtime"
 import {
-  appRegistryLoginIdsSchema,
   createRegistryLoginSchema,
   updateRegistryLoginSchema,
 } from "@/lib/registry-logins"
@@ -12,7 +11,6 @@ import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import {
   appRegistryLoginsFor,
-  changeAppRegistryLogins,
   createRegistryLogin,
   deleteRegistryLogin,
   listRegistryLoginsFor,
@@ -60,14 +58,4 @@ export const getAppRegistryLogins = createServerFn({ method: "GET" })
   .validator(appInputSchema)
   .handler(async ({ data }) =>
     appRegistryLoginsFor(await requireEligibleResourceUser(), data)
-  )
-
-export const updateAppRegistryLogins = createServerFn({ method: "POST" })
-  .validator(
-    appInputSchema.extend({ registryLogins: appRegistryLoginIdsSchema })
-  )
-  .handler(async ({ data }) =>
-    runOperationPromise(changeAppRegistryLogins, data, {
-      user: await requireEligibleResourceUser(),
-    })
   )

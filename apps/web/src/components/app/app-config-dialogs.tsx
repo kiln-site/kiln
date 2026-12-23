@@ -58,7 +58,6 @@ import {
   sourceTypeLabels,
   type App,
 } from "@/components/app/app-presentation"
-import { useSaveAppRegistryLogins } from "@/components/app/app-registry-logins"
 import { CodeDocumentPanel } from "@/components/code-document-panel"
 import { recoverPromise } from "@/effect/promise"
 import { environmentWrapPreference } from "@/lib/environment-wrap-preference"
@@ -108,15 +107,24 @@ export function useAppConfigSave(
       environmentEdits,
       github,
       next,
+      registryLogins,
     }: {
       config: AppConfigChange
       environmentEdits?: EnvironmentEdits | undefined
       /** Makes this repository the app's source, deploying it if asked. */
-      github?: GitHubSourceDraft
+      github?: GitHubSourceDraft | undefined
       next: SaveNext
+      /** The registry logins it's to use, saved with `config`. */
+      registryLogins?: string[] | undefined
     }) => {
       const result = await updateAppConfig({
-        data: { appId: app.id, config, relayId: app.relayId, environmentEdits },
+        data: {
+          appId: app.id,
+          config,
+          relayId: app.relayId,
+          environmentEdits,
+          registryLogins,
+        },
       })
       if (github) {
         const saved = await saveAppGitHubSource({
@@ -149,6 +157,13 @@ export function useAppConfigSave(
       }
     },
     onError: (error) => showAppOperationError("Could not save", error),
+    onSettled: (_saved, _error, { registryLogins }) => {
+      if (registryLogins) {
+        void saved.queryClient.invalidateQueries({
+          queryKey: queryKeys.registryLogins.all,
+        })
+      }
+    },
   })
 }
 
@@ -651,7 +666,6 @@ export function AppSourceDialog({
   const save = useAppConfigSave(app)
   const { alias: savedAlias, canRename } = useInstanceAlias(app.id, app.name)
   const alias = useAliasDraft(app.id, savedAlias)
-  const saveLogins = useSaveAppRegistryLogins(app)
   const [pending, setPending] = React.useState<SaveNext | null>(null)
   const sourceChanged =
     draft.command !== initial.command ||
@@ -694,40 +708,30 @@ export function AppSourceDialog({
     // The alias belongs to Hearth. An alias-only edit never writes the
     // Relay's source config or requires a GitHub connection.
     const writeSource = sourceChanged || next === "deploy"
+    const write = writeSource || logins.changed
     let renamed = false
-    let loginsSaved = false
     const done = await recoverPromise(
       async () => {
         if (aliasChanged) {
           await alias.save.mutateAsync()
           renamed = true
         }
-        // Before the source, whose deployment pulls with them.
-        if (logins.changed) {
-          await saveLogins.mutateAsync(logins.ids, {
-            onError: (error) => showAppOperationError("Could not save", error),
+        if (write) {
+          const repository = writeSource && saveRepository
+          await save.mutateAsync({
+            config: !writeSource ? {} : repository ? rest : draft,
+            github: repository ? githubDraft : undefined,
+            next,
+            registryLogins: logins.changed ? logins.ids : undefined,
           })
-          loginsSaved = true
-        }
-        if (writeSource) {
-          await save.mutateAsync(
-            saveRepository
-              ? { config: rest, github: githubDraft, next }
-              : { config: draft, next }
-          )
         }
         return true
       },
       () => false
     )
     // A source error leaves the dialog open with the alias already saved.
-    if (renamed && (!writeSource || !done))
+    if (renamed && (!write || !done))
       showToast({ type: "success", message: "Alias updated" })
-    if (loginsSaved && (!writeSource || !done))
-      showToast({
-        type: "success",
-        message: "Registry logins saved. They apply on the next deploy.",
-      })
     if (done) onOpenChange(false)
     else setPending(null)
   }

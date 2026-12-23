@@ -13,10 +13,7 @@ import {
   saveAppGitHubSourceEffect,
 } from "@/effect/app-deployments"
 import { ExternalServiceError } from "@/effect/errors"
-import {
-  createRegistryLoginEffect,
-  saveAppRegistryLoginsEffect,
-} from "@/effect/registry-logins"
+import { createRegistryLoginEffect } from "@/effect/registry-logins"
 import {
   createAppRecordEffect,
   loadAppConfigEffect,
@@ -603,7 +600,11 @@ describeMysql("App deployments", () => {
             name: "GitHub",
             relays: [relayId],
           })
-          yield* saveAppRegistryLoginsEffect(relayId, site, [id])
+          yield* insertRows("app_registry_login", {
+            app_id: site,
+            login_id: id,
+            registry: login.registry,
+          })
 
           yield* deploy(site)
           yield* until(() => sentTo(site) === 1)

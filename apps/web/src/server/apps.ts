@@ -13,6 +13,7 @@ import { appValueLinks } from "@/effect/value-links"
 import { runAppEffect } from "@/effect/runtime"
 import { appMountChangesSchema } from "@/lib/app-mount-changes"
 import type { AccessPermission } from "@/lib/permissions"
+import { appRegistryLoginIdsSchema } from "@/lib/registry-logins"
 import {
   appConfigPatchSchema,
   authorizedAppFor,
@@ -40,6 +41,7 @@ const appInputSchema = z.strictObject({
 const appConfigInputSchema = appInputSchema.extend({
   environmentEdits: environmentEditsSchema.optional(),
   config: appConfigPatchSchema.omit({ ports: true }),
+  registryLogins: appRegistryLoginIdsSchema.optional(),
 })
 const appMountsInputSchema = appInputSchema.extend({
   changes: appMountChangesSchema,

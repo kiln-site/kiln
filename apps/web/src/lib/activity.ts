@@ -29,6 +29,7 @@ export const configurationSummary = z.strictObject({
       "rebuild",
       "mounts",
       "ports",
+      "registryLogins",
     ])
   ),
   variables: z.number().int().nonnegative(),
@@ -46,6 +47,7 @@ const fieldNames = {
   rebuild: "container rebuilt",
   mounts: "mounts",
   ports: "ports",
+  registryLogins: "registry logins",
 }
 export function describeConfiguration(summary: ConfigurationSummary) {
   const labels: string[] = summary.fields.map((field) => fieldNames[field])
@@ -206,11 +208,6 @@ const operationActivity: Readonly<
   "app.mounts.change": {
     configuration: true,
     label: () => "Changed what an App mounts",
-    type: "server",
-  },
-  "app.registryLogins.update": {
-    configuration: true,
-    label: () => "Changed the registry logins an App uses",
     type: "server",
   },
   "app.source.save": {

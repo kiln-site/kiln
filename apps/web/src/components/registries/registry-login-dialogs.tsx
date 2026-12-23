@@ -131,10 +131,10 @@ export function RegistryLoginDialog({
         username: username.trim(),
       }
       if (login) {
-        // Only what changed, so what someone else saved meanwhile stays.
         const { detached } = await changeRegistryLogin({
           data: {
             id: login.id,
+            revision: login.revision,
             ...(values.name !== login.name && { name: values.name }),
             ...(renamed && { username: values.username }),
             ...(password && { password }),
@@ -164,6 +164,11 @@ export function RegistryLoginDialog({
       onSaved?.(id)
       onClose()
     },
+    // One that changed meanwhile opens as it is now.
+    onError: () =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.registryLogins.all,
+      }),
   })
   const pending = save.isPending
   const ready =

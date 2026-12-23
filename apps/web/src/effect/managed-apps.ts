@@ -528,7 +528,9 @@ export const updateAppConfigEffect = <E = never, R = never>(
    * or a volume it mounts made. Failing, nothing is saved.
    */
   settle?: (saved: AppConfig, next: AppConfig) => Effect.Effect<void, E, R>,
-  environmentEdits?: EnvironmentEdits
+  environmentEdits?: EnvironmentEdits,
+  /** The registry logins it's to use from now on, saved with it or not at all. */
+  registryLogins?: ReadonlyArray<string>
 ) =>
   changeAppEffect(
     relayId,
@@ -576,7 +578,12 @@ export const updateAppConfigEffect = <E = never, R = never>(
             })
           )
       }
-      const changed: AppChange = { brick, config: next, environmentEdits }
+      const changed: AppChange = {
+        brick,
+        config: next,
+        environmentEdits,
+        registryLogins,
+      }
       return settle
         ? settle(config, next).pipe(Effect.as(changed))
         : Effect.succeed(changed)
@@ -652,6 +659,8 @@ export type AppChange = Omit<AppFollowing, "kilnFile"> & {
   installedLinks?: ReadonlyArray<InstalledLink>
   environmentEdits?: EnvironmentEdits | undefined
   kilnFile?: AppKilnFile | null
+  /** The registry logins it's to use, by ID; those it uses when left out. */
+  registryLogins?: ReadonlyArray<string> | undefined
 }
 
 /**
@@ -709,6 +718,7 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
           installedLinks,
           environmentEdits,
           kilnFile = followed,
+          registryLogins,
         } = yield* change({
           brick: previousBrick,
           config: previous,
@@ -730,6 +740,9 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
               : [],
             environmentEdits
           )
+        }
+        if (registryLogins) {
+          yield* pickRegistryLogins(transaction, relayId, appId, registryLogins)
         }
         const kept = yield* kilnFileText(kilnFile)
         const before = configuredVolumeIds(previous)
