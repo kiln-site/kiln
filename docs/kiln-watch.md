@@ -72,8 +72,9 @@ is tried again at the next look: it's usually the Relay that's offline then.
 Hearth asks the Relays every half minute what they see.
 
 - **While it runs**, a Relay that can't reach Kiln means its address, its
-  certificate or its proxy broke. Hearth opens the
-  [alert](alerts.md) `kiln.unreachable`, which is also emailed.
+  certificate or its proxy broke. Once that's still so a minute later, Hearth
+  opens the [alert](alerts.md) `kiln.unreachable`, which is also emailed. It
+  counts from when the first Relay saw it.
 - **After it was down**, it records the outage as an alert that's over, once
   for all Relays that saw it, and tells administrators that Kiln works again
   and for how long it didn't. One that ended over an hour ago is only

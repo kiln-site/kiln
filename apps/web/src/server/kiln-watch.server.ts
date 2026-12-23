@@ -405,19 +405,23 @@ export const unreachableKilnSource: AlertSource = {
     )
     const key = "kiln.unreachable"
     const conditions = answers.flatMap(
-      ({ status, watcher }): Array<AlertCondition> =>
+      ({ at, status, watcher }): Array<AlertCondition & { since: number }> =>
         status.state === "down" && status.outage?.until === null
           ? [
               {
                 key,
                 news: true,
+                // By Hearth's clock, not the Relay's.
+                since: status.outage.since - (status.at - at),
                 subject: subjectOf(status.outage, watcher.relay),
               },
             ]
           : []
     )
+    // They share an alert, which is of the first to see it.
+    conditions.sort((left, right) => left.since - right.since)
     return {
-      conditions,
+      conditions: conditions.slice(0, 1),
       outcome: () =>
         answers.some(({ status }) => status.state === "watching")
           ? "recovered"

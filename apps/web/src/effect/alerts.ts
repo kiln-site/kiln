@@ -108,9 +108,10 @@ const toldOfEffect = Effect.fnUntraced(function* (keys: ReadonlyArray<string>) {
 export const openAlertEffect = Effect.fn("alerts.open")(function* (
   condition: AlertCondition
 ) {
-  const { actorUserId, key, subject, toldBy } = condition
+  const { actorUserId, key, since, subject, toldBy } = condition
   const database = yield* Database
-  const openedAt = yield* Clock.currentTimeMillis
+  const now = yield* Clock.currentTimeMillis
+  const openedAt = Math.min(since ?? now, now)
   const alertId = randomUUID()
   yield* Effect.annotateCurrentSpan({
     "kiln.alert.id": alertId,
