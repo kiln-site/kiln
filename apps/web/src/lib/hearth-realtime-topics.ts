@@ -3,6 +3,7 @@ import { z } from "zod"
 export const hearthRealtimeTopics = [
   "access",
   "activity",
+  "alert-channels",
   "alerts",
   "app-deployments",
   "app-directory",

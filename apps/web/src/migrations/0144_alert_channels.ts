@@ -1,0 +1,46 @@
+import { Effect } from "effect"
+import { SqlClient } from "effect/sql"
+import type { Migration } from "@/effect/migrations"
+import { databaseTable } from "@/lib/database-config"
+
+// Where alerts are sent for everyone who's there, each address encrypted, and
+// what each channel was sent, or still has to be, of the alerts that are open.
+// `address_hash` keeps one address from being added twice. A delivery holds
+// what to say itself, so an alert deleted meanwhile can still be closed there.
+export const alertChannels: Migration = {
+  id: 144,
+  name: "alert_channels",
+  run: Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${databaseTable("alert_channel")} (
+      id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      type varchar(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      name varchar(100) NOT NULL,
+      scope enum('instance','kiln') NULL,
+      address_ciphertext mediumtext NOT NULL,
+      address_hash char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      last_sent_at bigint unsigned NULL,
+      failure varchar(500) NULL,
+      failed_at bigint unsigned NULL,
+      created_by varchar(64) COLLATE utf8mb4_bin NOT NULL,
+      created_at bigint unsigned NOT NULL,
+      PRIMARY KEY (id),
+      UNIQUE KEY kiln_alert_channel_address_unique (address_hash)
+    )`)
+    yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${databaseTable("alert_delivery")} (
+      channel_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      alert_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      kind varchar(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      content json NOT NULL,
+      outcome enum('recovered','ended') NULL,
+      sent tinyint(1) NOT NULL DEFAULT 0,
+      message_id varchar(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+      revision int unsigned NOT NULL DEFAULT 0,
+      attempts int unsigned NOT NULL DEFAULT 0,
+      due_at bigint unsigned NULL,
+      PRIMARY KEY (channel_id, alert_id),
+      KEY kiln_alert_delivery_alert_idx (alert_id),
+      KEY kiln_alert_delivery_due_idx (due_at)
+    )`)
+  }),
+}

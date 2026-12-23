@@ -121,3 +121,48 @@ Hearth finds and sends all of these, so it can't say itself that it's down.
 
 **Monitoring → Alerts** lists the open and the ended ones, everything each
 person can see. Those who can see a Relay can look at the two scopes apart.
+
+## Channels
+
+A **channel** hears of alerts on behalf of whoever is there: a Discord channel,
+or any address that takes a webhook. Platform administrators add them beside
+the list, and each hears of every alert or only one scope's. Preferences are a
+person's own, so none of them apply. `toldBy` does: a channel told of an alert
+isn't told of another it explains.
+
+A channel is added from one pasted address. Its service is known from the
+address, and Hearth says hello there before saving it, so a channel that's
+saved has worked once. The address is a secret: it is stored encrypted, never
+shown again, and never quoted in an error or a log.
+
+What a channel should hear is a row in `alert_delivery`, written in the same
+transaction that opens, changes, ends or deletes the alert, and holding what the
+alert said. One worker, `Alerts.deliver`, sends what's due:
+
+- A row that changes while it's being sent stays due (`revision`).
+- One that fails is tried again for about a day and a half, or when the service
+  asks, and holds up only its own channel. One the service refuses for good
+  isn't. The channel shows why until something gets through.
+- An alert that's over before a channel heard of it is never sent.
+- A new channel isn't told of what was already open.
+
+It can send twice when Hearth stops between a service taking a message and the
+row saying so.
+
+A **connector** (`AlertConnector`, `apps/web/src/alerts/channels`) is all that's
+particular to a service. To add one: name its type in `alertChannelTypes` and
+recognize its address in `readChannelUrl` (`lib/alert-channels.ts`), then add its
+connector to `connectors.server.ts`. One that can change a message it sent gives
+`revise`; otherwise only an alert opening and ending are sent, each on its own.
+
+- **Discord** keeps one message per alert, laid out with
+  [its components](https://docs.discord.com/developers/components/reference),
+  and edits it as the alert changes and ends. An edit pings nobody. Names and
+  errors are escaped and can mention no one. If Discord refuses the link
+  buttons, the same links are sent as text.
+- **Webhook** posts signed JSON as
+  [Standard Webhooks](https://www.standardwebhooks.com) describes. People build
+  on what it sends, which the
+  [public guide](../apps/marketing/content/notifications.md) documents, so only
+  add to it. It reaches public HTTPS addresses only, like everything Hearth
+  opens for someone (`lib/public-https.server.ts`).

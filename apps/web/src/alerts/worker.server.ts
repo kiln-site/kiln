@@ -66,7 +66,7 @@ export const watchSourceEffect = Effect.fnUntraced(function* <E>(
   for (const { key, subject } of reading.conditions) {
     const alert = open.get(key)
     if (alert && !sameSubject(alert, subject))
-      yield* updateAlertEffect(alert.alertId, subject)
+      yield* updateAlertEffect(alert, subject)
   }
   for (const { key, recovered } of decided.ending) {
     const alert = open.get(key)

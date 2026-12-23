@@ -67,6 +67,7 @@ import {
 import { startLogDrain } from "./server/log-drain.server"
 import { startUptimeChecks } from "./uptime/worker.server"
 import { startHeartbeat } from "./alerts/heartbeat.server"
+import { startAlertDeliveries } from "./alerts/channels/worker.server"
 import { startAlerts } from "./alerts/worker.server"
 import { startDiskLimitWarnings } from "./lib/disk-limit-warnings.server"
 import { startNotificationPushes } from "./lib/notification-pushes.server"
@@ -252,6 +253,7 @@ startAlerts([
   unreachableKilnSource,
 ])
 startHeartbeat()
+startAlertDeliveries()
 startUptimeChecks()
 startLogDrain()
 startKilnWatch()

@@ -87,6 +87,7 @@ const hearthRealtimeQueryScopes = {
   ],
   // Its lists read only their newest page again (`refreshActivity`).
   activity: [],
+  "alert-channels": [exact(queryKeys.alertChannels)],
   alerts: [prefix(queryKeys.alerts.all)],
   uptime: [prefix(queryKeys.uptime.all)],
   "app-deployments": [prefix(["app-deployments"])],

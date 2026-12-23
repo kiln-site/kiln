@@ -1,0 +1,545 @@
+import { createHash } from "node:crypto"
+
+import type { RowDataPacket } from "mysql2/promise"
+import { Clock, Effect, Metric, Option, Schema } from "effect"
+
+import { AlertChannelError } from "@/alerts/channels/connector"
+import { alertConnector } from "@/alerts/channels/connectors.server"
+import { Database, type DatabaseTransaction } from "@/effect/database"
+import {
+  CredentialError,
+  InvalidRequestError,
+  ResourceNotFoundError,
+  StateConflictError,
+} from "@/effect/errors"
+import { decodeNotificationContent } from "@/effect/notifications"
+import {
+  readChannelUrl,
+  type AddAlertChannel,
+  type AddedAlertChannel,
+  type AlertChannelType,
+  type AlertChannelView,
+  type ChangeAlertChannel,
+} from "@/lib/alert-channels"
+import { alertResource, alertScope, type AlertScope } from "@/lib/alerts"
+import { databaseTable } from "@/lib/database-config"
+import { betterAuthSecrets } from "@/lib/environment"
+import { isAlertContent, type AlertContent } from "@/lib/notifications"
+import { publishRealtimeChange } from "@/lib/realtime-source.server"
+
+import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
+
+// Alert channels, and what each still has to be told. A channel has no inbox
+// behind it as a person does, so what it should hear is queued with the change
+// to the alert, and tried again until it arrives (docs/alerts.md).
+
+const channels = () => databaseTable("alert_channel")
+const deliveries = () => databaseTable("alert_delivery")
+
+const purpose = (id: string) => `kiln-alert-channel:${id}`
+
+const seal = (id: string, address: string) =>
+  encryptWithKeyring(address, betterAuthSecrets(), purpose(id))
+
+interface ChannelRow extends RowDataPacket {
+  address_ciphertext: string
+  id: string
+  type: AlertChannelType
+}
+
+export function publishAlertChannelChange() {
+  publishRealtimeChange({
+    audience: { kind: "platform-admins" },
+    topics: ["alert-channels"],
+    type: "hearth.invalidate",
+  })
+}
+
+export const listAlertChannelsEffect = Effect.fn("alertChannels.list")(
+  function* () {
+    const database = yield* Database
+    const rows = yield* database.queryRows<
+      ChannelRow & {
+        failed_at: number | string | null
+        failure: string | null
+        last_sent_at: number | string | null
+        name: string
+        scope: AlertScope | null
+      }
+    >(
+      "alertChannels.list",
+      `SELECT id, type, name, scope, last_sent_at, failure, failed_at
+         FROM ${channels()} ORDER BY created_at, id`
+    )
+    return rows.map((row): AlertChannelView => ({
+      failure:
+        row.failure === null
+          ? null
+          : { at: Number(row.failed_at), message: row.failure },
+      id: row.id,
+      lastSentAt: row.last_sent_at === null ? null : Number(row.last_sent_at),
+      name: row.name,
+      scope: row.scope,
+      type: row.type,
+    }))
+  }
+)
+
+/** Reaches the address, and saves it as a channel once something got there. */
+export const addAlertChannelEffect = Effect.fn("alertChannels.add")(function* (
+  id: string,
+  userId: string,
+  { name, scope, url }: AddAlertChannel
+) {
+  const read = readChannelUrl(url)
+  if ("problem" in read)
+    return yield* new InvalidRequestError({ message: read.problem })
+  const database = yield* Database
+  const connector = alertConnector(read.type)
+  const hash = createHash("sha256")
+    .update(`${read.type}:${connector.identity(read.url)}`)
+    .digest("hex")
+  // Before saying hello there. Adding one waits for another being added.
+  const [known] = yield* database.queryRows<RowDataPacket>(
+    "alertChannels.known",
+    `SELECT 1 FROM ${channels()} WHERE address_hash = ?`,
+    [hash]
+  )
+  if (known)
+    return yield* new StateConflictError({
+      message: "Alerts are already sent there.",
+    })
+  const connected = yield* connector.connect(read.url)
+  const now = yield* Clock.currentTimeMillis
+  const saved: AddedAlertChannel = {
+    id,
+    name: (name || connected.name).slice(0, 100),
+    signingSecret: connected.signingSecret,
+  }
+  const encoded = yield* Schema.encodeUnknownEffect(connector.address)(
+    connected.address
+  ).pipe(Effect.orDie)
+  const sealed = yield* Effect.try({
+    try: () => seal(id, JSON.stringify(encoded)),
+    catch: (cause) =>
+      CredentialError.make({ cause, operation: "encrypt_alert_channel" }),
+  })
+  yield* database.execute(
+    "alertChannels.add",
+    `INSERT INTO ${channels()}
+       (id, type, name, scope, address_ciphertext, address_hash, last_sent_at,
+        created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, read.type, saved.name, scope, sealed, hash, now, userId, now]
+  )
+  return saved
+})
+
+export const changeAlertChannelEffect = Effect.fn("alertChannels.change")(
+  function* ({ id, name, scope }: ChangeAlertChannel) {
+    const database = yield* Database
+    yield* database.execute(
+      "alertChannels.change",
+      `UPDATE ${channels()} SET name = ?, scope = ? WHERE id = ?`,
+      [name, scope, id]
+    )
+  }
+)
+
+export const deleteAlertChannelEffect = Effect.fn("alertChannels.delete")(
+  function* (id: string) {
+    const database = yield* Database
+    yield* database.transaction("alertChannels.delete", (tx) =>
+      Effect.gen(function* () {
+        yield* tx.execute(`DELETE FROM ${channels()} WHERE id = ?`, [id])
+        yield* tx.execute(`DELETE FROM ${deliveries()} WHERE channel_id = ?`, [
+          id,
+        ])
+      })
+    )
+  }
+)
+
+const openAddress = Effect.fnUntraced(
+  function* (row: ChannelRow) {
+    const opened = yield* Effect.try(() =>
+      decryptWithKeyring(
+        row.address_ciphertext,
+        betterAuthSecrets(),
+        purpose(row.id)
+      )
+    )
+    const address = yield* Schema.decodeUnknownEffect(
+      Schema.fromJsonString(alertConnector(row.type).address)
+    )(opened.plaintext)
+    // Under the keyring's newest secret, once an older one opened it.
+    if (opened.needsRotation) {
+      const database = yield* Database
+      yield* database.execute(
+        "alertChannels.reencrypt",
+        `UPDATE ${channels()} SET address_ciphertext = ?
+          WHERE id = ? AND address_ciphertext = ?`,
+        [seal(row.id, opened.plaintext), row.id, row.address_ciphertext]
+      )
+    }
+    return address
+  },
+  // Not the cause, which could quote the address.
+  Effect.mapError(() =>
+    AlertChannelError.make({
+      message:
+        "Hearth can't read this channel's address. Delete it and add it again.",
+      permanent: true,
+    })
+  )
+)
+
+/** Sends something to a channel to look at. */
+export const testAlertChannelEffect = Effect.fn("alertChannels.test")(
+  function* (id: string) {
+    const database = yield* Database
+    const [row] = yield* database.queryRows<ChannelRow>(
+      "alertChannels.load",
+      `SELECT id, type, address_ciphertext FROM ${channels()} WHERE id = ?`,
+      [id]
+    )
+    if (!row)
+      return yield* new ResourceNotFoundError({
+        message: "This channel no longer exists.",
+        resource: "alert-channel",
+      })
+    yield* openAddress(row).pipe(
+      Effect.flatMap((address) => alertConnector(row.type).test(address)),
+      Effect.tapError((error) => recordFailure(id, error.message))
+    )
+    yield* recordSent(id)
+  }
+)
+
+/** Queues an alert that just opened for every channel that should hear. */
+export const queueOpenedAlert = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  alert: AlertContent,
+  /** The alerts that explain it: a channel told of one isn't told again. */
+  toldBy: ReadonlyArray<string>
+) {
+  yield* tx.execute(
+    `INSERT INTO ${deliveries()} (channel_id, alert_id, kind, content, due_at)
+     SELECT channel.id, ?, ?, ?, ? FROM ${channels()} channel
+      WHERE (channel.scope IS NULL OR channel.scope = ?)
+      ${
+        toldBy.length
+          ? `AND NOT EXISTS (
+               SELECT 1 FROM ${deliveries()} told
+                 JOIN ${databaseTable("alert")} alert ON alert.id = told.alert_id
+                WHERE told.channel_id = channel.id
+                  AND alert.open_key IN (${toldBy.map(() => "?").join(", ")}))`
+          : ""
+      }`,
+    [
+      alert.alertId,
+      alert.kind,
+      JSON.stringify(alert),
+      alert.openedAt,
+      alertScope(alert),
+      ...toldBy,
+    ]
+  )
+})
+
+/** Has the channels told of an alert hear what it says now, or that it's over. */
+export const queueAlertChange = Effect.fnUntraced(function* (
+  tx: Pick<DatabaseTransaction, "execute">,
+  alert: AlertContent,
+  outcome: "ended" | "recovered" | null
+) {
+  yield* tx.execute(
+    `UPDATE ${deliveries()}
+        SET content = ?, outcome = ?, revision = revision + 1, attempts = 0,
+            due_at = ?
+      WHERE alert_id = ?`,
+    [
+      JSON.stringify(alert),
+      outcome,
+      yield* Clock.currentTimeMillis,
+      alert.alertId,
+    ]
+  )
+})
+
+/** Closes what channels were told of alerts deleted with what they're about. */
+export const queueDeletedAlerts = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  alertIds: ReadonlyArray<string>
+) {
+  const now = yield* Clock.currentTimeMillis
+  yield* tx.execute(
+    `UPDATE ${deliveries()}
+        SET content = JSON_SET(content, '$.resolvedAt', ?), outcome = 'ended',
+            revision = revision + 1, attempts = 0, due_at = ?
+      WHERE outcome IS NULL
+        AND alert_id IN (${alertIds.map(() => "?").join(", ")})`,
+    [now, now, ...alertIds]
+  )
+})
+
+/** When the next delivery is due, or null when none waits. */
+export const nextAlertDeliveryEffect = Effect.fnUntraced(function* () {
+  const database = yield* Database
+  const [row] = yield* database.queryRows<
+    RowDataPacket & { due: number | string | null }
+  >("alertChannels.next", `SELECT MIN(due_at) AS due FROM ${deliveries()}`)
+  return row?.due == null ? null : Number(row.due)
+})
+
+interface DeliveryRow extends RowDataPacket {
+  alert_id: string
+  attempts: number
+  channel_id: string
+  content: unknown
+  kind: string
+  message_id: string | null
+  outcome: "ended" | "recovered" | null
+  revision: number
+  sent: number
+}
+
+const batchSize = 100
+
+// The wait after each failed attempt, for about a day and a half in all.
+const retryAfter = [
+  10_000,
+  60_000,
+  5 * 60_000,
+  30 * 60_000,
+  2 * 3_600_000,
+  6 * 3_600_000,
+  12 * 3_600_000,
+  12 * 3_600_000,
+]
+
+const attempted = Metric.counter("hearth.alert.deliveries", {
+  attributes: { unit: "{delivery}" },
+  description: "Attempts to send alert channels what's new, by outcome",
+  incremental: true,
+})
+
+/**
+ * Sends every channel what's due, oldest first. Each channel is on its own, so
+ * one that's slow or failing holds up no other. Only one of these runs at a
+ * time (`Alerts.deliver` in `lib/polling-worker.ts`).
+ */
+export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
+  function* () {
+    const database = yield* Database
+    const rows = yield* database.queryRows<DeliveryRow>(
+      "alertChannels.due",
+      `SELECT channel_id, alert_id, kind, content, outcome, sent, message_id,
+              revision, attempts
+         FROM ${deliveries()} WHERE due_at <= ?
+        ORDER BY due_at, alert_id LIMIT ${batchSize}`,
+      [yield* Clock.currentTimeMillis]
+    )
+    if (!rows.length) return
+    const ids = [...new Set(rows.map((row) => row.channel_id))]
+    const [targets, relays] = yield* Effect.all([
+      database.queryRows<ChannelRow>(
+        "alertChannels.targets",
+        `SELECT id, type, address_ciphertext FROM ${channels()}
+          WHERE id IN (${ids.map(() => "?").join(", ")})`,
+        ids
+      ),
+      database.queryRows<RowDataPacket & { id: string; name: string }>(
+        "alertChannels.relays",
+        `SELECT id, name FROM ${databaseTable("relay")}`
+      ),
+    ])
+    // One deleted just as an alert opened: what was queued for it would stay due.
+    const gone = ids.filter((id) => !targets.some((target) => target.id === id))
+    if (gone.length)
+      yield* database.execute(
+        "alertChannels.forgetDeleted",
+        `DELETE FROM ${deliveries()}
+          WHERE channel_id IN (${gone.map(() => "?").join(", ")})`,
+        gone
+      )
+    const relayNames = new Map(relays.map(({ id, name }) => [id, name]))
+    yield* Effect.forEach(
+      targets,
+      (target) =>
+        deliverTo(
+          target,
+          rows.filter((row) => row.channel_id === target.id),
+          relayNames
+        ),
+      { concurrency: 4, discard: true }
+    )
+    publishAlertChannelChange()
+  }
+)
+
+const deliverTo = Effect.fnUntraced(function* (
+  channel: ChannelRow,
+  rows: ReadonlyArray<DeliveryRow>,
+  relayNames: ReadonlyMap<string, string>
+) {
+  for (const row of rows) {
+    const failure = yield* openAddress(channel).pipe(
+      Effect.flatMap((address) =>
+        deliverOne(channel, address, row, relayNames)
+      ),
+      Effect.as(null),
+      Effect.catchTag("AlertChannelError", (error) => Effect.succeed(error))
+    )
+    yield* Metric.update(
+      Metric.withAttributes(attempted, {
+        "kiln.alert.channel": channel.type,
+        outcome: failure ? "failed" : "delivered",
+      }),
+      1
+    )
+    if (!failure) continue
+    yield* Effect.logWarning(`Alert not delivered: ${failure.message}`).pipe(
+      Effect.annotateLogs({
+        "kiln.alert.channel": channel.type,
+        "kiln.alert.id": row.alert_id,
+      })
+    )
+    yield* recordFailure(channel.id, failure.message)
+    // What's wrong with one message needn't be wrong with the next, but what
+    // the service can't take now it can't take from any of them.
+    if (yield* retryLater(row, failure)) return
+  }
+})
+
+const deliverOne = Effect.fn("alertChannels.send")(function* (
+  channel: ChannelRow,
+  address: unknown,
+  row: DeliveryRow,
+  relayNames: ReadonlyMap<string, string>
+) {
+  yield* Effect.annotateCurrentSpan({
+    "kiln.alert.channel": channel.type,
+    "kiln.alert.id": row.alert_id,
+    "kiln.alert.kind": row.kind,
+  })
+  const alert = storedAlert(row)
+  // One this version can't show, or that was over before it was ever told.
+  if (!alert || (!row.sent && alert.resolvedAt !== null))
+    return yield* forget(row)
+  const connector = alertConnector(channel.type)
+  const relayId = alertResource(alert)?.relayId
+  const report = {
+    alert,
+    outcome: row.outcome,
+    relayName: relayId ? (relayNames.get(relayId) ?? null) : null,
+  }
+  let messageId = row.message_id
+  if (row.sent && connector.revise) {
+    if (messageId !== null) {
+      yield* connector.revise(address, messageId, report)
+      yield* recordSent(channel.id)
+    }
+  } else if (!row.sent || alert.resolvedAt !== null) {
+    messageId = yield* connector.send(address, report)
+    yield* recordSent(channel.id)
+  }
+  yield* alert.resolvedAt === null ? settle(row, messageId) : forget(row)
+})
+
+// Kept while its alert is open, to change what it said. One that changed
+// while it was being sent stays due.
+const settle = Effect.fnUntraced(function* (
+  row: DeliveryRow,
+  messageId: string | null
+) {
+  const database = yield* Database
+  yield* database.execute(
+    "alertChannels.settle",
+    `UPDATE ${deliveries()}
+        SET sent = 1, message_id = ?, attempts = 0,
+            due_at = IF(revision = ?, NULL, due_at)
+      WHERE channel_id = ? AND alert_id = ?`,
+    [messageId, row.revision, row.channel_id, row.alert_id]
+  )
+})
+
+const forget = Effect.fnUntraced(function* (row: DeliveryRow) {
+  const database = yield* Database
+  yield* database.execute(
+    "alertChannels.forget",
+    `DELETE FROM ${deliveries()}
+      WHERE channel_id = ? AND alert_id = ? AND revision = ?`,
+    [row.channel_id, row.alert_id, row.revision]
+  )
+})
+
+// Answers whether to leave the whole channel alone until then.
+const retryLater = Effect.fnUntraced(function* (
+  row: DeliveryRow,
+  failure: AlertChannelError
+) {
+  const database = yield* Database
+  const wait = retryAfter[row.attempts]
+  if (failure.permanent || wait === undefined) {
+    // Its end was the last there was to say.
+    if (row.outcome !== null) {
+      yield* forget(row)
+      return false
+    }
+    // Kept without being due: if it was sent, its end is still worth a try.
+    yield* database.execute(
+      "alertChannels.giveUp",
+      `UPDATE ${deliveries()} SET due_at = IF(revision = ?, NULL, due_at)
+        WHERE channel_id = ? AND alert_id = ?`,
+      [row.revision, row.channel_id, row.alert_id]
+    )
+    return false
+  }
+  const at =
+    (yield* Clock.currentTimeMillis) + Math.max(wait, failure.retryAfterMs ?? 0)
+  yield* database.transaction("alertChannels.retry", (tx) =>
+    Effect.gen(function* () {
+      yield* tx.execute(
+        `UPDATE ${deliveries()} SET attempts = attempts + 1
+          WHERE channel_id = ? AND alert_id = ? AND revision = ?`,
+        [row.channel_id, row.alert_id, row.revision]
+      )
+      yield* tx.execute(
+        `UPDATE ${deliveries()} SET due_at = ?
+          WHERE channel_id = ? AND due_at < ?`,
+        [at, row.channel_id, at]
+      )
+    })
+  )
+  return true
+})
+
+const recordSent = Effect.fnUntraced(function* (id: string) {
+  const database = yield* Database
+  yield* database.execute(
+    "alertChannels.sent",
+    `UPDATE ${channels()}
+        SET last_sent_at = ?, failure = NULL, failed_at = NULL WHERE id = ?`,
+    [yield* Clock.currentTimeMillis, id]
+  )
+})
+
+const recordFailure = Effect.fnUntraced(function* (
+  id: string,
+  message: string
+) {
+  const database = yield* Database
+  yield* database.execute(
+    "alertChannels.failed",
+    `UPDATE ${channels()} SET failure = ?, failed_at = ? WHERE id = ?`,
+    [message.slice(0, 500), yield* Clock.currentTimeMillis, id]
+  )
+})
+
+function storedAlert({ content, kind }: DeliveryRow): AlertContent | null {
+  const data = typeof content === "string" ? JSON.parse(content) : content
+  return Option.getOrNull(
+    decodeNotificationContent(kind, data).pipe(Option.filter(isAlertContent))
+  )
+}

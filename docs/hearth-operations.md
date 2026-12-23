@@ -252,6 +252,8 @@ request is answered once.
 | `brick-library:<user>#contents`     | A person's catalogs and custom Bricks: adding them     |
 | `brick-catalogs#names`              | The names Bricks go by: adding or publishing a catalog |
 | `file-activity:<relay>/<root>#pins` | A file root's pinned files, under their limit          |
+| `alert-channel:<id>`                | An alert channel: deleting it; `#settings` saving it   |
+| `alert-channels`                    | Adding an alert channel, one at a time                 |
 | `user-settings:<id>#notifications`  | A person's notification settings                       |
 | `platform-appearance#default`       | The appearance new people start with                   |
 | `recovery-code`                     | Kiln's recovery code: showing it, and marking it saved |

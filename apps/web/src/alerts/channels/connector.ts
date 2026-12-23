@@ -1,0 +1,70 @@
+import { Schema } from "effect"
+import type { Effect } from "effect"
+
+import type { AlertChannelType } from "@/lib/alert-channels"
+import type { AlertContent } from "@/lib/notifications"
+
+/** What a channel is told: an alert, and how it ended once it has. */
+export interface AlertReport {
+  readonly alert: AlertContent
+  /** `ended` is over without having recovered, as when it was deleted. */
+  readonly outcome: "ended" | "recovered" | null
+  /** The Relay it's on, or is about, when Hearth still knows it. */
+  readonly relayName: string | null
+}
+
+/** A channel's service couldn't be reached, or refused what it was sent. */
+export class AlertChannelError extends Schema.TaggedError<AlertChannelError>()(
+  "AlertChannelError",
+  {
+    /** Shown to those who run Kiln, so it never quotes the address. */
+    message: Schema.String,
+    /** Trying again can't work until someone changes something. */
+    permanent: Schema.Boolean,
+    /** How long the service asked to be left alone. */
+    retryAfterMs: Schema.optional(Schema.Number),
+  }
+) {}
+
+/**
+ * One service alerts can be sent to. Add another by adding its type to
+ * `alertChannelTypes`, what its address looks like to `readChannelUrl`, and
+ * its connector to `connectors.server.ts`; queueing, retries, storage and
+ * pages are the same for every one.
+ */
+export interface AlertConnector<Address = unknown> {
+  readonly type: AlertChannelType
+  /** What is stored, encrypted, to reach a channel. */
+  readonly address: Schema.Codec<Address, unknown>
+  /** What a pasted address leads to, so none is added twice. */
+  readonly identity: (url: URL) => string
+  /**
+   * Reaches a pasted address, saying hello there, so one that's saved is
+   * known to work.
+   */
+  readonly connect: (url: URL) => Effect.Effect<
+    {
+      readonly address: Address
+      /** What the service calls it. */
+      readonly name: string
+      readonly signingSecret: string | null
+    },
+    AlertChannelError
+  >
+  /** Sends something to look at, so someone can see it arrive. */
+  readonly test: (address: Address) => Effect.Effect<void, AlertChannelError>
+  /** Says something new. Answers with what `revise` needs to find it again. */
+  readonly send: (
+    address: Address,
+    report: AlertReport
+  ) => Effect.Effect<string | null, AlertChannelError>
+  /**
+   * Changes what an earlier message says, for a service that can. Without
+   * it, only an alert opening and ending are sent, each on its own.
+   */
+  readonly revise?: (
+    address: Address,
+    messageId: string,
+    report: AlertReport
+  ) => Effect.Effect<void, AlertChannelError>
+}
