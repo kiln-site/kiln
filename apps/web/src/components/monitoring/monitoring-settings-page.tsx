@@ -1,6 +1,7 @@
 import * as React from "react"
 import {
   useMutation,
+  useMutationState,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query"
@@ -16,15 +17,24 @@ import { queryKeys, uptimePreferencesQueryOptions } from "@/lib/query-options"
 import { uptimeLimits, type UptimePreferences } from "@/lib/uptime"
 import { saveUptimePreferences } from "@/server/uptime"
 
+const saveKey = ["uptime", "save-preferences"] as const
+
 /** How someone wants the Apps they own checked, saved as they change it. */
 export function MonitoringSettingsPage() {
   const queryClient = useQueryClient()
-  const { data: preferences } = useSuspenseQuery(
-    uptimePreferencesQueryOptions()
-  )
-  const { mutate } = useMutation({
-    mutationFn: (data: UptimePreferences) => saveUptimePreferences({ data }),
-    // One after another, so the last change is the one that stands.
+  const { data: saved } = useSuspenseQuery(uptimePreferencesQueryOptions())
+  // Shown over what's saved until that includes them, however often it's
+  // loaded meanwhile.
+  const pending = useMutationState({
+    filters: { mutationKey: saveKey, status: "pending" },
+    select: ({ state }) => state.variables as Partial<UptimePreferences>,
+  })
+  const preferences: UptimePreferences = Object.assign({}, saved, ...pending)
+  const { mutate: update } = useMutation({
+    mutationKey: saveKey,
+    // Only what changed, so one save never undoes another.
+    mutationFn: (data: Partial<UptimePreferences>) =>
+      saveUptimePreferences({ data }),
     scope: { id: "uptime-preferences" },
     onError: (error) => {
       showToast({ message: error.message, type: "error" })
@@ -33,15 +43,6 @@ export function MonitoringSettingsPage() {
     onSettled: () =>
       queryClient.invalidateQueries({ queryKey: queryKeys.uptime.all }),
   })
-  const update = (change: Partial<UptimePreferences>) => {
-    const { queryKey } = uptimePreferencesQueryOptions()
-    const next = {
-      ...(queryClient.getQueryData(queryKey) ?? preferences),
-      ...change,
-    }
-    queryClient.setQueryData(queryKey, next)
-    mutate(next)
-  }
   return (
     <div className="grid max-w-5xl gap-4 lg:grid-cols-2 lg:items-start">
       <SettingsPanel

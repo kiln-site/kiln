@@ -11,8 +11,8 @@ export function RelayUptimeToggle(props: ToggleProps) {
       <p>
         Your Relays check for each other whether your Apps can be reached. About
         once a minute, this one opens the public addresses of Apps on your other
-        Relays. It never checks other people's Apps or connects to private
-        addresses.
+        Relays. It never connects to private addresses. Other people's Apps are
+        checked only from Kiln's own Relays, when an administrator shares them.
       </p>
       <p>
         When this is off, it only checks its own Apps, and only if no other
