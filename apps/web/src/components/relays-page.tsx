@@ -1042,7 +1042,9 @@ export function EditRelayDialog({
               id: relay.id,
               ...parsedConnection.data,
               ...(uptimeChecks !== relay.uptimeChecks && { uptimeChecks }),
-              ...(uptimePool !== relay.uptimePool && { uptimePool }),
+              // Turning its checks off ends the sharing too.
+              ...(uptimeChecks &&
+                uptimePool !== relay.uptimePool && { uptimePool }),
             },
           })
           if (parsedProxy?.success) {
