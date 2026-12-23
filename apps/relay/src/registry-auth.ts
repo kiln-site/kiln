@@ -49,17 +49,20 @@ export function registryAuthHeader(
   reference: ImageReference,
   logins: ReadonlyArray<RegistryLogin> = []
 ): Effect.Effect<string | undefined> {
-  const server = registryServer(reference.domain)
   const login = registryLoginFor(reference, logins)
   if (login) {
     return Effect.succeed(
       encodeAuthConfig({
         password: login.password,
-        serveraddress: server,
+        serveraddress: registryServer(reference.domain),
         username: login.username,
       })
     )
   }
+  // Kept under the name an image uses, as Docker looks it up: an image that
+  // names `registry-1.docker.io` takes that entry, not Docker Hub's.
+  const server =
+    reference.domain === DOCKER_HUB ? DOCKER_HUB_SERVER : reference.domain
   return relayDockerConfig.pipe(
     Effect.map((config) => {
       const auth = authConfig(config, server)

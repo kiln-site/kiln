@@ -55,6 +55,18 @@ describe("registry credentials for pulls", () => {
     expect(fakeDocker.pulls.get("quay.io/a/b:1")).toBeNull()
   })
 
+  it("finds the Relay's own under another name for Docker Hub", async () => {
+    await login({
+      "registry-1.docker.io": { auth: basic("hub-user", "hub-secret") },
+    })
+
+    await pull("registry-1.docker.io/acme/site:1")
+
+    expect(
+      fakeDocker.pulls.get("registry-1.docker.io/acme/site:1")
+    ).toMatchObject({ username: "hub-user" })
+  })
+
   it("sends a login given with the pull to its own registry alone, in place of the Relay's", async () => {
     await login({
       "ghcr.io": { auth: basic("relay-user", "relay-secret") },
