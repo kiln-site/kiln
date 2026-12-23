@@ -40,6 +40,7 @@ import { getGitHubBranchHeadEffect } from "@/effect/github-api"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { appDestinationConnection } from "@/effect/app-destinations"
+import { requireUsableLoginsEffect } from "@/effect/registry-logins"
 import { runAppEffect } from "@/effect/runtime"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -504,6 +505,10 @@ async function createAppHandler(
       message: `An app named "${data.name}" already exists on ${relay.name}`,
     })
   }
+  await runAppEffect(
+    "registryLogins.usable",
+    requireUsableLoginsEffect(relay.id, data.registryLogins)
+  )
   const destination = deploys.destination
     ? await runAppEffect(
         "apps.destination",

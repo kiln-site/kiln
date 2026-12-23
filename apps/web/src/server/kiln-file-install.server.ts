@@ -33,6 +33,7 @@ import {
   StateConflictError,
 } from "@/effect/errors"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
+import { requireUsableLoginsEffect } from "@/effect/registry-logins"
 import { runAppEffect, traceAppPromise } from "@/effect/runtime"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -417,6 +418,10 @@ const createKilnApp = operation<PreparedKilnApp>()({
           message: `An app named "${input.name}" already exists on ${relay.name}`,
         })
       }
+      await runAppEffect(
+        "registryLogins.usable",
+        requireUsableLoginsEffect(relay.id, input.registryLogins)
+      )
       const grants: InstalledLink[] = []
       if (input.variables.length || input.references.length) {
         await runAppEffect(

@@ -165,7 +165,8 @@ of the Relays it names:
 
 Someone who saved a login and then lost one of its Relays can't change it, so
 they can't move a password an administrator has since saved to a Relay of
-their own. Only administrators change a login offered to every Relay.
+their own. Only administrators change a login offered to every Relay, or one
+whose Relays have all been removed.
 
 Nobody is shown a saved password. It can still reach those who may pick it: an
 App can be given its Relay's host, and the login passes through there as the

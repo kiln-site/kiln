@@ -58,6 +58,7 @@ import {
   sourceTypeLabels,
   type App,
 } from "@/components/app/app-presentation"
+import { useSaveAppRegistryLogins } from "@/components/app/app-registry-logins"
 import { CodeDocumentPanel } from "@/components/code-document-panel"
 import { recoverPromise } from "@/effect/promise"
 import { environmentWrapPreference } from "@/lib/environment-wrap-preference"
@@ -82,7 +83,6 @@ import { saveAppGitHubSource } from "@/server/app-deployments"
 import { deployInstanceAgain } from "@/lib/instance-actions"
 import type { AppMountChange } from "@/lib/app-mount-changes"
 import { updateAppConfig, updateAppMounts } from "@/server/apps"
-import { updateAppRegistryLogins } from "@/server/registry-logins"
 
 // Dialogs that change what an app runs. Each saves only its own fields, then
 // deploys when asked; changes otherwise apply on the next deploy.
@@ -651,16 +651,7 @@ export function AppSourceDialog({
   const save = useAppConfigSave(app)
   const { alias: savedAlias, canRename } = useInstanceAlias(app.id, app.name)
   const alias = useAliasDraft(app.id, savedAlias)
-  const queryClient = useQueryClient()
-  const saveLogins = useMutation({
-    mutationFn: (registryLogins: string[]) =>
-      updateAppRegistryLogins({
-        data: { appId: app.id, registryLogins, relayId: app.relayId },
-      }),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: queryKeys.registryLogins.all }),
-    onError: (error) => showAppOperationError("Could not save", error),
-  })
+  const saveLogins = useSaveAppRegistryLogins(app)
   const [pending, setPending] = React.useState<SaveNext | null>(null)
   const sourceChanged =
     draft.command !== initial.command ||
@@ -713,7 +704,9 @@ export function AppSourceDialog({
         }
         // Before the source, whose deployment pulls with them.
         if (logins.changed) {
-          await saveLogins.mutateAsync(logins.ids)
+          await saveLogins.mutateAsync(logins.ids, {
+            onError: (error) => showAppOperationError("Could not save", error),
+          })
           loginsSaved = true
         }
         if (writeSource) {

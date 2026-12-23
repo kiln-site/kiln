@@ -9,7 +9,7 @@ import {
 import { pageTitle } from "@/lib/page-title"
 import {
   registryLoginsQueryOptions,
-  relaySnapshotQueryOptions,
+  relaysQueryOptions,
 } from "@/lib/query-options"
 import { requireInfrastructureDestinationAccess } from "@/lib/route-access"
 
@@ -26,7 +26,7 @@ export const Route = createFileRoute("/_app/infra/registries")({
   loader: async ({ context }) => {
     await Promise.all([
       context.queryClient.ensureQueryData(registryLoginsQueryOptions()),
-      context.queryClient.ensureQueryData(relaySnapshotQueryOptions()),
+      context.queryClient.ensureQueryData(relaysQueryOptions()),
     ])
   },
   head: () => ({ meta: [{ title: pageTitle("Registries") }] }),

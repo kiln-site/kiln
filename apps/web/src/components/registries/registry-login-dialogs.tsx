@@ -34,12 +34,11 @@ import { notALoginField } from "@/lib/not-a-login-field"
 import {
   accessCapabilitiesQueryOptions,
   queryKeys,
-  relaySnapshotQueryOptions,
-  selectBackupRelays,
+  relaysQueryOptions,
 } from "@/lib/query-options"
 import type {
+  CreateRegistryLogin,
   RegistryLoginView,
-  UpdateRegistryLogin,
 } from "@/lib/registry-logins"
 import {
   addRegistryLogin,
@@ -47,7 +46,7 @@ import {
   removeRegistryLogin,
 } from "@/server/registry-logins"
 
-type Relays = UpdateRegistryLogin["relays"]
+type Relays = CreateRegistryLogin["relays"]
 
 // Registries people use most, and what each takes as a login that can only
 // pull. Any other can be typed.
@@ -61,7 +60,11 @@ const knownRegistries: Readonly<Record<string, string>> = {
 }
 const anyRegistry = "Use a token that can only pull images."
 
-const noRelays: ReadonlyArray<{ relayId: string; relayName: string }> = []
+interface RelayChoice {
+  id: string
+  name: string
+}
+const noRelays: ReadonlyArray<RelayChoice> = []
 
 /** Adds a registry login, or changes one. */
 export function RegistryLoginDialog({
@@ -87,33 +90,34 @@ export function RegistryLoginDialog({
   const [name, setName] = React.useState(login?.name ?? "")
   const [username, setUsername] = React.useState(login?.username ?? "")
   const [password, setPassword] = React.useState("")
+  // Until someone chooses, a saved login's stay as they are.
   const [chosenRelays, setRelays] = React.useState<Relays | null>(() =>
-    login
+    !login && relayId ? [relayId] : null
+  )
+  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
+  const { data: known = noRelays } = useQuery(relaysQueryOptions())
+  // Those they may offer it to, and every one it's offered to already, even
+  // one whose name isn't known: nothing it's saved for goes unseen.
+  const offered = React.useMemo((): ReadonlyArray<RelayChoice> => {
+    const already = login?.relayIds ?? []
+    const named = known.filter(
+      (relay) =>
+        already.includes(relay.id) ||
+        (capabilities && canManageApps(capabilities, relay.id))
+    )
+    const unnamed = already.filter((id) => !named.some((r) => r.id === id))
+    return [...named, ...unnamed.map((id) => ({ id, name: id }))]
+  }, [capabilities, known, login])
+  // The only one there is needs no choosing.
+  const relays: Relays =
+    chosenRelays ??
+    (login
       ? login.allRelays
         ? "all"
         : [...login.relayIds]
-      : relayId
-        ? [relayId]
-        : null
-  )
-  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
-  const { data: known = noRelays } = useQuery({
-    ...relaySnapshotQueryOptions(),
-    select: selectBackupRelays,
-  })
-  // Those they may offer it to, and those it's offered to already.
-  const offered = React.useMemo(
-    () =>
-      known.filter(
-        (relay) =>
-          login?.relayIds.includes(relay.relayId) ||
-          (capabilities && canManageApps(capabilities, relay.relayId))
-      ),
-    [capabilities, known, login]
-  )
-  // The only one there is needs no choosing.
-  const relays =
-    chosenRelays ?? (offered.length === 1 ? [offered[0]!.relayId] : [])
+      : offered.length === 1
+        ? [offered[0]!.id]
+        : [])
 
   const host = registryHostSchema.safeParse(registry)
   const renamed = login !== undefined && username.trim() !== login.username
@@ -124,17 +128,23 @@ export function RegistryLoginDialog({
     mutationFn: async () => {
       const values = {
         name: name.trim() || username.trim(),
-        relays,
         username: username.trim(),
       }
       if (login) {
+        // Only what changed, so what someone else saved meanwhile stays.
         const { detached } = await changeRegistryLogin({
-          data: { ...values, id: login.id, ...(password && { password }) },
+          data: {
+            id: login.id,
+            ...(values.name !== login.name && { name: values.name }),
+            ...(renamed && { username: values.username }),
+            ...(password && { password }),
+            ...(chosenRelays && { relays: chosenRelays }),
+          },
         })
         return { detached, id: login.id }
       }
       const { id } = await addRegistryLogin({
-        data: { ...values, password, registry },
+        data: { ...values, password, registry, relays },
       })
       return { detached: 0, id }
     },
@@ -318,15 +328,12 @@ function LoginRelays({
 }: {
   admin: boolean
   disabled: boolean
-  offered: ReadonlyArray<{ relayId: string; relayName: string }>
+  offered: ReadonlyArray<RelayChoice>
   value: Relays
   onChange: (relays: Relays) => void
 }) {
   const items = React.useMemo(
-    () =>
-      offered.map((relay) =>
-        relayItem({ id: relay.relayId, name: relay.relayName }, null)
-      ),
+    () => offered.map(({ id, name }) => relayItem({ id, name }, null)),
     [offered]
   )
   const selectedKeys = React.useMemo(

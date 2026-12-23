@@ -89,6 +89,8 @@ const requireOffering = Effect.fnUntraced(function* (
   }
 })
 
+// Checked again once its lane is held: until then an administrator can still
+// change its password and whose Apps it's offered to.
 const requireManaging = Effect.fnUntraced(function* (
   user: AuthenticatedUser,
   id: string
@@ -140,11 +142,14 @@ export const updateRegistryLogin = operation<UpdateRegistryLogin>()<
     Effect.gen(function* () {
       const person = yield* signedIn(user)
       yield* requireManaging(person, input.id)
-      yield* requireOffering(person, input.relays)
+      if (input.relays) yield* requireOffering(person, input.relays)
       return person
     }),
   locks: ({ input }) => [exclusive(loginKey(input.id))],
-  run: ({ input }) => updateRegistryLoginEffect(input),
+  run: ({ context, input }) =>
+    requireManaging(context, input.id).pipe(
+      Effect.andThen(updateRegistryLoginEffect(input))
+    ),
   audit: ({ input }) => ({ id: input.id, kind: "registry-login" }),
 })
 
@@ -161,7 +166,10 @@ export const deleteRegistryLogin = operation<{ id: string }>()<
       Effect.tap((person) => requireManaging(person, input.id))
     ),
   locks: ({ input }) => [exclusive(loginKey(input.id))],
-  run: ({ input }) => deleteRegistryLoginEffect(input.id),
+  run: ({ context, input }) =>
+    requireManaging(context, input.id).pipe(
+      Effect.andThen(deleteRegistryLoginEffect(input.id))
+    ),
   audit: ({ input }) => ({ id: input.id, kind: "registry-login" }),
 })
 

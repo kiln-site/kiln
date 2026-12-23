@@ -11,6 +11,7 @@ import {
 import {
   openAppRegistryLoginsEffect,
   registryLoginsForCopyEffect,
+  updateRegistryLoginEffect,
 } from "@/effect/registry-logins"
 import { Database } from "@/effect/database"
 import { disposeAppRuntime } from "@/effect/runtime"
@@ -231,6 +232,59 @@ describeMysql("Registry logins", () => {
           relayIds: [relayTwo],
         })
         assert.strictEqual((yield* sent)[0]?.password, "new")
+
+        // Nor once no Relay is left that she'd have to manage.
+        yield* deletePersistedRelayEffect(relayOne)
+        yield* insertRelay(relayOne, { enabled: 1 })
+        yield* deletePersistedRelayEffect(relayTwo)
+        yield* managesApps("alice", relayOne)
+        const orphan = yield* Effect.exit(change({ id, relays: [relayOne] }))
+        assert.isTrue(orphan._tag === "Failure")
+      })
+    )
+
+    it.effect("change only as named, from what is saved by then", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const id = yield* add({ relays: [relayOne, relayTwo] })
+        yield* change({ id, relays: [relayOne] }, admin)
+        yield* change({ id, password: "new" })
+        const [login] = yield* listRegistryLoginsFor(admin)
+        assert.deepInclude(login, {
+          name: "GitHub",
+          relayIds: [relayOne],
+          username: "acme",
+        })
+        yield* pick([id])
+        assert.strictEqual((yield* sent)[0]?.password, "new")
+      })
+    )
+
+    it.effect("aren't changed on what whoever added them could do before", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const id = yield* add({ relays: [relayOne] })
+        // An administrator moves it out of her reach as her change, checked
+        // already, is about to run.
+        const mine = yield* runOperation(
+          {
+            ...updateRegistryLogin,
+            authorize: (args) =>
+              updateRegistryLogin.authorize!(args).pipe(
+                Effect.tap(() =>
+                  updateRegistryLoginEffect({
+                    id,
+                    password: "new",
+                    relays: "all",
+                  })
+                )
+              ),
+          },
+          { id, relays: [relayTwo] },
+          { user: person("alice") }
+        ).pipe(Effect.exit)
+        assert.isTrue(mine._tag === "Failure")
+        assert.isTrue((yield* listRegistryLoginsFor(admin))[0]?.allRelays)
       })
     )
 

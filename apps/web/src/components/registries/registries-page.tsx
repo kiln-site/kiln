@@ -35,8 +35,7 @@ import type { DataTableSource } from "@/lib/data-table-source"
 import {
   queryKeys,
   registryLoginsQueryOptions,
-  relaySnapshotQueryOptions,
-  selectBackupRelays,
+  relaysQueryOptions,
 } from "@/lib/query-options"
 import type { RegistryLoginView } from "@/lib/registry-logins"
 
@@ -149,16 +148,15 @@ export const RegistriesPage = React.memo(function RegistriesPage({
     notifyOnChangeProps: ["data"],
   })
   const { data: relays } = useSuspenseQuery({
-    ...relaySnapshotQueryOptions(),
+    ...relaysQueryOptions(),
     notifyOnChangeProps: ["data"],
-    select: selectBackupRelays,
   })
   const [dialog, setDialog] = React.useState<OpenDialog | null>(null)
   const close = React.useCallback(() => setDialog(null), [])
   const add = React.useCallback(() => setDialog({ kind: "add" }), [])
   const definition = React.useMemo(() => tableDefinition(setDialog), [])
   const source = React.useMemo<DataTableSource<LoginRow>>(() => {
-    const names = new Map(relays.map((r) => [r.relayId, r.relayName]))
+    const names = new Map(relays.map((r) => [r.id, r.name]))
     return {
       body: { kind: "ready" },
       refreshing: false,

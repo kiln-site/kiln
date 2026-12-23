@@ -94,9 +94,9 @@ export interface RegistryLoginViewer {
 
 /**
  * Whether a person may change or delete a login. Whoever added it may while
- * they manage the Apps of every Relay it's offered to. After that its
- * password may be one an administrator saved, which they could otherwise
- * read by offering it to a Relay of their own.
+ * they manage the Apps of every Relay it's offered to. After that, or once
+ * those Relays are gone, its password may be one an administrator saved,
+ * which they could otherwise read by offering it to a Relay of their own.
  */
 export const managesLogin = (
   login: {
@@ -109,6 +109,7 @@ export const managesLogin = (
   viewer.admin ||
   (login.createdBy === viewer.userId &&
     !login.allRelays &&
+    login.relayIds.length > 0 &&
     login.relayIds.every((id) => viewer.relayIds.includes(id)))
 
 export const listRegistryLoginsEffect = Effect.fn("registryLogins.list")(
@@ -258,8 +259,9 @@ export const createRegistryLoginEffect = Effect.fn("registryLogins.create")(
 )
 
 /**
- * Changes a login. Apps on a Relay it's no longer offered to stop using it,
- * and say how many did.
+ * Changes what is named of a login, keeping the rest as it's saved now. Apps
+ * on a Relay it's no longer offered to stop using it, and it answers how
+ * many did.
  */
 export const updateRegistryLoginEffect = Effect.fn("registryLogins.update")(
   function* (input: UpdateRegistryLogin) {
@@ -272,7 +274,8 @@ export const updateRegistryLoginEffect = Effect.fn("registryLogins.update")(
           [input.id]
         )
         if (!row) return yield* notFound()
-        if (input.password === undefined && input.username !== row.username)
+        const { password, relays, username = row.username } = input
+        if (password === undefined && username !== row.username)
           return yield* new InvalidRequestError({
             message: "Enter the password for the new username.",
           })
@@ -282,18 +285,19 @@ export const updateRegistryLoginEffect = Effect.fn("registryLogins.update")(
                   all_relays = ?, updated_at = ?
             WHERE id = ?`,
           [
-            input.name,
-            input.username,
-            input.password === undefined
+            input.name ?? row.name,
+            username,
+            password === undefined
               ? row.password_ciphertext
-              : yield* seal(row.id, row.registry, input.password),
-            input.relays === "all",
+              : yield* seal(row.id, row.registry, password),
+            relays === undefined ? row.all_relays : relays === "all",
             now,
             row.id,
           ]
         )
-        yield* saveRelays(tx, row.id, input.relays)
-        if (input.relays === "all") return { detached: 0 }
+        if (relays === undefined) return { detached: 0 }
+        yield* saveRelays(tx, row.id, relays)
+        if (relays === "all") return { detached: 0 }
         const { affectedRows } = yield* tx.execute(
           `DELETE p FROM ${picks()} p JOIN ${apps()} a ON a.app_id = p.app_id
             WHERE p.login_id = ? AND a.relay_id NOT IN (
@@ -355,30 +359,24 @@ export const listAppRegistryLoginsEffect = Effect.fn("apps.registryLogins")(
   }
 )
 
-/**
- * Has an App use exactly the logins named, inside the transaction that
- * makes or holds the App. Each must be offered to its Relay's Apps, one for
- * each registry. The caller has checked who asks may use them.
- */
-export const pickRegistryLogins = Effect.fnUntraced(function* (
+// The logins named, held so none is taken away meanwhile. Each must be
+// offered to the Relay's Apps, one for each registry.
+const usableLogins = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
   relayId: string,
-  appId: string,
   ids: ReadonlyArray<string>
 ) {
   const wanted = [...new Set(ids)].sort()
-  const rows =
-    wanted.length === 0
-      ? []
-      : yield* tx.queryRows<LoginRow>(
-          `SELECT l.id, l.name, l.registry FROM ${logins()} l
-            WHERE l.id IN (${holes(wanted)})
-              AND (l.all_relays = 1 OR EXISTS (
-                SELECT 1 FROM ${loginRelays()} r
-                 WHERE r.login_id = l.id AND r.relay_id = ?))
-            ORDER BY l.id LOCK IN SHARE MODE`,
-          [...wanted, relayId]
-        )
+  if (wanted.length === 0) return []
+  const rows = yield* tx.queryRows<LoginRow>(
+    `SELECT l.id, l.name, l.registry FROM ${logins()} l
+      WHERE l.id IN (${holes(wanted)})
+        AND (l.all_relays = 1 OR EXISTS (
+          SELECT 1 FROM ${loginRelays()} r
+           WHERE r.login_id = l.id AND r.relay_id = ?))
+      ORDER BY l.id LOCK IN SHARE MODE`,
+    [...wanted, relayId]
+  )
   if (rows.length !== wanted.length)
     return yield* new InvalidRequestError({
       message: "Choose registry logins available on this App's Relay.",
@@ -391,6 +389,34 @@ export const pickRegistryLogins = Effect.fnUntraced(function* (
       })
     registries.add(registry)
   }
+  return rows
+})
+
+/**
+ * Refuses logins a new App on a Relay couldn't use, before anything is made
+ * for it.
+ */
+export const requireUsableLoginsEffect = Effect.fn("registryLogins.usable")(
+  function* (relayId: string, ids: ReadonlyArray<string> = []) {
+    if (ids.length === 0) return
+    const database = yield* Database
+    yield* database.transaction("registry_logins_usable", (tx) =>
+      usableLogins(tx, relayId, ids)
+    )
+  }
+)
+
+/**
+ * Has an App use exactly the logins named, inside the transaction that
+ * makes or holds the App. The caller has checked who asks may use them.
+ */
+export const pickRegistryLogins = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  relayId: string,
+  appId: string,
+  ids: ReadonlyArray<string>
+) {
+  const rows = yield* usableLogins(tx, relayId, ids)
   yield* tx.execute(`DELETE FROM ${picks()} WHERE app_id = ?`, [appId])
   if (rows.length === 0) return
   yield* tx.execute(

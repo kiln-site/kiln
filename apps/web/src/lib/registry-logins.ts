@@ -54,14 +54,15 @@ export const createRegistryLoginSchema = z.strictObject({
 })
 export type CreateRegistryLogin = z.infer<typeof createRegistryLoginSchema>
 
-// Its registry stays as it was made: another registry's is another login.
+// What is left out stays as it's saved, whatever that is by then. Its
+// registry stays as it was made: another registry's is another login.
 export const updateRegistryLoginSchema = z.strictObject({
   id: z.uuid(),
-  name,
-  /** Kept as it is when left out, for the same username. */
+  name: name.optional(),
+  /** Needed with another username. */
   password: registryPasswordSchema.optional(),
-  relays,
-  username: registryUsernameSchema,
+  relays: relays.optional(),
+  username: registryUsernameSchema.optional(),
 })
 export type UpdateRegistryLogin = z.infer<typeof updateRegistryLoginSchema>
 
