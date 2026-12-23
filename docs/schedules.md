@@ -236,7 +236,8 @@ Hearth collects runs when it lists schedules, as above, right after **Run
 now**, and once a minute those that finished since it last looked, so a failed
 one [opens an alert](alerts.md) without anyone opening the page. While a Relay
 is unreachable, Hearth keeps the last next run and history it had, and records
-nothing as failed.
+nothing as failed. It keeps the latest 1,000 finished runs of each schedule on
+each Relay.
 
 ## Run now
 

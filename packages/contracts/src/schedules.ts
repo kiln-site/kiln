@@ -697,6 +697,8 @@ export type RelayScheduleDeployment = z.infer<
 export const relayScheduleOverviewSchema = z
   .object({
     deployments: z.array(relayScheduleDeploymentSchema),
+    // When the Relay read these, by its own clock, as its runs' times are.
+    readAt: z.number().int().nonnegative(),
     runs: z.array(scheduleRunSchema),
   })
   .strict()

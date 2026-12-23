@@ -41,9 +41,10 @@ interface NewestRunRow extends RowDataPacket {
 }
 
 interface FailedRunRow extends RowDataPacket {
+  /** When the first of the failures in a row it ends finished. */
+  failing_since: unknown
+  first_id: string
   id: string
-  /** How the run before it went. */
-  previous: ScheduleRun["status"] | null
   run_json: unknown
 }
 
@@ -84,14 +85,22 @@ export const failedSchedulesSource: AlertSource = {
     const failed = ids.length
       ? yield* database.queryRows<FailedRunRow>(
           "alerts.failedScheduleRuns",
-          `SELECT failed.id, failed.run_json,
-                  (SELECT before_it.status FROM ${run} before_it
-                    WHERE before_it.schedule_id = failed.schedule_id
-                      AND before_it.relay_id <=> failed.relay_id
-                      AND before_it.scheduled_at < failed.scheduled_at
-                      AND before_it.status IN (${settled})
-                    ORDER BY before_it.scheduled_at DESC LIMIT 1) AS previous
+          `SELECT failed.id, failed.run_json, first_one.id AS first_id,
+                  JSON_EXTRACT(first_one.run_json, '$.finishedAt')
+                    AS failing_since
              FROM ${run} failed
+             JOIN ${run} first_one ON first_one.id = (
+               SELECT failure.id FROM ${run} failure
+                WHERE failure.schedule_id = failed.schedule_id
+                  AND failure.relay_id <=> failed.relay_id
+                  AND failure.status IN (${settled})
+                  AND failure.scheduled_at > COALESCE((
+                    SELECT MAX(good.scheduled_at) FROM ${run} good
+                     WHERE good.schedule_id = failed.schedule_id
+                       AND good.relay_id <=> failed.relay_id
+                       AND good.status = 'succeeded'
+                  ), 0)
+                ORDER BY failure.scheduled_at, failure.id LIMIT 1)
             WHERE failed.id IN (${ids.map(() => "?").join(", ")})
               AND failed.status <> 'succeeded'`,
           ids
@@ -100,42 +109,44 @@ export const failedSchedulesSource: AlertSource = {
     const runs = new Map(failed.map((row) => [row.id, row]))
     const failing = new Map<
       string,
-      { runs: Array<ScheduleRun>; schedule: NewestRunRow }
+      { runs: Array<ScheduleRun>; schedule: NewestRunRow; since: number }
     >()
     for (const schedule of schedules) {
       const row = schedule.run_id && runs.get(schedule.run_id)
       if (!row) continue
       // Kiln's own checks run often and try again by themselves, so one that
       // failed once is nobody's to do something about.
-      if (
-        schedule.created_by === systemOwner &&
-        (row.previous === null || row.previous === "succeeded")
-      )
+      if (schedule.created_by === systemOwner && row.first_id === row.id)
         continue
       const parsed = scheduleRunSchema.safeParse(jsonValue(row.run_json))
       if (!parsed.success) continue
-      const known = failing.get(schedule.schedule_id) ?? { runs: [], schedule }
+      const known = failing.get(schedule.schedule_id) ?? {
+        runs: [],
+        schedule,
+        since: now,
+      }
       known.runs.push(parsed.data)
+      known.since = Math.min(known.since, Number(row.failing_since))
       failing.set(schedule.schedule_id, known)
     }
     const readers = yield* scheduleReadersEffect([...failing.keys()])
     return {
       conditions: [...failing].map(([scheduleId, found]): AlertCondition => {
-        const { runs, schedule } = found
+        const { runs, schedule, since } = found
         const toldBy = explainedBy(runs)
         const waits = toldBy.length ? stepExplainsFor : 0
         return {
           key: scheduleKey(scheduleId),
           // Saving it again, or turning it back on, doesn't make an earlier
-          // failure new.
-          news: runs.some(({ finishedAt, revision }) => {
-            const age = now - finishedAt
-            return (
-              revision === schedule.revision &&
-              age < failureIsNews &&
-              age >= waits
-            )
-          }),
+          // failure new. The wait counts from the first failure in a row, or
+          // one that runs more often than that would never be told of.
+          news:
+            now - since >= waits &&
+            runs.some(
+              ({ finishedAt, revision }) =>
+                revision === schedule.revision &&
+                now - finishedAt < failureIsNews
+            ),
           subject: {
             detail: failureDetail(runs),
             kiln: readers.get(scheduleId)?.kiln ?? false,

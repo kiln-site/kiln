@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { assert, layer } from "@effect/vitest"
 import { Effect, Ref } from "effect"
 import { TestClock } from "effect/testing"
+import type { RowDataPacket } from "mysql2/promise"
 import { vi } from "vite-plus/test"
 
 import type { ScheduleRun } from "@workspace/contracts/schedules"
@@ -26,6 +27,7 @@ import {
 
 // The Relays are the boundary: the runs each has written down.
 const ranOn = vi.hoisted(() => new Map<string, Array<ScheduleRun>>())
+const finished = vi.hoisted(() => (run: ScheduleRun) => run.finishedAt)
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   relayConnected: (relayId: string) => ranOn.has(relayId),
@@ -37,6 +39,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
     if (operation !== "schedule.overview") throw new Error("Not expected")
     return {
       deployments: [],
+      readAt: Math.max(0, ...(ranOn.get(relay.id) ?? []).map(finished)),
       runs: (ranOn.get(relay.id) ?? []).filter(
         (run) =>
           payload.scheduleIds.includes(run.scheduleId) &&
@@ -46,7 +49,9 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   },
 }))
 
-const start = Date.parse("2026-12-01T12:00:00.000Z")
+// Each test has a day of its own: Hearth asks a Relay only for runs since it
+// last did, and remembers that from one test to the next.
+let start = Date.parse("2026-12-01T12:00:00.000Z")
 const minute = 60_000
 const relayId = "relay0000001"
 const lobby = "server000001"
@@ -67,6 +72,7 @@ const target = (id: string, name: string) => ({
 const kiln = Effect.gen(function* () {
   yield* resetDatabase
   ranOn.clear()
+  start += 86_400_000
   yield* TestClock.setTime(start)
   yield* insertUser("admin", { role: "admin" })
   yield* insertRelay(relayId)
@@ -285,6 +291,66 @@ describeMysql("schedule alerts", () => {
         yield* look
         assert.lengthOf(yield* open(admin), 2)
         assert.deepStrictEqual(yield* heard(admin), ["instance.backup-failed"])
+      })
+    )
+
+    it.effect("tells of a backup that keeps failing before it's told of", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        yield* nightly()
+        ranOn.set(relayId, [])
+        for (const at of [0, 1, 2, 3].map((each) => start + each * minute)) {
+          assert.deepStrictEqual(yield* open(admin), [])
+          yield* TestClock.setTime(at)
+          ranOn.get(relayId)?.push(runAt(at, "failed", "backup"))
+          yield* look
+        }
+        assert.lengthOf(yield* open(admin), 1)
+      })
+    )
+
+    it.effect("keeps each schedule's latest runs and no more", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        yield* nightly()
+        const other = "5d2f0c1a-6f0e-4b58-9a53-0f1f3c1f7a10"
+        const stored = (run: ScheduleRun) => ({
+          created_at: run.scheduledAt,
+          id: run.id,
+          relay_id: relayId,
+          run_json: JSON.stringify(run),
+          schedule_id: run.scheduleId,
+          scheduled_at: run.scheduledAt,
+          status: run.status,
+          updated_at: run.scheduledAt,
+        })
+        yield* insertRows(
+          "schedule_run",
+          Array.from({ length: 1_002 }, (_, index) =>
+            stored(runAt(start - (index + 1) * minute, "succeeded"))
+          )
+        )
+        yield* insertRows("schedule_run", [
+          stored({ ...runAt(1, "failed"), scheduleId: other }),
+        ])
+        ranOn.set(relayId, [runAt(start, "succeeded")])
+        yield* look
+        const database = yield* Database
+        const kept = yield* database.queryRows<
+          RowDataPacket & { oldest: number; runs: number; schedule_id: string }
+        >(
+          "test.kept",
+          `SELECT schedule_id, COUNT(*) AS runs, MIN(scheduled_at) AS oldest
+             FROM ${databaseTable("schedule_run")}
+            GROUP BY schedule_id ORDER BY schedule_id`
+        )
+        assert.deepStrictEqual(
+          kept.map(({ oldest, runs }) => [Number(runs), Number(oldest)]),
+          [
+            [1_000, start - 999 * minute],
+            [1, 1],
+          ]
+        )
       })
     )
 

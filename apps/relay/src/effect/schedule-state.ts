@@ -554,6 +554,7 @@ export function makeRelayScheduleState(sql: SqlClient) {
         "overview",
         sql.withTransaction(
           Effect.gen(function* () {
+            const readAt = yield* Clock.currentTimeMillis
             const ids = scheduleIds ? JSON.stringify(scheduleIds) : null
             // With the generation Hearth last sent each, which Hearth's
             // import acknowledges as a reply to sending it would; an
@@ -595,6 +596,7 @@ export function makeRelayScheduleState(sql: SqlClient) {
                     : undefined
                 )
               ),
+              readAt,
               runs,
             }
           })

@@ -69,6 +69,7 @@ vi.mock("@/lib/relay-connection", async (original) => ({
     }
     return {
       deployments: [],
+      readAt: Date.now(),
       runs: [
         { ...finished, id: "another" },
         {

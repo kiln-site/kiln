@@ -35,6 +35,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
     if (operation === "schedule.overview") {
       return {
         deployments: [...relay.schedules.values()].map(deployment),
+        readAt: Date.now(),
         runs: [],
       }
     }

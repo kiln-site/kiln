@@ -25,11 +25,15 @@ interface StoredScheduleIdRow extends RowDataPacket {
   id: string
 }
 
-// Up to when each Relay's finished runs were collected, by that Relay's clock.
+// When each Relay was last asked for the runs it finished, by its own clock.
 const collectedUntil = new Map<string, number>()
 
 // A Relay writes a run down just after the time it finished at.
 const collectionOverlapMs = 2 * 60_000
+
+// How many finished runs of a schedule are kept per Relay. A Relay keeps as
+// many in all, so listing its runs never brings back one that was removed.
+const historyLimit = 1_000
 
 /**
  * Brings in the runs that finished on each connected Relay since the last
@@ -74,32 +78,42 @@ export async function collectScheduleRuns(): Promise<void> {
             )
           )
           const ran = new Set(overview.runs.map((run) => run.scheduleId))
-          if (ran.size)
+          if (ran.size) {
             await importRelayScheduleOverview(relay.id, {
               deployments: overview.deployments.filter(({ scheduleId }) =>
                 ran.has(scheduleId)
               ),
               runs: overview.runs,
             })
-          const finished = overview.runs.flatMap((run) =>
-            run.status === "running" ? [] : [run.finishedAt]
-          )
-          // Never ahead of now, or a Relay whose clock was once wrong would
-          // have none to give until then.
-          collectedUntil.set(
-            relay.id,
-            Math.min(Math.max(until ?? 0, ...finished), Date.now())
-          )
+            for (const scheduleId of ran)
+              await pruneScheduleRuns(relay.id, scheduleId)
+          }
+          collectedUntil.set(relay.id, overview.readAt)
         }).pipe(Effect.ignore),
       { concurrency: scheduleReconciliationConcurrency, discard: true }
     )
   )
 }
 
+async function pruneScheduleRuns(relayId: string, scheduleId: string) {
+  const table = databaseTable("schedule_run")
+  const [expired] = await databasePool.query<StoredScheduleIdRow[]>(
+    `SELECT id FROM ${table}
+      WHERE schedule_id = ? AND relay_id = ? AND status <> 'running'
+      ORDER BY scheduled_at DESC, id DESC
+      LIMIT 1000 OFFSET ${historyLimit}`,
+    [scheduleId, relayId]
+  )
+  if (expired.length)
+    await databasePool.query(`DELETE FROM ${table} WHERE id IN (?)`, [
+      expired.map(({ id }) => id),
+    ])
+}
+
 /** Keeps what a Relay says it holds and has run of its schedules. */
 export async function importRelayScheduleOverview(
   relayId: string,
-  overview: RelayScheduleOverview
+  overview: Pick<RelayScheduleOverview, "deployments" | "runs">
 ) {
   const [storedDeploymentIds, storedRunIds] = await Promise.all([
     loadStoredScheduleIds(
