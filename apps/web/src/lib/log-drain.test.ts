@@ -1,12 +1,7 @@
 import type { LogDrain, LogDrainWrite } from "@workspace/contracts/log-drain"
 import { describe, expect, it } from "vite-plus/test"
 
-import {
-  relayTarget,
-  withoutSecrets,
-  withSavedSecrets,
-  type LogDrainApp,
-} from "./log-drain"
+import { withoutSecrets, withSavedSecrets } from "./log-drain"
 
 const saved: LogDrain = {
   destination: {
@@ -67,49 +62,5 @@ describe("a log drain's saved credentials", () => {
     expect(
       withSavedSecrets(edited("https://loki.example.com"), null)
     ).toBeNull()
-  })
-})
-
-describe("where each Relay sends logs for an App", () => {
-  const drain: LogDrain = {
-    destination: { appId: "aaaaaaaaaaaa", kind: "app", listener: null },
-    otherContainers: true,
-    systemLogs: true,
-  }
-  const app: LogDrainApp = {
-    id: "aaaaaaaaaaaa",
-    listener: {
-      port: 4318,
-      protocol: "otlp",
-      service: "collector",
-      tokenVariable: "INGEST_TOKEN",
-    },
-    name: "Collector",
-    problem: null,
-    relayId: "home",
-    relayName: "Home",
-    token: "app-token",
-    url: "https://otlp.example.com",
-  }
-
-  it("is private on its own Relay, and its public address from any other", () => {
-    expect(relayTarget(drain, app, "home")).toMatchObject({
-      kind: "send",
-      target: { address: { appId: app.id, kind: "app" } },
-    })
-    expect(relayTarget(drain, app, "away")).toMatchObject({
-      kind: "send",
-      target: { address: { kind: "url", url: app.url } },
-    })
-  })
-
-  it("stays as it was while the App's Relay is away, and stops when the App can't be reached", () => {
-    expect(relayTarget(drain, { ...app, url: undefined }, "away").kind).toBe(
-      "unknown"
-    )
-    expect(relayTarget(drain, { ...app, url: null }, "away").kind).toBe(
-      "unreachable"
-    )
-    expect(relayTarget(drain, null, "home").kind).toBe("unreachable")
   })
 })

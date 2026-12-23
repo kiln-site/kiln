@@ -108,8 +108,6 @@ export interface FakeContainer {
   }
   /** Number of times Docker started this container after it was created. */
   starts: number
-  /** Times it was told to read its configuration again, by SIGHUP. */
-  reloads: number
   /** `--rm`: Docker removes it once it exits. */
   autoRemove: boolean
   /** Containers whose volumes it mounts (`--volumes-from`). */
@@ -251,8 +249,6 @@ export class FakeDocker {
    * stderr; they exit with code 1.
    */
   readonly programFailures = new Map<string, string>()
-  /** What a program prints when a container runs it, where that matters. */
-  readonly programOutputs = new Map<string, string>()
   /** Programs a test runs in place of a container's entrypoint, by its name. */
   readonly entrypoints = new Map<
     string,
@@ -364,7 +360,6 @@ export class FakeDocker {
     this.#repoDigests.clear()
     this.unhealthyImages.clear()
     this.programFailures.clear()
-    this.programOutputs.clear()
     this.entrypoints.clear()
     this.legacyIptables = true
     this.streamErrors.clear()
@@ -442,7 +437,6 @@ export class FakeDocker {
         finishedAt: seed.finishedAt ?? NEVER,
       },
       starts: 0,
-      reloads: 0,
       autoRemove: false,
       volumesFrom: [],
       runOnce: null,
@@ -1610,8 +1604,6 @@ export class FakeDocker {
     const client = clientOf(argv)
     const failure = this.programFailures.get(client)
     if (failure !== undefined) throw new DockerFailure(failure)
-    const output = this.programOutputs.get(program)
-    if (output !== undefined) return output
     if (["mysqldump", "mariadb-dump", "pg_dump"].includes(client)) {
       return container.sqlDump
     }
@@ -1992,12 +1984,6 @@ export class FakeDocker {
       ))
     ) {
       const [reference = "", action] = parameters
-      // A program that handles the signal goes on running.
-      if (action === "kill" && url.searchParams.get("signal") === "SIGHUP") {
-        await this.#checkpoint("kill", reference)
-        this.#requiredContainer(reference).reloads += 1
-        return json(204)
-      }
       const changed = await this.#powerOne(
         action as "kill" | "restart" | "start" | "stop",
         reference

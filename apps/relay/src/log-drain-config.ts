@@ -293,7 +293,7 @@ const systemSources = ({ files, journal }: SystemLogs) =>
   ].join("")
 
 /** Where Loki takes logs, given its address with or without the path. */
-export function lokiPushUrl(address: string): string {
+function lokiPushUrl(address: string): string {
   const base = address.replace(/\/+$/u, "")
   return base.endsWith(LOKI_PUSH_PATH) ? base : `${base}${LOKI_PUSH_PATH}`
 }

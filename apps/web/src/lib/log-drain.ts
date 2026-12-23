@@ -78,7 +78,7 @@ export type RelayTarget =
   /** Not known now, so the Relay goes on with this drain if it has it. */
   | { readonly kind: "unknown"; readonly problem: string }
 
-export const APP_GONE = "The App it sent logs to was deleted. Choose another."
+const APP_GONE = "The App it sent logs to was deleted. Choose another."
 
 /** How one Relay reaches the drain. `app` is null for one that's gone. */
 export function relayTarget(

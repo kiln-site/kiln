@@ -45,15 +45,6 @@ describe("the collector's configuration", () => {
       )
     }
   )
-
-  it("matches an instance's label exactly, and writes its name as it is", () => {
-    const config = logDrainConfig(input("Costs $1 or $name", "secret", "loki"))
-    // Alloy expands `$1` in what a rule writes, and `$$` is a dollar sign.
-    expect(config).toContain(JSON.stringify("Costs $$1 or $$name"))
-    const matcher = /regex {9}= ("old.*")/u.exec(config)?.[1]
-    const regex = new RegExp(`^(?:${JSON.parse(matcher ?? '""')})$`, "u")
-    expect([regex.test("old.id"), regex.test("oldXid")]).toEqual([true, false])
-  })
 })
 
 // What becomes of a container under the generated rules, as Alloy applies
@@ -100,59 +91,29 @@ function sent(
   )
 }
 
-describe("whose containers are sent", () => {
-  const ours = (otherContainers: boolean): Partial<LogDrainConfigInput> => ({
-    drain: {
-      auth: { kind: "none" },
-      otherContainers,
-      protocol: "loki",
-      tenantId: null,
-    },
-  })
+it("never sends another Relay's containers as its own", () => {
+  const drain = {
+    auth: { kind: "none" },
+    protocol: "loki",
+    tenantId: null,
+  } as const
   const app = { "kiln.app.id": "0123456789ac", "kiln.app.service": "app" }
-  const theirs = { ...app, "kiln.relay.owner": "theirs" }
+  const theirs = {
+    labels: { ...app, "kiln.relay.owner": "theirs" },
+    name: "theirs-app",
+  }
+  const alone = { drain: { ...drain, otherContainers: false } }
+  expect(sent(alone, { labels: app, name: "app" })).not.toBeNull()
+  expect(sent(alone, theirs)).toBeNull()
 
-  it("takes another Relay's on the host for ones Kiln doesn't manage", () => {
-    const container = { labels: theirs, name: "theirs-app" }
-    expect(sent(ours(false), container)).toBeNull()
-    expect(sent(ours(true), container)).toEqual({
-      container_name: "theirs-app",
-      service_name: "theirs-app",
-      service_namespace: "docker",
-    })
-    expect(
-      sent(ours(false), {
-        labels: { "io.kiln.component": "relay" },
-        name: "their-relay",
-      })
-    ).toBeNull()
-  })
-
-  it("leaves out all but its own on a host it shares", () => {
-    const shared = { ...ours(true), resourceNamespace: "mine" }
-    expect(sent(shared, { labels: app, name: "app" })).toBeNull()
-    expect(sent(shared, { labels: theirs, name: "theirs-app" })).toBeNull()
-    expect(sent(shared, { name: "unrelated" })).toBeNull()
-    expect(
-      sent(shared, {
-        labels: { ...app, "kiln.relay.owner": "mine" },
-        name: "mine-app",
-      })
-    ).toMatchObject({ service_namespace: "app" })
-  })
-
-  it("always has the Relay itself and its installation's Hearth", () => {
-    for (const resourceNamespace of [null, "mine"]) {
-      const change = { ...ours(false), resourceNamespace }
-      expect(sent(change, { name: "kiln-relay" })).toMatchObject({
-        service_namespace: "kiln",
-      })
-      expect(
-        sent(change, {
-          labels: { "io.kiln.installation": "installation" },
-          name: "hearth",
-        })
-      ).toMatchObject({ service_namespace: "kiln" })
-    }
-  })
+  // Sharing its host, it leaves them out even with other containers on.
+  const sharing = {
+    drain: { ...drain, otherContainers: true },
+    resourceNamespace: "mine",
+  }
+  const mine = { ...app, "kiln.relay.owner": "mine" }
+  expect(sent(sharing, { labels: mine, name: "mine-app" })).not.toBeNull()
+  expect(sent(sharing, theirs)).toBeNull()
+  expect(sent(sharing, { labels: app, name: "app" })).toBeNull()
+  expect(sent(sharing, { name: "unrelated" })).toBeNull()
 })

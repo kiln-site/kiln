@@ -68,7 +68,7 @@ import {
   relayResourceNames,
 } from "./relay-resources.js"
 
-export const LOG_DRAIN_IMAGE = "grafana/alloy:v1.22.1"
+const LOG_DRAIN_IMAGE = "grafana/alloy:v1.22.1"
 
 const MARKER_LABEL = "kiln.relay.log-drain"
 const SPEC_LABEL = "kiln.relay.log-drain.spec"
