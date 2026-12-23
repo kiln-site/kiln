@@ -22,7 +22,6 @@ import {
   uptimeMonitorsEffect,
   uptimeOwnersEffect,
   uptimeRecordsEffect,
-  type UptimeOwner,
 } from "@/effect/uptime"
 import {
   relayConnected,
@@ -114,7 +113,7 @@ const readTargetsEffect = Effect.fnUntraced(function* (
     },
     { concurrency: 8 }
   )
-  return found.flat()
+  return { copies, targets: found.flat() }
 })
 
 /**
@@ -180,8 +179,8 @@ const askRelayEffect = (
 }
 
 interface UptimeMemory {
-  readonly kilnOwned: (relay: PersistedRelay) => boolean
-  readonly owners: ReadonlyMap<string, UptimeOwner>
+  /** Left out of the targets, so nothing is known of their web routes. */
+  readonly copies: ReadonlySet<string>
   readonly readAt: number
   readonly targets: ReadonlyArray<UptimeTarget>
 }
@@ -199,27 +198,32 @@ const checkDueEffect = Effect.fnUntraced(function* (
     !relays.every(({ id }) => relayConnected(id))
   )
     return
-  let { kilnOwned, owners, readAt, targets } = yield* Ref.get(memory)
+  let { copies, readAt, targets } = yield* Ref.get(memory)
   const refreshed = startedAt - readAt >= readTargetsEveryMs
   if (refreshed) {
-    targets = yield* readTargetsEffect(persisted)
-    owners = yield* uptimeOwnersEffect()
-    kilnOwned = yield* kilnOwnedEffect()
+    ;({ copies, targets } = yield* readTargetsEffect(persisted))
     readAt = startedAt
-    yield* Ref.set(memory, { kilnOwned, owners, readAt, targets })
+    yield* Ref.set(memory, { copies, readAt, targets })
   }
   // Once it's known which Apps there are, so an App that opted out is never
   // asked, one that just moved included. The settings come before how Apps
   // stand, which saving them resets: saved in between, this asks what they
   // were, and the answer isn't kept.
   const monitors = yield* uptimeMonitorsEffect()
+  // Each time, since they say whose Relays may be asked. After the settings,
+  // which outlast a deleted App's record, so what's here that opted out is
+  // known to have.
+  const owners = yield* uptimeOwnersEffect()
+  const kilnOwned = yield* kilnOwnedEffect()
   const records = yield* uptimeRecordsEffect("apps")
   const settingsOf = (appId: string) =>
     monitors.get(appId)?.settings ?? uptimeDefaults
   const ownerOf = (appId: string) => owners.get(appId) ?? nobodysUptime
   const timingOf = (appId: string) =>
     uptimeTiming(settingsOf(appId), ownerOf(appId).preferences)
-  const watched = targets.filter(({ appId }) => settingsOf(appId).enabled)
+  const watched = targets.filter(
+    ({ appId }) => owners.has(appId) && settingsOf(appId).enabled
+  )
   const optedOut = [...records.keys()].filter(
     (appId) => !settingsOf(appId).enabled
   )
@@ -230,7 +234,11 @@ const checkDueEffect = Effect.fnUntraced(function* (
   const unrouted = refreshed
     ? [...records.values()].filter(
         ({ instanceId, routed: was }) =>
-          was && !routed.has(instanceId) && settingsOf(instanceId).enabled
+          was &&
+          !routed.has(instanceId) &&
+          !copies.has(instanceId) &&
+          owners.has(instanceId) &&
+          settingsOf(instanceId).enabled
       )
     : []
 
@@ -380,8 +388,7 @@ const checkDueEffect = Effect.fnUntraced(function* (
 /** What checks the Apps that are due each time it's run. */
 export const appChecksEffect = Effect.fnUntraced(function* () {
   const memory = yield* Ref.make<UptimeMemory>({
-    kilnOwned: () => false,
-    owners: new Map(),
+    copies: new Set(),
     readAt: 0,
     targets: [],
   })

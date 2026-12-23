@@ -9,6 +9,7 @@ import type { UptimeCheck } from "@workspace/contracts"
 import { Database } from "@/effect/database"
 import {
   copyUptimeSettingsEffect,
+  deleteUptimeEffect,
   moveUptimeEffect,
   saveUptimePreferencesEffect,
   saveUptimeSettingsEffect,
@@ -16,7 +17,7 @@ import {
   uptimeRecordsEffect,
 } from "@/effect/uptime"
 import { databaseTable } from "@/lib/database-config"
-import { uptimeDefaults, uptimePreferenceDefaults } from "@/lib/uptime"
+import { uptimeDefaults } from "@/lib/uptime"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRelay, insertRows, insertUser } from "@/test/seed"
 import { appChecksEffect } from "@/uptime/app-checks.server"
@@ -121,7 +122,14 @@ const watched = Effect.gen(function* () {
   })
   yield* aWhile
   assert.strictEqual(yield* stateOf(app), "up")
-  return aWhile
+  // One more check, before anyone looks again at which Apps there are.
+  const oneMore = Effect.gen(function* () {
+    fake.asked.clear()
+    fake.askedOf.clear()
+    yield* TestClock.adjust("30 seconds")
+    yield* check
+  })
+  return { aWhile, oneMore }
 })
 
 const stateOf = (appId: string) =>
@@ -170,7 +178,7 @@ describeMysql("checking Apps", () => {
         `sees a moved App go down${interrupted ? ", its move interrupted" : ""}`,
         () =>
           Effect.gen(function* () {
-            const aWhile = yield* watched
+            const { aWhile } = yield* watched
             yield* startMove
             yield* aWhile
             // The old one has the visitors until its domain goes.
@@ -191,7 +199,7 @@ describeMysql("checking Apps", () => {
 
     it.effect("asks nobody about an App that opted out, moved or not", () =>
       Effect.gen(function* () {
-        const aWhile = yield* watched
+        const { aWhile } = yield* watched
         yield* saveUptimeSettingsEffect(
           { appId: app, relayId: oldRelay },
           { ...uptimeDefaults, enabled: false }
@@ -209,7 +217,7 @@ describeMysql("checking Apps", () => {
 
     it.effect("asks only its owner's Relays, and Kiln's while they may", () =>
       Effect.gen(function* () {
-        const aWhile = yield* watched
+        const { aWhile, oneMore } = yield* watched
         yield* insertUser("admin", { role: "admin", status: "enabled" })
         yield* insertUser("stranger")
         const relays = databaseTable("relay")
@@ -227,35 +235,73 @@ describeMysql("checking Apps", () => {
         yield* aWhile
         assert.deepStrictEqual([...fake.askedOf].sort(), [mine, kilns].sort())
 
+        // Each counts at once, not when Apps are next looked for.
         yield* saveUptimePreferencesEffect("owner", {
-          ...uptimePreferenceDefaults,
+          intervalSeconds: 30,
           kilnRelays: false,
         })
-        yield* aWhile
+        yield* oneMore
         assert.deepStrictEqual([...fake.askedOf], [mine])
 
+        yield* saveUptimePreferencesEffect("owner", { kilnRelays: true })
+        yield* aWhile
+        assert.strictEqual(fake.askedOf.size, 2)
         // It isn't Kiln's once its owner is no administrator.
-        yield* saveUptimePreferencesEffect("owner", uptimePreferenceDefaults)
         yield* execute(
           `UPDATE ${databaseTable("user")} SET role = 'user' WHERE id = ?`,
           ["admin"]
         )
-        yield* aWhile
+        yield* oneMore
         assert.deepStrictEqual([...fake.askedOf], [mine])
+
+        yield* saveUptimePreferencesEffect("stranger", { intervalSeconds: 30 })
+        yield* aWhile
+        yield* execute(
+          `UPDATE ${databaseTable("app")} SET owner_id = 'stranger'`,
+          []
+        )
+        yield* oneMore
+        assert.deepStrictEqual([...fake.askedOf], [newRelay])
+      })
+    )
+
+    it.effect("asks nobody about an App that was deleted since", () =>
+      Effect.gen(function* () {
+        const { oneMore } = yield* watched
+        yield* saveUptimeSettingsEffect(
+          { appId: app, relayId: oldRelay },
+          { ...uptimeDefaults, enabled: false }
+        )
+        yield* execute(`DELETE FROM ${databaseTable("app")}`, [])
+        yield* deleteUptimeEffect(app)
+        yield* oneMore
+        assert.strictEqual(fake.asked.size, 0)
+      })
+    )
+
+    it.effect("keeps checking a moved App whose new Relay goes away", () =>
+      Effect.gen(function* () {
+        const { aWhile } = yield* watched
+        yield* startMove
+        fake.domains.delete(oldRelay)
+        yield* moveUptimeEffect(app, { id: copy, relayId: newRelay })
+        yield* aWhile
+        fake.away.add(newRelay)
+        yield* finishMove
+        fake.answers = false
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(copy), "down")
       })
     )
 
     it.effect("is down after as many failures as its owner prefers", () =>
       Effect.gen(function* () {
-        const aWhile = yield* watched
+        const { aWhile } = yield* watched
         yield* execute(
           `UPDATE ${databaseTable("app")} SET owner_id = 'owner'`,
           []
         )
-        yield* saveUptimePreferencesEffect("owner", {
-          ...uptimePreferenceDefaults,
-          failures: 6,
-        })
+        yield* saveUptimePreferencesEffect("owner", { failures: 6 })
         fake.answers = false
         yield* aWhile
         assert.strictEqual(yield* stateOf(app), "up")
@@ -266,7 +312,7 @@ describeMysql("checking Apps", () => {
 
     it.effect("rests while its Relay is paused, and goes on after", () =>
       Effect.gen(function* () {
-        const aWhile = yield* watched
+        const { aWhile } = yield* watched
         const enable = (enabled: number) =>
           execute(
             `UPDATE ${databaseTable("relay")} SET enabled = ? WHERE id = ?`,
@@ -285,7 +331,7 @@ describeMysql("checking Apps", () => {
 
     it.effect("keeps checking while its Relay is away", () =>
       Effect.gen(function* () {
-        const aWhile = yield* watched
+        const { aWhile } = yield* watched
         fake.away.add(oldRelay)
         yield* aWhile
         assert.strictEqual(yield* stateOf(app), "up")
@@ -297,7 +343,7 @@ describeMysql("checking Apps", () => {
 
     it.effect("rests without a domain, and knows it when it's back", () =>
       Effect.gen(function* () {
-        const aWhile = yield* watched
+        const { aWhile } = yield* watched
         fake.domains.clear()
         yield* aWhile
         assert.strictEqual(yield* stateOf(app), "paused")

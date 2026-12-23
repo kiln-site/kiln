@@ -13,7 +13,7 @@ import {
   setPrimaryAddressEffect,
 } from "@/effect/primary-addresses"
 import { disposeAppRuntime } from "@/effect/runtime"
-import { uptimeMonitorsEffect } from "@/effect/uptime"
+import { uptimeHistoryEffect, uptimeMonitorsEffect } from "@/effect/uptime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { activeRelay } from "@/lib/relay-registry"
 import { apps } from "@/lib/resource-migration-kinds/apps.server"
@@ -242,6 +242,37 @@ describeMysql("handing an App's domains to the one it moved to", () => {
         assert.strictEqual(fake.released.size, 0)
         yield* handOver
         yield* handedOver
+      })
+    )
+
+    it.effect("hands over an App's uptime without its domains", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const now = Date.now()
+        yield* insertRows("uptime_monitor", [
+          {
+            enabled: 0,
+            instance_id: oldApp,
+            revision: 1,
+            updated_at: 1,
+          },
+        ])
+        yield* insertRows("uptime_bucket", [
+          {
+            down_checks: 0,
+            instance_id: oldApp,
+            latency_checks: 0,
+            latency_ms_sum: 0,
+            span: "hour",
+            starts_at: now,
+            up_checks: 7,
+          },
+        ])
+        yield* apps.handOver.uptime!(migration, mover)
+        const copy = (yield* uptimeMonitorsEffect()).get(newApp)
+        assert.isFalse(copy?.settings.enabled)
+        const history = yield* uptimeHistoryEffect([newApp])
+        assert.strictEqual(history.get(newApp)?.hours[0]?.up, 7)
       })
     )
   })

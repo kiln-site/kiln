@@ -106,7 +106,6 @@ export const cleanUpDeletedResourceEffect = Effect.fn(
   // What it decided about its updates, and what Kiln found.
   yield* deleteInstanceUpdatesEffect(id)
   yield* deleteAlertsEffect(resource)
-  if (kind === "app") yield* deleteUptimeEffect(id)
   // Its place in a group, and the group when it was the last in it. The
   // rest of the group, on any Relay, hears it left.
   const group = yield* instanceGroupOfEffect(id)
@@ -119,6 +118,8 @@ export const cleanUpDeletedResourceEffect = Effect.fn(
     : kind === "app"
       ? deleteAppRecordEffect(relayId, id)
       : deleteManagedDatabaseRecordEffect(relayId, id)
+  // After its record: until then an App that opted out has to stay so.
+  if (kind === "app") yield* deleteUptimeEffect(id)
 })
 
 // The one step only worth reporting: a stale cache refreshes on its own.

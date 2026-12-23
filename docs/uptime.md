@@ -50,7 +50,7 @@ a Relay can see the addresses it's asked for, so a path must not hold a secret.
 Everyone has their own under **Monitoring > Settings**, for all the Apps they
 own, on whichever Relay: how many Relays check each, whether Kiln's fill in, how
 often, and after how many failures an App is down. They're a row of `setting`
-(`uptime`), and reach the checks within a minute. An App's own settings say the
+(`uptime`), and count from the next round of checks. An App's own settings say the
 last two for that App when they're filled in; blank follows its owner's.
 
 ## From checks to a state
@@ -108,9 +108,9 @@ and doesn't wait for these counts.
 | `uptime_bucket`  | Checks passed and failed, and latency, by the hour and the day |
 
 All three go by the instance's ID, and a Relay's state names itself as its
-Relay. Hours are kept for 8 days and days for 400. A moved App's copy gets
-its settings before its web routes, and its history and state after them, and
-isn't checked until the move is over. A deleted App's go, and a removed Relay's
+Relay. Hours are kept for 8 days and days for 400. A moved App's copy gets its settings before
+any web routes, and its history and state once it has those, or at the end of a
+move that leaves them. It isn't checked until the move is over. A deleted App's go, and a removed Relay's
 with those of its Apps. A check that was under way as one was deleted is
 forgotten within a few hours.
 

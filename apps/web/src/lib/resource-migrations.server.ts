@@ -547,6 +547,7 @@ const migrationSteps = (input: ResourceMigrationInput, operationId: string) =>
     yield* handOver("backups", options.linkBackups)
     yield* handOver("domains", moved && options.moveDomain)
     yield* handOver("routes", moved && options.moveWebRoutes)
+    yield* handOver("uptime", moved)
     yield* handOver("deploys", moved)
     if (deploy && deployed) yield* deploy.after(operationId, deployStep)
     if (input.mode === "duplicate" && kind.powered) {

@@ -29,6 +29,7 @@ import {
 } from "@/lib/uptime"
 import { hasAppPermission } from "@/server/app-access"
 import { resourceOperation } from "@/server/resource-operation.server"
+import { exclusive, partKey } from "@/operations/lanes"
 import { operation, signedIn } from "@/operations/operation"
 import { checkedTooLongAgo } from "@/uptime/decisions"
 
@@ -177,11 +178,13 @@ export const changeUptimeSettings = resourceOperation({
 })
 
 /** Saves how someone wants the Apps they own checked, one row of theirs. */
-export const changeUptimePreferences = operation<UptimePreferences>()({
+export const changeUptimePreferences = operation<Partial<UptimePreferences>>()({
   name: "uptime.preferences.update",
   doing: "Changing how your Apps' uptime is checked",
   authorize: ({ user }) => signedIn(user),
-  locks: () => [],
+  locks: ({ context: user }) => [
+    exclusive(partKey(`user:${user.id}`, "uptime")),
+  ],
   run: ({ context: user, input }) =>
     saveUptimePreferencesEffect(user.id, input).pipe(
       Effect.tap(() => Effect.sync(publishUptimeChange))

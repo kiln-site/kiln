@@ -32,6 +32,7 @@ import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
+import { copyUptimeSettingsEffect, moveUptimeEffect } from "@/effect/uptime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import type { PersistedRelay } from "@/lib/relay-registry"
@@ -441,6 +442,12 @@ export const apps: MigratedKind = {
             )
           )
         )
+      ),
+    // Whether it has domains or not: one without may get them back.
+    uptime: ({ destination, source }) =>
+      Effect.andThen(
+        copyUptimeSettingsEffect(source.id, destination.id),
+        moveUptimeEffect(source.id, destination)
       ),
     // Deploying on a push becomes the copy's, as the old one had it, and
     // stops for the old one, which would otherwise start again by itself.

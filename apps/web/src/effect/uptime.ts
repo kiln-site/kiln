@@ -139,9 +139,11 @@ export const uptimePreferencesEffect = Effect.fn("uptime.preferences")(
   }
 )
 
+/** Changes these and leaves the others as they are. One at a time a person. */
 export const saveUptimePreferencesEffect = Effect.fn("uptime.savePreferences")(
-  function* (userId: string, preferences: UptimePreferences) {
+  function* (userId: string, change: Partial<UptimePreferences>) {
     const database = yield* Database
+    const saved = yield* uptimePreferencesEffect(userId)
     const now = yield* Clock.currentTimeMillis
     yield* database.execute(
       "uptime.savePreferences",
@@ -154,7 +156,7 @@ export const saveUptimePreferencesEffect = Effect.fn("uptime.savePreferences")(
         crypto.randomUUID(),
         userId,
         preferencesKey,
-        JSON.stringify(preferences),
+        JSON.stringify({ ...saved, ...change }),
         now,
         now,
       ]

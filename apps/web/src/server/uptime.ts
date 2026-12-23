@@ -43,7 +43,7 @@ export const getUptimePreferences = createServerFn({ method: "GET" }).handler(
 )
 
 export const saveUptimePreferences = createServerFn({ method: "POST" })
-  .validator(uptimePreferencesSchema)
+  .validator(uptimePreferencesSchema.partial())
   .handler(async ({ data }) => {
     const user = await requireEligibleResourceUser()
     const { changeUptimePreferences } = await import("@/server/uptime.server")
