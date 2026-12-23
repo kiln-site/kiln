@@ -33,6 +33,7 @@ import {
   DEFAULT_CONTAINER_LOG_LIMIT,
   DEFAULT_NETWORK_POOL,
   relayKilnWatchHoldSchema,
+  relayKilnWatchReadSchema,
   relayKilnWatchTestSchema,
   relayKilnWatchWriteSchema,
   relayLogDrainWriteSchema,
@@ -4771,7 +4772,10 @@ async function executeControlRequest(
       return answer
     }
     case "relay.kiln-watch.read":
-      return runRelayEffect("relay.kiln-watch.read", kilnWatch.status())
+      return runRelayEffect(
+        "relay.kiln-watch.read",
+        kilnWatch.status(relayKilnWatchReadSchema.parse(request.payload))
+      )
     case "relay.kiln-watch.write": {
       await runRelayEffect(
         "relay.kiln-watch.write",

@@ -88,14 +88,14 @@ it.effect("tells each device once of an outage that lasts", () =>
     world.services.delete(laptop)
     yield* pass(relay, 6)
     expect(world.sent).toEqual([phone, laptop])
-    expect(yield* relay.status()).toMatchObject({
+    expect(yield* relay.status({ installationId })).toMatchObject({
       outage: { kind: "unreachable", until: null },
       state: "down",
     })
 
     world.address = works
     yield* pass(relay, 2)
-    const { outage } = yield* relay.status()
+    const { outage } = yield* relay.status({ installationId })
     expect(outage?.until).toEqual(expect.any(Number))
     expect(world.sent).toHaveLength(2)
   })
@@ -124,10 +124,12 @@ it.effect("leaves an address to Hearth only while Hearth asks", () =>
     yield* pass(relay, 6)
     world.address = fails
     for (let minute = 0; minute < 10; minute++) {
-      yield* relay.status()
+      yield* relay.status({ installationId })
       yield* pass(relay, 1)
     }
-    expect(yield* relay.status()).toMatchObject({ state: "down" })
+    expect(yield* relay.status({ installationId })).toMatchObject({
+      state: "down",
+    })
     expect(world.sent).toEqual([])
     yield* pass(relay, 2)
     expect(world.sent).toEqual([phone, laptop])
@@ -143,7 +145,7 @@ it.effect("holds back what Hearth knew of while either restarts", () =>
     world.address = fails
     const asked = Effect.fnUntraced(function* (minutes: number) {
       for (let minute = 0; minute < minutes; minute++) {
-        yield* relay.status()
+        yield* relay.status({ installationId })
         yield* pass(relay, 1)
       }
     })
@@ -171,7 +173,10 @@ it.effect("sends nothing for another installation's Hearth", () =>
         pushes: [{ body: "dGVzdA==", endpoint: phone, headers: {} }],
       })
     )
+    yield* Effect.flip(relay.status(theirs))
     expect(world.sent).toEqual([])
-    expect(yield* relay.status()).toMatchObject({ state: "off" })
+    expect(yield* relay.status({ installationId })).toMatchObject({
+      state: "off",
+    })
   })
 )

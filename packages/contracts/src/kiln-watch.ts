@@ -98,6 +98,10 @@ export const kilnOutageSchema = z
   .strict()
 export type KilnOutage = z.infer<typeof kilnOutageSchema>
 
+/** Asks how Kiln looks, which only its own Hearth may. */
+export const relayKilnWatchReadSchema = z.object({ installationId }).strict()
+export type RelayKilnWatchRead = z.infer<typeof relayKilnWatchReadSchema>
+
 /** How Kiln looks from a Relay (`relay.kiln-watch.read`). */
 export const relayKilnWatchStatusSchema = z
   .object({

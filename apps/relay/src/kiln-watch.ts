@@ -14,6 +14,7 @@ import {
   type KilnSealedPush,
   type KilnWatch as Watch,
   type RelayKilnWatchHold,
+  type RelayKilnWatchRead,
   type RelayKilnWatchStatus,
   type RelayKilnWatchTest,
   type RelayKilnWatchWrite,
@@ -159,7 +160,10 @@ export class KilnWatch {
 
   readonly status = Effect.fn("KilnWatch.status")(
     { self: this },
-    function* (this: KilnWatch) {
+    function* (this: KilnWatch, input: RelayKilnWatchRead) {
+      // Another Hearth may still be connected, and its asking says nothing of
+      // whether this one runs.
+      yield* this.#ours(input.installationId)
       const at = yield* Clock.currentTimeMillis
       this.#askedAt = at
       const watch = (yield* this.#readOrdered())?.watch

@@ -7,6 +7,7 @@ import {
   type KilnOutageKind,
   type KilnWatch,
   type RelayKilnWatchHold,
+  type RelayKilnWatchRead,
   type RelayKilnWatchStatus,
   type RelayKilnWatchTest,
   type RelayKilnWatchWrite,
@@ -15,7 +16,7 @@ import { kilnWatchDeviceLimit } from "@workspace/contracts/kiln-watch"
 import { Clock, Effect } from "effect"
 
 import type { AlertSource } from "@/alerts/worker.server"
-import { recordPastAlertEffect } from "@/effect/alerts"
+import { openAlertsEffect, recordPastAlertEffect } from "@/effect/alerts"
 import { kilnInstallationId } from "@/effect/installation"
 import { loadNotificationPreferencesEffect } from "@/effect/notification-preferences"
 import { platformAdminIdsEffect } from "@/effect/notifications"
@@ -104,8 +105,10 @@ const state = globalThis as typeof globalThis & {
   __kilnWatch?: {
     /** What the watchers last answered, by Relay. */
     answers: ReadonlyMap<string, Answer>
-    /** Whether any Relay watches, or would if it were connected. */
-    watchable: boolean
+    /** Whether a Relay that may watch is disconnected or paused. */
+    away: boolean
+    /** How many watch now. */
+    watching: number
     /** Those of another installation, as they said since they connected. */
     readonly foreign: Set<string>
     /** The outages among the answers that are dealt with, by their IDs. */
@@ -129,12 +132,13 @@ const state = globalThis as typeof globalThis & {
 }
 const shared = (state.__kilnWatch ??= {
   answers: new Map(),
-  watchable: true,
+  away: true,
   recorded: new Set(),
   foreign: new Set(),
   sent: new Map(),
   started: false,
   stopping: false,
+  watching: 0,
 })
 
 const connections = () => promiseEffect(() => import("@/lib/relay-connection"))
@@ -172,7 +176,7 @@ const chooseWatchers = Effect.fnUntraced(function* () {
   const away = eligible.some(
     (relay) => kilnOwned(relay) && !relays.includes(relay)
   )
-  return { relays, watchable: away || watchers.length > 0, watchers }
+  return { away, relays, watchers }
 })
 
 // The devices of every administrator who wants to hear of it there.
@@ -196,11 +200,12 @@ interface Plan {
 }
 
 const plan = Effect.fnUntraced(function* () {
-  const [{ relays, watchable, watchers }, devices] = yield* Effect.all([
+  const [{ away, relays, watchers }, devices] = yield* Effect.all([
     chooseWatchers(),
     watchedDevices(),
   ])
-  shared.watchable = watchable
+  shared.away = away
+  shared.watching = watchers.length
   const vapid = devices.length > 0 ? yield* vapidKeysEffect() : null
   const url = kilnPublicUrl().origin
   const plans = relays.map((relay): Plan => {
@@ -342,13 +347,18 @@ const refreshOutdated = Effect.fnUntraced(function* () {
   yield* runOperation(refresh, undefined, { user: null })
 })
 
+// Has it told again at the next look, which also finds whose it is now.
+function forgetSent(relayId: string) {
+  const last = shared.sent.get(relayId)
+  if (last) shared.sent.set(relayId, { ...last, basis: null })
+}
+
 /**
  * Has one Relay told again as it joins, without waiting for it: it may have
  * missed changes, or be another machine under the same name.
  */
 export function offerKilnWatch(relayId: string): void {
-  const last = shared.sent.get(relayId)
-  if (last) shared.sent.set(relayId, { ...last, basis: null })
+  forgetSent(relayId)
   shared.foreign.delete(relayId)
   outsideOperation(() =>
     forkAppEffect(
@@ -366,7 +376,14 @@ const readStatus = Effect.fnUntraced(function* (relay: PersistedRelay) {
   const { relayRpc } = yield* connections()
   return relayKilnWatchStatusSchema.parse(
     yield* promiseEffect(() =>
-      relayRpc(relay, "relay.kiln-watch.read", {}, REQUEST_TIMEOUT_MS)
+      relayRpc(
+        relay,
+        "relay.kiln-watch.read",
+        {
+          installationId: kilnInstallationId(),
+        } satisfies RelayKilnWatchRead,
+        REQUEST_TIMEOUT_MS
+      )
     )
   )
 })
@@ -380,7 +397,12 @@ const readWatchers = Effect.fnUntraced(function* () {
         const status = yield* readStatus(watcher.relay)
         const at = yield* Clock.currentTimeMillis
         return [[watcher.relay.id, { at, status, watcher }]] as const
-      }).pipe(Effect.orElseSucceed(() => [])),
+      }).pipe(
+        Effect.catch(() => {
+          forgetSent(watcher.relay.id)
+          return Effect.succeed([])
+        })
+      ),
     { concurrency: "unbounded" }
   )
   shared.answers = new Map(answers.flat())
@@ -396,26 +418,28 @@ const subjectOf = (
   state: kind,
 })
 
-// Whether enough Relays see an outage for it to be Kiln's. As with uptime, one
-// Relay's own network isn't, but a tie is: the Relay beside Hearth may reach
-// an address nobody else can. It also sees Hearth's container, which settles
-// it alone.
+// Whether enough Relays see an outage for it to be Kiln's. The Relay beside
+// Hearth settles it alone if Hearth's container isn't working. Kiln's address
+// is for those that know it to say, and as with uptime, one Relay's own network
+// isn't Kiln's trouble. A tie is, since the Relay beside Hearth may reach an
+// address nobody else can.
 function agree(
   answers: ReadonlyArray<Answer>,
   states: ReadonlyArray<RelayKilnWatchStatus["state"]>
 ) {
-  const tell = answers.filter(({ status }) =>
-    ["down", "recovering", "watching"].includes(status.state)
+  const sees = ({ status }: Answer) =>
+    status.outage?.until === null && states.includes(status.state)
+  if (
+    answers.some((each) => sees(each) && each.status.outage?.kind === "stopped")
   )
-  const seen = tell.filter(
+    return true
+  const tell = answers.filter(
     ({ status }) =>
-      status.outage?.until === null && states.includes(status.state)
+      status.addressKnown &&
+      ["down", "recovering", "watching"].includes(status.state)
   )
-  return (
-    seen.length > 0 &&
-    (seen.length * 2 >= tell.length ||
-      seen.some(({ status }) => status.outage?.kind === "stopped"))
-  )
+  const seen = tell.filter(sees)
+  return seen.length > 0 && seen.length * 2 >= tell.length
 }
 
 /** Whether an outage goes on, or isn't over for long enough to say so. */
@@ -483,6 +507,22 @@ export const unreachableKilnSource: AlertSource = {
           ]
         : []
     )
+    // Only what its alert is of says who can tell that it's over.
+    const working = answers.filter(({ status }) => status.state === "watching")
+    const [open] =
+      seen.length === 0 && working.length > 0
+        ? (yield* openAlertsEffect(["kiln.unreachable"])).values()
+        : []
+    const over =
+      working.some(({ status }) => status.addressKnown) ||
+      (working.length > 0 &&
+        open?.kind === "kiln.unreachable" &&
+        open.state === "stopped")
+    // Nobody is left who knows the address, as after it changed.
+    const untold =
+      !shared.away &&
+      answers.length >= shared.watching &&
+      answers.every(({ status }) => !status.addressKnown)
     // They share an alert, which is of the first to see it.
     const [first] = seen.sort((left, right) => left.since - right.since)
     return {
@@ -491,12 +531,13 @@ export const unreachableKilnSource: AlertSource = {
           ? [{ ...first, key: "kiln.unreachable", news: true }]
           : [],
       outcome: () =>
-        !shared.watchable
-          ? "ended"
-          : !outageStands(answers) &&
-              answers.some(({ status }) => status.state === "watching")
+        outageStands(answers)
+          ? "unknown"
+          : over
             ? "recovered"
-            : "unknown",
+            : untold
+              ? "ended"
+              : "unknown",
     }
   }),
 }

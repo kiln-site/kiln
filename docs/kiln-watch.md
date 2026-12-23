@@ -78,7 +78,7 @@ Hearth asks the Relays every half minute what they see.
   certificate or its proxy broke. Once that's still so a minute later, Hearth
   opens the [alert](alerts.md) `kiln.unreachable`, which is also emailed. It
   counts from when the first Relay saw it. At least half of the Relays that
-  can tell have to agree, since one alone may have trouble of its own. A tie is
+  know the address have to agree, since one alone may have trouble of its own. A tie is
   enough because the Relay beside Hearth may reach an address nobody else can.
 - **While a Relay is `recovering`**, Kiln works again but hasn't for a minute.
   The alert stays open, and an outage that's over for one Relay isn't recorded
