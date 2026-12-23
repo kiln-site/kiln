@@ -55,29 +55,31 @@ test("only a Discord webhook's own address is taken for one", () => {
 // that are there, and what was posted.
 function services() {
   const messages = new Map<string, string>()
-  const posted: Array<PublicHttpsRequest> = []
+  const posted: Array<PublicHttpsRequest & { body: string }> = []
   const state = { down: false, status: 0 }
   const answer = (status: number, body: unknown): PublicHttpsAnswer => ({
     body: JSON.stringify(body),
     headers: {},
     status,
   })
+  const text = ({ body }: PublicHttpsRequest) =>
+    typeof body === "string" ? body : Buffer.from(body ?? []).toString("utf8")
   const transport = async (request: PublicHttpsRequest) => {
     if (state.down) throw new Error(`connect ECONNREFUSED ${request.url}`)
     if (state.status) return answer(state.status, {})
     if (request.url.hostname !== "discord.com") {
-      posted.push(request)
+      posted.push({ ...request, body: text(request) })
       return answer(204, null)
     }
     if (request.method === "GET") return answer(200, { name: "Ops" })
     if (request.method === "POST") {
       const id = String(messages.size + 1)
-      messages.set(id, request.body ?? "")
+      messages.set(id, text(request))
       return answer(200, { id })
     }
     const id = request.url.pathname.split("/").at(-1) ?? ""
     if (!messages.has(id)) return answer(404, { code: 10_008 })
-    messages.set(id, request.body ?? "")
+    messages.set(id, text(request))
     return answer(200, { id })
   }
   return {
@@ -152,7 +154,7 @@ describeMysql("alert channels", () => {
           yield* end("instance.unreachable")
           yield* deliverAlertsEffect()
           assert.lengthOf(service.shown(), 1)
-          assert.include(service.shown()[0], "Recovered")
+          assert.include(service.shown()[0], "Shop is reachable again")
           assert.isNull(yield* nextAlertDeliveryEffect())
         }).pipe(service.provide)
       })
@@ -219,7 +221,7 @@ describeMysql("alert channels", () => {
           yield* deliverAlertsEffect()
           assert.lengthOf(service.shown(), 1)
           assert.deepEqual(
-            service.posted.map(({ body }) => JSON.parse(body ?? "").type),
+            service.posted.map(({ body }) => JSON.parse(body).type),
             ["webhook.test", "alert.opened"]
           )
         }).pipe(service.provide)

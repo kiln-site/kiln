@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-import type { AlertScope } from "@/lib/alerts"
+import type { AlertScope, AlertSeverity } from "@/lib/alerts"
 
 // Alert channels: where alerts are sent for everyone who's there, such as a
 // Discord channel, rather than to one person (docs/alerts.md). As pages read
@@ -74,6 +74,46 @@ export function readChannelUrl(
   return { type: "webhook", url }
 }
 
+// Discord's IDs are numbers of 64 bits, and it refuses a whole message over one
+// that can't be an ID.
+const discordId = /^\d{17,20}$/u
+const isDiscordId = (id: string) => discordId.test(id) && BigInt(id) < 2n ** 64n
+
+/** Whom a channel mentions: a role in its service, or one person there. */
+const alertMentionSchema = z.strictObject({
+  id: z.string().refine(isDiscordId, "That isn't a Discord ID"),
+  kind: z.enum(["role", "user"]),
+  /** What Kiln shows for it, which the service doesn't tell. */
+  name: z.string().trim().max(50),
+})
+export type AlertMention = z.infer<typeof alertMentionSchema>
+
+export const maxAlertMentions = 10
+
+const mentionList = z.array(alertMentionSchema).max(maxAlertMentions)
+export const alertMentionsSchema = z.strictObject({
+  critical: mentionList,
+  warning: mentionList,
+} satisfies Record<AlertSeverity, typeof mentionList>)
+export type AlertMentions = z.infer<typeof alertMentionsSchema>
+
+export const noAlertMentions: AlertMentions = { critical: [], warning: [] }
+
+/**
+ * The ID in what someone pasted, as Discord copies it or as a message holds
+ * it, `<@&123>` for a role and `<@123>` for a person. A bare one doesn't say
+ * which it is.
+ */
+export function readDiscordMention(
+  input: string
+): { id: string; kind: AlertMention["kind"] | null } | null {
+  const [, mark, wrapped, bare] =
+    /^(?:<@([&!]?)(\d+)>|(\d+))$/u.exec(input.trim()) ?? []
+  const id = wrapped ?? bare
+  if (!id || !isDiscordId(id)) return null
+  return { id, kind: bare ? null : mark === "&" ? "role" : "user" }
+}
+
 const name = z.string().trim().max(100)
 /** Which alerts it gets: of one scope, or null for them all. */
 const scope = z.enum(["instance", "kiln"]).nullable()
@@ -96,6 +136,7 @@ export type AddAlertChannel = z.infer<typeof addAlertChannelSchema>
 
 export const changeAlertChannelSchema = z.strictObject({
   id: z.uuid(),
+  mentions: alertMentionsSchema,
   name: name.min(1, "Enter a name"),
   scope,
 })
@@ -107,6 +148,8 @@ export interface AlertChannelView {
   /** The newest problem sending there, until something arrives again. */
   failure: { at: number; message: string; problem: AlertChannelProblem } | null
   lastSentAt: number | null
+  /** Whom each severity's alerts mention, where a service can. */
+  mentions: AlertMentions
   name: string
   scope: AlertScope | null
   type: AlertChannelType

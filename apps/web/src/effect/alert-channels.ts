@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 
+import { instanceKind } from "@workspace/contracts/instance-kind"
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect, Metric, Option, Schema } from "effect"
 
@@ -12,17 +13,26 @@ import {
   ResourceNotFoundError,
   StateConflictError,
 } from "@/effect/errors"
+import { getIconImageEffect } from "@/effect/icons"
 import { decodeNotificationContent } from "@/effect/notifications"
 import {
+  alertMentionsSchema,
+  noAlertMentions,
   readChannelUrl,
   type AddAlertChannel,
   type AddedAlertChannel,
   type AlertChannelProblem,
   type AlertChannelType,
   type AlertChannelView,
+  type AlertMentions,
   type ChangeAlertChannel,
 } from "@/lib/alert-channels"
-import { alertResource, alertScope, type AlertScope } from "@/lib/alerts"
+import {
+  alertResource,
+  alertScope,
+  alertSeverity,
+  type AlertScope,
+} from "@/lib/alerts"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
 import { isAlertContent, type AlertContent } from "@/lib/notifications"
@@ -45,7 +55,15 @@ const seal = (id: string, address: string) =>
 interface ChannelRow extends RowDataPacket {
   address_ciphertext: string
   id: string
+  mentions: unknown
   type: AlertChannelType
+}
+
+function storedMentions({ mentions }: ChannelRow): AlertMentions {
+  const parsed = alertMentionsSchema.safeParse(
+    typeof mentions === "string" ? JSON.parse(mentions) : mentions
+  )
+  return parsed.success ? parsed.data : noAlertMentions
 }
 
 export function publishAlertChannelChange() {
@@ -70,8 +88,8 @@ export const listAlertChannelsEffect = Effect.fn("alertChannels.list")(
       }
     >(
       "alertChannels.list",
-      `SELECT id, type, name, scope, last_sent_at, problem, failure,
-              failed_at
+      `SELECT id, type, name, scope, mentions, last_sent_at, problem,
+              failure, failed_at
          FROM ${channels()} ORDER BY created_at, id`
     )
     return rows.map((row): AlertChannelView => ({
@@ -85,6 +103,7 @@ export const listAlertChannelsEffect = Effect.fn("alertChannels.list")(
             },
       id: row.id,
       lastSentAt: row.last_sent_at === null ? null : Number(row.last_sent_at),
+      mentions: storedMentions(row),
       name: row.name,
       scope: row.scope,
       type: row.type,
@@ -143,12 +162,13 @@ export const addAlertChannelEffect = Effect.fn("alertChannels.add")(function* (
 })
 
 export const changeAlertChannelEffect = Effect.fn("alertChannels.change")(
-  function* ({ id, name, scope }: ChangeAlertChannel) {
+  function* ({ id, mentions, name, scope }: ChangeAlertChannel) {
     const database = yield* Database
     yield* database.execute(
       "alertChannels.change",
-      `UPDATE ${channels()} SET name = ?, scope = ? WHERE id = ?`,
-      [name, scope, id]
+      `UPDATE ${channels()} SET name = ?, scope = ?, mentions = ?
+        WHERE id = ?`,
+      [name, scope, JSON.stringify(mentions), id]
     )
   }
 )
@@ -208,7 +228,8 @@ export const testAlertChannelEffect = Effect.fn("alertChannels.test")(
     const database = yield* Database
     const [row] = yield* database.queryRows<ChannelRow>(
       "alertChannels.load",
-      `SELECT id, type, address_ciphertext FROM ${channels()} WHERE id = ?`,
+      `SELECT id, type, mentions, address_ciphertext FROM ${channels()}
+        WHERE id = ?`,
       [id]
     )
     if (!row)
@@ -217,7 +238,9 @@ export const testAlertChannelEffect = Effect.fn("alertChannels.test")(
         resource: "alert-channel",
       })
     yield* openAddress(row).pipe(
-      Effect.flatMap((address) => alertConnector(row.type).test(address)),
+      Effect.flatMap((address) =>
+        alertConnector(row.type).test(address, storedMentions(row))
+      ),
       Effect.tapError((error) => recordFailure(id, error))
     )
     yield* recordSent(id)
@@ -353,7 +376,7 @@ export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
     const [targets, relays] = yield* Effect.all([
       database.queryRows<ChannelRow>(
         "alertChannels.targets",
-        `SELECT id, type, address_ciphertext FROM ${channels()}
+        `SELECT id, type, mentions, address_ciphertext FROM ${channels()}
           WHERE id IN (${ids.map(() => "?").join(", ")})`,
         ids
       ),
@@ -439,9 +462,19 @@ const deliverOne = Effect.fn("alertChannels.send")(function* (
   if (!alert || (!row.sent && alert.resolvedAt !== null))
     return yield* forget(row)
   const connector = alertConnector(channel.type)
-  const relayId = alertResource(alert)?.relayId
+  const resource = alertResource(alert)
+  const relayId = resource?.relayId
   const report = {
     alert,
+    icon:
+      resource && resource.type !== "relay"
+        ? yield* getIconImageEffect({
+            id: resource.id,
+            kind: instanceKind(resource.type),
+            relayId: resource.relayId,
+          })
+        : null,
+    mentions: storedMentions(channel)[alertSeverity(alert.kind)],
     outcome: row.outcome,
     relayName: relayId ? (relayNames.get(relayId) ?? null) : null,
   }

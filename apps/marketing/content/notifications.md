@@ -69,6 +69,15 @@ Kiln posts a hello to show it works. Each alert is then one message, which Kiln 
 
 To send only some alerts, choose **Instances** or **Kiln** under **Alerts**. **Send test** in a channel's menu posts another message. If Discord stops accepting them, the channel shows why.
 
+### Mention roles and people
+
+Open the channel in Kiln and choose whom to mention under **Mentions**:
+
+- **Critical**: an instance is down, unhealthy or unreachable, or a Relay is offline.
+- **Warning**: everything else, such as a failed deployment or backup, or a Relay low on disk space.
+
+Add a role or person by ID. In Discord, turn on **User Settings → Advanced → Developer Mode**, then right-click the role or person and copy its ID. **Send test** names everyone you added without notifying them.
+
 ## Send alerts to a webhook
 
 Paste any other HTTPS address in **Add channel** and Kiln posts alerts there as JSON. It has to be reachable from the internet: Kiln refuses private addresses.
@@ -80,6 +89,7 @@ Paste any other HTTPS address in **Add channel** and Kiln posts alerts there as 
   "data": {
     "id": "5f0c6f0e-7b0b-4d57-9c39-0d5a3f1f2a11",
     "kind": "instance.unhealthy",
+    "severity": "critical",
     "subject": "Storefront",
     "title": "Down",
     "detail": "Exited with code 137",
@@ -94,6 +104,7 @@ Paste any other HTTPS address in **Add channel** and Kiln posts alerts there as 
 ```
 
 - `type` is `alert.opened`, then `alert.resolved` for the same `data.id` once it's over. `webhook.test` is sent when you add the channel or select **Send test**.
+- `severity` is `critical` or `warning`, as for Discord's mentions.
 - `outcome` is `recovered`, or `ended` when it no longer applies, such as after you stop or delete the instance.
 - `resource` and `relay` are `null` when the alert isn't about one.
 

@@ -17,6 +17,7 @@ export const alertChannels: Migration = {
       type varchar(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       name varchar(100) NOT NULL,
       scope enum('instance','kiln') NULL,
+      mentions json NULL,
       address_ciphertext mediumtext NOT NULL,
       address_hash char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       last_sent_at bigint unsigned NULL,

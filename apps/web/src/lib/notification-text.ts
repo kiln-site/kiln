@@ -215,6 +215,42 @@ export function alertTitle(alert: AlertContent): {
   }
 }
 
+/** An alert, or that it's fixed, as one sentence that stands on its own. */
+export function alertHeadline(alert: AlertContent, recovered: boolean): string {
+  const { subject } = alertTitle(alert)
+  switch (alert.kind) {
+    case "instance.unhealthy":
+      if (alert.state === "down")
+        return `${subject} is ${recovered ? "back up" : "down"}`
+      return `${subject} is ${recovered ? "healthy again" : "unhealthy"}`
+    case "instance.unreachable":
+      return `${subject} is ${recovered ? "reachable again" : "unreachable"}`
+    case "instance.deploy-failed":
+      return `${subject}'s deployment ${recovered ? "is fixed" : "failed"}`
+    case "instance.backup-failed":
+    case "kiln.backup-failed":
+      return `${subject}'s backup ${recovered ? "works again" : "failed"}`
+    case "relay.offline":
+      return `${subject} is ${recovered ? "back online" : "offline"}`
+    case "relay.disk-low":
+      return recovered
+        ? `${subject} has disk space again`
+        : `${subject} is low on disk space`
+    case "relay.memory-low":
+      return recovered
+        ? `${subject} has memory again`
+        : `${subject} is low on memory`
+    case "schedule.failed":
+      return `${subject} ${recovered ? "works again" : "failed"}`
+    case "kiln.unreachable":
+      return recovered ? "Kiln works again" : kilnOutageTitles[alert.state]
+    case "kiln.update-failed":
+      return `${subject}'s update ${recovered ? "is fixed" : "failed"}`
+    case "kiln.backup-cleanup-failed":
+      return `${subject}'s backup cleanup ${recovered ? "works again" : "is stuck"}`
+  }
+}
+
 export function notificationDetail(
   content: NotificationContent
 ): string | null {

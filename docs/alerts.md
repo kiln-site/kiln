@@ -145,6 +145,7 @@ alert said. One worker, `Alerts.deliver`, sends what's due:
   isn't. The channel shows why until something gets through.
 - An alert that's over before a channel heard of it is never sent.
 - A new channel isn't told of what was already open.
+- An outage of Kiln's own, recorded once it's back, isn't sent.
 
 It can send twice when Hearth stops between a service taking a message and the
 row saying so.
@@ -155,6 +156,12 @@ recognize its address in `readChannelUrl` (`lib/alert-channels.ts`), then add it
 connector to `connectors.server.ts`. One that can change a message it sent gives
 `revise`; otherwise only an alert opening and ending are sent, each on its own.
 
+A Discord channel can **mention** roles and people, chosen for each severity
+(`alertSeverity`, `lib/alerts.ts`): `critical` for what doesn't work now,
+`warning` for the rest. Only a new message mentions them. A webhook can't look up
+names, so people give IDs, and a test shows whom they belong to without notifying
+them.
+
 A failure names its `problem`, one of `alertChannelProblems`, whose brief label is
 what a channel's row shows, so it always fits on one line. Its `message` says in
 full what happened and what to do, on hover and when the channel is opened.
@@ -162,7 +169,10 @@ full what happened and what to do, on hover and when the channel is opened.
 - **Discord** keeps one message per alert, laid out with
   [its components](https://docs.discord.com/developers/components/reference),
   and edits it as the alert changes and ends. An edit pings nobody. Names and
-  errors are escaped and can mention no one. Discord refuses a link button
+  errors are escaped and can mention no one. A card shows the instance's own
+  icon, or its kind's when it has none or only an SVG or ICO, which Discord can't
+  show. Cards are as wide as their longest line, so each has a blank one, longer
+  than the rest is allowed to be, and all come out alike. Discord refuses a link button
   to a host without a dot, such as `http://kiln:3000`, so then the same links
   are sent as text.
 - **Webhook** posts signed JSON as

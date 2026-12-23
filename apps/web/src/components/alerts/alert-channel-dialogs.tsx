@@ -15,7 +15,9 @@ import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { AlertMentionsField } from "@/components/alerts/alert-mentions-field"
 import { AlertChannelIcon } from "@/components/alerts/alert-channels-card"
+import { ChoiceBar } from "@/components/alerts/choice-bar"
 import { InfoSecretValue } from "@/components/info-page"
 import { Field } from "@/components/network/fields"
 import { ConfirmDialog } from "@/components/network/network-page"
@@ -248,9 +250,10 @@ export function EditAlertChannelDialog({
   const changed = useChannelsChanged()
   const [name, setName] = React.useState(channel.name)
   const [scope, setScope] = React.useState(channel.scope)
+  const [mentions, setMentions] = React.useState(channel.mentions)
   const save = useMutation({
     mutationFn: () =>
-      saveAlertChannel({ data: { id: channel.id, name, scope } }),
+      saveAlertChannel({ data: { id: channel.id, mentions, name, scope } }),
     onError: showFailure,
     onSuccess: async () => {
       await changed()
@@ -287,6 +290,13 @@ export function EditAlertChannelDialog({
           ) : null}
           <ChannelName disabled={pending} value={name} onChange={setName} />
           <ChannelScope disabled={pending} value={scope} onChange={setScope} />
+          {channel.type === "discord" ? (
+            <AlertMentionsField
+              disabled={pending}
+              value={mentions}
+              onChange={setMentions}
+            />
+          ) : null}
           <DialogFooter>
             <Button
               disabled={pending}
@@ -365,9 +375,9 @@ function ChannelName({
 }
 
 const scopeChoices = [
-  { label: "All", scope: null },
-  { label: "Instances", scope: "instance" },
-  { label: "Kiln", scope: "kiln" },
+  { label: "All", value: null },
+  { label: "Instances", value: "instance" },
+  { label: "Kiln", value: "kiln" },
 ] as const
 
 // Named as the Alerts page's own filter names them.
@@ -383,32 +393,13 @@ function ChannelScope({
   return (
     <div className="grid gap-1.5">
       <p className="type-label">Alerts</p>
-      <div
-        aria-label="Alerts"
-        className="grid grid-cols-3 border bg-background/45 p-0.5"
-        role="radiogroup"
-      >
-        {scopeChoices.map(({ label, scope }) => (
-          <label
-            key={label}
-            className={cn(
-              "flex h-8 cursor-pointer items-center justify-center text-xs font-medium text-muted-foreground transition-colors hover:text-foreground has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring",
-              scope === value && "bg-accent text-foreground",
-              disabled && "pointer-events-none opacity-50"
-            )}
-          >
-            <input
-              checked={scope === value}
-              className="sr-only"
-              disabled={disabled}
-              name="alert-channel-scope"
-              type="radio"
-              onChange={() => onChange(scope)}
-            />
-            {label}
-          </label>
-        ))}
-      </div>
+      <ChoiceBar
+        choices={scopeChoices}
+        disabled={disabled}
+        label="Alerts"
+        value={value}
+        onChange={onChange}
+      />
     </div>
   )
 }

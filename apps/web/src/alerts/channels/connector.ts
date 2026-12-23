@@ -5,12 +5,19 @@ import {
   alertChannelProblems,
   type AlertChannelProblem,
   type AlertChannelType,
+  type AlertMention,
+  type AlertMentions,
 } from "@/lib/alert-channels"
+import type { IconImage } from "@/effect/icons"
 import type { AlertContent } from "@/lib/notifications"
 
 /** What a channel is told: an alert, and how it ended once it has. */
 export interface AlertReport {
   readonly alert: AlertContent
+  /** The icon of the instance it's about, when it has one of its own. */
+  readonly icon: IconImage | null
+  /** Whom this channel mentions for an alert as severe as this. */
+  readonly mentions: ReadonlyArray<AlertMention>
   /** `ended` is over without having recovered, as when it was deleted. */
   readonly outcome: "ended" | "recovered" | null
   /** The Relay it's on, or is about, when Hearth still knows it. */
@@ -61,8 +68,14 @@ export interface AlertConnector<Address = unknown> {
     },
     AlertChannelError
   >
-  /** Sends something to look at, so someone can see it arrive. */
-  readonly test: (address: Address) => Effect.Effect<void, AlertChannelError>
+  /**
+   * Sends something to look at, so someone can see it arrive, and whom its
+   * alerts would mention, without notifying them.
+   */
+  readonly test: (
+    address: Address,
+    mentions: AlertMentions
+  ) => Effect.Effect<void, AlertChannelError>
   /** Says something new. Answers with what `revise` needs to find it again. */
   readonly send: (
     address: Address,

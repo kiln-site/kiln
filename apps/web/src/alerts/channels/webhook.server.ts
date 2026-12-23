@@ -13,7 +13,7 @@ import {
   requestChannel,
   retryAfterMs,
 } from "@/alerts/channels/http.server"
-import { alertResource } from "@/lib/alerts"
+import { alertResource, alertSeverity } from "@/lib/alerts"
 import { kilnPublicUrl } from "@/lib/environment"
 import { notificationHref } from "@/lib/notification-links"
 import { alertTitle } from "@/lib/notification-text"
@@ -91,6 +91,7 @@ function alertEvent({ alert, outcome, relayName }: AlertReport): WebhookEvent {
     data: {
       id: alertId,
       kind,
+      severity: alertSeverity(kind),
       subject,
       title,
       detail,

@@ -151,7 +151,8 @@ function refusedAddress(url: URL): string | null {
 }
 
 export interface PublicHttpsRequest {
-  readonly body?: string
+  /** JSON, unless the headers say otherwise. */
+  readonly body?: string | Uint8Array
   readonly headers?: Readonly<Record<string, string>>
   readonly method: "GET" | "PATCH" | "POST"
   readonly url: URL

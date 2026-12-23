@@ -10,16 +10,30 @@ import {
   requestChannel,
   retryAfterMs,
 } from "@/alerts/channels/http.server"
-import { discordWebhook } from "@/lib/alert-channels"
-import { alertResource } from "@/lib/alerts"
+import appIcon from "@/assets/alerts/app.png?inline"
+import databaseIcon from "@/assets/alerts/database.png?inline"
+import relayIcon from "@/assets/alerts/relay.png?inline"
+import scheduleIcon from "@/assets/alerts/schedule.png?inline"
+import serverIcon from "@/assets/alerts/server.png?inline"
+import kilnIcon from "@/assets/branding/app-icon-192.png?inline"
+import {
+  discordWebhook,
+  type AlertMention,
+  type AlertMentions,
+} from "@/lib/alert-channels"
+import { alertResource, alertSeverity } from "@/lib/alerts"
 import { kilnPublicUrl } from "@/lib/environment"
 import { formatElapsed } from "@/lib/format-elapsed"
 import {
   notificationHref,
   notificationResourceHref,
 } from "@/lib/notification-links"
-import { alertTitle, resourceTypeLabels } from "@/lib/notification-text"
-import type { AlertContent, AlertKind } from "@/lib/notifications"
+import {
+  alertHeadline,
+  alertTitle,
+  resourceTypeLabels,
+} from "@/lib/notification-text"
+import type { AlertContent, NotificationResource } from "@/lib/notifications"
 import type { PublicHttpsAnswer } from "@/lib/public-https.server"
 
 // Alerts in a Discord channel, through a webhook someone made there. An alert
@@ -38,8 +52,9 @@ type Address = typeof Address.Type
 // Component types.
 const ACTION_ROW = 1
 const BUTTON = 2
+const SECTION = 9
 const TEXT = 10
-const SEPARATOR = 14
+const THUMBNAIL = 11
 const CONTAINER = 17
 const COLLAPSIBLE = 24
 
@@ -47,12 +62,31 @@ const LINK_STYLE = 5
 const COMPONENTS_V2 = 1 << 15
 
 const colors = {
-  bad: 0xe5484d,
+  critical: 0xe5484d,
   good: 0x30a46c,
   kiln: 0xf76b15,
   over: 0x8b8d98,
   warning: 0xffb224,
 }
+
+interface Picture {
+  readonly bytes: Uint8Array
+  readonly type: string
+}
+
+const asset = (dataUrl: string): Picture => ({
+  bytes: Buffer.from(dataUrl.slice(dataUrl.indexOf(",") + 1), "base64"),
+  type: "image/png",
+})
+
+const pictures = {
+  app: asset(appIcon),
+  database: asset(databaseIcon),
+  instance: asset(serverIcon),
+  kiln: asset(kilnIcon),
+  relay: asset(relayIcon),
+  schedule: asset(scheduleIcon),
+} satisfies Record<NotificationResource["type"] | "kiln" | "schedule", Picture>
 
 interface Link {
   readonly label: string
@@ -60,31 +94,92 @@ interface Link {
 }
 
 interface Card {
+  /** When it began, or was over. */
+  readonly at: number | null
   readonly color: number
-  /** What it's all about, in markdown. */
-  readonly heading: string
-  readonly text: string | null
-  /** Too long to always show, as it was printed. */
-  readonly output: string | null
-  readonly footer: string | null
+  readonly icon: Picture
   readonly links: ReadonlyArray<Link>
+  /** Whom to notify. An edit notifies nobody. */
+  readonly mentions: ReadonlyArray<AlertMention>
+  /** Everything that was printed, when `text` has no room for it. */
+  readonly output: string | null
+  readonly place: string | null
+  /** What the title doesn't say, in markdown. */
+  readonly text: string | null
+  readonly title: string
 }
 
 const text = (content: string) => ({ content, type: TEXT })
 
+const mentioned = (mentions: ReadonlyArray<AlertMention>) =>
+  mentions
+    .map(({ id, kind }) => (kind === "role" ? `<@&${id}>` : `<@${id}>`))
+    .join(" ")
+
+// Discord refuses an ID given twice.
+const idsOf = (
+  mentions: ReadonlyArray<AlertMention>,
+  kind: AlertMention["kind"]
+) => [...new Set(mentions.filter((it) => it.kind === kind).map(({ id }) => id))]
+
+// A card is as wide as its longest line. This one is blank, and longer than what
+// they say, so they're all as wide. There's room for it beside the icon, and
+// zero-width spaces keep Discord from trimming it.
+const widthLine = `-# \u200b${"\u00a0".repeat(140)}\u200b`
+// What fits in that width.
+const MAX_LINE = 52
+
+const linkButtons = (links: ReadonlyArray<Link>) => ({
+  components: links.map(({ label, url }) => ({
+    label,
+    style: LINK_STYLE,
+    type: BUTTON,
+    url,
+  })),
+  type: ACTION_ROW,
+})
+
 /** A card as Discord's components, its links as buttons or as text. */
-function message(
-  { color, footer, heading, links, output, text: body }: Card,
-  buttons: boolean
-) {
+function message(card: Card, buttons: boolean) {
+  const { at, color, links, mentions, output, place } = card
+  const footer = [
+    place && plain(place),
+    // Which everyone reads in their own language.
+    at !== null && `<t:${Math.floor(at / 1_000)}:R>`,
+  ].filter(Boolean)
   return {
-    // Names and errors come from anywhere: none of them may ping anyone.
-    allowed_mentions: { parse: [] },
+    // Names and errors come from anywhere, so nothing in them may notify
+    // anyone: only whom the channel's settings name.
+    allowed_mentions: {
+      parse: [],
+      roles: idsOf(mentions, "role"),
+      users: idsOf(mentions, "user"),
+    },
+    attachments: [{ filename: iconName(card), id: 0 }],
     components: [
+      ...(mentions.length ? [text(mentioned(mentions))] : []),
       {
         accent_color: color,
         components: [
-          text(`### ${heading}${body ? `\n${body}` : ""}`),
+          {
+            accessory: {
+              media: { url: `attachment://${iconName(card)}` },
+              type: THUMBNAIL,
+            },
+            components: [
+              text(
+                [
+                  `### ${plain(card.title)}`,
+                  card.text,
+                  footer.length ? `-# ${footer.join(" · ")}` : null,
+                  widthLine,
+                ]
+                  .filter(Boolean)
+                  .join("\n")
+              ),
+            ],
+            type: SECTION,
+          },
           ...(output
             ? [
                 {
@@ -98,23 +193,10 @@ function message(
                 },
               ]
             : []),
-          // A collapsible draws a line below itself.
-          ...(footer && !output ? [{ type: SEPARATOR }] : []),
-          ...(footer ? [text(`-# ${footer}`)] : []),
           ...(!links.length
             ? []
             : buttons
-              ? [
-                  {
-                    components: links.map(({ label, url }) => ({
-                      label,
-                      style: LINK_STYLE,
-                      type: BUTTON,
-                      url,
-                    })),
-                    type: ACTION_ROW,
-                  },
-                ]
+              ? [linkButtons(links)]
               : [
                   text(
                     links
@@ -130,12 +212,29 @@ function message(
   }
 }
 
-const MAX_OUTPUT = 1_500
-// What's still easy to read without opening anything.
-const SHORT_DETAIL = 200
+// Discord goes by a picture's extension.
+const iconName = ({ icon }: Card) => `icon.${icon.type.slice("image/".length)}`
 
-const codeBlock = (output: string) =>
-  `\`\`\`\n${(output.length > MAX_OUTPUT ? `${output.slice(0, MAX_OUTPUT)}…` : output).replaceAll("```", "'''")}\n\`\`\``
+const MAX_OUTPUT = 1_500
+
+const clipped = (value: string, length: number) =>
+  value.length > length ? `${value.slice(0, length).trimEnd()}…` : value
+
+/**
+ * Output as it was printed. Discord makes a card as wide as this even while it's
+ * closed, so its long lines are broken, between words where they can be.
+ */
+const codeBlock = (output: string) => {
+  const lines = clipped(output, MAX_OUTPUT)
+    .replaceAll("```", "'''")
+    .split("\n")
+    .flatMap((line) => line.match(outputLine) ?? [""])
+  return `\`\`\`\n${lines.join("\n")}\n\`\`\``
+}
+const outputLine = new RegExp(
+  `.{1,${MAX_LINE}}(?=\\s|$)|.{1,${MAX_LINE}}`,
+  "gu"
+)
 
 /** Text that shows as it is, whatever markdown is in it. */
 const plain = (value: string) =>
@@ -147,59 +246,81 @@ const plain = (value: string) =>
     // had. A backslash doesn't stop it; a zero-width space does.
     .replaceAll("@", "@\u200b")
 
-const clipped = (value: string, length: number) =>
-  value.length > length ? `${value.slice(0, length)}…` : value
+/** What went wrong: its first line in brief, and all of it if there's more. */
+function reason(detail: string | null) {
+  const all = detail?.trim()
+  if (!all) return { output: null, text: null }
+  const [line = ""] = all.split("\n")
+  const brief = clipped(line.trim(), MAX_LINE)
+  return { output: brief === all ? null : all, text: plain(brief) }
+}
 
-/** A time everyone reads in their own time zone. */
-const at = (timestamp: number, style: "R" | "f" | "t") =>
-  `<t:${Math.floor(timestamp / 1_000)}:${style}>`
-
-// What stops something from working now. The rest needs someone too, but
-// what runs goes on running.
-const urgent: ReadonlySet<AlertKind> = new Set([
-  "instance.unhealthy",
-  "instance.unreachable",
-  "relay.offline",
-])
-
-function alertCard({ alert, outcome, relayName }: AlertReport): Card {
-  const { detail, subject, title } = alertTitle(alert)
-  const name = plain(clipped(subject, 100))
-  const long =
-    detail !== null && (detail.length > SHORT_DETAIL || detail.includes("\n"))
-  const place = placeOf(alert, relayName)
+function alertCard({
+  alert,
+  icon,
+  mentions,
+  outcome,
+  relayName,
+}: AlertReport): Card {
+  const { detail, title } = alertTitle(alert)
   const { openedAt, resolvedAt } = alert
-  if (resolvedAt === null) {
-    const bad = urgent.has(alert.kind)
-    return {
-      color: bad ? colors.bad : colors.warning,
-      footer: `${place} · Started ${at(openedAt, "R")}`,
-      heading: `${bad ? "🔴" : "🟠"} ${name}`,
-      links: alertLinks(alert),
-      output: long ? detail : null,
-      text: `**${plain(title)}**${detail && !long ? `\n${plain(detail)}` : ""}`,
-    }
-  }
-  const lasted = formatElapsed(resolvedAt - openedAt)
   const recovered = outcome === "recovered"
+  const shared = {
+    icon: pictureOf(alert, icon),
+    place: placeOf(alert, relayName),
+    title: clipped(alertHeadline(alert, recovered), 150),
+  }
+  if (resolvedAt === null)
+    return {
+      ...shared,
+      at: openedAt,
+      color: colors[alertSeverity(alert.kind)],
+      links: alertLinks(alert),
+      mentions,
+      ...reason(detail),
+    }
+  const lasted = formatElapsed(resolvedAt - openedAt)
+  // "Down for 12m · HTTP 502", but "Backup failed 12m earlier".
+  const past = !recovered
+    ? `No longer applies, after ${lasted}`
+    : `${title} ${title.endsWith("failed") ? `${lasted} earlier` : `for ${lasted}`}`
+  const why = detail ? `${past} · ${detail}` : past
   return {
+    ...shared,
+    at: resolvedAt,
     color: recovered ? colors.good : colors.over,
-    footer: `${place} · ${at(openedAt, "f")} to ${at(resolvedAt, "t")}`,
-    heading: `${recovered ? "🟢" : "⚪"} ${name}`,
-    links: alertLinks(alert),
+    links: [],
+    mentions: [],
     output: null,
-    text: `**${recovered ? "Recovered" : "No longer applies"}** after ${lasted}\nWas: ${plain(title)}${detail && !long ? ` · ${plain(detail)}` : ""}`,
+    text: plain(why.length > MAX_LINE || why.includes("\n") ? past : why),
   }
 }
 
-// "App on Frankfurt", "Relay", "Schedule".
+// The formats Discord shows.
+const shownTypes: ReadonlySet<string> = new Set([
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+])
+
+function pictureOf(alert: AlertContent, icon: AlertReport["icon"]): Picture {
+  if (icon && shownTypes.has(icon.contentType))
+    return { bytes: icon.image, type: icon.contentType }
+  return pictures[
+    alertResource(alert)?.type ??
+      (alert.kind === "schedule.failed" ? "schedule" : "kiln")
+  ]
+}
+
+// "App on Frankfurt", "Relay", "Schedule", or nothing for Kiln itself.
 function placeOf(alert: AlertContent, relayName: string | null) {
   const resource = alertResource(alert)
-  if (!resource) return alert.kind === "schedule.failed" ? "Schedule" : "Kiln"
+  if (!resource) return alert.kind === "schedule.failed" ? "Schedule" : null
   const type = resourceTypeLabels[resource.type]
   return resource.type === "relay" || !relayName
     ? type
-    : `${type} on ${plain(relayName)}`
+    : `${type} on ${relayName}`
 }
 
 const linkTo = (href: string) => new URL(href, kilnPublicUrl()).toString()
@@ -224,10 +345,29 @@ function alertLinks(alert: AlertContent): ReadonlyArray<Link> {
   ].filter(({ url }) => url.length <= 512)
 }
 
-const alertsLink = () => ({
-  label: "Open Alerts",
-  url: linkTo("/monitoring/alerts"),
+const kilnCard = (title: string, text: string): Card => ({
+  at: null,
+  color: colors.kiln,
+  icon: pictures.kiln,
+  links: [{ label: "Open Alerts", url: linkTo("/monitoring/alerts") }],
+  mentions: [],
+  output: null,
+  place: null,
+  text,
+  title,
 })
+
+// Discord shows names for these without notifying anyone, so someone can see
+// that they gave the right IDs.
+function testText({ critical, warning }: AlertMentions) {
+  return [
+    "Nothing is wrong. Alerts reach this channel.",
+    critical.length ? `Critical alerts mention ${mentioned(critical)}` : null,
+    warning.length ? `Warnings mention ${mentioned(warning)}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n")
+}
 
 const Answer = Schema.fromJsonString(
   Schema.Struct({
@@ -302,16 +442,30 @@ const submit = Effect.fnUntraced(function* (
   card: Card,
   messageId?: string
 ) {
-  const attempt = (buttons: boolean) =>
-    requestChannel({
-      body: JSON.stringify({
+  const attempt = Effect.fnUntraced(function* (buttons: boolean) {
+    const form = new FormData()
+    form.set(
+      "payload_json",
+      JSON.stringify({
         ...message(card, buttons),
         // Only a new message can say who it's from.
         ...(messageId === undefined && {
           avatar_url: "https://kiln.site/icon-192.png",
           username: "Kiln",
         }),
-      }),
+      })
+    )
+    const { bytes, type } = card.icon
+    form.set(
+      "files[0]",
+      new Blob([new Uint8Array(bytes)], { type }),
+      iconName(card)
+    )
+    const encoded = new Response(form)
+    const body = yield* Effect.promise(() => encoded.arrayBuffer())
+    return yield* requestChannel({
+      body: new Uint8Array(body),
+      headers: { "Content-Type": encoded.headers.get("content-type") ?? "" },
       method: messageId === undefined ? "POST" : "PATCH",
       url: webhookUrl(
         address,
@@ -323,6 +477,7 @@ const submit = Effect.fnUntraced(function* (
         }
       ),
     })
+  })
   const answer = yield* attempt(true)
   // Discord refuses the whole message over a button to a host without a dot,
   // such as http://kiln:3000. An alert matters more than how its links look.
@@ -370,29 +525,18 @@ export const discordConnector: AlertConnector<Address> = {
           })
         : refusal(answer)
     const name = read(answer).name?.trim()
-    yield* post(address, {
-      color: colors.kiln,
-      footer: null,
-      heading: "Kiln is connected",
-      links: [alertsLink()],
-      output: null,
-      text: "Alerts are posted here when something breaks, and updated once it’s over.",
-    })
+    yield* post(
+      address,
+      kilnCard("Kiln is connected", "Alerts show up here as they happen.")
+    )
     return {
       address,
       name: name && !unnamed.has(name) ? name : "Discord",
       signingSecret: null,
     }
   }),
-  test: (address) =>
-    post(address, {
-      color: colors.kiln,
-      footer: null,
-      heading: "Test from Kiln",
-      links: [alertsLink()],
-      output: null,
-      text: "Nothing is wrong. Alerts reach this channel.",
-    }),
+  test: (address, mentions) =>
+    post(address, kilnCard("Test from Kiln", testText(mentions))),
   send: (address, report) => post(address, alertCard(report)),
   revise: Effect.fnUntraced(function* (address, messageId, report) {
     const answer = yield* submit(address, alertCard(report), messageId)
