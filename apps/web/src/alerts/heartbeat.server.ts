@@ -1,5 +1,5 @@
-import { relayDialIssue } from "@workspace/contracts"
-import { Clock, Effect, Latch, Option, Redacted } from "effect"
+import { kilnSettingValue, relayDialIssue } from "@workspace/contracts"
+import { Clock, Effect, Latch, Option, Redacted, Result } from "effect"
 import type { Duration } from "effect"
 
 import { lastAlertLookAt } from "@/alerts/worker.server"
@@ -22,7 +22,10 @@ const TIMEOUT_MS = 10_000
 const LOOKED_WITHIN_MS = 5 * 60_000
 
 export interface HeartbeatState {
-  /** Where it goes, without the rest of the address, which is a secret. */
+  /**
+   * Where it goes, without the rest of the address, which is a secret. Null
+   * for one that isn't an address.
+   */
   readonly host: string | null
   /** Why the last one didn't get there, if it didn't. */
   readonly problem: string | null
@@ -124,6 +127,20 @@ const beat = Effect.fnUntraced(function* () {
   if (!url) {
     heartbeat.url = null
     yield* take(off)
+    return EVERY
+  }
+  // One saved in Kiln was checked. One in Hearth's environment may be anything,
+  // and what's wrong with it is said without repeating it.
+  const checked = Result.try(() => kilnSettingValue("KILN_HEARTBEAT_URL", url))
+  if (Result.isFailure(checked)) {
+    const { failure } = checked
+    heartbeat.url = null
+    yield* take({
+      host: null,
+      problem: failure instanceof Error ? failure.message : String(failure),
+      sentAt: null,
+      state: "failing",
+    })
     return EVERY
   }
   const host = new URL(url).host

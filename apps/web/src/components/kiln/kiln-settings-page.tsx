@@ -177,9 +177,10 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
                     onSave={save}
                     onSync={sync}
                   />
-                  {setting.name === "KILN_HEARTBEAT_URL" &&
-                  byName.get(setting.name)?.set ? (
-                    <HeartbeatStatus />
+                  {setting.name === "KILN_HEARTBEAT_URL" ? (
+                    <HeartbeatStatus
+                      set={byName.get(setting.name)?.set === true}
+                    />
                   ) : null}
                 </React.Fragment>
               ))}

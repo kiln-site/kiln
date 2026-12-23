@@ -16,13 +16,24 @@ const states = {
 >
 
 /** Whether the heartbeat is getting there, below the address it goes to. */
-export const HeartbeatStatus = React.memo(function HeartbeatStatus() {
+export const HeartbeatStatus = React.memo(function HeartbeatStatus({
+  set,
+}: {
+  /** Whether Kiln has an address saved, unlike one it couldn't take over. */
+  set: boolean
+}) {
   const { data } = useQuery(kilnHeartbeatQueryOptions())
   if (!data || data.state === "off") return null
+  // It was just cleared.
+  if (!set && data.host !== null) return null
   return (
     <div className="border-b bg-background/35 px-4 py-2.5 last:border-b-0">
       <div className="flex min-h-5 items-center gap-2 text-xs">
-        <span className="min-w-0 truncate font-mono">{data.host}</span>
+        {data.host === null ? (
+          <span className="min-w-0 truncate">Set in Hearth’s environment</span>
+        ) : (
+          <span className="min-w-0 truncate font-mono">{data.host}</span>
+        )}
         <span className="ml-auto min-w-0 truncate text-muted-foreground">
           {data.sentAt === null ? null : (
             <>
