@@ -25,6 +25,7 @@ import {
 } from "@workspace/contracts"
 import { Clock, Effect, Metric, Schedule, Semaphore } from "effect"
 
+import { currentContainerLogLimit } from "./container-logs.js"
 import { runContainer } from "./docker-container-spec.js"
 import { DockerEngine, isDockerNotFound } from "./docker-engine.js"
 import { RelayNotFoundError, RelaySystemUpdateError } from "./effect/errors.js"
@@ -1343,6 +1344,7 @@ function launchBatchHelperEffect(
         env: {
           KILN_UPDATE_DATA_DIR: input.operationsDirectory,
           KILN_UPDATE_BATCH_ID: input.batchId,
+          KILN_CONTAINER_LOG_LIMIT: currentContainerLogLimit(),
         },
         // The helper runs the Relay image without its health endpoint.
         healthcheck: "none",

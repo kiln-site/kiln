@@ -98,6 +98,29 @@ export const networkPoolSetting = matching(
   "KILN_RELAY_NETWORK_POOL must be an aligned private IPv4 range from /9 to /24 outside 10.128.0.0/10, such as 10.64.0.0/12, or auto or docker"
 )
 
+/** How much of its output each container keeps, unless a setting says. */
+export const DEFAULT_CONTAINER_LOG_LIMIT = "100m"
+
+const LOG_LIMIT_UNITS = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 } as const
+
+/**
+ * The bytes a log limit such as `100m` comes to, or null for one Kiln can't
+ * use: under 1 MB, too little is left to find anything in.
+ */
+export function containerLogLimitBytes(value: string): number | null {
+  const match = /^(\d{1,9})([kmg])b?$/iu.exec(value)
+  if (!match) return null
+  const unit = match[2]!.toLowerCase() as keyof typeof LOG_LIMIT_UNITS
+  const bytes = Number(match[1]) * LOG_LIMIT_UNITS[unit]
+  return bytes >= LOG_LIMIT_UNITS.m ? bytes : null
+}
+
+export const containerLogLimitSetting = matching(
+  "KILN_CONTAINER_LOG_LIMIT",
+  (value) => value === "docker" || containerLogLimitBytes(value) !== null,
+  "KILN_CONTAINER_LOG_LIMIT must be a size of at least 1m, such as 100m or 1g, or docker"
+)
+
 const onOff: Rule = (name) =>
   oneOf(name, ["true", "false"], `${name} must be true or false`)
 
@@ -356,6 +379,16 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "number",
     fallback: "60",
     relay: true,
+  }),
+  define("KILN_CONTAINER_LOG_LIMIT", () => containerLogLimitSetting, {
+    group: "Logs",
+    description:
+      "How much of its logs each container keeps on its Relay, such as 100m or 1g, before the oldest are dropped. A log drain keeps them for longer. Enter docker to use Docker’s own settings, which may set no limit. Applies as a container is next created or redeployed.",
+    kind: "text",
+    fallback: DEFAULT_CONTAINER_LOG_LIMIT,
+    relay: true,
+    installationWide: true,
+    normal: (value) => value.toLowerCase(),
   }),
   define("KILN_DATABASE_TERMINAL_IDLE_TIMEOUT_MINUTES", whole(1, 1_440), {
     group: "Sessions and transfers",

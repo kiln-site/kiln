@@ -657,8 +657,8 @@ compare the values with what Hearth had. Compose reads `$` in `.env` as the
 start of a variable and ` #` as the start of a comment, so put a value that has
 either in single quotes, or it reaches Hearth changed. They hold secrets, such
 as an email API key, and what that command prints also goes to Docker's log
-for its one-off container. Where Docker sends logs off the machine, give the
-service `logging: { driver: none }` for that run, or copy the settings from
+for its one-off container. Where Docker or a [log drain](log-drain.md) sends logs off the
+machine, give the service `logging: { driver: none }` for that run, or copy the settings from
 the lost machine's environment instead.
 
 **If it fails, run it again.** Each run puts everything back from the start, and

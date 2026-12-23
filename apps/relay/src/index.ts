@@ -30,7 +30,9 @@ import {
   backupTaskListRequestSchema,
   decodeRelayJoinLink,
   relayInstallationReplaceInputSchema,
+  DEFAULT_CONTAINER_LOG_LIMIT,
   DEFAULT_NETWORK_POOL,
+  relayLogDrainWriteSchema,
   relaySettingsWriteSchema,
   backupTaskInputSchema,
   redactRelayBackupTask,
@@ -261,6 +263,7 @@ import { readRestoreOutcome } from "./restore-outcome.js"
 import { FilesystemDriver, type FileRoot } from "./files.js"
 import { HostFiles } from "./host-files.js"
 import { reportHostInfo } from "./host-info.js"
+import { LogDrain } from "./log-drain.js"
 import { HostPackages } from "./host-packages.js"
 import { SecurityInventory } from "./security-inventory.js"
 import {
@@ -269,6 +272,7 @@ import {
   loadInstallationId,
   replaceInstallationId,
 } from "./installation.js"
+import { useContainerLogLimit } from "./container-logs.js"
 import { loadInstallationSettings } from "./installation-settings.js"
 import { LifecycleDriver, newInstanceId } from "./lifecycle.js"
 import { expandFilesystem, inspectFilesystem } from "./filesystem-expansion.js"
@@ -406,6 +410,7 @@ const WEB_ROUTE_RECOVERY_METADATA_KEY = "web_routes_recovery_v1"
 // its own from along with its container's environment.
 const installationSettings = loadInstallationSettings()
 const config = loadConfig(installationSettings.environment)
+useContainerLogLimit(config.containerLogLimit)
 // The installer reads what `platform environment` prints, so it runs before
 // anything else could print beside it, and before the Relay's first start.
 if (process.argv[2] === "platform" && process.argv[3] === "environment") {
@@ -1201,6 +1206,13 @@ const provisioningManager = await runRelayEffect(
     lanes,
   })
 )
+const logDrain = new LogDrain(config, relayEngine, {
+  host: hostShell,
+  hostDataDirectory: () => lifecycle.hostDataDirectory(),
+  lanes,
+  relayName: () => relayIdentity.name,
+})
+const logDrainFiber = forkRelayEffect("relay.log-drain", logDrain.run())
 const provisioningFiber = forkRelayEffect(
   "relay.provisioning.worker",
   provisioningManager.run()
@@ -2020,6 +2032,7 @@ const sftpServer = await Effect.runPromise(
     Effect.onError(() =>
       Effect.sync(() => {
         storageRevocationFiber.interruptUnsafe()
+        logDrainFiber.interruptUnsafe()
         tailscaleFirewallFiber.interruptUnsafe()
         capacityMetricsFiber.interruptUnsafe()
         nodeMetricsFiber.interruptUnsafe()
@@ -2392,6 +2405,7 @@ function shutdownRelay(signal: NodeJS.Signals): Promise<void> {
         healthServer?.close()
         healthServer?.closeAllConnections()
         storageRevocationFiber.interruptUnsafe()
+        logDrainFiber.interruptUnsafe()
         tailscaleFirewallFiber.interruptUnsafe()
         capacityMetricsFiber.interruptUnsafe()
         nodeMetricsFiber.interruptUnsafe()
@@ -4700,6 +4714,10 @@ async function executeControlRequest(
           config.networkPool =
             installationSettings.kept("KILN_RELAY_NETWORK_POOL") ??
             DEFAULT_NETWORK_POOL
+          config.containerLogLimit =
+            installationSettings.kept("KILN_CONTAINER_LOG_LIMIT") ??
+            DEFAULT_CONTAINER_LOG_LIMIT
+          useContainerLogLimit(config.containerLogLimit)
           const moved = installationSettings.kept("KILN_URL")
           const sender = yield* startup.state.findClientById(client.id)
           if (sender && address && moved) {
@@ -4721,6 +4739,15 @@ async function executeControlRequest(
       }
       restartRelayContainer(restart)
       return answer
+    }
+    case "relay.log-drain.read":
+      return runRelayEffect("relay.log-drain.read", logDrain.status())
+    case "relay.log-drain.write": {
+      await runRelayEffect(
+        "relay.log-drain.write",
+        logDrain.write(relayLogDrainWriteSchema.parse(request.payload))
+      )
+      return {}
     }
     case "relay.rename": {
       await renameRelay(requiredString(payload, "name"))

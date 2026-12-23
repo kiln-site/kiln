@@ -16,4 +16,12 @@ Check PostgreSQL and all five Apps. Only Grafana and the authenticated collector
 
 In **Kiln → Info → Settings**, set `OTEL_EXPORTER_OTLP_ENDPOINT` to the collector's HTTPS origin. Set `OTEL_EXPORTER_OTLP_HEADERS` privately to `Authorization=Bearer%20<TOKEN>` using its `INGEST_TOKEN`. Set `OTEL_METRICS_EXPORTER=otlp` if metrics are disabled.
 
+## Keep every container's logs
+
+Open the OpenTelemetry Collector App's **Info** page and choose **Log drain → Send logs here**. Every Relay then sends its container and system logs to Loki. The collector needs a web route when you have more than one Relay.
+
+To use Grafana Cloud or a Loki of your own instead, open **Kiln → Info → Settings → Logs → Set up** and enter its address and credentials. Search in Grafana by `service_name`, which holds the instance's name in Kiln.
+
+## Check it
+
 Verify logs, metrics and traces in Grafana Explore. Check that both storage prefixes receive data. If setup stopped halfway, inspect the existing group before creating another. See [storage and recovery details](https://github.com/kiln-site/kiln/blob/main/docs/observability.md).

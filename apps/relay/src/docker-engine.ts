@@ -23,11 +23,12 @@
 import { Agent, type IncomingHttpHeaders, request } from "node:http"
 import { type Duplex, PassThrough, type Readable, Writable } from "node:stream"
 import { StringDecoder } from "node:string_decoder"
-import { Bytes, Effect, Predicate, Result, Stream } from "effect"
+import { Bytes, Clock, Effect, Predicate, Result, Stream } from "effect"
 import { Tar } from "effect/encoding"
 
 import type { RegistryLogin } from "@workspace/contracts"
 
+import { withLogLimit } from "./container-logs.js"
 import {
   normalizedReference,
   parseImageReference,
@@ -237,6 +238,11 @@ interface Exchange {
 }
 
 export class DockerEngine {
+  #loggingDriver: {
+    readonly name: string | undefined
+    readonly until: number
+  } | null = null
+
   constructor(readonly socketPath: string) {}
 
   version(): Effect.Effect<
@@ -263,6 +269,8 @@ export class DockerEngine {
       readonly DockerRootDir?: string
       readonly KernelVersion?: string
       readonly Labels?: ReadonlyArray<string> | null
+      // How the daemon keeps a container's output unless it's told.
+      readonly LoggingDriver?: string
       // The host's memory in bytes and its CPUs, or its VM's under Docker
       // Desktop and the like.
       readonly MemTotal?: number
@@ -324,15 +332,38 @@ export class DockerEngine {
     ).pipe(Effect.map((containers) => containers.flat()))
   }
 
+  /** Its logs are kept to the installation's limit; see container-logs.ts. */
   createContainer(
     name: string,
     body: unknown
   ): Effect.Effect<{ readonly Id: string }, DockerEngineError> {
-    return this.#json({
-      body,
-      method: "POST",
-      path: `/containers/create${query({ name: name || undefined })}`,
-      timeout: 60_000,
+    return this.loggingDriver().pipe(
+      // What a daemon that can't say makes of the container is its own.
+      Effect.orElseSucceed(() => undefined),
+      Effect.flatMap((driver) =>
+        this.#json<{ readonly Id: string }>({
+          body: withLogLimit(body, driver),
+          method: "POST",
+          path: `/containers/create${query({ name: name || undefined })}`,
+          timeout: 60_000,
+        })
+      )
+    )
+  }
+
+  /**
+   * The daemon's own logging driver. It changes only with the daemon's
+   * configuration, so it's asked at most once a minute.
+   */
+  loggingDriver(): Effect.Effect<string | undefined, DockerEngineError> {
+    return Effect.gen({ self: this }, function* () {
+      const now = yield* Clock.currentTimeMillis
+      if (this.#loggingDriver && now < this.#loggingDriver.until) {
+        return this.#loggingDriver.name
+      }
+      const { LoggingDriver: name } = yield* this.info({ timeout: 10_000 })
+      this.#loggingDriver = { name, until: now + 60_000 }
+      return name
     })
   }
 
@@ -419,11 +450,11 @@ export class DockerEngine {
   /** Fails when the container is not running, as `docker kill`. */
   killContainer(
     reference: string,
-    options: { readonly timeout?: number } = {}
+    options: { readonly signal?: string; readonly timeout?: number } = {}
   ): Effect.Effect<void, DockerEngineError> {
     return this.#empty({
       method: "POST",
-      path: `/containers/${segment(reference)}/kill`,
+      path: `/containers/${segment(reference)}/kill${query({ signal: options.signal })}`,
       timeout: options.timeout,
     })
   }

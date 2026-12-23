@@ -44,6 +44,13 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - kiln-relay-data:/data
+    # Docker keeps everything a container prints unless told otherwise. Kiln
+    # limits every container it creates; this one is Compose's.
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "5"
 
 volumes:
   # The installation: the Relay's state, Kiln's generated secrets, and the

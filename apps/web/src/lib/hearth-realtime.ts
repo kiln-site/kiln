@@ -168,6 +168,7 @@ const hearthRealtimeQueryScopes = {
   ],
   "instance-web-routes": [prefix(["web-routes"]), exact(manualWebHostnamesKey)],
   "kiln-settings": [prefix(queryKeys.kilnSettings.all)],
+  "log-drain": [prefix(queryKeys.logDrain.all)],
   notifications: [exact(queryKeys.notifications)],
   preferences: [exact(queryKeys.uiPreferences)],
   "relay-health": [

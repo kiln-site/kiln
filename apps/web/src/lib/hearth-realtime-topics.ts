@@ -24,6 +24,7 @@ export const hearthRealtimeTopics = [
   "security-policies",
   "instance-web-routes",
   "kiln-settings",
+  "log-drain",
   "notifications",
   "preferences",
   "relay-health",

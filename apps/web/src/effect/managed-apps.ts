@@ -216,6 +216,16 @@ export const listAppBrickSourcesEffect = Effect.fn("apps.brickSources")(
   }
 )
 
+/** The same, with the App each is for. */
+export const listAppsWithBrickSourceEffect = Effect.fn("apps.withBrickSource")(
+  function* () {
+    return (yield* installedAppBricks()).map(({ brick, row }) => ({
+      appId: row.app_id,
+      source: brick.source,
+    }))
+  }
+)
+
 const installedAppBricks = Effect.fnUntraced(function* () {
   const database = yield* Database
   const rows = yield* database.queryRows<AppBrickRow>(

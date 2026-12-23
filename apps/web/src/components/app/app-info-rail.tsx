@@ -57,9 +57,11 @@ import {
 import { StatusIndicator } from "@/components/status-indicator"
 import { warmSyntaxCodeEditorModule } from "@/lib/syntax-editor-module-preload"
 import {
+  accessCapabilitiesQueryOptions,
   appConfigQueryOptions,
   appDeploymentSummaryQueryOptions,
   appOwnerQueryOptions,
+  logDrainQueryOptions,
 } from "@/lib/query-options"
 
 // What the app is at a glance: the Relay it runs on, the databases it
@@ -124,6 +126,7 @@ export function AppInfoRail({ app }: { app: App }) {
           resourceType="app"
         />
         <AppEnvironmentRow app={app} />
+        <AppLogDrainRow appId={app.id} relayId={app.relayId} />
       </InfoRailGroup>
       <InstanceGroupRailCard
         canGroup={app.permissions.includes("app.manage")}
@@ -145,6 +148,52 @@ export function AppInfoRail({ app }: { app: App }) {
     </>
   )
 }
+
+// On an App from one of Kiln's Bricks that take logs, the way to send the
+// installation's there, for those who decide where they go.
+const AppLogDrainRow = React.memo(function AppLogDrainRow({
+  appId,
+  relayId,
+}: {
+  appId: string
+  relayId: string
+}) {
+  const { data: takesLogs = false } = useQuery({
+    ...appConfigQueryOptions(relayId, appId),
+    select: appTakesLogs,
+  })
+  const { data: platformAdmin = false } = useQuery({
+    ...accessCapabilitiesQueryOptions(),
+    enabled: takesLogs,
+    select: selectPlatformAdmin,
+  })
+  const { data: drain } = useQuery({
+    ...logDrainQueryOptions(),
+    enabled: takesLogs && platformAdmin,
+  })
+  if (!takesLogs || !platformAdmin || !drain) return null
+  const inUse = drain.app?.id === appId
+  return (
+    <InfoRailLink
+      to="/kiln/settings"
+      search={inUse ? {} : { logDrain: appId }}
+      leading={<ScrollText />}
+      detail={
+        <span className="font-normal text-muted-foreground">
+          {inUse ? "In use" : "Send logs here"}
+        </span>
+      }
+    >
+      Log drain
+    </InfoRailLink>
+  )
+})
+
+const appTakesLogs = ({ brick }: { brick: { takesLogs: boolean } | null }) =>
+  brick?.takesLogs === true
+
+const selectPlatformAdmin = (capabilities: { isPlatformAdmin: boolean }) =>
+  capabilities.isPlatformAdmin
 
 const noNotificationKinds: ReadonlyArray<NotificationKind> = []
 // Its deployments, updates and vulnerabilities are for those who manage it.

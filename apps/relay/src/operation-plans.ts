@@ -494,6 +494,7 @@ export function controlRequestLocks(
   switch (operation) {
     // Reads, session bookkeeping, and Relay-wide settings that no lane guards.
     case "relay.snapshot":
+    case "relay.log-drain.read":
     case "relay.tunnel.open":
     case "relay.system.inspect":
     case "relay.update.status":
@@ -594,6 +595,9 @@ export function controlRequestLocks(
     // Keeping the installation's settings, one write of the file at a time.
     case "relay.settings.write":
       return [exclusive(laneKeys.settings)]
+
+    case "relay.log-drain.write":
+      return [exclusive(laneKeys.logDrain)]
 
     case "relay.host.filesystem.expand":
       return [exclusive(laneKeys.allocations)]
