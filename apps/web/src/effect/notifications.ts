@@ -11,7 +11,10 @@ import { Database } from "@/effect/database"
 import { alertPermission, alertResource } from "@/lib/alerts"
 import { databaseTable } from "@/lib/database-config"
 import { developmentBypassUserId } from "@/lib/development-bypass"
-import { developmentBypassEnabled } from "@/lib/environment"
+import {
+  developmentBypassEnabled,
+  emailDeliveryConfig,
+} from "@/lib/environment"
 import {
   loadNotificationPreferencesEffect,
   loadUserNotificationPreferencesEffect,
@@ -483,12 +486,17 @@ export const resolveMigrationSourceNotificationsEffect = Effect.fn(
 })
 
 /**
- * Tells the users' open tabs to reload their notifications, and pushes new
- * ones to their devices. Call it once the change is committed.
+ * Tells the users' open tabs to reload their notifications, and pushes and
+ * emails new ones. Call it once the change is committed.
  */
 export function publishNotificationChange(userIds: ReadonlyArray<string>) {
   if (!userIds.length) return
   wakePollingWorker("Notifications.push")
+  // Imported here because the emails read the inbox from this module.
+  if (emailDeliveryConfig())
+    void import("@/lib/notification-emails.server").then((emails) =>
+      emails.emailNewNotifications(userIds)
+    )
   publishRealtimeChange({
     audience: { kind: "users", userIds: [...new Set(userIds)] },
     topics: ["notifications"],

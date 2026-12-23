@@ -320,7 +320,9 @@ describeMysql("alerts", () => {
         yield* kiln
         const hears = (inbox: boolean) =>
           saveNotificationPreferencesEffect("owner", {
-            kinds: { "instance.unhealthy": { inbox, push: inbox } },
+            kinds: {
+              "instance.unhealthy": { email: false, inbox, push: inbox },
+            },
           })
         yield* hears(false)
         const sees = yield* watched

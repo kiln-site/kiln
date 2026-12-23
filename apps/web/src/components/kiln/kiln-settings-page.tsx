@@ -93,6 +93,8 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
       await queryClient.invalidateQueries({
         queryKey: queryKeys.kilnSettings.all,
       })
+      // Whether Kiln can send email is read with who is signed in.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.auth.state })
       if (settled?.status !== "fulfilled") {
         showToast({
           type: "error",

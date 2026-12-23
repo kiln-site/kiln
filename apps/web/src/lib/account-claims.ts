@@ -1,14 +1,13 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 
-import { Clock, Effect, Redacted } from "effect"
+import { Clock, Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
-import { Resend } from "resend"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { isDeadlock } from "@/effect/database-deadlocks"
 import { AccountClaimEmail } from "@/emails/account-claim-email"
-import { kilnEmailAttachments } from "@/emails/kiln-email"
-import { runAppEffect } from "@/effect/runtime"
+import { sendEmail } from "@/effect/email"
+import { reportAppError, runAppEffect } from "@/effect/runtime"
 import {
   isAccountEnabled,
   isAccountVerified,
@@ -115,30 +114,30 @@ export async function requestEmailAccountClaim(
   email: string,
   returnPath?: string
 ): Promise<void> {
-  const delivery = emailDeliveryConfig()
-  if (!delivery) return
+  if (!emailDeliveryConfig()) return
   const result = await issueClaim({ email, method: "email", actorId: null })
   if (!result) return
   const claimUrl = new URL(result.claimUrl)
   claimUrl.searchParams.set("redirect", accountReturnPath(returnPath))
-  const resend = new Resend(Redacted.value(delivery.apiKey))
-  const response = await resend.emails.send(
-    {
-      from: delivery.from,
-      to: [result.email],
-      subject: "Set up your Kiln account",
+  await runAppEffect(
+    "account.claim.send",
+    sendEmail({
+      idempotencyKey: `account-claim/${result.id}`,
       react: AccountClaimEmail({
         claimUrl: claimUrl.toString(),
         email: result.email,
         hearthUrl: kilnPublicUrl().toString(),
       }),
-      attachments: kilnEmailAttachments,
-      text: `Use this link to verify your email and set up your Kiln account. It expires in 30 minutes.\n\n${claimUrl.toString()}\n\nIf you did not request this, you can ignore this email.`,
-    },
-    { idempotencyKey: `account-claim/${result.id}` }
+      subject: "Set up your Kiln account",
+      to: result.email,
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() =>
+          reportAppError(error, { operation: "account.claim.send" })
+        )
+      )
+    )
   )
-  if (response.error)
-    console.error("Could not send account claim email", response.error.message)
 }
 
 async function issueClaim(input: {

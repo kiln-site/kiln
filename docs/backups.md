@@ -519,7 +519,7 @@ and backups run meanwhile. Until then it makes no bundle. Format 1, from before,
 holds only the dump, and restores into the Kiln it came from.
 
 The record also holds the settings a platform Relay passes on to Hearth, such
-as email (`RESEND_*`), signup and telemetry settings: those the Relay's own
+as email (`RESEND_*`, `SMTP_*`), signup and telemetry settings: those the Relay's own
 container had, or, for a Kiln the Relay didn't install, those Hearth's container
 had when it last proved itself (a record a Relay saved before it kept them has
 none). A running Relay passes on its own container's settings in their place,

@@ -8,16 +8,15 @@ import {
   relayAuditRecordSchema,
   relayIdSchema,
 } from "@workspace/contracts"
-import { Effect, Redacted } from "effect"
+import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
-import { Resend } from "resend"
 import { z } from "zod"
 
 import type { ResourceScope } from "@/lib/resource-permissions"
 import { AccessInvitationEmail } from "@/emails/access-invitation-email"
-import { kilnEmailAttachments } from "@/emails/kiln-email"
 import { traceAuthRead } from "@/observability/auth-reads.server"
 import { Database } from "@/effect/database"
+import { sendEmail } from "@/effect/email"
 import { runAppEffect } from "@/effect/runtime"
 import { forkPromise, promiseEffect } from "@/effect/promise"
 import {
@@ -417,15 +416,11 @@ async function grantOrInvite(
   )
   const inviteUrl = new URL("/invite", publicUrl())
   inviteUrl.searchParams.set("token", token)
-  const delivery = emailDeliveryConfig()
-  if (delivery) {
-    const response = await new Resend(
-      Redacted.value(delivery.apiKey)
-    ).emails.send(
-      {
-        from: delivery.from,
-        to: [data.email],
-        subject: "You've been invited to Kiln",
+  if (emailDeliveryConfig()) {
+    const sent = await runAppEffect(
+      "platform.invitation.send",
+      sendEmail({
+        idempotencyKey: `access-invitation/${id}`,
         react: AccessInvitationEmail({
           hearthUrl: publicUrl(),
           inviteUrl: inviteUrl.toString(),
@@ -437,13 +432,16 @@ async function grantOrInvite(
               : "a Relay creator",
           scope: "platform",
         }),
-        attachments: kilnEmailAttachments,
-      },
-      { idempotencyKey: `access-invitation/${id}` }
+        subject: "You've been invited to Kiln",
+        to: data.email,
+      }).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false))
+      )
     )
     await databasePool.execute(
       `UPDATE ${databaseTable("invitation")} SET delivery_status = ? WHERE id = ?`,
-      [response.error ? "failed" : "sent", id]
+      [sent ? "sent" : "failed", id]
     )
   }
   publishAccessCollectionChange()

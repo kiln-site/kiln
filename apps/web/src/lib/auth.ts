@@ -13,13 +13,12 @@ import { multiSession } from "better-auth/plugins/multi-session"
 import { twoFactor } from "better-auth/plugins/two-factor"
 import { tanstackStartCookies } from "better-auth/tanstack-start"
 import type { RowDataPacket } from "mysql2/promise"
-import { Resend } from "resend"
-import { Effect, Redacted } from "effect"
+import { Effect } from "effect"
 
-import { reportAppError } from "@/effect/runtime"
+import { sendEmail } from "@/effect/email"
+import { forkAppEffect, reportAppError } from "@/effect/runtime"
 import { isAccountVerified } from "@/lib/account-policy"
 import { AuthCodeEmail } from "@/emails/auth-code-email"
-import { kilnEmailAttachments } from "@/emails/kiln-email"
 import { databasePool } from "@/lib/database"
 import { databaseTable, databaseTableName } from "@/lib/database-config"
 import { developmentBypassUserId } from "@/lib/development-bypass"
@@ -43,9 +42,8 @@ import { publishRealtimeChange } from "@/lib/realtime-source.server"
 
 const publicUrl = kilnPublicUrl()
 const authUrl = betterAuthUrl()
-const emailDeliveryEnabled = emailDeliveryConfig() !== null
 const signupTrustedWithoutDelivery = () =>
-  !emailDeliveryEnabled && publicSignupEnabled()
+  emailDeliveryConfig() === null && publicSignupEnabled()
 export const auth = betterAuth({
   appName: "Kiln",
   baseURL: authUrl.origin,
@@ -96,7 +94,9 @@ export const auth = betterAuth({
     }),
   },
   emailVerification: {
-    sendOnSignUp: emailDeliveryEnabled,
+    // Better Auth reads this once, as Hearth loads, and email can be set up
+    // later. `sendVerificationOTP` sends nothing while it isn't.
+    sendOnSignUp: true,
     autoSignInAfterVerification: false,
     expiresIn: 60 * 10,
   },
@@ -353,9 +353,12 @@ export const auth = betterAuth({
       expiresIn: 60 * 10,
       otpLength: 6,
       overrideDefaultEmailVerification: true,
-      async sendVerificationOTP({ email, otp, type }) {
-        const delivery = emailDeliveryConfig()
-        if (!delivery) {
+      async sendVerificationOTP({ email, otp, type }, context) {
+        if (!emailDeliveryConfig()) {
+          // Signing up asks for a code by itself, and without email the new
+          // account is trusted already.
+          const requested = context?.request && new URL(context.request.url)
+          if (requested?.pathname.endsWith("/sign-up/email")) return
           throw new APIError("BAD_REQUEST", {
             message:
               "Email delivery is unavailable. Ask an administrator to verify your account.",
@@ -366,30 +369,31 @@ export const auth = betterAuth({
           .update(`${email.toLowerCase()}:${type}:${otp}`)
           .digest("hex")
           .slice(0, 20)
-        const resend = new Resend(Redacted.value(delivery.apiKey))
-        void resend.emails
-          .send(
-            {
-              from: delivery.from,
-              to: [email],
-              subject:
-                type === "forget-password"
-                  ? "Reset your Kiln password"
-                  : "Your Kiln verification code",
-              react: AuthCodeEmail({
-                code: otp,
-                email,
-                hearthUrl: publicUrl.toString(),
-                purpose: type,
-              }),
-              attachments: kilnEmailAttachments,
-            },
-            { idempotencyKey: `auth-code/${type}/${fingerprint}` }
+        // Not waited for: how long it takes would tell whether the address
+        // has an account.
+        forkAppEffect(
+          "auth.code.send",
+          sendEmail({
+            idempotencyKey: `auth-code/${type}/${fingerprint}`,
+            react: AuthCodeEmail({
+              code: otp,
+              email,
+              hearthUrl: publicUrl.toString(),
+              purpose: type,
+            }),
+            subject:
+              type === "forget-password"
+                ? "Reset your Kiln password"
+                : "Your Kiln verification code",
+            to: email,
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() =>
+                reportAppError(error, { operation: "auth.code.send" })
+              )
+            )
           )
-          .then(({ error }) => {
-            if (error)
-              console.error("Could not send Kiln authentication code", error)
-          })
+        )
       },
     }),
     twoFactor({
