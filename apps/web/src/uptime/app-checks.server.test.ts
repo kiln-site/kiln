@@ -325,6 +325,26 @@ describeMysql("checking Apps", () => {
       })
     )
 
+    it.effect("checks a stopped App's copy at once, however seldom it is", () =>
+      Effect.gen(function* () {
+        const { aWhile } = yield* watched
+        yield* saveUptimeSettingsEffect(
+          { appId: app, relayId: oldRelay },
+          { intervalSeconds: 3_600 }
+        )
+        yield* startMove
+        fake.stopped.add(app)
+        yield* TestClock.adjust("1 hour")
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(app), "paused")
+        fake.domains.delete(oldRelay)
+        yield* moveUptimeEffect(app, { id: copy, relayId: newRelay }, true)
+        yield* finishMove
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(copy), "up")
+      })
+    )
+
     it.effect(
       "rests a moved App that left its domains, until it has them",
       () =>

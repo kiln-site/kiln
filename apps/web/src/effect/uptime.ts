@@ -645,6 +645,7 @@ export const moveUptimeEffect = Effect.fn("uptime.move")(function* (
           routed
             ? `routed = 1, detail = IF(state = 'paused', NULL, detail),
                since = IF(state = 'paused', ?, since),
+               checked_at = IF(state = 'paused', 0, checked_at),
                state = IF(state = 'paused', 'unknown', state)`
             : `routed = 0, detail = '${noDomain}', failures = 0,
                failing_since = NULL, latency_ms = NULL, vantages = '[]',
