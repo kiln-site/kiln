@@ -40,7 +40,11 @@ import {
   type UpdateSubject,
 } from "@/lib/instance-update-kinds.server"
 import { isPlatformAdmin } from "@/lib/access-control"
-import { relayConnectionFailing, relayRpc } from "@/lib/relay-connection"
+import {
+  relayConnectionFailing,
+  relayHoldsDeployments,
+  relayRpc,
+} from "@/lib/relay-connection"
 import {
   listPersistedRelaysEffect,
   type PersistedRelay,
@@ -504,8 +508,14 @@ function startOwnUpdate(
     turns = Semaphore.makeUnsafe(ownUpdatesAtOnce)
     ownUpdateTurns.set(relay.id, turns)
   }
+  // Each is tried once, so none starts on a Relay about to restart: the next
+  // check starts it. An App's waits in its own queue instead.
   const taking = turns.withPermits(1)(
-    updatedKind(kind).autoUpdate(relay, instanceId, due)
+    Effect.suspend(() =>
+      kind !== "app" && relayHoldsDeployments(relay.id)
+        ? Effect.void
+        : updatedKind(kind).autoUpdate(relay, instanceId, due)
+    )
   )
   outsideOperation(() =>
     forkAppWorker(

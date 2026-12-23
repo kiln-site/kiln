@@ -757,6 +757,54 @@ export const latestDeploymentStartedAtEffect = Effect.fn(
   return row ? new Date(Number(row.started_at)).toISOString() : null
 })
 
+// How many of an instance's latest successful deployments say how long the
+// next one takes.
+const timedDeployments = 10
+
+/**
+ * When each deployment running on a Relay started, and how long its
+ * instance's latest successful ones took.
+ */
+export const deploymentTimingsEffect = Effect.fn("deployments.timings")(
+  function* (relayId: string) {
+    const database = yield* Database
+    const running = yield* database.queryRows<
+      RowDataPacket & {
+        instance_id: string
+        instance_kind: DeploymentKind
+        started_at: number | string
+      }
+    >(
+      "deployments.timings.running",
+      `SELECT instance_id, instance_kind, started_at FROM ${deploymentTable()}
+        WHERE relay_id = ? AND status = 'running'`,
+      [relayId]
+    )
+    return yield* Effect.forEach(
+      running,
+      (row) =>
+        database
+          .queryRows<RowDataPacket & { took_ms: number | string }>(
+            "deployments.timings.succeeded",
+            `SELECT finished_at - started_at AS took_ms
+               FROM ${deploymentTable()}
+              WHERE instance_kind = ? AND instance_id = ?
+                AND status = 'succeeded'
+              ORDER BY started_at DESC, id DESC
+              LIMIT ${timedDeployments}`,
+            [row.instance_kind, row.instance_id]
+          )
+          .pipe(
+            Effect.map((rows) => ({
+              startedAt: Number(row.started_at),
+              tookMs: rows.map(({ took_ms }) => Number(took_ms)),
+            }))
+          ),
+      { concurrency: 4 }
+    )
+  }
+)
+
 export const loadRunningAppDeploymentsEffect = Effect.fn(
   "apps.deployments.running"
 )(function* (appId?: string) {

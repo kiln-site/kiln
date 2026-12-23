@@ -57,7 +57,11 @@ export function systemUpdateRequest(
     component: "hearth" | "relay"
     targetContainer: string
   }>,
-  requestId?: string
+  options: {
+    requestId?: string
+    /** How long the Relay lets its deployments finish first. */
+    waitMs?: number
+  } = {}
 ) {
   const immutableImage = (name: "hearth" | "relay") => {
     const { image, digest } = manifest.components[name]
@@ -71,7 +75,8 @@ export function systemUpdateRequest(
   }))
   return {
     helperImage: immutableImage("relay"),
-    ...(requestId ? { requestId } : {}),
+    ...(options.requestId ? { requestId: options.requestId } : {}),
+    ...(options.waitMs ? { waitMs: options.waitMs } : {}),
     targets: updates,
     // Single targets remain understandable by Relays predating batches.
     ...(updates.length === 1 ? updates[0] : {}),

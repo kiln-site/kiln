@@ -28,6 +28,7 @@ import { TarRestoreFences } from "./backups/tar-restore-journal.js"
 import { createCompressedDatabaseBackup } from "./database-backups.js"
 import { RelayStateStore } from "./effect/state.js"
 import { laneKeys, shared } from "./operation-lanes.js"
+import { RestartWait } from "./restart-wait.js"
 import { databaseBrick } from "./test/database-bricks.js"
 import { fakeDocker } from "./test/docker.js"
 import { testInstance } from "./test/fixtures.js"
@@ -50,6 +51,7 @@ async function relay() {
   // test starts, which stand for the Relay starting again.
   const fences = await TarRestoreFences.load(harness.config)
   harness.lanes.addRefusal((label, locks) => fences.refusal(label, locks))
+  const restartWait = new RestartWait(harness.lanes, () => {})
   const manager = () =>
     Effect.runPromise(
       BackupManager.make({
@@ -62,13 +64,14 @@ async function relay() {
         config: harness.config,
         hostDataDirectory: async () => harness.config.dataDirectory,
         fences,
+        restartWait,
         findInstance: async () => null,
         isInstanceStopped: async () => true,
         lanes: harness.lanes,
         volumes: harness.volumes,
       }).pipe(Effect.provideService(RelayStateStore, harness.state))
     )
-  return { harness, manager }
+  return { harness, manager, restartWait }
 }
 
 function runTask(manager: BackupManager, input: BackupTaskInput) {
@@ -156,6 +159,28 @@ function snapshot(volume: ReturnType<typeof kilnVolume>) {
     symlinks: Object.fromEntries(volume.symlinks),
   }
 }
+
+it("begins no restore while the Relay is about to go down", async () => {
+  const { manager, restartWait } = await relay()
+  const volume = kilnVolume()
+  const reservation = restartWait.reserve()
+  const backups = await manager()
+  // Backups are made again when they're cut off, so they carry on.
+  const created = await runTask(
+    backups,
+    createInput({ id: volumeId, kind: "volume" })
+  )
+  expect(created.status).toBe("succeeded")
+  volume.files.set("pgdata/base/1", "newer rows")
+  const restore = restoreInput(created)
+  expect((await runTask(backups, restore)).status).toBe("queued")
+  expect(volume.files.get("pgdata/base/1")).toBe("newer rows")
+
+  reservation.finished()
+  await Effect.runPromise(backups.runPending())
+  const restored = await Effect.runPromise(backups.get(restore.taskId))
+  expect(restored?.status).toBe("succeeded")
+})
 
 it("refuses a restore whose archive writes through a link it made or climbs out", async () => {
   const { harness, manager: start } = await relay()

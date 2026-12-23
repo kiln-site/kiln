@@ -351,7 +351,9 @@ follows (`:latest` or `:latest-nightly`), and submits a durable update.
 Success means the updater accepted the work. Check Updates for rollout
 progress.
 If Hearth is being replaced, its new process must report the pinned version
-before the remaining Relays can update. The plan expires after 30 minutes.
+before the remaining Relays can update. Each Relay first
+[lets its deployments finish](versioning-and-updates.md#waiting-for-deployments).
+The plan expires after an hour.
 
 ## Kiln automations
 

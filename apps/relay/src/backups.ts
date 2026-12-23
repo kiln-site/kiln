@@ -98,6 +98,7 @@ import {
   type LaneLock,
 } from "./operation-lanes.js"
 import type { OperationLanes } from "./operation-lanes.js"
+import type { RestartWait } from "./restart-wait.js"
 import {
   appLifecycleLocks,
   appStartLocks,
@@ -275,6 +276,7 @@ export class BackupManager {
   readonly #engine: DockerEngine
   readonly #hostDataDirectory: () => Promise<string>
   readonly #fences: TarRestoreFences
+  readonly #restartWait: RestartWait
   readonly #lanes: OperationLanes
   readonly #restic: ResticDriver
   readonly #state: RelayStateStore["Service"]
@@ -290,6 +292,7 @@ export class BackupManager {
     volumes: BackupVolumes | null
     hostDataDirectory: () => Promise<string>
     fences: TarRestoreFences
+    restartWait: RestartWait
     lanes: OperationLanes
     restic: ResticDriver
     state: RelayStateStore["Service"]
@@ -305,6 +308,7 @@ export class BackupManager {
     this.#hostDataDirectory = options.hostDataDirectory
     this.#engine = new DockerEngine(options.config.dockerSocket)
     this.#fences = options.fences
+    this.#restartWait = options.restartWait
     this.#restic = options.restic
     this.#state = options.state
     this.#wake = options.wake
@@ -330,6 +334,8 @@ export class BackupManager {
      * work on. Without them, they're read now and the lanes told.
      */
     fences?: TarRestoreFences
+    /** Admits no restore while the Relay is about to go down. */
+    restartWait: RestartWait
     /** How restic repositories in a bucket are reached: through Hearth. */
     repositoryAccess?: ResticRepositoryAccess
   }) {
@@ -353,6 +359,7 @@ export class BackupManager {
         volumes: options.volumes ?? null,
         hostDataDirectory: options.hostDataDirectory,
         fences,
+        restartWait: options.restartWait,
         lanes: options.lanes,
         restic: createResticDriver({
           binary: options.config.resticPath,
@@ -527,9 +534,14 @@ export class BackupManager {
           Effect.forever
         )
       )
+      let held = false
       while (true) {
-        yield* Queue.take(this.#wake)
-        yield* this.#drain()
+        // Asked again while restores are held: nothing says when a restart
+        // failed.
+        yield* Queue.take(this.#wake).pipe(
+          held ? Effect.timeoutOption("5 seconds") : Effect.asSome
+        )
+        held = yield* this.#drain()
       }
     })
   }
@@ -543,17 +555,26 @@ export class BackupManager {
     return Queue.offer(this.#wake, undefined).pipe(Effect.asVoid)
   }
 
+  // Answers whether it left restores where they are, for a restart to come.
   #drain() {
     return Effect.gen({ self: this }, function* () {
       while (true) {
-        if (this.#lanes.paused) return
-        const task = yield* this.#state.claimNextBackupTask(Date.now())
-        if (!task) return
+        if (this.#lanes.paused) return false
+        // A restore can't be made again once it's cut off, so one that would
+        // begin now keeps its place in line until the Relay is back. Anything
+        // else is made again, and no restart waits for it.
+        const release = this.#restartWait.admit()
+        const released = Effect.sync(() => release?.())
+        const task = yield* this.#state
+          .claimNextBackupTask(Date.now(), { holdRestores: release === null })
+          .pipe(Effect.onError(() => released))
+        if (task?.kind !== "restore") yield* released
+        if (!task) return release === null
         const batch = stoppedBatch(task)
-        const outcome = batch
-          ? yield* this.#runBatch(task, batch)
-          : yield* this.#runTask(task, null)
-        if (outcome === "paused") return
+        const outcome = yield* (
+          batch ? this.#runBatch(task, batch) : this.#runTask(task, null)
+        ).pipe(Effect.ensuring(released))
+        if (outcome === "paused") return false
       }
     })
   }

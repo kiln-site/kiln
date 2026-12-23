@@ -26,6 +26,7 @@ import {
 import { requireEligibleResourceUser } from "@/server/auth"
 import { databaseRpc, requiredRelay } from "@/server/managed-database-access"
 import { authorizedRelay } from "@/server/relay-access"
+import { relayWorkWait } from "@/server/relay-work.server"
 import { mountRelayHostFilesOperation } from "@/server/relay-host-files.server"
 
 const targetSchema = z.object({ relayId: relayIdSchema })
@@ -86,7 +87,13 @@ const restartRelayProcess = operation<z.infer<typeof targetSchema>>()({
   run: ({ context: { relay }, subject }) =>
     promiseEffect(async () => {
       await requireRelayNotUpdating(relay)
-      await databaseRpc(relay, "relay.restart", {}, 30_000, subject)
+      await databaseRpc(
+        relay,
+        "relay.restart",
+        { waitMs: await relayWorkWait(relay.id) },
+        30_000,
+        subject
+      )
       return { restarting: true }
     }),
   audit: ({ input }) => relayAudit(input.relayId),
@@ -118,7 +125,13 @@ const rebootRelayHost = operation<z.infer<typeof restartHostSchema>>()({
   run: ({ context: { relay }, subject }) =>
     promiseEffect(async () => {
       await requireRelayNotUpdating(relay)
-      await databaseRpc(relay, "relay.host.restart", {}, 120_000, subject)
+      await databaseRpc(
+        relay,
+        "relay.host.restart",
+        { waitMs: await relayWorkWait(relay.id) },
+        120_000,
+        subject
+      )
       return { restarting: true }
     }),
   audit: ({ input }) => relayAudit(input.relayId),
@@ -238,8 +251,8 @@ export const restartRelayHost = createServerFn({ method: "POST" })
   )
 
 async function requireRelayNotUpdating(relay: PersistedRelay): Promise<void> {
-  const { isRelayUpdating } = await import("@/lib/relay-connection")
-  if (isRelayUpdating(relay.id)) {
+  const { isRelayUpdateStarted } = await import("@/lib/relay-connection")
+  if (isRelayUpdateStarted(relay.id)) {
     throw new Error("Wait for this Relay's update to finish.")
   }
 }

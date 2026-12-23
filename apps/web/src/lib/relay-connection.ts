@@ -41,6 +41,7 @@ import {
   relaySnapshotDeltaSchema,
   relaySnapshotNodeResourcesFeature,
   relaySnapshotSchema,
+  updateWaitingPhase,
 } from "@workspace/contracts"
 import type {
   InstanceHealth,
@@ -54,6 +55,7 @@ import type {
   RelaySnapshot,
   RelaySnapshotDelta,
   RelaySystemUpdate,
+  RelayWork,
 } from "@workspace/contracts"
 import {
   backupRepositoryAccessRequestSchema,
@@ -139,6 +141,7 @@ interface ReportedRelayUpdates {
 
 declare global {
   var kilnRelayConnections: Map<string, RelayConnection> | undefined
+  var kilnRelayWork: Map<string, RelayWork> | undefined
   var kilnRelayUpdates: Map<string, ReportedRelayUpdates> | undefined
 }
 
@@ -148,6 +151,10 @@ const connections = (globalThis.kilnRelayConnections ??= new Map())
 // went from the Relays. They outlive the connection, so a Relay replacing
 // itself is still shown updating while it's away, for a while.
 const relayUpdates = (globalThis.kilnRelayUpdates ??= new Map())
+// What each Relay said a restart of it would cut off, in its latest
+// snapshot.
+const relaysWork: Map<string, RelayWork> = (globalThis.kilnRelayWork ??=
+  new Map())
 const ABSENT_RELAY_UPDATE_MS = 15 * 60_000
 
 /** Which journal of a Relay's changes a command is meant for. */
@@ -427,11 +434,42 @@ async function relaySend(
   return result
 }
 
+/**
+ * Whether a Relay is being replaced by its update. One whose update still
+ * waits for its deployments carries on as usual (`isRelayUpdateStarted`).
+ */
 export function isRelayUpdating(relayId: string): boolean {
   const reported = relayUpdates.get(relayId)
   return (
     reported?.expired === undefined &&
     reported?.updates.some(isRunningRelayUpdate) === true
+  )
+}
+
+/** Whether a Relay's own update was started, waiting or not. */
+export function isRelayUpdateStarted(relayId: string): boolean {
+  const reported = relayUpdates.get(relayId)
+  return (
+    reported?.expired === undefined &&
+    reported?.updates.some(
+      ({ component, status }: RelaySystemUpdate) =>
+        component === "relay" && status === "running"
+    ) === true
+  )
+}
+
+/** What a connected Relay would cut off by restarting, or null. */
+export function relayWork(relayId: string): RelayWork | null {
+  return relayConnected(relayId) ? (relaysWork.get(relayId) ?? null) : null
+}
+
+/**
+ * Whether a Relay is about to restart, for an update or because someone
+ * asked, so nothing new is deployed there until it's back.
+ */
+export function relayHoldsDeployments(relayId: string): boolean {
+  return (
+    isRelayUpdating(relayId) || (relaysWork.get(relayId)?.wait ?? null) !== null
   )
 }
 
@@ -486,6 +524,9 @@ export function relayInstanceHealth(
 function rememberRelayUpdates(relayId: string, node: RelayNode): void {
   const wasUpdating = isRelayUpdating(relayId)
   const wasHearthUpdating = isHearthUpdating()
+  const held = relayHoldsDeployments(relayId)
+  if (node.work) relaysWork.set(relayId, node.work)
+  else relaysWork.delete(relayId)
   const previous = relayUpdates.get(relayId)
   clearTimeout(previous?.expiry)
   if (node.updates) {
@@ -495,6 +536,48 @@ function rememberRelayUpdates(relayId: string, node: RelayNode): void {
   }
   if (isRelayUpdating(relayId) !== wasUpdating) publishRelayState(relayId)
   if (isHearthUpdating() !== wasHearthUpdating) publishHearthUpdateState()
+  if (held && !relayHoldsDeployments(relayId)) startHeldDeployments()
+}
+
+let startingHeldDeployments = false
+
+// Deployments wait while their Relay is away or about to restart. The sweep
+// would find they can start within a minute; this has them start at once.
+function startHeldDeployments(): void {
+  // Every Relay connects as Hearth starts, and one pass does for all.
+  if (startingHeldDeployments) return
+  startingHeldDeployments = true
+  outsideOperation(() =>
+    forkAppEffect(
+      "relay.deployments.resume",
+      Effect.gen(function* () {
+        // Imported here, since operations reach their Relays through this.
+        const { readmitWaitingOperations } = yield* Effect.gen(function* () {
+          const [durable, { lanesOpen }] = yield* Effect.promise(() =>
+            Promise.all([
+              import("@/operations/durable"),
+              import("@/operations/lanes"),
+            ])
+          )
+          yield* lanesOpen
+          yield* Effect.sleep("100 millis")
+          return durable
+        }).pipe(
+          // One that connects from here on needs a pass of its own.
+          Effect.ensuring(
+            Effect.sync(() => {
+              startingHeldDeployments = false
+            })
+          )
+        )
+        yield* readmitWaitingOperations
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Held deployments weren't started", cause)
+        )
+      )
+    )
+  )
 }
 
 // A Relay that goes away mid-update, its own or Hearth's, stops counting as
@@ -504,7 +587,8 @@ function noteRelayUpdatesAbsent(relayId: string): void {
   if (
     !reported ||
     reported.expiry ||
-    (!isRelayUpdating(relayId) && !reported.updates.some(isRunningHearthUpdate))
+    (!isRelayUpdateStarted(relayId) &&
+      !reported.updates.some(isRunningHearthUpdate))
   ) {
     return
   }
@@ -518,9 +602,10 @@ function noteRelayUpdatesAbsent(relayId: string): void {
 }
 
 // Updates stay in Hearth's report cache: Hearth's own are only for platform
-// administrators, and a browser has no use for a phase change.
+// administrators, and a browser has no use for a phase change. So does what
+// the Relay is doing, which only those about to restart it ask for.
 function withoutUpdates(node: RelayNode): RelayNode {
-  const { updates: _updates, ...rest } = node
+  const { updates: _updates, work: _work, ...rest } = node
   return rest
 }
 
@@ -535,11 +620,15 @@ function withoutHealth<T extends { health?: unknown }>(
 }
 
 function isRunningRelayUpdate(update: RelaySystemUpdate): boolean {
-  return update.component === "relay" && update.status === "running"
+  return update.component === "relay" && isReplacing(update)
 }
 
 function isRunningHearthUpdate(update: RelaySystemUpdate): boolean {
-  return update.component === "hearth" && update.status === "running"
+  return update.component === "hearth" && isReplacing(update)
+}
+
+function isReplacing(update: RelaySystemUpdate): boolean {
+  return update.status === "running" && update.phase !== updateWaitingPhase
 }
 
 function publishRelayState(relayId: string): void {
@@ -743,6 +832,7 @@ export function closeRelayConnection(relayId: string): void {
   connection?.close()
   clearTimeout(relayUpdates.get(relayId)?.expiry)
   relayUpdates.delete(relayId)
+  relaysWork.delete(relayId)
 }
 
 // The trace context the Relay's work for a request continues, so it joins
@@ -2767,6 +2857,7 @@ class RelayConnection {
         updating: isRelayUpdating(this.#relay.id),
       })
       publishRelayUpdateIndicator(this.#relay.id)
+      if (isReachable) startHeldDeployments()
     }
     if (becameAuthenticated) {
       // The Relay keeps its own pause. Tell it whether this Hearth holds it

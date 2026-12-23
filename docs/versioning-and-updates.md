@@ -135,6 +135,46 @@ refuses to start their updates.
   for chunks, that the new Hearth no longer has.
 - If Hearth's update fails, the other Relays aren't updated.
 
+## Waiting for deployments
+
+Replacing or restarting a Relay cuts off what it's deploying or restoring.
+Backups being made or deleted go back in their queue instead. So an update,
+**Restart Relay** and **Restart host** first let that work finish, for a while
+(`apps/relay/src/restart-wait.ts`):
+
+- The Relay counts deployments of every kind, first installs included, and
+  restores, by the names of what runs in its
+  [operation lanes](relay-operations.md). It reports the counts to Hearth in
+  its snapshot (`node.work`), with what waits for them and until when.
+- An update pulls and checks its images first, then waits, then replaces the
+  Relay. Meanwhile its phase is `waitForWork`, and the Relay carries on as
+  usual. A restart of the Relay ends the wait, and the update as failed.
+- Hearth says how long at most (`apps/web/src/server/relay-work.server.ts`):
+  half as long again as the longest of the instance's last 10 successful
+  deployments, counted from when the one running started, and at least 2
+  minutes. An instance with none, and a restore, get 10 minutes, the longest
+  anything is waited for.
+- A host that hasn't rebooted 5 minutes after the Relay told it to is taken
+  not to have: the Relay carries on, and deployments start again.
+- From the start of an update or a restart until the Relay is back, Hearth
+  starts no App deployment there. Pushes and people's deploys wait in the
+  [App's queue](app-deployments.md#how-deployments-queue), the newest ask
+  winning as usual, and start as soon as the Relay has reconnected. Deploying
+  a game server, database or tunnel again is refused with why, and Kiln's own
+  updates of them wait for the next check.
+- From the last look at what runs until it's back, or the restart fails, the
+  Relay begins nothing that can't be made again once it's cut off
+  (`RestartWait.admit`): restores of backups and first
+  installs keep their place in their queues on disk, a transfer's files wait to
+  be installed, and a restore of Kiln itself is refused.
+
+What still runs when the time is up is cut off. An App's deployment is then
+[made again](app-deployments.md#recording), once.
+
+Updating the Panel alone waits for nothing: deployments carry on without it,
+and it [catches up](github-sync.md#webhooks-or-polling) on pushes made while it
+was away. A Relay from before it reported its work is replaced at once.
+
 ## Container replacement
 
 Relay pulls the selected immutable digest and verifies its image labels. It

@@ -328,6 +328,15 @@ export const relayNodeCapabilitySchema = z.enum([
 ])
 
 /**
+ * The phase of an update that waits for what its Relay would cut off
+ * (`relayWorkSchema`). Its Relay carries on as usual until it's over.
+ */
+export const updateWaitingPhase = "waitForWork"
+
+/** The longest an update or a restart waits for that, however long it takes. */
+export const longestWorkWaitMs = 10 * 60_000
+
+/**
  * A Hearth or Relay update a Relay ran, from its own records. Its result
  * outlives the Hearth that asked for it, so a Hearth replaced mid-update
  * learns how it went from the Relay instead of the lost reply.
@@ -343,6 +352,29 @@ export const relaySystemUpdateSchema = z.object({
   startedAt: z.string().datetime(),
   status: z.enum(["failed", "running", "succeeded"]),
   version: z.string().min(1).max(100),
+})
+
+/** What a Relay may wait to begin until its work finishes. */
+export const relayWorkWaitBeforeSchema = z.enum([
+  "update",
+  "restart",
+  "hostRestart",
+])
+
+/**
+ * What a Relay would cut off by restarting: deployments of any kind, an
+ * instance's first included, and restores.
+ */
+export const relayWorkSchema = z.object({
+  deployments: z.number().int().nonnegative(),
+  restores: z.number().int().nonnegative(),
+  /** What waits for them to finish, and until when at the latest. */
+  wait: z
+    .object({
+      before: relayWorkWaitBeforeSchema,
+      until: z.string().datetime(),
+    })
+    .nullable(),
 })
 
 export const relayNodeSchema = z.object({
@@ -422,6 +454,11 @@ export const relayNodeSchema = z.object({
    * Relays that predate it.
    */
   updates: z.array(relaySystemUpdateSchema).max(8).optional(),
+  /**
+   * What a restart of the Relay would cut off now. Absent from Relays that
+   * predate it, which an update reaches.
+   */
+  work: relayWorkSchema.optional(),
 })
 
 export type RelayDesiredState = z.infer<typeof relayDesiredStateSchema>
@@ -456,4 +493,6 @@ export type RelayInstancePortAllocation = z.infer<
 >
 export type RelayInstance = z.infer<typeof relayInstanceSchema>
 export type RelayNode = z.infer<typeof relayNodeSchema>
+export type RelayWork = z.infer<typeof relayWorkSchema>
+export type RelayWorkWait = NonNullable<RelayWork["wait"]>
 export type RelaySystemUpdate = z.infer<typeof relaySystemUpdateSchema>

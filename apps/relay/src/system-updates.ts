@@ -22,6 +22,7 @@ import {
   kilnReleaseVersionCore,
   kilnImageRepository,
   relaySystemUpdateSchema,
+  updateWaitingPhase,
   type RelaySystemUpdate,
 } from "@workspace/contracts"
 import { Clock, Effect, Metric, Schedule, Semaphore } from "effect"
@@ -35,6 +36,7 @@ import { DockerEngine, isDockerNotFound } from "./docker-engine.js"
 import { RelayNotFoundError, RelaySystemUpdateError } from "./effect/errors.js"
 import { loadInstallationSettings } from "./installation-settings.js"
 import { RELAY_EXECUTABLE } from "./relay-executable.js"
+import type { RestartReservation, RestartWait } from "./restart-wait.js"
 import {
   KILN_INSTALLATION_LABEL,
   kilnComponent,
@@ -189,6 +191,7 @@ export class SystemUpdateManager {
   // Why a container may not be updated now, such as a Hearth held stopped
   // for an offline restore; null when it may.
   readonly #refuseTarget: (container: string) => Effect.Effect<string | null>
+  readonly #restartWait: RestartWait | null
   readonly #recordOperations: (
     write: Effect.Effect<void, RelaySystemUpdateError>
   ) => Effect.Effect<void, RelaySystemUpdateError>
@@ -214,11 +217,14 @@ export class SystemUpdateManager {
       recordOperations?: (
         write: Effect.Effect<void, RelaySystemUpdateError>
       ) => Effect.Effect<void, RelaySystemUpdateError>
+      /** Waits for what replacing the Relay would cut off. */
+      restartWait?: RestartWait
     } = {}
   ) {
     this.#refuseTarget = options.refuseTarget ?? (() => Effect.succeed(null))
     this.#ownContainer = options.ownContainer ?? Effect.succeed(null)
     this.#recordOperations = options.recordOperations ?? ((write) => write)
+    this.#restartWait = options.restartWait ?? null
     this.#engine = new DockerEngine(
       config.dockerSocket ?? "/var/run/docker.sock"
     )
@@ -326,6 +332,8 @@ export class SystemUpdateManager {
       helperImage: string
       requestId?: string
       targets: ReadonlyArray<SystemUpdateTargetInput>
+      /** How long to wait for what replacing the Relay would cut off. */
+      waitMs?: number
     },
     signal?: AbortSignal
   ) {
@@ -336,6 +344,8 @@ export class SystemUpdateManager {
     const setActiveBatch = (id: string) => {
       this.#activeBatch = { id }
     }
+    const finishOnceReplaced = (reservation: RestartReservation) =>
+      this.#finishOnceReplaced(reservation)
     const starting = this.#starting
     return this.#batchSemaphore.withPermit(
       Effect.gen({ self: this }, function* () {
@@ -400,6 +410,16 @@ export class SystemUpdateManager {
 
         yield* acquireOperationLocksEffect(operationsDirectory, operations)
         for (const { id } of operations) starting.add(id)
+        // Whether they start only once a wait is over, after this answers.
+        let waits = false
+        // Whether the Relay is being replaced, which its reservation outlasts.
+        let replacing = false
+        const restartWait = operations.some(
+          ({ component }) => component === "relay"
+        )
+          ? this.#restartWait
+          : null
+        let reservation: RestartReservation | null = null
         const failOperations = (cause: RelaySystemUpdateError) =>
           failQueuedOperationsEffect(
             operationsDirectory,
@@ -475,34 +495,112 @@ export class SystemUpdateManager {
             )
           }
 
-          const batch: UpdateBatch = {
-            id: batchId,
-            operationIds: [
-              ...(activeBatch?.operationIds ?? []),
-              ...operations.map(({ id }) => id),
-            ],
-          }
-          yield* writeBatchEffect(operationsDirectory, batch)
-          yield* ensureNotAbortedEffect(signal)
+          const launch = (
+            joined: UpdateBatch | null,
+            launchSignal?: AbortSignal
+          ) =>
+            Effect.gen(function* () {
+              const batch: UpdateBatch = {
+                id: batchId,
+                operationIds: [
+                  ...(joined?.operationIds ?? []),
+                  ...operations.map(({ id }) => id),
+                ],
+              }
+              yield* writeBatchEffect(operationsDirectory, batch)
+              yield* ensureNotAbortedEffect(launchSignal)
 
-          const helperState = activeBatch
-            ? yield* helperStateEffect(engine, batchId)
-            : "stopped"
-          if (helperState !== "running") {
-            yield* cleanupHelperEffect(engine, batchId)
-            yield* launchBatchHelperEffect(
-              engine,
-              {
-                batchId,
-                helperImage: input.helperImage,
-                operationsDirectory,
-                volumesFrom: volumesFrom.Id,
-              },
-              signal
-            )
+              const helperState = joined
+                ? yield* helperStateEffect(engine, batchId)
+                : "stopped"
+              // One that may still run takes up what joined its batch.
+              if (helperState === "stopped") {
+                yield* cleanupHelperEffect(engine, batchId)
+                yield* launchBatchHelperEffect(
+                  engine,
+                  {
+                    batchId,
+                    helperImage: input.helperImage,
+                    operationsDirectory,
+                    volumesFrom: volumesFrom.Id,
+                  },
+                  launchSignal
+                )
+              }
+              setActiveBatch(batchId)
+              if (reservation) {
+                replacing = true
+                reservation.began()
+                yield* finishOnceReplaced(reservation)
+              }
+            })
+          const waitMs = input.waitMs ?? 0
+          reservation = restartWait?.reserve() ?? null
+          if (!reservation || !restartWait?.needed(waitMs)) {
+            yield* launch(activeBatch, signal)
+            return operations
           }
-          setActiveBatch(batchId)
-          return operations
+          // Everything it needs is here, so the wait is all that's left:
+          // Hearth has its answer now, and reads the rest from the snapshot.
+          const waiting = operations.map((operation) => ({
+            ...operation,
+            phase: updateWaitingPhase,
+          }))
+          yield* Effect.forEach(
+            waiting,
+            (operation) => writeOperationEffect(operationsDirectory, operation),
+            { discard: true }
+          )
+          this.#remember(waiting)
+          waits = true
+          yield* reservation.wait("update", waitMs).pipe(
+            Effect.andThen(
+              Effect.forEach(
+                operations,
+                (operation) =>
+                  writeOperationEffect(operationsDirectory, operation),
+                { discard: true }
+              )
+            ),
+            Effect.andThen(
+              this.#batchSemaphore
+                .withPermit(
+                  this.#runningBatchEffect().pipe(
+                    // Hearth's own update may have started meanwhile. Two
+                    // helpers never run at once.
+                    Effect.flatMap((running) =>
+                      running && running.id !== batchId
+                        ? Effect.succeed(false)
+                        : launch(running).pipe(Effect.as(true))
+                    )
+                  )
+                )
+                .pipe(
+                  Effect.repeat({
+                    schedule: Schedule.spaced("2 seconds"),
+                    until: (launched) => launched,
+                  })
+                )
+            ),
+            Effect.catch((cause) =>
+              failOperations(cause).pipe(
+                Effect.catch((failure) =>
+                  Effect.logWarning(
+                    "A failed update couldn't be recorded",
+                    failure
+                  )
+                )
+              )
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                for (const { id } of operations) starting.delete(id)
+                if (!replacing) reservation?.finished()
+              })
+            ),
+            Effect.forkDetach
+          )
+          return waiting
         }).pipe(
           Effect.catch((cause) =>
             failOperations(cause).pipe(
@@ -546,7 +644,9 @@ export class SystemUpdateManager {
           ),
           Effect.ensuring(
             Effect.sync(() => {
+              if (waits) return
               for (const { id } of operations) starting.delete(id)
+              if (!replacing) reservation?.finished()
             })
           )
         )
@@ -744,26 +844,55 @@ export class SystemUpdateManager {
     }
   }
 
-  // Whether an update this Relay started is still running.
+  // Whether an update this Relay started is still running, or about to.
   running() {
     return this.#runningBatchEffect().pipe(
-      Effect.map((batch) => batch !== null)
+      Effect.map((batch) => batch !== null || this.#starting.size > 0)
     )
   }
 
-  #runningBatchEffect() {
-    const active = this.#activeBatch
-    if (!active) return Effect.succeed<UpdateBatch | null>(null)
-    return helperStateEffect(this.#engine, active.id).pipe(
-      Effect.flatMap((state) =>
-        state === "running"
-          ? readBatchEffect(this.#operationsDirectory, active.id)
-          : Effect.sync(() => {
-              this.#activeBatch = null
-              return null
-            })
-      )
+  // Keeps the Relay from beginning what its replacement would cut off, until
+  // it's replaced or its update ends without.
+  #finishOnceReplaced(reservation: RestartReservation) {
+    return Effect.sleep("5 seconds").pipe(
+      Effect.repeat({ while: () => this.#replacesRelay() }),
+      Effect.ensuring(Effect.sync(() => reservation.finished())),
+      Effect.forkDetach
     )
+  }
+
+  #replacesRelay(): Effect.Effect<boolean> {
+    return Effect.gen({ self: this }, function* () {
+      const batch = yield* this.#runningBatchEffect()
+      const operations = yield* Effect.forEach(
+        batch?.operationIds ?? [],
+        (id) => readOperationEffect(this.#operationsDirectory, id)
+      )
+      return operations.some(
+        (operation) =>
+          operation?.component === "relay" && operation.status === "running"
+      )
+      // One it can't read may be.
+    }).pipe(Effect.catch(() => Effect.succeed(true)))
+  }
+
+  #runningBatchEffect() {
+    // Looked up each time it runs: a wait asks again until none does.
+    return Effect.suspend(() => {
+      const active = this.#activeBatch
+      if (!active) return Effect.succeed<UpdateBatch | null>(null)
+      return helperStateEffect(this.#engine, active.id).pipe(
+        Effect.flatMap((state) =>
+          // Unless Docker says it stopped, it may still replace something.
+          state === "stopped"
+            ? Effect.sync(() => {
+                if (this.#activeBatch === active) this.#activeBatch = null
+                return null
+              })
+            : readBatchEffect(this.#operationsDirectory, active.id)
+        )
+      )
+    })
   }
 
   status(id: string) {
@@ -778,15 +907,18 @@ export class SystemUpdateManager {
       if (starting.has(operation.id)) return operation
 
       const helperId = operation.batchId ?? operation.id
+      // The Relay that had it wait is gone, and the wait with it.
+      const waited = operation.phase === updateWaitingPhase
       if (
         operation.status === "running" &&
-        operationIsStale(operation) &&
+        (waited || operationIsStale(operation)) &&
         (yield* helperStateEffect(engine, helperId)) === "stopped"
       ) {
         const failed: UpdateOperation = {
           ...operation,
-          error:
-            "The update helper stopped without reporting an outcome. Inspect its Docker logs before trying again.",
+          error: waited
+            ? "The Relay restarted while this update waited for its deployments. Update it again."
+            : "The update helper stopped without reporting an outcome. Inspect its Docker logs before trying again.",
           finishedAt: new Date().toISOString(),
           status: "failed",
         }

@@ -609,6 +609,7 @@ export function controlRequestLocks(
     // Updates and restarts replace the Relay itself and reserve themselves.
     case "relay.update.apply":
     case "relay.restart":
+    case "relay.restart.wait.end":
     case "relay.host.restart":
     case "relay.host.files.mount":
       return null

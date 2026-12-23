@@ -11,6 +11,7 @@ import { Database } from "@/effect/database"
 import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
 import { databaseTable } from "@/lib/database-config"
+import { relayHoldsDeployments } from "@/lib/relay-connection"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 
 // A game server's deployments: its first install, as a create or a copy
@@ -87,6 +88,7 @@ export async function asServerDeployment<T>(
   input: ServerDeploymentStart & { trigger: "brick" | "reinstall" | "update" },
   run: (deploymentId: string) => Promise<T>
 ): Promise<T> {
+  refuseWhileRestarting(input.relayId)
   return following(
     { ...input, kind: "server" },
     await insertRunning({ ...input, kind: "server" }),
@@ -104,6 +106,7 @@ export async function asDatabaseDeployment<T>(
   },
   run: (deploymentId: string) => Promise<T>
 ): Promise<T> {
+  refuseWhileRestarting(input.relayId)
   return following(
     {
       instanceId: input.databaseId,
@@ -129,6 +132,7 @@ export async function asGatewayDeployment<T>(
   input: { relayId: string; gatewayId: string; userId: string | null },
   run: (deploymentId: string) => Promise<T>
 ): Promise<T> {
+  refuseWhileRestarting(input.relayId)
   return following(
     {
       instanceId: input.gatewayId,
@@ -146,6 +150,15 @@ export async function asGatewayDeployment<T>(
       userId: input.userId,
     }),
     run
+  )
+}
+
+// An App's deployment waits in its queue for its Relay to be back. These are
+// one request each, which a restart would cut off.
+function refuseWhileRestarting(relayId: string): void {
+  if (!relayHoldsDeployments(relayId)) return
+  throw new Error(
+    "Its Relay is about to restart. Deploy again once it has reconnected."
   )
 }
 

@@ -522,6 +522,8 @@ export function activityLabelForAudit(audit: RelayAuditRecord): string {
   }
   if (operation === "relay.update.apply") return "Applied a Relay update"
   if (operation === "relay.restart") return "Restarted the Relay"
+  if (operation === "relay.restart.wait.end")
+    return "Stopped waiting for the Relay's deployments"
   if (operation === "relay.docker.policy.write")
     return "Changed Docker cleanup settings"
   if (operation === "relay.docker.cleanup") return "Started Docker cleanup"
@@ -598,6 +600,7 @@ export function activityPermissionForAudit(
   }
   if (operation === "relay.update.apply") return "relay.update"
   if (operation === "relay.restart") return "relay.update"
+  if (operation === "relay.restart.wait.end") return "relay.update"
   if (
     operation === "relay.docker.cleanup" ||
     operation === "relay.docker.policy.write"

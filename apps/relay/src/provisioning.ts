@@ -15,6 +15,7 @@ import {
 } from "./effect/state.js"
 import { provisioningErrorMessage } from "./provisioning-errors.js"
 import type { LaneLock, OperationLanes } from "./operation-lanes.js"
+import type { RestartWait } from "./restart-wait.js"
 
 // Every kind of instance provisions through this one queue: Hearth prepares
 // a job and claims it, a worker runs it in the instance's lane, and the
@@ -139,6 +140,7 @@ export class ProvisioningManager {
   readonly #adapters: ProvisioningAdapters
   readonly #capacity: ProvisioningCapacity
   readonly #lanes: OperationLanes
+  readonly #restartWait: RestartWait
   // The span of the request that claimed each job, so the job's own span
   // continues the trace of the create that started it. Lost on restart.
   readonly #claims = new Map<string, Tracer.AnySpan>()
@@ -155,12 +157,14 @@ export class ProvisioningManager {
     adapters: ProvisioningAdapters
     capacity: ProvisioningCapacity
     lanes: OperationLanes
+    restartWait: RestartWait
     state: RelayStateStore["Service"]
     wake: Queue.Queue<void>
   }) {
     this.#adapters = options.adapters
     this.#capacity = options.capacity
     this.#lanes = options.lanes
+    this.#restartWait = options.restartWait
     this.#state = options.state
     this.#wake = options.wake
   }
@@ -171,6 +175,8 @@ export class ProvisioningManager {
     capacity: ProvisioningCapacity
     /** The worker holds each new instance's lanes for the whole create. */
     lanes: OperationLanes
+    /** Admits no job while the Relay is about to go down. */
+    restartWait: RestartWait
   }) {
     return Effect.gen(function* () {
       const state = yield* RelayStateStore
@@ -320,8 +326,18 @@ export class ProvisioningManager {
           yield* this.#recheckLater()
           return
         }
-        const job = yield* this.#state.claimNextProvisioningJob(Date.now())
+        // A job cut off by a restart fails, where one still queued starts
+        // once the Relay is back.
+        const release = this.#restartWait.admit()
+        if (!release) {
+          yield* this.#recheckLater()
+          return
+        }
+        const job = yield* this.#state
+          .claimNextProvisioningJob(Date.now())
+          .pipe(Effect.onError(() => Effect.sync(release)))
         if (!job) {
+          release()
           // Nothing waits, so only a job being claimed this moment, or one
           // being put back, can still want its noted span.
           const running = new Set(
@@ -348,6 +364,7 @@ export class ProvisioningManager {
           ),
           Effect.ensuring(
             Effect.suspend(() => {
+              release()
               this.#running.delete(job)
               return Queue.offer(this.#wake, undefined)
             })

@@ -1,4 +1,4 @@
-import { relaySubject } from "@workspace/contracts"
+import { longestWorkWaitMs, relaySubject } from "@workspace/contracts"
 import { Clock, Effect, Result, Schema } from "effect"
 import { DurableClock } from "effect/workflow"
 
@@ -12,6 +12,7 @@ import { currentActingUser } from "@/operations/acting-user"
 import { durableOperation, startDurableOperation } from "@/operations/durable"
 import { exclusive, hearthKey, partKey, relayKey } from "@/operations/lanes"
 import { relayCommand } from "@/operations/relay-command"
+import { relayWorkWaitEffect } from "./relay-work.server"
 import type { ScheduleStep } from "./schedule-actions.server"
 import { inspectKilnForUpdate } from "./updates"
 
@@ -90,7 +91,21 @@ export const scheduledKilnUpdate = durableOperation({
             name: `update/${batch.relayId}`,
             operation: "relay.update.apply",
             relayId: batch.relayId,
-            payload: systemUpdateRequest(manifest, batch.targets, id),
+            // Kept as it was first sent, though what it waits for is asked
+            // as it's sent: a Relay that has it already isn't sent it again.
+            payload: systemUpdateRequest(manifest, batch.targets, {
+              requestId: id,
+            }),
+            sendPayload: relayWorkWaitEffect(batch.relayId).pipe(
+              // One nobody could work out is the longest, not none.
+              Effect.orElseSucceed(() => longestWorkWaitMs),
+              Effect.map((waitMs) =>
+                systemUpdateRequest(manifest, batch.targets, {
+                  requestId: id,
+                  waitMs,
+                })
+              )
+            ),
             subject: subjectFor(actorId),
             timeoutMs: 15 * 60_000,
           }).pipe(
@@ -189,7 +204,10 @@ export async function scheduleKilnUpdate({
           actorId: user?.id ?? null,
           aliases: latest.aliases,
           batches,
-          expiresAt: (yield* Clock.currentTimeMillis) + 30 * 60_000,
+          // The Relay that replaces Hearth may first wait for its own
+          // deployments.
+          expiresAt:
+            (yield* Clock.currentTimeMillis) + 30 * 60_000 + longestWorkWaitMs,
           manifest,
           previousVersion,
         },

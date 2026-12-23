@@ -83,7 +83,11 @@ import { databasesProvisioningEffect } from "@/lib/provisioning.server"
 import { polledGitHubSources } from "@/lib/github-webhooks.server"
 import type { NotificationContent } from "@/lib/notifications"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
-import { relayConnected, relayRpc } from "@/lib/relay-connection"
+import {
+  relayConnected,
+  relayHoldsDeployments,
+  relayRpc,
+} from "@/lib/relay-connection"
 import {
   listPersistedRelaysEffect,
   type PersistedRelay,
@@ -1103,20 +1107,25 @@ export const deployAppOperation = durableOperation({
   kind: deployAppKind,
   locks: (input) =>
     appDeploymentLocks(input.relayId, input.appId, input.follows === true),
-  // Starts once its Relay is there to deploy it, has the databases it
-  // keeps for the app (handed over as its own operation, started here if
-  // it's not), runs no deployment from before deployments queued, which
-  // nothing holds: the minute sweep settles that, and has no database of
-  // the app still provisioning, whose network its containers couldn't join.
-  // Until then it waits, holding nothing, so what's asked meanwhile joins
-  // it, it can be cancelled, and a deletion of the app isn't kept waiting.
+  // Starts once its Relay is there to deploy it and not about to restart,
+  // has the databases it keeps for the app (handed over as its own
+  // operation, started here if it's not), runs no deployment from before
+  // deployments queued, which nothing holds: the minute sweep settles that,
+  // and has no database of the app still provisioning, whose network its
+  // containers couldn't join. Until then it waits, holding nothing, so
+  // what's asked meanwhile joins it, it can be cancelled, and a deletion of
+  // the app isn't kept waiting.
   // One whose Relay is gone starts, to find nothing to deploy.
   ready: (input) =>
     Effect.gen(function* () {
       const relays = yield* listPersistedRelaysEffect()
       const relay = relays.find((item) => item.id === input.relayId)
       if (relay === undefined) return true
-      if (!relay.enabled || !relayConnected(relay.id)) {
+      if (
+        !relay.enabled ||
+        !relayConnected(relay.id) ||
+        relayHoldsDeployments(relay.id)
+      ) {
         return false
       }
       if (!(yield* appDatabaseConnectionsHandedOverEffect(relay))) return false
