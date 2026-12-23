@@ -824,9 +824,9 @@ export function DomainPane({
   const unmanaged =
     editing !== null && editing.hostname === hostname && knownProxied === null
   const proxied = draft.proxyChosen ? draft.proxied : (knownProxied ?? false)
-  // Until it's switched, a new one is as the rest are once they're all off,
-  // which may load after the form opens.
-  const serving = others.filter((route) => route.redirect === null)
+  // Until it's switched, a new one starts off only while the rest are all
+  // off, as they are now: they can load or be switched with the form open.
+  const serving = web.routes?.filter((route) => route.redirect === null) ?? []
   const compress = draft.compressChosen
     ? draft.compress
     : serving.length === 0 || serving.some((route) => route.compress)
