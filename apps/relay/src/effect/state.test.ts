@@ -504,7 +504,7 @@ describe("Relay state", () => {
             failingSince: 3,
             finishedAt: 40,
             revision: 2,
-            steps: [],
+            steps: null,
             target: "Shop 0",
             targets: 12,
           },

@@ -57,12 +57,18 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
 }))
 // Which Apps use the one volume there is.
 const volumeApps = vi.hoisted((): Array<string> => [])
+const volumesUnread = vi.hoisted(() => new Set<string>())
 vi.mock("@/lib/volume-reads.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/volume-reads.server")>()),
-  readRelayVolumes: async () => ({
-    protection: { ready: true, reason: null },
-    volumes: [{ id: "volume", users: volumeApps.map((appId) => ({ appId })) }],
-  }),
+  readRelayVolumes: async ({ id }: { id: string }) => {
+    if (volumesUnread.has(id)) throw new Error("Timed out")
+    return {
+      protection: { ready: true, reason: null },
+      volumes: [
+        { id: "volume", users: volumeApps.map((appId) => ({ appId })) },
+      ],
+    }
+  },
 }))
 
 const start = Date.parse("2026-12-01T12:00:00.000Z")
@@ -88,6 +94,7 @@ const kiln = Effect.gen(function* () {
   ranOn.clear()
   away.clear()
   volumeApps.length = 0
+  volumesUnread.clear()
   yield* TestClock.setTime(start)
   yield* insertUser("admin", { role: "admin" })
   yield* insertRelay(relayId)
@@ -348,13 +355,35 @@ describeMysql("schedule alerts", () => {
               resource: { id: shop, name: "Shop", relayId, type: "app" },
             },
           })
+          // Its Relay can't say whose it is at first.
+          volumesUnread.add(relayId)
           yield* TestClock.adjust("3 minutes")
+          yield* look
+          assert.lengthOf(yield* open(admin), 1)
+          volumesUnread.clear()
           yield* look
           assert.lengthOf(yield* open(admin), 2)
           assert.deepStrictEqual(yield* heard(admin), [
             "instance.backup-failed",
           ])
         }
+      })
+    )
+
+    it.effect("doesn't tell twice of a backup of very many", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        yield* nightly()
+        const failed = runAt(start, "failed", "backup")
+        const [each] = failed.targetRuns
+        ranOn.set(relayId, [
+          {
+            ...failed,
+            targetRuns: Array.from({ length: 2_000 }, () => each!),
+          },
+        ])
+        yield* look
+        assert.deepStrictEqual(yield* open(admin), [])
       })
     )
 
@@ -426,14 +455,18 @@ describeMysql("schedule alerts", () => {
           revision: 1,
           updated_at: 0,
         })
-        yield* insertRows("schedule_target", {
-          created_at: 0,
-          relay_id: relayId,
-          schedule_id: job!.id,
-          target_id: relayId,
-          target_kind: "relay",
-          target_name: "Kiln",
-        })
+        yield* insertRelay("relay0000002")
+        yield* insertRows(
+          "schedule_target",
+          [relayId, "relay0000002"].map((id) => ({
+            created_at: 0,
+            relay_id: id,
+            schedule_id: job!.id,
+            target_id: id,
+            target_kind: "relay",
+            target_name: "Kiln",
+          }))
+        )
         const fails = (at: number) => {
           const run = { ...runAt(at, "failed"), scheduleId: job!.id }
           return insertRows("schedule_run", {

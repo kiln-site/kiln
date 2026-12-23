@@ -28,6 +28,9 @@ import { jsonValue } from "@/server/schedule-deployment.server"
 // How long the failed backup or deployment a run made has to be told of
 // before the run is: whoever heard of that isn't told twice.
 const stepExplainsFor = 3 * 60_000
+// And while a Relay can't say whose its volumes are, which is what tells whose
+// alert a failed backup has. Not for good, or nobody would hear of it.
+const stepExplainsUnsureFor = 15 * 60_000
 
 interface ScheduleRow extends RowDataPacket {
   created_by: string
@@ -108,21 +111,23 @@ export const failedSchedulesSource: AlertSource = {
     })
     const readers = yield* scheduleReadersEffect(failing.map(({ id }) => id))
     const steps = failing.flatMap(({ failures }) =>
-      failures.flatMap((failure) => failure.steps)
+      failures.flatMap((failure) => failure.steps ?? [])
     )
     const volumes = yield* volumeAppsEffect(
       new Set(
         steps.flatMap(({ action, kind, relayId }) =>
-          action === "backup" && (kind === "volume" || kind === "app")
-            ? [relayId]
-            : []
+          action === "backup" && inVolumes(kind) ? [relayId] : []
         )
       )
     )
     return {
       conditions: failing.map(({ failures, id, row }): AlertCondition => {
         const toldBy = explainedBy(failures, volumes)
-        const waits = toldBy.length ? stepExplainsFor : 0
+        const waits = !toldBy.length
+          ? 0
+          : ownersUnsure(failures, volumes)
+            ? stepExplainsUnsureFor
+            : stepExplainsFor
         return {
           key: scheduleKey(id),
           // Saving it again, or turning it back on, doesn't make an earlier
@@ -221,6 +226,7 @@ const hearthOutcomesEffect = Effect.fnUntraced(function* (
   const owners = new Map(
     schedules.map((row) => [row.schedule_id, row.created_by])
   )
+  const ids = [...owners.keys()]
   const database = yield* Database
   const run = databaseTable("schedule_run")
   // Runs that say how it does: one missed, or with nothing to do, says neither
@@ -249,8 +255,8 @@ const hearthOutcomesEffect = Effect.fnUntraced(function* (
                WHERE good.schedule_id = schedule.id
                  AND good.relay_id IS NULL AND good.status = 'succeeded'), 0)
           ORDER BY failure.scheduled_at, failure.id LIMIT 1)
-      WHERE schedule.id IN (${schedules.map(() => "?").join(", ")})`,
-    [...owners.keys()]
+      WHERE schedule.id IN (${ids.map(() => "?").join(", ")})`,
+    ids
   )
   for (const row of rows) {
     if (row.status === "succeeded") {
@@ -287,6 +293,7 @@ function failureDetail(failures: ReadonlyArray<ScheduleFailure>) {
   )
 }
 
+type FailedStep = NonNullable<ScheduleFailure["steps"]>[number]
 type Volumes = Effect.Success<ReturnType<typeof volumeAppsEffect>>
 
 // The alerts that already say why, when all that failed was backing up and
@@ -295,18 +302,33 @@ function explainedBy(
   failures: ReadonlyArray<ScheduleFailure>,
   volumes: Volumes
 ): ReadonlyArray<string> {
-  if (failures.some(({ steps }) => !steps.length)) return []
+  if (failures.some(({ steps }) => !steps)) return []
   return [
     ...new Set(
       failures.flatMap(({ steps }) =>
-        steps.flatMap((step) => stepFailureKeys(step, volumes))
+        (steps ?? []).flatMap((step) => stepFailureKeys(step, volumes))
       )
     ),
   ]
 }
 
+// Backing up an App is backing up its volumes.
+const inVolumes = (kind: FailedStep["kind"]) =>
+  kind === "volume" || kind === "app"
+
+const ownersUnsure = (
+  failures: ReadonlyArray<ScheduleFailure>,
+  { unsure }: Volumes
+) =>
+  failures.some(({ steps }) =>
+    steps?.some(
+      ({ action, kind, relayId }) =>
+        action === "backup" && inVolumes(kind) && unsure.has(relayId)
+    )
+  )
+
 function stepFailureKeys(
-  { action, id, kind, relayId }: ScheduleFailure["steps"][number],
+  { action, id, kind, relayId }: FailedStep,
   { appOf, sharedBy }: Volumes
 ): ReadonlyArray<string> {
   switch (kind) {
@@ -317,8 +339,7 @@ function stepFailureKeys(
         return [instanceFailureKey("instance.deploy-failed", relayId, id)]
       return [
         instanceFailureKey("instance.backup-failed", relayId, id),
-        // Backing up an App is backing up its volumes, and one it shares with
-        // others has an alert of its own.
+        // A volume it shares with others has an alert of its own.
         ...(kind === "app" ? sharedBy(relayId, id) : []).map((volumeId) =>
           kilnBackupFailureKey(relayId, "volume", volumeId)
         ),

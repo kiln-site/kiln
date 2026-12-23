@@ -162,13 +162,15 @@ export const openAlertEffect = Effect.fn("alerts.open")(function* (
 /** Keeps what an open alert says current, without making it news. */
 export const updateAlertEffect = Effect.fn("alerts.update")(function* (
   alertId: string,
-  { kind: _kind, ...data }: AlertSubject
+  subject: AlertSubject
 ) {
+  const { kind: _kind, ...data } = subject
   const database = yield* Database
   yield* database.execute(
     "alerts.update",
-    `UPDATE ${databaseTable("alert")} SET content = ? WHERE id = ?`,
-    [JSON.stringify(data), alertId]
+    `UPDATE ${databaseTable("alert")} SET content = ?, scope = ?
+      WHERE id = ?`,
+    [JSON.stringify(data), alertScope(subject), alertId]
   )
   publishAlertChange()
 })

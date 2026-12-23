@@ -701,6 +701,9 @@ export const relayScheduleOverviewSchema = z
   })
   .strict()
 
+/** Enough to find who was told of them, as most hear of several. */
+const scheduleFailureSteps = 50
+
 /**
  * How a schedule fails, from its newest run that says: enough to tell someone,
  * and small however much its commands printed.
@@ -715,8 +718,9 @@ export const scheduleFailureSchema = z.strictObject({
   target: z.string().max(120).nullable(),
   targets: z.number().int().nonnegative(),
   /**
-   * The backups and deployments that failed, when nothing else did: those have
-   * alerts of their own.
+   * The backups and deployments that failed, or the first of them, when
+   * nothing else did: those have alerts of their own. Null when something else
+   * did too.
    */
   steps: z
     .array(
@@ -727,7 +731,8 @@ export const scheduleFailureSchema = z.strictObject({
         relayId: z.string(),
       })
     )
-    .max(200),
+    .max(scheduleFailureSteps)
+    .nullable(),
 })
 
 export type ScheduleFailure = z.infer<typeof scheduleFailureSchema>
@@ -764,18 +769,19 @@ export function scheduleFailure(
     (run.status === "interrupted"
       ? "It was interrupted before it finished"
       : null)
-  const steps: ScheduleFailure["steps"] = []
+  const steps: Array<NonNullable<ScheduleFailure["steps"]>[number]> = []
   let explained = !run.sequenceAttempts.some(attemptFailed)
   for (const { attempts, target } of targets) {
     const failed = attempts.filter(attemptFailed)
     explained &&= failed.length > 0
     for (const { actionType: action } of failed) {
-      if ((action !== "backup" && action !== "deploy") || steps.length >= 200) {
+      if (action !== "backup" && action !== "deploy") {
         explained = false
         break
       }
       const { id, kind, relayId } = target
-      steps.push({ action, id, kind, relayId })
+      if (steps.length < scheduleFailureSteps)
+        steps.push({ action, id, kind, relayId })
     }
   }
   return {
@@ -783,7 +789,7 @@ export function scheduleFailure(
     failingSince,
     finishedAt: run.finishedAt,
     revision: run.revision,
-    steps: explained ? steps : [],
+    steps: explained && steps.length ? steps : null,
     target: first?.target.name ?? null,
     targets: targets.length,
   }

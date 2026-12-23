@@ -95,7 +95,8 @@ One failure can open several alerts: an App whose Relay went away can't be
 reached either. A condition names the alerts that explain it (`toldBy`), and
 whoever was told of one of those isn't told again. The alert itself still
 opens, for the record. So does that of a schedule whose backup or deployment
-failed, which waits three minutes for the alert of that to come first.
+failed, which waits three minutes for the alert of that to come first, or up to
+fifteen while its Relay can't say whose the volumes are.
 
 A schedule's alert is for whoever can see the schedule: with `schedule.read` on
 every target, or only platform administrators when it follows a tag. One of
