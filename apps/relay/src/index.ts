@@ -32,6 +32,10 @@ import {
   relayInstallationReplaceInputSchema,
   DEFAULT_CONTAINER_LOG_LIMIT,
   DEFAULT_NETWORK_POOL,
+  relayKilnWatchHoldSchema,
+  relayKilnWatchReadSchema,
+  relayKilnWatchTestSchema,
+  relayKilnWatchWriteSchema,
   relayLogDrainWriteSchema,
   relaySettingsWriteSchema,
   backupTaskInputSchema,
@@ -263,6 +267,12 @@ import { readRestoreOutcome } from "./restore-outcome.js"
 import { FilesystemDriver, type FileRoot } from "./files.js"
 import { HostFiles } from "./host-files.js"
 import { reportHostInfo } from "./host-info.js"
+import { KilnWatch } from "./kiln-watch.js"
+import {
+  lookAtAddress,
+  lookAtContainer,
+  sendSealedPush,
+} from "./kiln-watch-looks.js"
 import { LogDrain } from "./log-drain.js"
 import { HostPackages } from "./host-packages.js"
 import { SecurityInventory } from "./security-inventory.js"
@@ -1213,6 +1223,25 @@ const logDrain = new LogDrain(config, relayEngine, {
   relayName: () => relayIdentity.name,
 })
 const logDrainFiber = forkRelayEffect("relay.log-drain", logDrain.run())
+const kilnWatch = new KilnWatch(config, {
+  lookAtAddress,
+  lookAtHearth: () =>
+    platformTargetContainer({ config, engine: relayEngine }, "hearth").pipe(
+      Effect.map((container) =>
+        lookAtContainer(container, config.mode === "platform")
+      ),
+      Effect.catch(() =>
+        Effect.succeed({
+          answered: false,
+          detail: "Docker didn't answer",
+          state: "unknown" as const,
+        })
+      )
+    ),
+  paused: () => lanes.paused,
+  send: sendSealedPush,
+})
+const kilnWatchFiber = forkRelayEffect("relay.kiln-watch", kilnWatch.run())
 const provisioningFiber = forkRelayEffect(
   "relay.provisioning.worker",
   provisioningManager.run()
@@ -2033,6 +2062,7 @@ const sftpServer = await Effect.runPromise(
       Effect.sync(() => {
         storageRevocationFiber.interruptUnsafe()
         logDrainFiber.interruptUnsafe()
+        kilnWatchFiber.interruptUnsafe()
         tailscaleFirewallFiber.interruptUnsafe()
         capacityMetricsFiber.interruptUnsafe()
         nodeMetricsFiber.interruptUnsafe()
@@ -2406,6 +2436,7 @@ function shutdownRelay(signal: NodeJS.Signals): Promise<void> {
         healthServer?.closeAllConnections()
         storageRevocationFiber.interruptUnsafe()
         logDrainFiber.interruptUnsafe()
+        kilnWatchFiber.interruptUnsafe()
         tailscaleFirewallFiber.interruptUnsafe()
         capacityMetricsFiber.interruptUnsafe()
         nodeMetricsFiber.interruptUnsafe()
@@ -4740,6 +4771,30 @@ async function executeControlRequest(
       restartRelayContainer(restart)
       return answer
     }
+    case "relay.kiln-watch.read":
+      return runRelayEffect(
+        "relay.kiln-watch.read",
+        kilnWatch.status(relayKilnWatchReadSchema.parse(request.payload))
+      )
+    case "relay.kiln-watch.write": {
+      await runRelayEffect(
+        "relay.kiln-watch.write",
+        kilnWatch.write(relayKilnWatchWriteSchema.parse(request.payload))
+      )
+      return {}
+    }
+    case "relay.kiln-watch.hold": {
+      await runRelayEffect(
+        "relay.kiln-watch.hold",
+        kilnWatch.hold(relayKilnWatchHoldSchema.parse(request.payload))
+      )
+      return {}
+    }
+    case "relay.kiln-watch.test":
+      return runRelayEffect(
+        "relay.kiln-watch.test",
+        kilnWatch.test(relayKilnWatchTestSchema.parse(request.payload))
+      )
     case "relay.log-drain.read":
       return runRelayEffect("relay.log-drain.read", logDrain.status())
     case "relay.log-drain.write": {

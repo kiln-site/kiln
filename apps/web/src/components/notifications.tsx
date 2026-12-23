@@ -47,6 +47,7 @@ import { notificationDestination } from "@/lib/notification-links"
 import { notificationDetail, notificationTitle } from "@/lib/notification-text"
 import {
   isAlertContent,
+  kilnOutageTag,
   type KilnNotification,
   type NotificationContent,
 } from "@/lib/notifications"
@@ -449,6 +450,14 @@ function acknowledgeIfActive(queryClient: QueryClient, ids: Array<string>) {
 // it's shown; one shown this close to the load may just be missing from it.
 const loadMarginMs = 10_000
 
+// When this device showed one, or never for one that doesn't say.
+function shownAtOf({ data }: Notification): number {
+  const shownAt: unknown = Predicate.hasProperty(data, "shownAt")
+    ? data.shownAt
+    : null
+  return Predicate.isNumber(shownAt) ? shownAt : Infinity
+}
+
 // Closes this device's notifications the user read or cleared, here or
 // elsewhere. One missing from an inbox loaded well after it was shown was
 // cleared.
@@ -472,16 +481,24 @@ function closeSettledDeviceNotifications(
           inbox.some((row) => row.content.kind === kind && row.readAt === null)
         )
           continue
+      } else if (shown.tag === kilnOutageTag) {
+        // Relays send these too, before the inbox has anything of it.
+        const [latest] = inbox
+          .filter((row) => row.content.kind === "kiln.unreachable")
+          .sort((left, right) => right.createdAt - left.createdAt)
+        // One read before this was shown was of an earlier outage. The inbox
+        // may be an old one, since a Hearth that's down sends no other.
+        if (latest?.readAt != null && latest.readAt >= shownAtOf(shown))
+          shown.close()
+        continue
       } else if (!notificationTagPattern.test(shown.tag)) continue
       const current = byId.get(shown.tag)
       if (current) {
         if (current.readAt !== null) shown.close()
         continue
       }
-      const shownAt: unknown = Predicate.hasProperty(shown.data, "shownAt")
-        ? shown.data.shownAt
-        : null
-      if (!Predicate.isNumber(shownAt)) continue
+      const shownAt = shownAtOf(shown)
+      if (shownAt === Infinity) continue
       if (shownAt < loadedAt - loadMarginMs) shown.close()
       else unsettled = true
     }

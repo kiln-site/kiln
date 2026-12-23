@@ -79,7 +79,8 @@ from the settings.
 
 `KILN_HEARTBEAT_URL` is where Hearth says every minute that it works, for a
 monitor outside Kiln to notice when that stops. See
-[Heartbeat](heartbeat.md).
+[Heartbeat](heartbeat.md). The same panel shows the
+[Relays that watch Kiln](kiln-watch.md), which isn't a setting.
 
 ## Kiln's address
 

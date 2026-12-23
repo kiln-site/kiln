@@ -131,7 +131,7 @@ function judge(
 }
 
 /** What a request that got no answer says about the address. */
-function refused(cause: Error): Outcome {
+export function refused(cause: Error): Outcome {
   const code = "code" in cause ? String(cause.code) : ""
   switch (code) {
     case "ENOTFOUND":

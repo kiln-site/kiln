@@ -95,6 +95,8 @@ export function notificationHref(
       return content.status === "failed"
         ? `${notificationResourceHref(content.resource)}/logs?stream=deployment`
         : notificationResourceHref(content.resource)
+    case "kiln.unreachable":
+      return "/monitoring/alerts?scope=kiln"
     case "kiln.update-failed":
       return platformAdmin || !content.resource
         ? "/infra/updates"

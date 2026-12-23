@@ -2,7 +2,8 @@
 
 Hearth finds every [alert](alerts.md) and sends every
 [notification](notifications.md), so it can't tell anyone that it's down.
-Instead it says that it's up: while it works, it asks for
+[Its Relays](kiln-watch.md) can, unless they went down with it. For that,
+Hearth says that it's up: while it works, it asks for
 `KILN_HEARTBEAT_URL` every minute, and the monitor at that address tells
 someone when that stops. Kiln off, its network gone, its database down and a
 Hearth that hangs all look the same from there: nothing arrives.
@@ -31,4 +32,4 @@ arrives, when one last did, and why not. That's kept in memory, so it starts
 over with Hearth.
 
 It doesn't say whether people can open Kiln: Hearth sends it from the inside,
-and goes on while its proxy or its DNS is broken.
+and goes on while its proxy or its DNS is broken. Relays notice that.

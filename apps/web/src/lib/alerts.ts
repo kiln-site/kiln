@@ -24,6 +24,7 @@ const alertScopes = {
   "instance.unreachable": "instance",
   "kiln.backup-cleanup-failed": "kiln",
   "kiln.backup-failed": "kiln",
+  "kiln.unreachable": "kiln",
   "kiln.update-failed": "kiln",
   "relay.disk-low": "kiln",
   "relay.memory-low": "kiln",

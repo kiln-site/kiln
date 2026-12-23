@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 
+import type { KilnSealedPush } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import * as webpush from "web-push"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
@@ -27,7 +28,7 @@ import {
   updateKinds,
   type UpdateKind,
 } from "@/lib/notification-groups"
-import type { NotificationContent } from "@/lib/notifications"
+import { kilnOutageTag, type NotificationContent } from "@/lib/notifications"
 import { notificationDetail, notificationTitle } from "@/lib/notification-text"
 import { isPushServiceEndpoint } from "@/lib/push-endpoint"
 
@@ -51,6 +52,8 @@ export interface PushMessage {
   icon: string
   tag: string
   renotify?: boolean
+  /** It's news when what it replaces on the device had another state. */
+  state?: string
   title: string
   url: string
 }
@@ -113,6 +116,41 @@ export class WebPush extends Context.Service<
         }),
     })
   )
+}
+
+/** How long push services take a message sealed now, at the least. */
+export const sealedPushLifetimeMs = (12 * 60 - 5) * 60_000
+
+/**
+ * Encrypts and signs a message for one device without sending it, for a Relay
+ * to send as it is should Hearth be down. It holds none of Hearth's keys.
+ */
+export function sealPush(
+  { endpoint, keys }: PushSubscriptionInput,
+  message: Omit<PushMessage, "badge" | "icon">,
+  vapid: VapidKeys
+): KilnSealedPush {
+  const { body, headers } = webpush.generateRequestDetails(
+    { endpoint, keys },
+    JSON.stringify(pushMessage(message)),
+    {
+      TTL: 12 * 60 * 60,
+      // One that still waits for the device is replaced like one it shows.
+      topic: message.tag,
+      urgency: "high",
+      // Good for 12 hours unless it's told otherwise.
+      vapidDetails: { subject: vapidSubject(), ...vapid },
+    }
+  )
+  return {
+    body: Buffer.from(body ?? "").toString("base64"),
+    headers: Object.fromEntries(
+      Object.entries(headers).flatMap(([name, value]) =>
+        // Whoever sends it counts it.
+        name.toLowerCase() === "content-length" ? [] : [[name, String(value)]]
+      )
+    ),
+  }
 }
 
 // Push services want a way to reach whoever sends; Apple refuses localhost.
@@ -405,6 +443,23 @@ const deliverableSubscriptionsEffect = Effect.fnUntraced(function* (
   }
 })
 
+/** The users' devices that may get pushes now, each once. */
+export const pushDevicesEffect = Effect.fnUntraced(function* (
+  userIds: ReadonlyArray<string>
+) {
+  if (!userIds.length) return []
+  const { deliverable } = yield* deliverableSubscriptionsEffect(userIds)
+  const devices = new Map(
+    deliverable.map(({ auth, endpoint, p256dh }) => [
+      endpoint,
+      { endpoint, keys: { auth, p256dh } } satisfies PushSubscriptionInput,
+    ])
+  )
+  return [...devices.values()].sort((one, other) =>
+    one.endpoint < other.endpoint ? -1 : 1
+  )
+})
+
 interface PendingNotificationRow extends RowDataPacket {
   push_due_at: number | string | null
   created_at: number | string
@@ -664,7 +719,13 @@ export const pushPendingNotificationsEffect = Effect.fn("notifications.push")(
         userId,
         message: pushMessage({
           body: notificationDetail(content) ?? undefined,
-          tag: id,
+          ...(content.kind === "kiln.unreachable"
+            ? // A Relay may have said so already.
+              {
+                state: content.resolvedAt === null ? "down" : "over",
+                tag: kilnOutageTag,
+              }
+            : { tag: id }),
           title: notificationTitle(content),
           url: `/notifications/${id}`,
         }),

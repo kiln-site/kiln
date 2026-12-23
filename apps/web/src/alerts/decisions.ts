@@ -11,6 +11,8 @@ export interface AlertCondition {
    * ago, keeps its alert open but doesn't open one.
    */
   readonly news: boolean
+  /** Since when it's wrong, if the source knows better than its first look. */
+  readonly since?: number
   readonly subject: AlertSubject
   /**
    * Alerts that explain this one, by their keys: those told of one that's

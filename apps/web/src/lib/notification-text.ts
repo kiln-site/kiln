@@ -1,3 +1,5 @@
+import type { KilnOutageKind } from "@workspace/contracts/kiln-watch"
+
 import type {
   AlertContent,
   MigratedNotificationResource,
@@ -27,6 +29,12 @@ const migratedTitles = {
   instance: "Game Server",
   volume: "Volume",
 } satisfies Record<MigratedNotificationResource["type"], string>
+
+/** What a Relay says while Kiln isn't working, and Hearth if it can. */
+export const kilnOutageTitles = {
+  stopped: "Kiln is down",
+  unreachable: "Kiln can't be reached",
+} satisfies Record<KilnOutageKind, string>
 
 // The release name GitHub gave the build, e.g. "v0.1.0 Nightly #17", or one
 // made from its version for notifications written without it.
@@ -128,6 +136,9 @@ export function notificationTitle(content: NotificationContent): string {
       return content.resolvedAt === null
         ? "Your Relay is low on memory"
         : "Your Relay has enough memory again"
+    case "kiln.unreachable":
+      if (content.resolvedAt !== null) return "Kiln works again"
+      return kilnOutageTitles[content.state]
     case "schedule.failed":
       return "Schedule failed"
     case "kiln.update-failed":
@@ -188,6 +199,12 @@ export function alertTitle(alert: AlertContent): {
       return { detail, subject, title: "Low on memory" }
     case "schedule.failed":
       return { detail, subject: alert.name, title: "Schedule failed" }
+    case "kiln.unreachable":
+      return {
+        detail: `${alert.seenBy}: ${detail}`,
+        subject: "Kiln",
+        title: alert.state === "stopped" ? "Down" : "Unreachable",
+      }
     case "kiln.update-failed":
       return {
         detail,
@@ -260,6 +277,10 @@ export function notificationDetail(
     case "instance.backup-failed":
     case "kiln.backup-cleanup-failed":
       return named(content)
+    case "kiln.unreachable":
+      return content.resolvedAt === null
+        ? `${content.seenBy} - ${content.detail}`
+        : `After ${formatElapsed(content.resolvedAt - content.openedAt)} - ${content.detail}`
     case "kiln.update-failed":
       return `${content.resource?.name ?? "Hearth"} - ${kilnReleaseLabel(content.version)}${content.detail ? `: ${content.detail}` : ""}`
     case "kiln.backup-failed":

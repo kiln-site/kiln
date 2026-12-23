@@ -494,6 +494,8 @@ export function controlRequestLocks(
   switch (operation) {
     // Reads, session bookkeeping, and Relay-wide settings that no lane guards.
     case "relay.snapshot":
+    case "relay.kiln-watch.read":
+    case "relay.kiln-watch.test":
     case "relay.log-drain.read":
     case "relay.tunnel.open":
     case "relay.system.inspect":
@@ -595,6 +597,11 @@ export function controlRequestLocks(
     // Keeping the installation's settings, one write of the file at a time.
     case "relay.settings.write":
       return [exclusive(laneKeys.settings)]
+
+    // Keeping what Hearth says of the watch, one write of the file at a time.
+    case "relay.kiln-watch.write":
+    case "relay.kiln-watch.hold":
+      return [exclusive(laneKeys.kilnWatch)]
 
     case "relay.log-drain.write":
       return [exclusive(laneKeys.logDrain)]
