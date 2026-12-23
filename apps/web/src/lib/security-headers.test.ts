@@ -36,6 +36,20 @@ describe("withSecurityHeaders", () => {
     expect(headers.get("x-frame-options")).toBe("SAMEORIGIN")
   })
 
+  it("leaves a download free to start in another address's frame", () => {
+    const { headers } = withSecurityHeaders(
+      page,
+      new Response("archive", {
+        headers: { "Content-Disposition": 'attachment; filename="b.zip"' },
+      })
+    )
+
+    // Safari drops a framed download these refuse.
+    expect(headers.has("x-frame-options")).toBe(false)
+    expect(headers.has("content-security-policy")).toBe(false)
+    expect(headers.get("x-content-type-options")).toBe("nosniff")
+  })
+
   it("keeps auth responses out of caches", () => {
     expect(
       withSecurityHeaders(authCall, Response.json([])).headers.get(
