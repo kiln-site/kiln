@@ -349,7 +349,9 @@ export const testAlertChannelEffect = Effect.fn("alertChannels.test")(
       Effect.flatMap((address) =>
         alertConnector(row.type).test(address, mentions)
       ),
-      Effect.tapError((error) => recordFailure(id, error))
+      Effect.tapError((error) =>
+        recordFailure(id, error).pipe(Effect.andThen(keepQuiet(id, error)))
+      )
     )
     // Seen to work, so one that was gone starts hearing of alerts again.
     yield* database.execute(
@@ -384,6 +386,8 @@ export const queueOpenedAlert = Effect.fnUntraced(function* (
                SELECT 1 FROM ${deliveries()} told
                  JOIN ${databaseTable("alert")} alert ON alert.id = told.alert_id
                 WHERE told.channel_id = channel.id
+                  AND told.outcome IS NULL
+                  AND (told.told IS NOT NULL OR told.due_at IS NOT NULL)
                   AND alert.open_key IN (${toldBy.map(() => "?").join(", ")}))`
           : ""
       }`,
@@ -449,7 +453,8 @@ const endDeliveries = Effect.fnUntraced(function* (
   const now = yield* Clock.currentTimeMillis
   yield* tx.execute(
     `UPDATE ${deliveries()}
-        SET content = JSON_SET(content, '$.resolvedAt', ?), outcome = 'ended',
+        SET content = JSON_SET(COALESCE(told, content), '$.resolvedAt', ?),
+            outcome = 'ended',
             revision = revision + 1, attempts = 0, due_at = ?
       WHERE outcome IS NULL AND ${which}`,
     [now, now, ...values]
@@ -480,12 +485,13 @@ interface DeliveryRow extends RowDataPacket {
   message_id: string | null
   outcome: "ended" | "recovered" | null
   revision: number
-  sent: number
+  told: unknown
 }
 
 // How much of what's due each channel gets in a pass, so one with a lot to hear
 // from a slow service doesn't keep others waiting.
 const channelTurn = 10
+const channelTurnMs = 10_000
 
 // The wait after each failed attempt, for about a day and a half in all.
 const retryAfter = [
@@ -518,7 +524,7 @@ export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
     const now = yield* Clock.currentTimeMillis
     const rows = yield* database.queryRows<DeliveryRow>(
       "alertChannels.due",
-      `SELECT channel_id, alert_id, kind, content, outcome, sent, message_id,
+      `SELECT channel_id, alert_id, kind, content, outcome, told, message_id,
               revision, attempts
          FROM (
            SELECT delivery.*, ROW_NUMBER() OVER (
@@ -535,7 +541,7 @@ export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
     )
     if (!rows.length) return
     const ids = [...new Set(rows.map((row) => row.channel_id))]
-    const [targets, relays, mentions] = yield* Effect.all([
+    const [targets, relays] = yield* Effect.all([
       database.queryRows<ChannelRow>(
         "alertChannels.targets",
         `SELECT id, type, address_ciphertext FROM ${channels()}
@@ -546,7 +552,6 @@ export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
         "alertChannels.relays",
         `SELECT id, name FROM ${databaseTable("relay")}`
       ),
-      loadMentions(ids),
     ])
     const relayNames = new Map(relays.map(({ id, name }) => [id, name]))
     yield* Effect.forEach(
@@ -555,8 +560,7 @@ export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
         deliverTo(
           target,
           rows.filter((row) => row.channel_id === target.id),
-          relayNames,
-          mentions.get(target.id) ?? noMentions
+          relayNames
         ),
       { concurrency: 16, discard: true }
     )
@@ -567,11 +571,15 @@ export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
 const deliverTo = Effect.fnUntraced(function* (
   channel: ChannelRow,
   rows: ReadonlyArray<DeliveryRow>,
-  relayNames: ReadonlyMap<string, string>,
-  mentions: AlertMentions
+  relayNames: ReadonlyMap<string, string>
 ) {
+  const until = (yield* Clock.currentTimeMillis) + channelTurnMs
   for (const row of rows) {
+    if ((yield* Clock.currentTimeMillis) > until) return
     if (!(yield* stillWaits(row))) continue
+    // Read each time, as whoever was just taken off mustn't be notified.
+    const mentions =
+      (yield* loadMentions([channel.id])).get(channel.id) ?? noMentions
     const failure = yield* openAddress(channel).pipe(
       Effect.flatMap((address) =>
         deliverOne(channel, address, row, relayNames, mentions)
@@ -597,10 +605,11 @@ const deliverTo = Effect.fnUntraced(function* (
     // only worth showing once waiting as asked didn't help.
     if (failure.problem !== "rate-limited" || row.attempts)
       yield* recordFailure(channel.id, failure)
+    yield* keepQuiet(channel.id, failure)
     if (failure.problem === "deleted") return
     // What's wrong with one message needn't be wrong with the next, but what
     // the service can't take now it can't take from any of them.
-    if (yield* retryLater(row, failure)) return
+    if ((yield* retryLater(row, failure)) || failure.retryAfterMs) return
   }
 })
 
@@ -631,7 +640,7 @@ const deliverOne = Effect.fn("alertChannels.send")(function* (
   })
   const alert = storedAlert(row)
   // One this version can't show, or that was over before it was ever told.
-  if (!alert || (!row.sent && alert.resolvedAt !== null))
+  if (!alert || (row.told === null && alert.resolvedAt !== null))
     return yield* forget(row)
   const connector = alertConnector(channel.type)
   const resource = alertResource(alert)
@@ -651,32 +660,40 @@ const deliverOne = Effect.fn("alertChannels.send")(function* (
     relayName: relayId ? (relayNames.get(relayId) ?? null) : null,
   }
   let messageId = row.message_id
-  if (row.sent && connector.revise) {
-    if (messageId !== null) {
-      yield* connector.revise(address, messageId, report)
-      yield* recordSent(channel.id)
-    }
-  } else if (!row.sent || alert.resolvedAt !== null) {
+  let told = row.told
+  if (told === null || (!connector.revise && alert.resolvedAt !== null)) {
     messageId = yield* connector.send(address, report)
+    told = row.content
+    yield* recordSent(channel.id)
+  } else if (connector.revise && messageId !== null) {
+    yield* connector.revise(address, messageId, report)
+    told = row.content
     yield* recordSent(channel.id)
   }
-  yield* alert.resolvedAt === null ? settle(row, messageId) : forget(row)
+  yield* alert.resolvedAt === null ? settle(row, messageId, told) : forget(row)
 })
 
 // Kept while its alert is open, to change what it said. One that changed
 // while it was being sent stays due.
 const settle = Effect.fnUntraced(function* (
   row: DeliveryRow,
-  messageId: string | null
+  messageId: string | null,
+  told: unknown
 ) {
   const database = yield* Database
   yield* database.execute(
     "alertChannels.settle",
     `UPDATE ${deliveries()}
-        SET sent = 1, message_id = ?, attempts = 0,
+        SET told = ?, message_id = ?, attempts = 0,
             due_at = IF(revision = ?, NULL, due_at)
       WHERE channel_id = ? AND alert_id = ?`,
-    [messageId, row.revision, row.channel_id, row.alert_id]
+    [
+      typeof told === "string" ? told : JSON.stringify(told),
+      messageId,
+      row.revision,
+      row.channel_id,
+      row.alert_id,
+    ]
   )
 })
 
@@ -712,19 +729,10 @@ const retryLater = Effect.fnUntraced(function* (
     )
     return false
   }
-  const now = yield* Clock.currentTimeMillis
-  const at = now + wait
-  const asked = Math.min(failure.retryAfterMs ?? 0, longestQuietMs)
+  const at = (yield* Clock.currentTimeMillis) + wait
   yield* database
     .transaction("alertChannels.retry", (tx) =>
       Effect.gen(function* () {
-        // Alerts that open meanwhile wait too when the service asked for it, but
-        // not for Kiln's own guess, as it may be back by then.
-        if (asked)
-          yield* tx.execute(
-            `UPDATE ${channels()} SET quiet_until = ? WHERE id = ?`,
-            [now + asked, row.channel_id]
-          )
         yield* tx.execute(
           `UPDATE ${deliveries()} SET attempts = attempts + 1
           WHERE channel_id = ? AND alert_id = ? AND revision = ?`,
@@ -739,6 +747,25 @@ const retryLater = Effect.fnUntraced(function* (
     )
     .pipe(retryDeadlocks)
   return true
+})
+
+// Alerts that open meanwhile wait too when the service asked for it, but not
+// for Kiln's own guess, as it may be back by then.
+const keepQuiet = Effect.fnUntraced(function* (
+  id: string,
+  { retryAfterMs }: AlertChannelError
+) {
+  if (!retryAfterMs) return
+  const database = yield* Database
+  const until =
+    (yield* Clock.currentTimeMillis) + Math.min(retryAfterMs, longestQuietMs)
+  yield* database.execute(
+    "alertChannels.quiet",
+    `UPDATE ${channels()}
+        SET quiet_until = GREATEST(COALESCE(quiet_until, 0), ?)
+      WHERE id = ?`,
+    [until, id]
+  )
 })
 
 const recordSent = Effect.fnUntraced(function* (id: string) {

@@ -272,24 +272,33 @@ describeMysql("alert channels", () => {
       Effect.gen(function* () {
         const service = yield* setup
         yield* Effect.gen(function* () {
-          const { id } = yield* add(discordUrl)
-          yield* openAlertEffect(
-            condition("relay.offline", relayId, "Frankfurt")
-          )
+          const { id } = yield* add("https://hooks.example.com/kiln")
+          yield* openAlertEffect(shop)
           yield* deliverAlertsEffect()
+          const [alert] = (yield* openAlertsEffect([
+            "instance.unreachable",
+          ])).values()
+          if (!alert) return assert.fail("It isn't open")
+          yield* updateAlertEffect(alert, {
+            ...shop.subject,
+            detail: "Said since",
+          } as typeof shop.subject)
           yield* openAlertEffect(
-            condition("relay.offline", "relay0000002", "Paris")
+            condition("instance.unreachable", "app000000002", "Untold")
           )
           yield* changeAlertChannelEffect({
             id,
             mentions: { critical: [], warning: [] },
             name: "Ops",
-            scope: "instance",
+            scope: "kiln",
           })
           yield* deliverAlertsEffect()
-          // The one it was told of is closed, and the other never sent.
-          assert.lengthOf(service.shown(), 1)
-          assert.include(service.shown()[0], "No longer applies")
+          const bodies = service.posted.map(({ body }) => body)
+          assert.deepEqual(
+            bodies.map((body) => JSON.parse(body).type),
+            ["webhook.test", "alert.opened", "alert.resolved"]
+          )
+          assert.notInclude(bodies.join(), "Said since")
           assert.isNull(yield* nextAlertDeliveryEffect())
         }).pipe(service.provide)
       })

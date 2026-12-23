@@ -8,7 +8,8 @@ import { databaseTable, databaseTableName } from "@/lib/database-config"
 // A mention is a role or person in Discord, saved once for every channel.
 // `address_hash` keeps one address from being added twice, and `quiet_until` is
 // how long its service asked to be left alone. A delivery holds
-// what to say itself, so an alert deleted meanwhile can still be closed there.
+// what to say itself, so an alert deleted meanwhile can still be closed there,
+// and what was last said there (`told`), null until something was.
 export const alertChannels: Migration = {
   id: 144,
   name: "alert_channels",
@@ -37,7 +38,7 @@ export const alertChannels: Migration = {
       kind varchar(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       content json NOT NULL,
       outcome enum('recovered','ended') NULL,
-      sent tinyint(1) NOT NULL DEFAULT 0,
+      told json NULL,
       message_id varchar(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
       revision int unsigned NOT NULL DEFAULT 0,
       attempts int unsigned NOT NULL DEFAULT 0,

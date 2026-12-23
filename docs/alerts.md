@@ -148,7 +148,7 @@ alert said. One worker, `Alerts.deliver`, sends what's due:
 - An address that's gone (`deleted`) is sent nothing until a test gets through.
 - A channel hears only of its own scope. When that changes, or an alert's does,
   as when its schedule is given other targets, what it was told and no longer
-  gets ends there.
+  gets ends there, saying only what was last said (`told`).
 - Each channel gets a few of its rows sent in a pass, so a slow service with
   many to hear doesn't keep others waiting.
 - An alert that's over before a channel heard of it is never sent.
