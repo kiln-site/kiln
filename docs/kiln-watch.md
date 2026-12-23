@@ -79,6 +79,11 @@ Hearth asks the Relays every half minute what they see.
   counts from when the first Relay saw it. At least half of the Relays that
   can tell have to agree, since one alone may have trouble of its own. A tie is
   enough because the Relay beside Hearth may reach an address nobody else can.
+- **While a Relay is `recovering`**, Kiln works again but hasn't for a minute.
+  The alert stays open, and an outage that's over for one Relay isn't recorded
+  as long as enough others still see it.
+- **When no Relay answers**, as while Hearth's own network is down, nothing is
+  known and the alert stays as it is.
 - **After it was down**, it records the outage as an alert that's over, once
   for all Relays that saw it, and tells administrators that Kiln works again
   and for how long it didn't. One that ended over an hour ago is only

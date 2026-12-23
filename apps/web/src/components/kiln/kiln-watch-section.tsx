@@ -110,6 +110,7 @@ const states = {
   blind: { label: "Can’t tell", tone: "warning" },
   down: { label: "Kiln is down", tone: "danger" },
   failing: { label: "Not answering", tone: "danger" },
+  recovering: { label: "Recovering", tone: "info" },
   waiting: { label: "Starting", tone: "info" },
   watching: { label: "Watching", tone: "success" },
 } as const satisfies Record<

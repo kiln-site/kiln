@@ -112,8 +112,18 @@ export const relayKilnWatchStatusSchema = z
     outage: kilnOutageSchema.nullable(),
     /** What's wrong, for `blind` and `down`. */
     problem: z.string().max(200).nullable(),
-    /** `blind` is watching without being able to tell. */
-    state: z.enum(["off", "waiting", "watching", "blind", "down"]),
+    /**
+     * `blind` is watching without being able to tell. `recovering` is Kiln
+     * working again, but not for long enough to say that its outage is over.
+     */
+    state: z.enum([
+      "off",
+      "waiting",
+      "watching",
+      "blind",
+      "down",
+      "recovering",
+    ]),
   })
   .strict()
 export type RelayKilnWatchStatus = z.infer<typeof relayKilnWatchStatusSchema>

@@ -14,7 +14,6 @@ import {
 import { kilnWatchDeviceLimit } from "@workspace/contracts/kiln-watch"
 import { Clock, Effect } from "effect"
 
-import type { AlertCondition } from "@/alerts/decisions"
 import type { AlertSource } from "@/alerts/worker.server"
 import { recordPastAlertEffect } from "@/effect/alerts"
 import { kilnInstallationId } from "@/effect/installation"
@@ -104,14 +103,23 @@ const state = globalThis as typeof globalThis & {
   __kilnWatch?: {
     /** What the watchers last answered, by Relay. */
     answers: ReadonlyMap<string, Answer>
-    /** Whether any Relay is to watch, once that's known. */
-    chosen: number | null
+    /** Whether any Relay watches, or would if it were connected. */
+    watchable: boolean
     /** Those of another installation, as they said since they connected. */
     readonly foreign: Set<string>
-    /** What each Relay last took, and when it was sealed. */
+    /** The outages among the answers that are dealt with, by their IDs. */
+    recorded: ReadonlySet<string>
+    /**
+     * What each Relay last took, and when it was sealed. The basis is null
+     * while it may have something else, but it watches as it did.
+     */
     readonly sent: Map<
       string,
-      { readonly basis: string; readonly sealedAt: number; watches: boolean }
+      {
+        readonly basis: string | null
+        readonly sealedAt: number
+        readonly watches: boolean
+      }
     >
     started: boolean
     /** Hearth is stopping: sending a watch again would end the hold. */
@@ -120,7 +128,8 @@ const state = globalThis as typeof globalThis & {
 }
 const shared = (state.__kilnWatch ??= {
   answers: new Map(),
-  chosen: null,
+  watchable: true,
+  recorded: new Set(),
   foreign: new Set(),
   sent: new Map(),
   started: false,
@@ -139,13 +148,12 @@ const chooseWatchers = Effect.fnUntraced(function* () {
     () => import("@/lib/relay-registry")
   )
   const kilnOwned = yield* kilnOwnedEffect()
-  const relays = (yield* listPersistedRelaysEffect()).filter(
+  const eligible = (yield* listPersistedRelaysEffect()).filter(
     ({ enabled, id, role }) =>
-      enabled &&
-      role === "full_access" &&
-      relayConnected(id) &&
-      !relayReportsPaused(id) &&
-      !shared.foreign.has(id)
+      enabled && role === "full_access" && !shared.foreign.has(id)
+  )
+  const relays = eligible.filter(
+    ({ id }) => relayConnected(id) && !relayReportsPaused(id)
   )
   const own = relays
     .filter(kilnOwned)
@@ -160,7 +168,10 @@ const chooseWatchers = Effect.fnUntraced(function* () {
       .slice(0, OTHER_WATCHERS)
       .map((relay): Watcher => ({ besideHearth: false, relay })),
   ]
-  return { relays, watchers }
+  const away = eligible.some(
+    (relay) => kilnOwned(relay) && !relays.includes(relay)
+  )
+  return { relays, watchable: away || watchers.length > 0, watchers }
 })
 
 // The devices of every administrator who wants to hear of it there.
@@ -184,11 +195,11 @@ interface Plan {
 }
 
 const plan = Effect.fnUntraced(function* () {
-  const [{ relays, watchers }, devices] = yield* Effect.all([
+  const [{ relays, watchable, watchers }, devices] = yield* Effect.all([
     chooseWatchers(),
     watchedDevices(),
   ])
-  shared.chosen = watchers.length
+  shared.watchable = watchable
   const vapid = devices.length > 0 ? yield* vapidKeysEffect() : null
   const url = kilnPublicUrl().origin
   const plans = relays.map((relay): Plan => {
@@ -261,6 +272,7 @@ const send = Effect.fn("KilnWatch.send")(function* (
   )
   if (theirs.installationId !== installationId) {
     shared.foreign.add(relay.id)
+    shared.sent.delete(relay.id)
     return
   }
   const sealedAt = yield* Clock.currentTimeMillis
@@ -272,9 +284,16 @@ const send = Effect.fn("KilnWatch.send")(function* (
     expiresAt: sealedAt + sealedPushLifetimeMs,
     url,
   }
+  // Hearth may have begun to stop meanwhile, and this would end the hold. The
+  // Relay takes both in the order they're sent.
+  if (shared.stopping) return
   // Its answer may be lost, so until it has answered there's no saying what
-  // it has.
-  shared.sent.delete(relay.id)
+  // it has. It may watch by then, so a hold is for it too.
+  shared.sent.set(relay.id, {
+    basis: null,
+    sealedAt,
+    watches: watch !== null || shared.sent.get(relay.id)?.watches === true,
+  })
   yield* promiseEffect(() =>
     relayRpc(
       relay,
@@ -322,7 +341,8 @@ const refreshOutdated = Effect.fnUntraced(function* () {
  * missed changes, or be another machine under the same name.
  */
 export function offerKilnWatch(relayId: string): void {
-  shared.sent.delete(relayId)
+  const last = shared.sent.get(relayId)
+  if (last) shared.sent.set(relayId, { ...last, basis: null })
   shared.foreign.delete(relayId)
   outsideOperation(() =>
     forkAppEffect(
@@ -370,25 +390,68 @@ const subjectOf = (
   state: kind,
 })
 
+// Whether enough Relays see an outage for it to be Kiln's. As with uptime, one
+// Relay's own network isn't, but a tie is: the Relay beside Hearth may reach
+// an address nobody else can. It also sees Hearth's container, which settles
+// it alone.
+function agree(
+  answers: ReadonlyArray<Answer>,
+  states: ReadonlyArray<RelayKilnWatchStatus["state"]>
+) {
+  const tell = answers.filter(({ status }) =>
+    ["down", "recovering", "watching"].includes(status.state)
+  )
+  const seen = tell.filter(
+    ({ status }) =>
+      status.outage?.until === null && states.includes(status.state)
+  )
+  return (
+    seen.length > 0 &&
+    (seen.length * 2 >= tell.length ||
+      seen.some(({ status }) => status.outage?.kind === "stopped"))
+  )
+}
+
+/** Whether an outage goes on, or isn't over for long enough to say so. */
+const outageStands = (answers: ReadonlyArray<Answer>) =>
+  agree(answers, ["down", "recovering"])
+
 /** Records the outages that were over before Hearth could open an alert. */
 const recordOutages = Effect.fnUntraced(function* () {
-  for (const { at, status, watcher } of shared.answers.values()) {
+  const answers = [...shared.answers.values()]
+  const over = answers.flatMap(({ at, status, watcher }) => {
     const { outage } = status
-    if (!outage || outage.until === null) continue
     // Its times go by the Relay's own clock.
-    const ahead = status.at - at
-    const resolvedAt = outage.until - ahead
-    if (at - resolvedAt > FORGET_OUTAGE_MS) continue
-    yield* recordPastAlertEffect(subjectOf(outage, watcher.relay), {
-      id: outage.id,
-      openedAt: outage.since - ahead,
-      resolvedAt,
-    })
+    return outage && outage.until !== null
+      ? [{ ahead: status.at - at, at, outage, until: outage.until, watcher }]
+      : []
+  })
+  // It keeps its newest one for good, so each is dealt with once.
+  const recorded = new Set(
+    over.flatMap(({ outage }) =>
+      shared.recorded.has(outage.id) ? [outage.id] : []
+    )
+  )
+  shared.recorded = recorded
+  // Over for one Relay isn't over while the others still see it: it's the
+  // alert's to say so then.
+  if (outageStands(answers)) return
+  for (const { ahead, at, outage, until, watcher } of over) {
+    if (recorded.has(outage.id)) continue
+    const resolvedAt = until - ahead
+    if (at - resolvedAt <= FORGET_OUTAGE_MS) {
+      yield* recordPastAlertEffect(subjectOf(outage, watcher.relay), {
+        id: outage.id,
+        openedAt: outage.since - ahead,
+        resolvedAt,
+      })
+    }
+    recorded.add(outage.id)
   }
 })
 
 /**
- * Kiln not working as a Relay sees it, while Hearth does: its address, its
+ * Kiln not working as its Relays see it, while Hearth does: its address, its
  * certificate or its proxy is what broke, so Hearth can still say so itself.
  */
 export const unreachableKilnSource: AlertSource = {
@@ -403,41 +466,30 @@ export const unreachableKilnSource: AlertSource = {
     const answers = [...shared.answers.values()].filter(
       ({ at }) => now - at < STALE_ANSWER_MS
     )
-    const key = "kiln.unreachable"
-    const conditions = answers.flatMap(
-      ({ at, status, watcher }): Array<AlertCondition & { since: number }> =>
-        status.state === "down" && status.outage?.until === null
-          ? [
-              {
-                key,
-                news: true,
-                // By Hearth's clock, not the Relay's.
-                since: status.outage.since - (status.at - at),
-                subject: subjectOf(status.outage, watcher.relay),
-              },
-            ]
-          : []
+    const seen = answers.flatMap(({ at, status, watcher }) =>
+      status.state === "down" && status.outage?.until === null
+        ? [
+            {
+              // By Hearth's clock, not the Relay's.
+              since: status.outage.since - (status.at - at),
+              subject: subjectOf(status.outage, watcher.relay),
+            },
+          ]
+        : []
     )
-    // As with uptime, one Relay's own network isn't Kiln's trouble. A tie is:
-    // the Relay beside Hearth may reach an address nobody else can.
-    const tellers = answers.filter(
-      ({ status }) => status.state === "watching" || status.state === "down"
-    )
-    const agreed =
-      conditions.length * 2 >= tellers.length ||
-      answers.some(
-        ({ status }) =>
-          status.state === "down" && status.outage?.kind === "stopped"
-      )
     // They share an alert, which is of the first to see it.
-    conditions.sort((left, right) => left.since - right.since)
+    const [first] = seen.sort((left, right) => left.since - right.since)
     return {
-      conditions: agreed ? conditions.slice(0, 1) : [],
+      conditions:
+        first && agree(answers, ["down"])
+          ? [{ ...first, key: "kiln.unreachable", news: true }]
+          : [],
       outcome: () =>
-        answers.some(({ status }) => status.state === "watching")
-          ? "recovered"
-          : shared.chosen === 0
-            ? "ended"
+        !shared.watchable
+          ? "ended"
+          : !outageStands(answers) &&
+              answers.some(({ status }) => status.state === "watching")
+            ? "recovered"
             : "unknown",
     }
   }),

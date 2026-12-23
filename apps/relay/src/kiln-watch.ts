@@ -176,7 +176,9 @@ export class KilnWatch {
           : !verdict
             ? "waiting"
             : verdict.state === "working"
-              ? "watching"
+              ? trouble?.telling
+                ? "recovering"
+                : "watching"
               : verdict.state === "unknown"
                 ? "blind"
                 : "down",
