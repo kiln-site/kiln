@@ -53,10 +53,8 @@ export function problemOf({ status }: PublicHttpsAnswer): AlertChannelProblem {
   return status >= 500 ? "server-error" : "refused"
 }
 
-/** What a `Retry-After` header of whole seconds asks for, up to a day. */
+/** What a `Retry-After` header of whole seconds asks for. */
 export function retryAfterMs({ headers }: PublicHttpsAnswer) {
   const seconds = Number(headers["retry-after"])
-  return Number.isFinite(seconds) && seconds > 0
-    ? Math.min(seconds, 86_400) * 1_000
-    : undefined
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : undefined
 }

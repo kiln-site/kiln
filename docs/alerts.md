@@ -140,12 +140,17 @@ transaction that opens, changes, ends or deletes the alert, and holding what the
 alert said. One worker, `Alerts.deliver`, sends what's due:
 
 - A row that changes while it's being sent stays due (`revision`).
-- One that fails is tried again for about a day and a half, or when the service
-  asks, and holds up only its own channel. One the service refuses for good
-  isn't. The channel shows why until something gets through. Nothing more is
-  sent to an address that's gone (`deleted`) until a test gets through.
-- An alert whose scope changes, as when its schedule is given other targets,
-  ends in the channels limited to the scope it had.
+- One that fails is tried again for about a day and a half, and holds up only
+  its own channel. One the service refuses for good isn't. The channel shows why
+  until something gets through.
+- A new alert is tried at once even so, unless the service asked for quiet
+  (`quiet_until`), at most a day.
+- An address that's gone (`deleted`) is sent nothing until a test gets through.
+- A channel hears only of its own scope. When that changes, or an alert's does,
+  as when its schedule is given other targets, what it was told and no longer
+  gets ends there.
+- Each channel gets a few of its rows sent in a pass, so a slow service with
+  many to hear doesn't keep others waiting.
 - An alert that's over before a channel heard of it is never sent.
 - A new channel isn't told of what was already open.
 - An outage of Kiln's own, recorded once it's back, isn't sent.

@@ -9,9 +9,11 @@ import { AlertChannelTransport } from "@/alerts/channels/http.server"
 import type { AlertCondition } from "@/alerts/decisions"
 import {
   addAlertChannelEffect,
+  changeAlertChannelEffect,
   deliverAlertsEffect,
   listAlertChannelsEffect,
   nextAlertDeliveryEffect,
+  testAlertChannelEffect,
 } from "@/effect/alert-channels"
 import {
   deleteAlertsEffect,
@@ -266,6 +268,33 @@ describeMysql("alert channels", () => {
         })
     )
 
+    it.effect("sends a channel nothing more of a scope it was taken off", () =>
+      Effect.gen(function* () {
+        const service = yield* setup
+        yield* Effect.gen(function* () {
+          const { id } = yield* add(discordUrl)
+          yield* openAlertEffect(
+            condition("relay.offline", relayId, "Frankfurt")
+          )
+          yield* deliverAlertsEffect()
+          yield* openAlertEffect(
+            condition("relay.offline", "relay0000002", "Paris")
+          )
+          yield* changeAlertChannelEffect({
+            id,
+            mentions: { critical: [], warning: [] },
+            name: "Ops",
+            scope: "instance",
+          })
+          yield* deliverAlertsEffect()
+          // The one it was told of is closed, and the other never sent.
+          assert.lengthOf(service.shown(), 1)
+          assert.include(service.shown()[0], "No longer applies")
+          assert.isNull(yield* nextAlertDeliveryEffect())
+        }).pipe(service.provide)
+      })
+    )
+
     it.effect("signs what it posts", () =>
       Effect.gen(function* () {
         const service = yield* setup
@@ -330,6 +359,9 @@ describeMysql("alert channels", () => {
             channels: [channel],
           } = yield* listAlertChannelsEffect()
           assert.isNotNull(channel?.failure)
+          // Nor does a test that fails otherwise start it again.
+          service.state.status = 503
+          yield* Effect.flip(testAlertChannelEffect(channel?.id ?? ""))
           yield* openAlertEffect(
             condition("relay.offline", relayId, "Frankfurt")
           )

@@ -16,6 +16,7 @@ import {
   ResourceNotFoundError,
   StateConflictError,
 } from "@/effect/errors"
+import { retryDeadlocks } from "@/effect/database-deadlocks"
 import { getIconImageEffect } from "@/effect/icons"
 import { decodeNotificationContent } from "@/effect/notifications"
 import {
@@ -230,6 +231,15 @@ export const changeAlertChannelEffect = Effect.fn("alertChannels.change")(
           `UPDATE ${channels()} SET name = ?, scope = ? WHERE id = ?`,
           [name, scope, id]
         )
+        // What it was told and no longer gets is over there, and what it still
+        // had to be told of that is never sent.
+        if (scope)
+          yield* endDeliveries(
+            tx,
+            `channel_id = ? AND alert_id IN (
+               SELECT id FROM ${databaseTable("alert")} WHERE scope <> ?)`,
+            [id, scope]
+          )
         yield* tx.execute(
           `DELETE FROM ${channelMentions()} WHERE channel_id = ?`,
           [id]
@@ -266,14 +276,10 @@ export const saveAlertMentionEffect = Effect.fn("alertMentions.save")(
 export const deleteAlertMentionEffect = Effect.fn("alertMentions.delete")(
   function* (id: string) {
     const database = yield* Database
-    yield* database.transaction("alertMentions.delete", (tx) =>
-      Effect.gen(function* () {
-        yield* tx.execute(`DELETE FROM ${mentionTable()} WHERE id = ?`, [id])
-        yield* tx.execute(
-          `DELETE FROM ${channelMentions()} WHERE mention_id = ?`,
-          [id]
-        )
-      })
+    yield* database.execute(
+      "alertMentions.delete",
+      `DELETE FROM ${mentionTable()} WHERE id = ?`,
+      [id]
     )
   }
 )
@@ -281,17 +287,10 @@ export const deleteAlertMentionEffect = Effect.fn("alertMentions.delete")(
 export const deleteAlertChannelEffect = Effect.fn("alertChannels.delete")(
   function* (id: string) {
     const database = yield* Database
-    yield* database.transaction("alertChannels.delete", (tx) =>
-      Effect.gen(function* () {
-        yield* tx.execute(`DELETE FROM ${channels()} WHERE id = ?`, [id])
-        yield* tx.execute(
-          `DELETE FROM ${channelMentions()} WHERE channel_id = ?`,
-          [id]
-        )
-        yield* tx.execute(`DELETE FROM ${deliveries()} WHERE channel_id = ?`, [
-          id,
-        ])
-      })
+    yield* database.execute(
+      "alertChannels.delete",
+      `DELETE FROM ${channels()} WHERE id = ?`,
+      [id]
     )
   }
 )
@@ -352,9 +351,20 @@ export const testAlertChannelEffect = Effect.fn("alertChannels.test")(
       ),
       Effect.tapError((error) => recordFailure(id, error))
     )
-    yield* recordSent(id)
+    // Seen to work, so one that was gone starts hearing of alerts again.
+    yield* database.execute(
+      "alertChannels.tested",
+      `UPDATE ${channels()}
+          SET last_sent_at = ?, quiet_until = NULL, problem = NULL,
+              failure = NULL, failed_at = NULL
+        WHERE id = ?`,
+      [yield* Clock.currentTimeMillis, id]
+    )
   }
 )
+
+/** An address its service says is gone. Only a test that gets through ends it. */
+const isGone = "problem <=> 'deleted'"
 
 /** Queues an alert that just opened for every channel that should hear. */
 export const queueOpenedAlert = Effect.fnUntraced(function* (
@@ -367,7 +377,7 @@ export const queueOpenedAlert = Effect.fnUntraced(function* (
     `INSERT INTO ${deliveries()} (channel_id, alert_id, kind, content, due_at)
      SELECT channel.id, ?, ?, ?, ? FROM ${channels()} channel
       WHERE (channel.scope IS NULL OR channel.scope = ?)
-        AND (channel.problem IS NULL OR channel.problem <> 'deleted')
+        AND NOT (${isGone})
       ${
         toldBy.length
           ? `AND NOT EXISTS (
@@ -415,24 +425,34 @@ export const queueAlertChange = Effect.fnUntraced(function* (
  * Closes what channels were told of these alerts, as it was said, once they
  * were deleted, or for the channels limited to another scope than theirs now.
  */
-export const queueEndedAlerts = Effect.fnUntraced(function* (
+export const queueEndedAlerts = (
   tx: Pick<DatabaseTransaction, "execute">,
   alertIds: ReadonlyArray<string>,
   movedTo?: AlertScope
+) =>
+  endDeliveries(
+    tx,
+    `alert_id IN (${alertIds.map(() => "?").join(", ")})
+     ${
+       movedTo
+         ? `AND channel_id IN (SELECT id FROM ${channels()} WHERE scope <> ?)`
+         : ""
+     }`,
+    [...alertIds, ...(movedTo ? [movedTo] : [])]
+  )
+
+const endDeliveries = Effect.fnUntraced(function* (
+  tx: Pick<DatabaseTransaction, "execute">,
+  which: string,
+  values: ReadonlyArray<string>
 ) {
   const now = yield* Clock.currentTimeMillis
   yield* tx.execute(
     `UPDATE ${deliveries()}
         SET content = JSON_SET(content, '$.resolvedAt', ?), outcome = 'ended',
             revision = revision + 1, attempts = 0, due_at = ?
-      WHERE outcome IS NULL
-        AND alert_id IN (${alertIds.map(() => "?").join(", ")})
-        ${
-          movedTo
-            ? `AND channel_id IN (SELECT id FROM ${channels()} WHERE scope <> ?)`
-            : ""
-        }`,
-    [now, now, ...alertIds, ...(movedTo ? [movedTo] : [])]
+      WHERE outcome IS NULL AND ${which}`,
+    [now, now, ...values]
   )
 })
 
@@ -441,7 +461,13 @@ export const nextAlertDeliveryEffect = Effect.fnUntraced(function* () {
   const database = yield* Database
   const [row] = yield* database.queryRows<
     RowDataPacket & { due: number | string | null }
-  >("alertChannels.next", `SELECT MIN(due_at) AS due FROM ${deliveries()}`)
+  >(
+    "alertChannels.next",
+    `SELECT MIN(GREATEST(due_at, COALESCE(channel.quiet_until, 0))) AS due
+       FROM ${deliveries()} delivery
+       JOIN ${channels()} channel ON channel.id = delivery.channel_id
+      WHERE due_at IS NOT NULL`
+  )
   return row?.due == null ? null : Number(row.due)
 })
 
@@ -457,7 +483,9 @@ interface DeliveryRow extends RowDataPacket {
   sent: number
 }
 
-const batchSize = 100
+// How much of what's due each channel gets in a pass, so one with a lot to hear
+// from a slow service doesn't keep others waiting.
+const channelTurn = 10
 
 // The wait after each failed attempt, for about a day and a half in all.
 const retryAfter = [
@@ -470,6 +498,8 @@ const retryAfter = [
   12 * 3_600_000,
   12 * 3_600_000,
 ]
+
+const longestQuietMs = 24 * 3_600_000
 
 const attempted = Metric.counter("hearth.alert.deliveries", {
   attributes: { unit: "{delivery}" },
@@ -485,13 +515,23 @@ const attempted = Metric.counter("hearth.alert.deliveries", {
 export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
   function* () {
     const database = yield* Database
+    const now = yield* Clock.currentTimeMillis
     const rows = yield* database.queryRows<DeliveryRow>(
       "alertChannels.due",
       `SELECT channel_id, alert_id, kind, content, outcome, sent, message_id,
               revision, attempts
-         FROM ${deliveries()} WHERE due_at <= ?
-        ORDER BY due_at, alert_id LIMIT ${batchSize}`,
-      [yield* Clock.currentTimeMillis]
+         FROM (
+           SELECT delivery.*, ROW_NUMBER() OVER (
+                    PARTITION BY channel_id ORDER BY due_at, alert_id
+                  ) AS turn
+             FROM ${deliveries()} delivery
+             JOIN ${channels()} channel ON channel.id = delivery.channel_id
+            WHERE due_at <= ?
+              AND (channel.quiet_until IS NULL OR channel.quiet_until <= ?)
+         ) due
+        WHERE turn <= ${channelTurn}
+        ORDER BY channel_id, turn`,
+      [now, now]
     )
     if (!rows.length) return
     const ids = [...new Set(rows.map((row) => row.channel_id))]
@@ -508,15 +548,6 @@ export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
       ),
       loadMentions(ids),
     ])
-    // One deleted just as an alert opened: what was queued for it would stay due.
-    const gone = ids.filter((id) => !targets.some((target) => target.id === id))
-    if (gone.length)
-      yield* database.execute(
-        "alertChannels.forgetDeleted",
-        `DELETE FROM ${deliveries()}
-          WHERE channel_id IN (${gone.map(() => "?").join(", ")})`,
-        gone
-      )
     const relayNames = new Map(relays.map(({ id, name }) => [id, name]))
     yield* Effect.forEach(
       targets,
@@ -527,7 +558,7 @@ export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
           relayNames,
           mentions.get(target.id) ?? noMentions
         ),
-      { concurrency: 4, discard: true }
+      { concurrency: 16, discard: true }
     )
     publishAlertChannelChange()
   }
@@ -566,8 +597,7 @@ const deliverTo = Effect.fnUntraced(function* (
     // only worth showing once waiting as asked didn't help.
     if (failure.problem !== "rate-limited" || row.attempts)
       yield* recordFailure(channel.id, failure)
-    // Nothing goes there again until a test gets through.
-    if (failure.problem === "deleted") return yield* forgetChannel(channel.id)
+    if (failure.problem === "deleted") return
     // What's wrong with one message needn't be wrong with the next, but what
     // the service can't take now it can't take from any of them.
     if (yield* retryLater(row, failure)) return
@@ -660,15 +690,6 @@ const forget = Effect.fnUntraced(function* (row: DeliveryRow) {
   )
 })
 
-const forgetChannel = Effect.fnUntraced(function* (id: string) {
-  const database = yield* Database
-  yield* database.execute(
-    "alertChannels.forgetChannel",
-    `DELETE FROM ${deliveries()} WHERE channel_id = ?`,
-    [id]
-  )
-})
-
 // Answers whether to leave the whole channel alone until then.
 const retryLater = Effect.fnUntraced(function* (
   row: DeliveryRow,
@@ -691,22 +712,32 @@ const retryLater = Effect.fnUntraced(function* (
     )
     return false
   }
-  const at =
-    (yield* Clock.currentTimeMillis) + Math.max(wait, failure.retryAfterMs ?? 0)
-  yield* database.transaction("alertChannels.retry", (tx) =>
-    Effect.gen(function* () {
-      yield* tx.execute(
-        `UPDATE ${deliveries()} SET attempts = attempts + 1
+  const now = yield* Clock.currentTimeMillis
+  const at = now + wait
+  const asked = Math.min(failure.retryAfterMs ?? 0, longestQuietMs)
+  yield* database
+    .transaction("alertChannels.retry", (tx) =>
+      Effect.gen(function* () {
+        // Alerts that open meanwhile wait too when the service asked for it, but
+        // not for Kiln's own guess, as it may be back by then.
+        if (asked)
+          yield* tx.execute(
+            `UPDATE ${channels()} SET quiet_until = ? WHERE id = ?`,
+            [now + asked, row.channel_id]
+          )
+        yield* tx.execute(
+          `UPDATE ${deliveries()} SET attempts = attempts + 1
           WHERE channel_id = ? AND alert_id = ? AND revision = ?`,
-        [row.channel_id, row.alert_id, row.revision]
-      )
-      yield* tx.execute(
-        `UPDATE ${deliveries()} SET due_at = ?
+          [row.channel_id, row.alert_id, row.revision]
+        )
+        yield* tx.execute(
+          `UPDATE ${deliveries()} SET due_at = ?
           WHERE channel_id = ? AND due_at < ?`,
-        [at, row.channel_id, at]
-      )
-    })
-  )
+          [at, row.channel_id, at]
+        )
+      })
+    )
+    .pipe(retryDeadlocks)
   return true
 })
 
@@ -716,7 +747,7 @@ const recordSent = Effect.fnUntraced(function* (id: string) {
     "alertChannels.sent",
     `UPDATE ${channels()}
         SET last_sent_at = ?, problem = NULL, failure = NULL, failed_at = NULL
-      WHERE id = ?`,
+      WHERE id = ? AND NOT (${isGone})`,
     [yield* Clock.currentTimeMillis, id]
   )
 })
@@ -726,12 +757,23 @@ const recordFailure = Effect.fnUntraced(function* (
   { message, problem }: AlertChannelError
 ) {
   const database = yield* Database
-  yield* database.execute(
-    "alertChannels.failed",
-    `UPDATE ${channels()} SET problem = ?, failure = ?, failed_at = ?
-      WHERE id = ?`,
-    [problem, message.slice(0, 500), yield* Clock.currentTimeMillis, id]
-  )
+  const now = yield* Clock.currentTimeMillis
+  yield* database
+    .transaction("alertChannels.failed", (tx) =>
+      Effect.gen(function* () {
+        yield* tx.execute(
+          `UPDATE ${channels()} SET problem = ?, failure = ?, failed_at = ?
+          WHERE id = ? AND NOT (${isGone})`,
+          [problem, message.slice(0, 500), now, id]
+        )
+        if (problem === "deleted")
+          yield* tx.execute(
+            `DELETE FROM ${deliveries()} WHERE channel_id = ?`,
+            [id]
+          )
+      })
+    )
+    .pipe(retryDeadlocks)
 })
 
 function storedAlert({ content, kind }: DeliveryRow): AlertContent | null {

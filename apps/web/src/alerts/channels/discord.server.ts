@@ -474,10 +474,16 @@ const submit = Effect.fnUntraced(function* (
       ),
     })
   })
-  const answer = yield* attempt(true)
   // Discord refuses the whole message over a button to a host without a dot,
-  // such as http://kiln:3000. An alert matters more than how its links look.
-  return answer.status === 400 &&
+  // such as http://kiln:3000.
+  const buttons = card.links.every(({ url }) =>
+    new URL(url).hostname.includes(".")
+  )
+  const answer = yield* attempt(buttons)
+  // Or to one it doesn't like for another reason. An alert matters more than
+  // how its links look.
+  return buttons &&
+    answer.status === 400 &&
     read(answer).code !== UNKNOWN_CHANNEL &&
     card.links.length
     ? yield* attempt(false)

@@ -1,12 +1,13 @@
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import type { Migration } from "@/effect/migrations"
-import { databaseTable } from "@/lib/database-config"
+import { databaseTable, databaseTableName } from "@/lib/database-config"
 
 // Where alerts are sent for everyone who's there, each address encrypted, and
 // what each channel was sent, or still has to be, of the alerts that are open.
 // A mention is a role or person in Discord, saved once for every channel.
-// `address_hash` keeps one address from being added twice. A delivery holds
+// `address_hash` keeps one address from being added twice, and `quiet_until` is
+// how long its service asked to be left alone. A delivery holds
 // what to say itself, so an alert deleted meanwhile can still be closed there.
 export const alertChannels: Migration = {
   id: 144,
@@ -20,6 +21,7 @@ export const alertChannels: Migration = {
       scope enum('instance','kiln') NULL,
       address_ciphertext mediumtext NOT NULL,
       address_hash char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      quiet_until bigint unsigned NULL,
       last_sent_at bigint unsigned NULL,
       problem varchar(32) CHARACTER SET ascii COLLATE ascii_bin NULL,
       failure varchar(500) NULL,
@@ -42,7 +44,8 @@ export const alertChannels: Migration = {
       due_at bigint unsigned NULL,
       PRIMARY KEY (channel_id, alert_id),
       KEY kiln_alert_delivery_alert_idx (alert_id),
-      KEY kiln_alert_delivery_due_idx (due_at)
+      CONSTRAINT ${databaseTableName("alert_delivery")}_channel_fk FOREIGN KEY (channel_id)
+        REFERENCES ${databaseTable("alert_channel")} (id) ON DELETE CASCADE
     )`)
     yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${databaseTable("alert_mention")} (
       id varchar(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -56,7 +59,11 @@ export const alertChannels: Migration = {
       severity enum('critical','warning') NOT NULL,
       mention_id varchar(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       PRIMARY KEY (channel_id, severity, mention_id),
-      KEY kiln_alert_channel_mention_idx (mention_id)
+      KEY kiln_alert_channel_mention_idx (mention_id),
+      CONSTRAINT ${databaseTableName("alert_channel_mention")}_channel_fk FOREIGN KEY (channel_id)
+        REFERENCES ${databaseTable("alert_channel")} (id) ON DELETE CASCADE,
+      CONSTRAINT ${databaseTableName("alert_channel_mention")}_mention_fk FOREIGN KEY (mention_id)
+        REFERENCES ${databaseTable("alert_mention")} (id) ON DELETE CASCADE
     )`)
   }),
 }
