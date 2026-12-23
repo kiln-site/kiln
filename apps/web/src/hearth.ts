@@ -97,6 +97,7 @@ import { startRelayMetrics, stopRelayMetrics } from "./lib/relay-metrics"
 import { relayPassthroughUsages } from "./lib/relay-passthrough-limits.server"
 import { realtimeSubscriptions } from "./lib/realtime-source.server"
 import { requestRateLimitKeys } from "./lib/request-rate-limit"
+import { withSecurityHeaders } from "./lib/security-headers"
 import { brickIconsCached } from "./lib/brick-catalog-source.server"
 import { waitingRelayTunnels } from "./lib/relay-tunnel.server"
 import { stopScheduleDeliveries } from "./server/schedule-deployment.server"
@@ -292,7 +293,7 @@ export function shutdownHearth(): Promise<void> {
 }
 
 export default createServerEntry({
-  fetch(request: Request) {
-    return handleStartRequest(request)
+  async fetch(request: Request) {
+    return withSecurityHeaders(request, await handleStartRequest(request))
   },
 })

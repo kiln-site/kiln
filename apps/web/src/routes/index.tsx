@@ -82,6 +82,8 @@ export const Route = createFileRoute("/")({
       },
     ],
   }),
+  // A setup link's code is in the page.
+  headers: () => ({ "Cache-Control": "no-store" }),
   component: LoginRoute,
 })
 

@@ -10,6 +10,7 @@ export const Route = createFileRoute("/reset-password")({
     token: z.string().optional(),
   }),
   head: () => ({ meta: [{ title: pageTitle("Reset Password") }] }),
+  headers: () => ({ "Cache-Control": "no-store" }),
   component: ResetPasswordRoute,
 })
 
