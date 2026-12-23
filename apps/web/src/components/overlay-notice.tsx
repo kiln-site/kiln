@@ -1,11 +1,19 @@
 import * as React from "react"
 import { LoaderCircle, X } from "lucide-react"
 
+import { useElapsed } from "@/components/use-elapsed"
+
+// Consoles and terminals reconnect after about 0.5 s, then 1.5 s, then 3.5 s.
+// Waiting past the second try means a notice that shows also stays a while.
+const LOADING_DELAY_MS = 2_000
+
 /**
  * A short notice floating over the top of a live view (console output, a
- * terminal), so it never shifts the content below it. Closing it hides it for
- * as long as it stays mounted, so give each kind of notice its own `key`;
- * `onDismiss` is for remembering that longer.
+ * terminal), so it never shifts the content below it. A warning says the view
+ * isn't working right now, so it stays until that ends. Info can be closed,
+ * which hides it for as long as it stays mounted: give each kind of notice its
+ * own `key`, and use `onDismiss` to remember it longer. A `loading` one only
+ * shows once the wait is long enough to be worth saying.
  */
 export function OverlayNotice({
   icon,
@@ -21,7 +29,8 @@ export function OverlayNotice({
   tone?: "info" | "warning"
 }) {
   const [dismissed, setDismissed] = React.useState(false)
-  if (dismissed) return null
+  const due = useElapsed(loading ? LOADING_DELAY_MS : 0)
+  if (dismissed || !due) return null
   return (
     <div className="pointer-events-none absolute top-3 left-1/2 z-20 max-w-[calc(100%-2rem)] -translate-x-1/2">
       <div
@@ -38,17 +47,19 @@ export function OverlayNotice({
           icon
         )}
         <span className="min-w-0 truncate">{message}</span>
-        <button
-          type="button"
-          aria-label="Dismiss"
-          className="pointer-events-auto relative -mr-1 ml-0.5 shrink-0 text-current/60 after:absolute after:-inset-2 hover:text-current"
-          onClick={() => {
-            setDismissed(true)
-            onDismiss?.()
-          }}
-        >
-          <X className="size-3" />
-        </button>
+        {tone === "info" ? (
+          <button
+            type="button"
+            aria-label="Dismiss"
+            className="pointer-events-auto relative -mr-1 ml-0.5 shrink-0 text-current/60 after:absolute after:-inset-2 hover:text-current"
+            onClick={() => {
+              setDismissed(true)
+              onDismiss?.()
+            }}
+          >
+            <X className="size-3" />
+          </button>
+        ) : null}
       </div>
     </div>
   )

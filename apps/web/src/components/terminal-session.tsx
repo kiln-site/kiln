@@ -13,7 +13,7 @@ import {
   terminalCursor,
 } from "@workspace/contracts/terminal"
 import type {
-  TerminalControl as SessionControl,
+  TerminalControl,
   TerminalEnd,
   TerminalTarget,
 } from "@workspace/contracts"
@@ -44,6 +44,7 @@ import {
 import { showToast } from "@workspace/ui/components/sonner"
 
 import { OverlayNotice } from "@/components/overlay-notice"
+import { useElapsed } from "@/components/use-elapsed"
 import { WorkspaceToolbarTooltip } from "@/components/workspace-toolbar-tooltip"
 import { ensuringPromise, forkPromise, recoverPromise } from "@/effect/promise"
 import {
@@ -102,11 +103,6 @@ type TerminalStatus =
 type SessionNotice =
   | { kind: "previous"; ended: TerminalEnd }
   | { kind: "relay-restarted" }
-
-// Whether this page is the one in control of the session: it sets the size
-// and is the one typed in. Only one of the person's pages is at a time.
-// "claiming" is this page taking control, until the Relay confirms it.
-type TerminalControl = SessionControl | "claiming"
 
 interface TerminalSize {
   cols: number
@@ -455,7 +451,7 @@ function TerminalNotice({
     )
   }
   // Still active elsewhere until the Relay confirms this tab took over.
-  if (control === "other" || control === "claiming") {
+  if (control === "other") {
     return (
       <OverlayNotice
         key="other"
@@ -500,14 +496,7 @@ function TerminalOverlay({
   status: TerminalStatus
 }) {
   if (status.kind === "connecting") {
-    return (
-      <div className="pointer-events-none absolute inset-0 grid place-items-center">
-        <span className="type-meta flex items-center gap-2 text-muted-foreground">
-          <LoaderCircle className="size-3.5 animate-spin" />
-          Opening your session…
-        </span>
-      </div>
-    )
+    return <OpeningSession />
   }
   if (
     status.kind !== "ended" &&
@@ -553,6 +542,19 @@ function TerminalOverlay({
           {action}
         </Button>
       </div>
+    </div>
+  )
+}
+
+// Most sessions open before this is worth saying.
+function OpeningSession() {
+  if (!useElapsed(500)) return null
+  return (
+    <div className="pointer-events-none absolute inset-0 grid place-items-center">
+      <span className="type-meta flex items-center gap-2 text-muted-foreground">
+        <LoaderCircle className="size-3.5 animate-spin" />
+        Opening your session…
+      </span>
     </div>
   )
 }
@@ -830,7 +832,7 @@ class TerminalConnection {
   // may be stale.
   #resizedDuringClaim = false
   #claimRequests = 0
-  #reported: SessionControl = "none"
+  #reported: TerminalControl = "none"
   // The last state change this page has seen.
   #seq = 0
   #shownControl: TerminalControl = "none"
@@ -955,7 +957,7 @@ class TerminalConnection {
   }
 
   // Records who the Relay says is in control as of state change `seq`.
-  #report(control: SessionControl, seq: number) {
+  #report(control: TerminalControl, seq: number) {
     this.#reported = control
     this.#seq = seq
     this.#settleClaim()
@@ -977,8 +979,9 @@ class TerminalConnection {
     if (resized && this.#reported === "self") this.claim()
   }
 
+  // While this page takes control, whoever had it is no longer worth saying.
   #showControl() {
-    const control: TerminalControl = this.#claim ? "claiming" : this.#reported
+    const control = this.#claim ? "none" : this.#reported
     if (control === this.#shownControl) return
     this.#shownControl = control
     this.#events.onControl(control)

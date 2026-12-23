@@ -33,8 +33,9 @@ export const ConsoleConnectionNotice = React.memo(
       )
     }
     return (
-      <TryingNotice
+      <OverlayNotice
         key="trying"
+        loading
         message={
           connection === "reconnecting" ? "Reconnecting…" : "Connecting…"
         }
@@ -62,16 +63,6 @@ function FallbackNotice({ relayId }: { relayId: string }) {
       }
     />
   )
-}
-
-// Most connections are made before this is worth saying.
-function TryingNotice({ message }: { message: string }) {
-  const [visible, setVisible] = React.useState(false)
-  React.useEffect(() => {
-    const timer = window.setTimeout(() => setVisible(true), 500)
-    return () => window.clearTimeout(timer)
-  }, [])
-  return visible ? <OverlayNotice loading message={message} /> : null
 }
 
 const fallbackIcon = <Route className="size-3 shrink-0" />
