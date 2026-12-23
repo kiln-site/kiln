@@ -181,7 +181,9 @@ export const addAlertChannelEffect = Effect.fn("alertChannels.add")(function* (
     })
   const connected = yield* connector.connect(read.url)
   const now = yield* Clock.currentTimeMillis
+  const { refusal } = connected
   const saved: AddedAlertChannel = {
+    accepted: !refusal,
     id,
     name: (name || connected.name).slice(0, 100),
     signingSecret: connected.signingSecret,
@@ -200,8 +202,19 @@ export const addAlertChannelEffect = Effect.fn("alertChannels.add")(function* (
        (id, type, name, scope, address_ciphertext, address_hash, last_sent_at,
         created_by, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, read.type, saved.name, scope, sealed, hash, now, userId, now]
+    [
+      id,
+      read.type,
+      saved.name,
+      scope,
+      sealed,
+      hash,
+      refusal ? null : now,
+      userId,
+      now,
+    ]
   )
+  if (refusal) yield* recordFailure(id, refusal)
   return saved
 })
 

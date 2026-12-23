@@ -165,6 +165,8 @@ export interface AlertChannelList {
 }
 
 export interface AddedAlertChannel {
+  /** Whether it took the first message, or needs its signing secret first. */
+  accepted: boolean
   id: string
   name: string
   /** What signs a webhook's requests, shown this once. */

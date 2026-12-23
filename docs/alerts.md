@@ -182,4 +182,6 @@ full what happened and what to do, on hover and when the channel is opened.
   on what it sends, which the
   [public guide](../apps/marketing/content/notifications.md) documents, so only
   add to it. It reaches public HTTPS addresses only, like everything Hearth
-  opens for someone (`lib/public-https.server.ts`).
+  opens for someone (`lib/public-https.server.ts`). One that checks signatures
+  refuses the hello, as it doesn't have the secret yet, so it's added anyway and
+  shows that failure until something gets through.

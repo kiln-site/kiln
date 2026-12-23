@@ -62,13 +62,15 @@ export interface AlertConnector<Address = unknown> {
   readonly identity: (url: URL) => string
   /**
    * Reaches a pasted address, saying hello there, so one that's saved is
-   * known to work.
+   * known to work, or to need its signing secret first.
    */
   readonly connect: (url: URL) => Effect.Effect<
     {
       readonly address: Address
       /** What the service calls it. */
       readonly name: string
+      /** Why it takes nothing until it's given the signing secret. */
+      readonly refusal: AlertChannelError | null
       readonly signingSecret: string | null
     },
     AlertChannelError

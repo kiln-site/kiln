@@ -528,6 +528,7 @@ export const discordConnector: AlertConnector<Address> = {
     return {
       address,
       name: name && !unnamed.has(name) ? name : "Discord",
+      refusal: null,
       signingSecret: null,
     }
   }),

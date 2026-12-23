@@ -75,7 +75,11 @@ export function AddAlertChannelDialog({ onClose }: { onClose: () => void }) {
   const pending = add.isPending
   if (add.data?.signingSecret)
     return (
-      <SigningSecretDialog secret={add.data.signingSecret} onClose={onClose} />
+      <SigningSecretDialog
+        accepted={add.data.accepted}
+        secret={add.data.signingSecret}
+        onClose={onClose}
+      />
     )
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && onClose()}>
@@ -83,7 +87,7 @@ export function AddAlertChannelDialog({ onClose }: { onClose: () => void }) {
         <DialogHeader>
           <DialogTitle>Add channel</DialogTitle>
           <DialogDescription>
-            Alerts are posted there as they open and resolve.
+            Everyone there sees alerts, whatever their Kiln access.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -197,9 +201,11 @@ function DiscordSteps() {
 }
 
 function SigningSecretDialog({
+  accepted,
   onClose,
   secret,
 }: {
+  accepted: boolean
   onClose: () => void
   secret: string
 }) {
@@ -207,7 +213,9 @@ function SigningSecretDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Webhook connected</DialogTitle>
+          <DialogTitle>
+            {accepted ? "Webhook connected" : "Webhook added"}
+          </DialogTitle>
           <DialogDescription>
             Copy its signing secret now. It’s shown only once.
           </DialogDescription>
@@ -224,7 +232,9 @@ function SigningSecretDialog({
                 />
               </div>
               <p className="text-xs leading-4.5 text-muted-foreground">
-                Verify alerts with it, using any Standard Webhooks library.
+                {accepted
+                  ? "Verify alerts with it, using any Standard Webhooks library."
+                  : "The first message was refused. Set this secret there, then choose Send test."}
               </p>
             </div>
           </div>

@@ -36,7 +36,7 @@ interface WebhookEvent {
   readonly type: "alert.opened" | "alert.resolved" | "webhook.test"
 }
 
-const deliver = Effect.fnUntraced(function* (
+const post = Effect.fnUntraced(function* (
   { secret, url: address }: Address,
   { data, id, timestamp, type }: WebhookEvent
 ) {
@@ -63,24 +63,38 @@ const deliver = Effect.fnUntraced(function* (
     method: "POST",
     url,
   })
-  if (answer.status >= 200 && answer.status < 300) return
-  return yield* AlertChannelError.make({
-    message: `${url.hostname} answered HTTP ${answer.status}.`,
-    // Gone, which is how it says it wants no more.
-    permanent: answer.status === 410,
-    problem: problemOf(answer),
-    retryAfterMs: retryAfterMs(answer),
-  })
+  if (answer.status >= 200 && answer.status < 300) return null
+  return {
+    error: AlertChannelError.make({
+      message: `${url.hostname} answered HTTP ${answer.status}.`,
+      // Gone, which is how it says it wants no more.
+      permanent: answer.status === 410,
+      problem: problemOf(answer),
+      retryAfterMs: retryAfterMs(answer),
+    }),
+    status: answer.status,
+  }
 })
 
-const test = Effect.fnUntraced(function* (address: Address) {
-  yield* deliver(address, {
+/** How a service that checks signatures answers one it can't verify. */
+const unverified: ReadonlySet<number> = new Set([400, 401, 403])
+
+const deliver = Effect.fnUntraced(function* (
+  address: Address,
+  event: WebhookEvent
+) {
+  const refusal = yield* post(address, event)
+  if (refusal) return yield* refusal.error
+})
+
+const testEvent = Clock.currentTimeMillis.pipe(
+  Effect.map((timestamp): WebhookEvent => ({
     data: { url: new URL("/monitoring/alerts", kilnPublicUrl()).toString() },
     id: `test_${randomUUID()}`,
-    timestamp: yield* Clock.currentTimeMillis,
+    timestamp,
     type: "webhook.test",
-  })
-})
+  }))
+)
 
 function alertEvent({ alert, outcome, relayName }: AlertReport): WebhookEvent {
   const { detail, subject, title } = alertTitle(alert)
@@ -122,10 +136,18 @@ export const webhookConnector: AlertConnector<Address> = {
   connect: Effect.fnUntraced(function* (url) {
     const secret = `${SECRET_PREFIX}${randomBytes(32).toString("base64")}`
     const address = { secret, url: url.toString() }
-    yield* test(address)
-    return { address, name: url.hostname, signingSecret: secret }
+    const refusal = yield* post(address, yield* testEvent)
+    // It can't check a signature before someone gives it the secret.
+    if (refusal && !unverified.has(refusal.status)) return yield* refusal.error
+    return {
+      address,
+      name: url.hostname,
+      refusal: refusal?.error ?? null,
+      signingSecret: secret,
+    }
   }),
-  test,
+  test: (address) =>
+    testEvent.pipe(Effect.flatMap((event) => deliver(address, event))),
   send: (address, report) =>
     deliver(address, alertEvent(report)).pipe(Effect.as(null)),
 }

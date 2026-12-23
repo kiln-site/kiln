@@ -60,7 +60,7 @@ The page shows whether the heartbeat arrives. If you run the monitor yourself, k
 
 ## Send alerts to Discord
 
-Platform admins can post alerts to a Discord channel, for everyone there:
+Platform admins can post alerts to a Discord channel. Everyone there sees them, whatever their access in Kiln:
 
 1. In Discord, open **Edit Channel → Integrations → Webhooks**, select **New Webhook**, then **Copy Webhook URL**.
 2. In Kiln, open **Monitoring → Alerts**, select **Add channel** and paste it.
@@ -108,7 +108,7 @@ Paste any other HTTPS address in **Add channel** and Kiln posts alerts there as 
 - `outcome` is `recovered`, or `ended` when it no longer applies, such as after you stop or delete the instance.
 - `resource` and `relay` are `null` when the alert isn't about one.
 
-Requests are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can verify them with the signing secret Kiln shows once, when you add the channel. Answer with any `2xx` status within 15 seconds. Kiln tries again for about a day and a half, with the same `webhook-id`, and stops if you answer `410`.
+Requests are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can verify them with the signing secret Kiln shows once, when you add the channel. A service that already checks signatures refuses the first message: set the secret there, then select **Send test**. Answer with any `2xx` status within 15 seconds. Kiln tries again for about a day and a half, with the same `webhook-id`, and stops if you answer `410`.
 
 ## Read the inbox
 
