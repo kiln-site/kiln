@@ -67,6 +67,7 @@ import {
   type RelayDockerPolicy,
 } from "./relay-settings.js"
 import { appGitHubBuildSchema, appSourceTypeSchema } from "./app-sources.js"
+import { registryLoginsSchema } from "./registry-logins.js"
 import { appMountsSchema } from "./app-mounts.js"
 import {
   relayInstanceWebRouteIdSchema,
@@ -135,6 +136,7 @@ export * from "./relay-streams.js"
 export * from "./relay-settings.js"
 export * from "./app-mounts.js"
 export * from "./app-sources.js"
+export * from "./registry-logins.js"
 export * from "./relay-files.js"
 export * from "./relay-web-routes.js"
 export * from "./terminal.js"
@@ -1172,6 +1174,8 @@ export const relayDeployAppSchema = z
     name: appNameSchema,
     // Build every layer afresh, ignoring Docker's build cache.
     noCache: z.boolean().optional(),
+    // The registry logins the App uses, for this deployment only.
+    registryLogins: registryLoginsSchema.optional(),
   })
   .strict()
 
@@ -1236,6 +1240,8 @@ export const relayInstanceImageCheckSchema = z
             // since it deployed. A game server and a database run what
             // their container was made from, which the Relay reads itself.
             image: z.string().trim().min(1).max(512).optional(),
+            // An App's login for that image's registry, for this check only.
+            registryLogins: registryLoginsSchema.optional(),
           })
           .strict()
       )

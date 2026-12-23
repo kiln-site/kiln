@@ -29,6 +29,7 @@ import type {
   RelayCreateApp,
   RelayDeleteApp,
   RelayDeployApp,
+  RegistryLogin,
   RelayPowerAction,
   RelayInventoryLookup,
   RelayInventoryItem,
@@ -116,6 +117,7 @@ import { appLifecycleLocks } from "./operation-plans.js"
 import { provisioningStatus } from "./provisioning.js"
 import { containerExitedCleanly } from "./power-state.js"
 import { containerPower } from "./resource-power.js"
+import { registryLoginFor, withRegistryLogins } from "./registry-auth.js"
 import {
   checkOutRepository,
   checkoutDirectory,
@@ -1275,12 +1277,15 @@ export class AppDriver {
             config.sourceType === "compose" ||
             input.github?.build === "compose"
           ) {
-            declared = await this.#deployCompose(
-              input,
-              deployment,
-              host,
-              checkout,
-              mounts
+            declared = await this.#withRegistryLogins(input, (registryLogin) =>
+              this.#deployCompose(
+                input,
+                deployment,
+                host,
+                checkout,
+                mounts,
+                registryLogin
+              )
             )
           } else {
             // Before the image, so a port that's taken costs no build.
@@ -1299,7 +1304,15 @@ export class AppDriver {
                       )
                     : await traceRelayPromise(
                         "relay.apps.deployment.build",
-                        () => this.#buildImage(input, deployment, checkout)
+                        () =>
+                          this.#withRegistryLogins(input, (registryLogin) =>
+                            this.#buildImage(
+                              input,
+                              deployment,
+                              checkout,
+                              registryLogin
+                            )
+                          )
                       ).then(({ reference, imageId }) => {
                         builtImageId = imageId
                         return { labels: {}, reference }
@@ -1476,21 +1489,25 @@ export class AppDriver {
 
   /**
    * What each image app's tag names in its registry now, against the
-   * digest its container runs. Apps naming the same image share one lookup,
-   * and an app mid-deployment, or whose container runs another image than
+   * digest its container runs. Apps naming the same image and pulling it
+   * with the same login share one lookup, and an app mid-deployment, or whose container runs another image than
    * the one named, needs none. One that names no image, built from a
    * Dockerfile or run as a Compose project, has nothing to look up: it is
    * asked about for the Brick its containers say they were deployed from.
    */
   async checkImages(
-    apps: ReadonlyArray<{ appId: string; image: string | null }>,
+    apps: ReadonlyArray<{
+      appId: string
+      image: string | null
+      registryLogins?: ReadonlyArray<RegistryLogin> | undefined
+    }>,
     signal: AbortSignal
   ): Promise<Array<RelayInstanceImageCheckResult>> {
     const containers = await this.#containers(
       apps.map((app) => app.appId),
       signal
     )
-    const checks = apps.map(({ appId, image }) => {
+    const checks = apps.map(({ appId, image, registryLogins = [] }) => {
       const reference =
         image === null ? null : Result.try(() => parseImageReference(image))
       // The container serving the app: a deployment's replacement only
@@ -1518,23 +1535,28 @@ export class AppDriver {
         Result.isSuccess(reference) &&
         reference.success.digest === undefined &&
         sameImage(container.image, reference.success)
-          ? normalizedReference(reference.success)
+          ? imageLookup(
+              reference.success,
+              registryLoginFor(reference.success, registryLogins)
+            )
           : null
       return { appId, container, deploying, image, lookup, reference }
     })
-    const wanted = new Set(
-      checks.flatMap(({ lookup }) => (lookup === null ? [] : [lookup]))
+    const wanted = new Map(
+      checks.flatMap(({ lookup }) =>
+        lookup === null ? [] : [[lookup.key, lookup] as const]
+      )
     )
     const latest = new Map(
       await docker(
         Effect.forEach(
-          [...wanted],
-          (name) =>
+          [...wanted.values()],
+          ({ key, logins, name }) =>
             registryLookups
-              .withPermits(1)(this.#engine.distributionDigest(name))
+              .withPermits(1)(this.#engine.distributionDigest(name, logins))
               .pipe(
                 Effect.result,
-                Effect.map((result) => [name, result] as const)
+                Effect.map((result) => [key, result] as const)
               ),
           { concurrency: "unbounded" }
         ),
@@ -1581,7 +1603,7 @@ export class AppDriver {
           }
           // Its own lookup only: another app naming the same image says
           // nothing of what this one runs.
-          const found = lookup === null ? undefined : latest.get(lookup)
+          const found = lookup === null ? undefined : latest.get(lookup.key)
           if (!found) return { ...brick, id, status: "changed" }
           if (Result.isFailure(found)) {
             return {
@@ -1709,6 +1731,7 @@ export class AppDriver {
     const pull = (name: string) =>
       docker(
         this.#engine.pullImage(name, {
+          logins: input.registryLogins,
           onLine: (line) => this.#logOutput(input.appId, deployment, line),
           timeout: PULL_TIMEOUT_MS,
         }),
@@ -1723,7 +1746,7 @@ export class AppDriver {
     const digest =
       input.imageDigest ??
       (await docker(
-        this.#engine.distributionDigest(image).pipe(
+        this.#engine.distributionDigest(image, input.registryLogins).pipe(
           Effect.catch((cause) =>
             Effect.sync(() => {
               log(`Could not read ${image}'s digest: ${cause.reason}`, "warn")
@@ -1749,13 +1772,29 @@ export class AppDriver {
     }
   }
 
+  // Runs what builds and pulls through Docker's own tools with the App's
+  // registry logins, in the environment those read them from.
+  #withRegistryLogins<A>(
+    input: RelayDeployApp,
+    run: (registryLogin: Readonly<Record<string, string>>) => Promise<A>
+  ): Promise<A> {
+    return Effect.runPromise(
+      withRegistryLogins(
+        this.#config.dataDirectory,
+        input.registryLogins ?? [],
+        (environment) => promiseEffect(() => run(environment))
+      )
+    )
+  }
+
   // Builds a pasted Dockerfile with the app's data directory as the
   // context, so it can COPY files uploaded to the app, and a repository's
   // with the repository as its context.
   async #buildImage(
     input: RelayDeployApp,
     deployment: Deployment,
-    checkout: string | null
+    checkout: string | null,
+    registryLogin: Readonly<Record<string, string>>
   ) {
     const tag = `kiln-app-${physicalKey(input.appId)}:${deployment.id}`
     let dockerfile = this.#dockerfilePath(input.appId)
@@ -1801,7 +1840,7 @@ export class AppDriver {
       (line) => this.#logOutput(input.appId, deployment, progress(line)),
       // Docker's own builder, which loads the image into Docker.
       {
-        env: { ...process.env, BUILDX_BUILDER: "default" },
+        env: { ...process.env, ...registryLogin, BUILDX_BUILDER: "default" },
         signal: deployment.abort.signal,
         timeout: BUILD_TIMEOUT_MS,
       }
@@ -2216,7 +2255,8 @@ export class AppDriver {
     deployment: Deployment,
     host: string,
     checkout: string | null,
-    mounts: ReadonlyArray<ConfigMount>
+    mounts: ReadonlyArray<ConfigMount>,
+    registryLogin: Readonly<Record<string, string>>
   ) {
     const log = (text: string, level: RelayConsoleLevel = "info") =>
       this.#log(input.appId, deployment, text, level)
@@ -2256,6 +2296,8 @@ export class AppDriver {
       // For interpolating names in the Compose file, so it's what the App's
       // resources are named after (instance-keys.ts).
       KILN_APP_ID: physicalKey(input.appId),
+      // Last, so no variable of the App's takes its place.
+      ...registryLogin,
     }
     // The standalone Compose binary, which `docker compose` runs.
     const composeArguments = (project: string) => [
@@ -3664,6 +3706,20 @@ function composeLiteralLabels(
       value.replaceAll("$", "$$$$"),
     ])
   )
+}
+
+// One question for a registry: what an image's tag names, as `login` sees
+// it. Another login may see another answer, or none, so it is its own.
+function imageLookup(
+  reference: ImageReference,
+  login: RegistryLogin | undefined
+) {
+  const name = normalizedReference(reference)
+  return {
+    key: JSON.stringify([name, login?.username, login?.password]),
+    logins: login ? [login] : [],
+    name,
+  }
 }
 
 // What `docker-compose config` makes of a Compose file, interpolated and in

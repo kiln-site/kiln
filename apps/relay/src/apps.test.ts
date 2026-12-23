@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -418,6 +418,129 @@ describe("an App that follows a Brick", () => {
     expect(await revision(2)).toEqual({ revision: 2, source })
     // Detached: deployed since as its own, it says nothing of a Brick.
     expect(await revision(null)).toBeUndefined()
+  })
+})
+
+// Compose and buildx read their logins from a file. Two Apps deploying at once
+// must never read each other's, and none may be left on the Relay after.
+describe("an App's registry logins", () => {
+  const otherId = "e".repeat(12)
+  const login = (name: string) => ({
+    password: `${name}-secret`,
+    registry: "ghcr.io",
+    username: name,
+  })
+
+  async function relayLoggedIn(harness: RelayHarness) {
+    const directory = join(harness.config.dataDirectory, "docker-config")
+    await mkdir(directory)
+    await writeFile(
+      join(directory, "config.json"),
+      JSON.stringify({
+        auths: {
+          "https://ghcr.io/v2/": { auth: encoded("relay:relay-secret") },
+          "quay.io": { auth: encoded("quay:quay-secret") },
+        },
+        credsStore: "desktop",
+      })
+    )
+    vi.stubEnv("DOCKER_CONFIG", directory)
+  }
+  const encoded = (value: string) => Buffer.from(value).toString("base64")
+  const leftBehind = (harness: RelayHarness) =>
+    readdir(join(harness.config.dataDirectory, "registry-logins"))
+
+  it("gives each deployment its own, beside the Relay's for other registries", async () => {
+    const removeCompose = await composeConfigCommand()
+    const harness = await createdApp()
+    await harness.apps.create({ id: otherId, name: "Other" })
+    await relayLoggedIn(harness)
+    const compose = "services:\n  web:\n    image: nginx:alpine\n"
+
+    // Neither finishes its build before the other has its login too.
+    const build = fakeDocker.hold({ command: "buildx" })
+    const up = fakeDocker.hold({ command: "compose" })
+    useDeploymentClock()
+    await harness.apps.deploy({
+      ...deployment({
+        dockerfile: "FROM ghcr.io/first/base",
+        sourceType: "dockerfile",
+      }),
+      registryLogins: [login("first")],
+    })
+    await harness.apps.deploy({
+      ...deployment({ compose, sourceType: "compose" }, otherId),
+      registryLogins: [login("second")],
+    })
+    await Promise.all([build.reached, up.reached])
+    build.release()
+    up.release()
+    const apps = await settledDeployments(harness, [appId, otherId])
+
+    expect(apps.map((app) => app.deployment?.state)).toEqual([
+      "succeeded",
+      "succeeded",
+    ])
+    const quay = { "quay.io": "quay:quay-secret" }
+    expect(
+      fakeDocker.toolLogins.find(({ tool }) => tool === "buildx")?.logins
+    ).toEqual({ ...quay, "ghcr.io": "first:first-secret" })
+    expect(
+      fakeDocker.toolLogins.find(({ tool }) => tool === "compose")?.logins
+    ).toEqual({ ...quay, "ghcr.io": "second:second-secret" })
+    expect(await leftBehind(harness)).toEqual([])
+    await removeCompose()
+  })
+
+  it("leaves none behind when the deployment fails, nor in its log", async () => {
+    const harness = await createdApp()
+    fakeDocker.failNext({ command: "buildx" }, "denied")
+    useDeploymentClock()
+    await harness.apps.deploy({
+      ...deployment({
+        dockerfile: "FROM ghcr.io/first/base",
+        sourceType: "dockerfile",
+      }),
+      registryLogins: [login("first")],
+    })
+    const failed = await settledDeployment(harness)
+
+    expect(failed.deployment?.state).toBe("failed")
+    expect(await leftBehind(harness)).toEqual([])
+    const log = await harness.apps.readDeployment(appId, failed.deployment!.id)
+    expect(JSON.stringify([failed, log])).not.toContain("first-secret")
+  })
+
+  it("checks one image separately for Apps that log in differently", async () => {
+    const harness = await createdApp()
+    await harness.apps.create({ id: otherId, name: "Other" })
+    const image = "ghcr.io/kiln/private:1"
+    fakeDocker.images.set(image, {})
+    for (const [id, name] of [
+      [appId, "first"],
+      [otherId, "second"],
+    ] as const) {
+      useDeploymentClock()
+      await harness.apps.deploy({
+        ...deployment({ image }, id),
+        registryLogins: [login(name)],
+      })
+      await settledDeployment(harness, id)
+    }
+    // The registry lets only the first in.
+    fakeDocker.allowedLogins.set("ghcr.io", "first")
+
+    const checked = await harness.apps.checkImages(
+      [
+        { appId, image, registryLogins: [login("first")] },
+        { appId: otherId, image, registryLogins: [login("second")] },
+      ],
+      new AbortController().signal
+    )
+    expect(checked.map(({ id, status }) => [id, status])).toEqual([
+      [appId, "checked"],
+      [otherId, "error"],
+    ])
   })
 })
 
