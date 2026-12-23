@@ -57,7 +57,9 @@ Containers carry the commit they were built from in `kiln.app.commit`.
 
 With **Deploy on push**, each new commit on the branch deploys. GitHub
 delivers pushes to Hearth when `KILN_URL` is public; otherwise Hearth checks
-the branch every minute. Pushes queue like any other ask (see
+the branch every minute. It also checks every such app's branch as it
+starts, so a push made while it was being replaced still deploys, and so does
+an app that was behind its branch for another reason. Pushes queue like any other ask (see
 [How deployments queue](#how-deployments-queue)), so the newest commit
 deploys once. A push or poll for the branch head the app last tried
 deploys nothing, so a failing commit isn't retried every minute, and a
