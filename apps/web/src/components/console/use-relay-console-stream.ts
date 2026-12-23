@@ -452,8 +452,13 @@ export function useRelayConsoleStream(
                 } else if (event.type === "transport") {
                   activeTransport = event.transport
                   loadTiming?.markTransport(event.transport)
+                  // A retry looks the route up again. When that fails, a
+                  // Relay known to go through Hearth still hasn't fallen back.
                   commitSnapshot({
-                    fallbackRelayId: event.fallback ? relayId : null,
+                    fallbackRelayId:
+                      event.fallback && consoleTransport !== "hearth"
+                        ? relayId
+                        : null,
                   })
                 } else if (event.type === "ready") {
                   refreshRoute = false

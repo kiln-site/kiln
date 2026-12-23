@@ -13,7 +13,7 @@ import {
   terminalCursor,
 } from "@workspace/contracts/terminal"
 import type {
-  TerminalControl,
+  TerminalControl as SessionControl,
   TerminalEnd,
   TerminalTarget,
 } from "@workspace/contracts"
@@ -103,6 +103,11 @@ type TerminalStatus =
 type SessionNotice =
   | { kind: "previous"; ended: TerminalEnd }
   | { kind: "relay-restarted" }
+
+// Whether this page is the one in control of the session: it sets the size
+// and is the one typed in. Only one of the person's pages is at a time.
+// "claiming" is this page taking it from another, until the Relay confirms it.
+type TerminalControl = SessionControl | "claiming"
 
 interface TerminalSize {
   cols: number
@@ -450,7 +455,9 @@ function TerminalNotice({
       />
     )
   }
-  // Still active elsewhere until the Relay confirms this tab took over.
+  // About to say this tab is active: anything else would only flash.
+  if (control === "claiming") return null
+
   if (control === "other") {
     return (
       <OverlayNotice
@@ -546,9 +553,9 @@ function TerminalOverlay({
   )
 }
 
-// Most sessions open before this is worth saying.
+// Most sessions open before this is worth saying, some on the second try.
 function OpeningSession() {
-  if (!useElapsed(500)) return null
+  if (!useElapsed(1_000)) return null
   return (
     <div className="pointer-events-none absolute inset-0 grid place-items-center">
       <span className="type-meta flex items-center gap-2 text-muted-foreground">
@@ -832,7 +839,7 @@ class TerminalConnection {
   // may be stale.
   #resizedDuringClaim = false
   #claimRequests = 0
-  #reported: TerminalControl = "none"
+  #reported: SessionControl = "none"
   // The last state change this page has seen.
   #seq = 0
   #shownControl: TerminalControl = "none"
@@ -957,7 +964,7 @@ class TerminalConnection {
   }
 
   // Records who the Relay says is in control as of state change `seq`.
-  #report(control: TerminalControl, seq: number) {
+  #report(control: SessionControl, seq: number) {
     this.#reported = control
     this.#seq = seq
     this.#settleClaim()
@@ -979,9 +986,9 @@ class TerminalConnection {
     if (resized && this.#reported === "self") this.claim()
   }
 
-  // While this page takes control, whoever had it is no longer worth saying.
   #showControl() {
-    const control = this.#claim ? "none" : this.#reported
+    const control: TerminalControl =
+      this.#claim && this.#takingOver ? "claiming" : this.#reported
     if (control === this.#shownControl) return
     this.#shownControl = control
     this.#events.onControl(control)
