@@ -470,7 +470,10 @@ describe("an App's registry logins", () => {
     })
     await harness.apps.deploy({
       ...deployment({ compose, sourceType: "compose" }, otherId),
-      registryLogins: [login("second")],
+      registryLogins: [
+        login("second"),
+        { ...login("hub"), registry: "docker.io" },
+      ],
     })
     await Promise.all([build.reached, up.reached])
     build.release()
@@ -487,7 +490,13 @@ describe("an App's registry logins", () => {
     ).toEqual({ ...quay, "ghcr.io": "first:first-secret" })
     expect(
       fakeDocker.toolLogins.find(({ tool }) => tool === "compose")?.logins
-    ).toEqual({ ...quay, "ghcr.io": "second:second-secret" })
+    ).toEqual({
+      ...quay,
+      "ghcr.io": "second:second-secret",
+      // Under each name an image can reach Docker Hub by.
+      "https://index.docker.io/v1/": "hub:hub-secret",
+      "registry-1.docker.io": "hub:hub-secret",
+    })
     expect(await leftBehind(harness)).toEqual([])
     await removeCompose()
   })

@@ -196,15 +196,20 @@ function configWithLogins(
       ...Object.entries(Predicate.isObject(auths) ? auths : {}).filter(
         ([server]) => !registries.has(registryHost(server))
       ),
-      ...logins.map(({ password, registry, username }) => [
-        registryServer(registry),
-        {
-          auth: Buffer.from(`${username}:${password}`).toString("base64"),
-        },
-      ]),
+      ...logins.flatMap(({ password, registry, username }) => {
+        const auth = Buffer.from(`${username}:${password}`).toString("base64")
+        return configServers(registry).map((server) => [server, { auth }])
+      }),
     ]),
   }
 }
+
+// The keys Docker looks a registry's login up by. An image can name Docker
+// Hub's own host, which it doesn't take for Docker Hub.
+const configServers = (registry: string) =>
+  registry === DOCKER_HUB
+    ? [DOCKER_HUB_SERVER, "registry-1.docker.io"]
+    : [registry]
 
 function registryServer(domain: string): string {
   return registryHost(domain) === DOCKER_HUB ? DOCKER_HUB_SERVER : domain
