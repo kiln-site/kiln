@@ -33,6 +33,7 @@ import { forkAppEffect, forkAppWorker, runAppEffect } from "@/effect/runtime"
 import type { AlertSubject } from "@/lib/alerts"
 import { kilnPublicUrl } from "@/lib/environment"
 import { kilnOutageTitles } from "@/lib/notification-text"
+import { kilnOutageTag } from "@/lib/notifications"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { outsideOperation } from "@/operations/current"
 import { exclusive, kilnWatchKey } from "@/operations/lanes"
@@ -245,7 +246,12 @@ const seal = (
   const message = (kind: KilnOutageKind, body: string) =>
     sealPush(
       device,
-      { body, title: kilnOutageTitles[kind], url: alertUrl },
+      {
+        body,
+        tag: kilnOutageTag,
+        title: kilnOutageTitles[kind],
+        url: alertUrl,
+      },
       vapid
     )
   return {
@@ -634,6 +640,8 @@ const test = operation<void>()({
                       device,
                       {
                         body: `${relay.name} can tell you when Kiln is down.`,
+                        // Its own, so it doesn't replace a real one.
+                        tag: "kiln-watch-test",
                         title: "This is a test",
                         url: "/kiln/settings",
                       },
@@ -646,7 +654,7 @@ const test = operation<void>()({
               )
             )
           ).pipe(
-            Effect.map(({ delivered }) => delivered > 0),
+            Effect.map(({ delivered }) => delivered === devices.length),
             Effect.orElseSucceed(() => false),
             Effect.map((delivered) => ({ delivered, name: relay.name }))
           ),

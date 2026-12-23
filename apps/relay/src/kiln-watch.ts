@@ -51,6 +51,8 @@ type Ordered = z.infer<typeof orderedSchema>
 
 // Written only by the Relay's own looks.
 const seenSchema = z.object({
+  /** What it saw of another installation's Kiln says nothing of this one. */
+  installationId: z.string(),
   /** The address that has answered, or null. */
   known: z.string().nullable(),
   last: kilnOutageSchema.nullable(),
@@ -70,7 +72,13 @@ const seenSchema = z.object({
 })
 type Seen = z.infer<typeof seenSchema>
 
-const nothingSeen: Seen = { known: null, last: null, told: [], trouble: null }
+const nothingSeen = (installationId: string): Seen => ({
+  installationId,
+  known: null,
+  last: null,
+  told: [],
+  trouble: null,
+})
 
 type Config = Pick<RelayConfig, "dataDirectory" | "installationId">
 
@@ -95,11 +103,11 @@ export class KilnWatch {
   /** Undefined until they're read from the Relay's data folder. */
   #ordered: Ordered | null | undefined
   #seen: Seen | undefined
-  #savedSeen = JSON.stringify(nothingSeen)
+  #savedSeen = ""
   #verdict: KilnVerdict | null = null
   #startedAt: number | null = null
   #lookedAt = 0
-  /** When Hearth last asked what this Relay sees. */
+  /** When Hearth last asked what this Relay sees, or had it watch. */
   #askedAt: number | null = null
 
   constructor(config: Config, options: KilnWatchOptions) {
@@ -117,6 +125,8 @@ export class KilnWatch {
     { self: this },
     function* (this: KilnWatch, input: RelayKilnWatchWrite) {
       yield* this.#ours(input.installationId)
+      // It ends a hold, and Hearth is yet to ask again.
+      this.#askedAt = yield* Clock.currentTimeMillis
       yield* this.#order({ ...input, quietUntil: 0 })
     }
   )
@@ -235,16 +245,17 @@ export class KilnWatch {
         verdict.kind === "unreachable" &&
         this.#askedAt !== null &&
         now - this.#askedAt < HEARTH_ASKED_MS
+      // Read again: Hearth may have said it's stopping meanwhile.
+      const quietUntil = Math.max(
+        (yield* this.#readOrdered())?.quietUntil ?? 0,
+        this.#startedAt + STARTING_MS
+      )
       const before: KilnWatchProgress = seen
       const after = followKiln({
         newId: randomUUID,
         now,
         progress: before,
-        // Read again: Hearth may have said it's stopping meanwhile.
-        quietUntil: Math.max(
-          (yield* this.#readOrdered())?.quietUntil ?? 0,
-          this.#startedAt + STARTING_MS
-        ),
+        quietUntil,
         verdict: leftToHearth ? { ...verdict, certain: false } : verdict,
       })
       seen = {
@@ -264,7 +275,9 @@ export class KilnWatch {
       }
       // Before anything is sent, so a Relay that stops meanwhile goes on.
       yield* this.#keepSeen(seen)
-      if (telling && !leftToHearth) yield* this.#tell(watch, seen, now)
+      // An outage Hearth knew of already may go on while it restarts.
+      if (telling && !leftToHearth && now >= quietUntil)
+        yield* this.#tell(watch, seen, now)
     })
   }
 
@@ -357,10 +370,17 @@ export class KilnWatch {
 
   #readSeen(): Effect.Effect<Seen> {
     return Effect.gen({ self: this }, function* () {
-      if (this.#seen) return this.#seen
+      // A Relay can be given to another installation while it runs.
+      const installationId = this.#config.installationId ?? ""
+      if (this.#seen?.installationId === installationId) return this.#seen
       const saved = yield* readSaved(this.#seenPath, seenSchema)
-      if (saved) this.#savedSeen = JSON.stringify(saved)
-      return (this.#seen ??= saved ?? nothingSeen)
+      const ours = saved?.installationId === installationId ? saved : null
+      if (this.#seen) {
+        this.#verdict = null
+        this.#askedAt = null
+      }
+      this.#savedSeen = ours ? JSON.stringify(ours) : ""
+      return (this.#seen = ours ?? nothingSeen(installationId))
     })
   }
 }

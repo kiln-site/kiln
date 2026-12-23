@@ -44,7 +44,7 @@ export const KilnWatchSection = React.memo(function KilnWatchSection() {
       failed.length > 0
         ? {
             type: "error",
-            message: `${failed.join(", ")} couldn't send to ${yours}`,
+            message: `${failed.join(", ")} couldn't send to ${devices === 1 ? yours : `all ${devices} of your devices`}`,
           }
         : {
             type: "success",

@@ -125,15 +125,16 @@ export const sealedPushLifetimeMs = (12 * 60 - 5) * 60_000
  */
 export function sealPush(
   { endpoint, keys }: PushSubscriptionInput,
-  message: Omit<PushMessage, "badge" | "icon" | "tag">,
+  message: Omit<PushMessage, "badge" | "icon">,
   vapid: VapidKeys
 ): KilnSealedPush {
   const { body, headers } = webpush.generateRequestDetails(
     { endpoint, keys },
-    JSON.stringify(pushMessage({ ...message, tag: kilnOutageTag })),
+    JSON.stringify(pushMessage(message)),
     {
       TTL: 12 * 60 * 60,
-      topic: kilnOutageTag,
+      // One that still waits for the device is replaced like one it shows.
+      topic: message.tag,
       urgency: "high",
       // Good for 12 hours unless it's told otherwise.
       vapidDetails: { subject: vapidSubject(), ...vapid },

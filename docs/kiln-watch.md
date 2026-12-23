@@ -47,7 +47,8 @@ a Relay saw is kept in its data folder, so restarting it tells nobody twice.
 (`relay.kiln-watch.hold`), and its Relays then wait ten minutes before they
 tell anyone, so an update that leaves Kiln down is still told of. A Hearth
 that crashes doesn't say so, and gets the three minutes. A Relay also waits
-five minutes after it starts itself, as when their host did.
+five minutes after it starts itself, as when their host did. Both also hold
+back an outage that began before.
 
 ## What it sends
 

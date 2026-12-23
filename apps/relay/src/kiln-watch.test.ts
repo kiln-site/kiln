@@ -40,21 +40,18 @@ const fixture = Effect.gen(function* () {
     sent: [] as Array<string>,
     services: new Map<string, KilnPushResult>(),
   }
-  const start = () =>
-    new KilnWatch(
-      { dataDirectory, installationId },
-      {
-        lookAtAddress: () => Effect.sync(() => world.address),
-        lookAtHearth: () => Effect.succeed(works),
-        paused: () => false,
-        send: ({ endpoint }) =>
-          Effect.sync(() => {
-            const result = world.services.get(endpoint) ?? "delivered"
-            if (result === "delivered") world.sent.push(endpoint)
-            return result
-          }),
-      }
-    )
+  const start = (config = { dataDirectory, installationId }) =>
+    new KilnWatch(config, {
+      lookAtAddress: () => Effect.sync(() => world.address),
+      lookAtHearth: () => Effect.succeed(works),
+      paused: () => false,
+      send: ({ endpoint }) =>
+        Effect.sync(() => {
+          const result = world.services.get(endpoint) ?? "delivered"
+          if (result === "delivered") world.sent.push(endpoint)
+          return result
+        }),
+    })
   const pass = Effect.fnUntraced(function* (relay: KilnWatch, minutes: number) {
     for (let look = 0; look < minutes * 2; look++) {
       yield* TestClock.adjust("30 seconds")
@@ -89,7 +86,7 @@ it.effect("tells each device once of an outage that lasts", () =>
     // It knows whom it told, whichever way it stops.
     relay = start()
     world.services.delete(laptop)
-    yield* pass(relay, 5)
+    yield* pass(relay, 6)
     expect(world.sent).toEqual([phone, laptop])
     expect(yield* relay.status()).toMatchObject({
       outage: { kind: "unreachable", until: null },
@@ -134,6 +131,31 @@ it.effect("leaves an address to Hearth only while Hearth asks", () =>
     expect(world.sent).toEqual([])
     yield* pass(relay, 2)
     expect(world.sent).toEqual([phone, laptop])
+  })
+)
+
+it.effect("holds back what Hearth knew of while either restarts", () =>
+  Effect.gen(function* () {
+    const { pass, start, world } = yield* fixture
+    let relay = start()
+    yield* relay.write({ installationId, watch })
+    yield* pass(relay, 6)
+    world.address = fails
+    const asked = Effect.fnUntraced(function* (minutes: number) {
+      for (let minute = 0; minute < minutes; minute++) {
+        yield* relay.status()
+        yield* pass(relay, 1)
+      }
+    })
+    yield* asked(5)
+    relay = start()
+    yield* pass(relay, 4)
+    yield* asked(5)
+    yield* relay.hold({ installationId })
+    yield* pass(relay, 9)
+    yield* relay.write({ installationId, watch })
+    yield* asked(5)
+    expect(world.sent).toEqual([])
   })
 )
 
