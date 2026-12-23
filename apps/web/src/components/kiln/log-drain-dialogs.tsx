@@ -117,7 +117,7 @@ export function LogDrainDialog({
   drain: LogDrainWrite | null
   onClose: () => void
 }) {
-  const { data: apps } = useQuery(logDrainAppsQueryOptions())
+  const { data: apps, error: appsError } = useQuery(logDrainAppsQueryOptions())
   const [draft, setDraft] = React.useState(() => draftOf(drain, chosenAppId))
   const update = React.useCallback(
     (change: Partial<Draft>) =>
@@ -222,7 +222,18 @@ export function LogDrainDialog({
             ))}
           </div>
           {draft.kind === "app" ? (
-            <AppFields app={app} apps={apps} draft={draft} onChange={update} />
+            appsError && !apps ? (
+              <p className="text-xs leading-5 text-destructive">
+                {appsError.message}
+              </p>
+            ) : (
+              <AppFields
+                app={app}
+                apps={apps}
+                draft={draft}
+                onChange={update}
+              />
+            )
           ) : (
             <LokiFields
               draft={draft}
@@ -541,8 +552,9 @@ export function RemoveLogDrainDialog({ onClose }: { onClose: () => void }) {
       onConfirm={() => remove.mutate()}
       onOpenChange={(open) => !open && onClose()}
     >
-      Relays stop sending logs, and Kiln forgets the credentials. What was
-      already sent stays where it is.
+      Relays stop sending logs, and Kiln forgets the credentials. One that’s
+      paused or not connected goes on until it’s back. What was already sent
+      stays where it is.
     </ConfirmDialog>
   )
 }
@@ -558,12 +570,20 @@ function useChange(
     onError: (error) => {
       showToast({ message: error.message, type: "error" })
     },
-    onSuccess: async ({ refused }) => {
+    onSuccess: async ({ refused, waiting }) => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.logDrain.all })
       showToast(
-        refused.length > 0
+        refused.length + waiting.length > 0
           ? {
-              message: `${done}, but not taken by ${refused.join("; ")}`,
+              message: [
+                done,
+                ...(refused.length > 0
+                  ? [`Not taken by ${refused.join("; ")}`]
+                  : []),
+                ...(waiting.length > 0
+                  ? [`Still to come: ${waiting.join("; ")}`]
+                  : []),
+              ].join(". "),
               type: "info",
             }
           : { message: done, type: "success" }

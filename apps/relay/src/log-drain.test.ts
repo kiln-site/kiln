@@ -221,6 +221,30 @@ it("sends again what was refused once its credentials are right", async () => {
   expect(await missing(position)).toBe(true)
 })
 
+it("sends it again though nobody looked before the credentials were corrected", async () => {
+  const { collector, position, write } = await fixture()
+  await write(drain())
+  await vi.waitFor(() => expect(collector()?.state.running).toBe(true))
+  const first = collector()?.id
+  await writeFile(position, "past what was refused")
+  fakeDocker.programOutputs.set(
+    "bash",
+    [
+      "alloy_build_info 1",
+      'loki_write_request_duration_seconds_count{status_code="401"} 1',
+    ].join("\n")
+  )
+
+  await write(
+    drain({ auth: { kind: "basic", password: "right", username: "kiln" } })
+  )
+  await vi.waitFor(() => {
+    expect(collector()?.id).not.toBe(first)
+    expect(collector()?.state.running).toBe(true)
+  })
+  expect(await missing(position)).toBe(true)
+})
+
 it("goes on with the saved drain after a restart, on its App's network", async () => {
   const { collector, config, folder, write } = await fixture()
   const appId = "a".repeat(12)

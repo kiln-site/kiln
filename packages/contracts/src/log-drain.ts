@@ -169,7 +169,10 @@ export type RelayLogDrainWrite = z.infer<typeof relayLogDrainWriteSchema>
 
 /** How a Relay's collector is getting on (`relay.log-drain.read`). */
 export const relayLogDrainStatusSchema = z.object({
-  /** Lines it couldn't deliver and gave up on, since the collector started. */
+  /**
+   * Lines in batches that were refused, in whole or in part, since the
+   * collector started. It doesn't send those again.
+   */
   dropped: z.number().nonnegative(),
   /** Why logs aren't arriving, for `failing`. */
   problem: z.string().max(500).nullable(),

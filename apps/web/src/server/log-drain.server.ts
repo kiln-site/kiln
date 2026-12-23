@@ -18,6 +18,7 @@ import { webRouteUrl } from "@workspace/contracts/web-routes"
 import type { RowDataPacket } from "mysql2/promise"
 import { Effect } from "effect"
 
+import { appRunsComposeEffect } from "@/effect/app-deployments"
 import { Database } from "@/effect/database"
 import { kilnInstallationId } from "@/effect/installation"
 import {
@@ -91,9 +92,12 @@ export interface LogDrainAppChoice {
   readonly compose: boolean
 }
 
-/** The Relays a change wasn't taken by, each with why. */
+/** The Relays a change isn't on. */
 export interface LogDrainSent {
+  /** Those that wouldn't take it, each with why. */
   readonly refused: ReadonlyArray<string>
+  /** Those that go on as they were until they're back, each with when. */
+  readonly waiting: ReadonlyArray<string>
 }
 
 const listRelays = () =>
@@ -349,11 +353,24 @@ const sendToEach = (
         )
       ),
     { concurrency: "unbounded" }
-  ).pipe(
-    Effect.map((answers): LogDrainSent => ({
-      refused: answers.filter((refusal) => refusal !== null),
-    }))
-  )
+  ).pipe(Effect.map((answers) => answers.filter((refusal) => refusal !== null)))
+
+/** Sends every Relay it can what changed, and says which it couldn't. */
+const sendChange = Effect.fnUntraced(function* (subject: string | undefined) {
+  const connected = yield* connectedRelays()
+  const reached = new Set(connected.map(({ id }) => id))
+  return {
+    refused: yield* sendToEach(
+      outdated(yield* planFor(connected), connected),
+      subject
+    ),
+    waiting: (yield* listRelays())
+      .filter(({ id }) => !reached.has(id))
+      .map(({ enabled, name }) =>
+        enabled ? `${name} once it connects` : `${name} once it’s resumed`
+      ),
+  } satisfies LogDrainSent as LogDrainSent
+})
 
 /** Tells open Settings pages to read the drain again. */
 function publishLogDrain(): void {
@@ -392,11 +409,7 @@ const save = operation<LogDrainWrite>()({
         }
       }
       yield* saveLogDrainEffect(drain)
-      const relays = yield* connectedRelays()
-      return yield* sendToEach(
-        outdated(yield* planFor(relays), relays),
-        subject
-      )
+      return yield* sendChange(subject)
     }),
   audit,
   publish: publishLogDrain,
@@ -419,11 +432,7 @@ const remove = operation<void>()({
   run: ({ subject }) =>
     Effect.gen(function* () {
       yield* deleteLogDrainEffect()
-      const relays = yield* connectedRelays()
-      return yield* sendToEach(
-        outdated(yield* planFor(relays), relays),
-        subject
-      )
+      return yield* sendChange(subject)
     }),
   audit,
   publish: publishLogDrain,
@@ -446,7 +455,7 @@ const refresh = operation<ReadonlyArray<string> | null>()({
       const relays = (yield* connectedRelays()).filter(
         ({ id }) => input === null || input.includes(id)
       )
-      const { refused } = yield* sendToEach(
+      const refused = yield* sendToEach(
         outdated(yield* planFor(relays), relays),
         undefined
       )
@@ -617,33 +626,46 @@ export async function logDrainApps(): Promise<Array<LogDrainAppChoice>> {
       const relayNames = new Map(relays.map(({ id, name }) => [id, name]))
       const rank = ({ listener }: LogDrainAppChoice) =>
         listener === null ? 2 : listener.protocol === "otlp" ? 0 : 1
+      const choice = Effect.fnUntraced(function* (
+        record: (typeof records)[number]
+      ) {
+        const source = sources.get(record.appId)
+        const known = source === undefined ? null : brickLogListener(source)
+        // One Kiln knows says which service itself.
+        const config = known
+          ? null
+          : yield* loadAppConfigEffect(record.relayId, record.appId)
+        return {
+          compose:
+            config !== null &&
+            (yield* appRunsComposeEffect(record.appId, config.config)),
+          id: record.appId,
+          listener: known && {
+            port: known.port,
+            protocol: known.protocol,
+            service: known.service,
+          },
+          name: record.name,
+          relayId: record.relayId,
+          relayName: relayNames.get(record.relayId) ?? "",
+        } satisfies LogDrainAppChoice as LogDrainAppChoice
+      })
       const choices = yield* Effect.forEach(
         records,
-        Effect.fnUntraced(function* (record) {
-          const source = sources.get(record.appId)
-          const known = source === undefined ? null : brickLogListener(source)
-          const config = known
-            ? null
-            : yield* loadAppConfigEffect(record.relayId, record.appId)
-          return {
-            compose: config?.config.sourceType === "compose",
-            id: record.appId,
-            listener: known && {
-              port: known.port,
-              protocol: known.protocol,
-              service: known.service,
-            },
-            name: record.name,
-            relayId: record.relayId,
-            relayName: relayNames.get(record.relayId) ?? "",
-          } satisfies LogDrainAppChoice as LogDrainAppChoice
-        }),
+        (record) =>
+          choice(record).pipe(
+            Effect.map((found) => [found]),
+            // One that can't be read couldn't be sent logs either.
+            Effect.catchCause(() => Effect.succeed([]))
+          ),
         { concurrency: 4 }
       )
-      return choices.sort(
-        (one, other) =>
-          rank(one) - rank(other) || one.name.localeCompare(other.name)
-      )
+      return choices
+        .flat()
+        .sort(
+          (one, other) =>
+            rank(one) - rank(other) || one.name.localeCompare(other.name)
+        )
     })
   )
 }

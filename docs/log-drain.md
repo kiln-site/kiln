@@ -34,7 +34,7 @@ of Kiln's own containers except the collector. Two switches add the rest,
 both on to begin with:
 
 - **Other containers**: those on the Relay's Docker host that Kiln doesn't
-  manage, such as another platform's. A Relay that shares its Docker host
+  manage, such as another platform's or another Kiln's. A Relay that shares its Docker host
   with another (`KILN_RELAY_RESOURCE_NAMESPACE`) never sends these.
 - **System logs**: the machine's own, from journald and the `.log` files
   directly in `/var/log`, leaving out those syslog copies from the journal,
@@ -103,8 +103,10 @@ container.
   it's sent twice.
 
 The page asks each Relay every few seconds how it's doing. The Relay reads
-that from Alloy's own metrics: what was sent, what was lost, and how the
-last requests were answered. The counts start again with the collector.
+that from Alloy's own metrics: what was sent, what was refused, and how the
+last requests were answered. The counts start again with the collector. Alloy
+counts every line of a batch as refused though Loki kept the rest of it, as
+it does when a line it already has comes again an hour or more late.
 
 Turning the drain off removes the collector, its place, and the credentials
 from Hearth and every Relay. A Relay that's away does so when it connects.
@@ -124,7 +126,8 @@ which may have no limit.
   one.
 - It applies under Docker's `json-file` and `local` drivers. `journald` has
   the machine's own limit, and other drivers send logs elsewhere.
-- A Compose service that sets `logging` itself keeps what it says.
+- A Compose service that sets `logging` itself keeps what it says. A public
+  database's gateway always keeps 30 MB.
 - The installer gives the Relay's own container 100 MB, and an update gives
   it today's setting. Under `compose.yaml` it has the 100 MB written there.
 - Containers Kiln didn't create are left alone. Set `log-opts` in Docker's

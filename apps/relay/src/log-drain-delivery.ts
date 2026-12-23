@@ -54,6 +54,10 @@ export function deliveries(metrics: string, at: number): Deliveries | null {
   return { at, dropped, requests, sent }
 }
 
+/** Whether it was turned away for its credentials since it started. */
+export const credentialsRefused = ({ requests }: Deliveries): boolean =>
+  requests.has("401") || requests.has("403")
+
 type Judgement = Pick<RelayLogDrainStatus, "problem" | "state">
 
 /**

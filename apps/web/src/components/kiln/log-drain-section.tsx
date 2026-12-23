@@ -191,7 +191,8 @@ const RelayRow = React.memo(function RelayRow({
   const running = relay.state === "sending" || relay.state === "failing"
   const notes = [
     ...(running && relay.sent > 0 ? [`${lines(relay.sent)} sent`] : []),
-    ...(relay.dropped > 0 ? [`${lines(relay.dropped)} lost`] : []),
+    // Counted by the batch, though the destination may have kept most of one.
+    ...(relay.dropped > 0 ? [`up to ${lines(relay.dropped)} refused`] : []),
     ...(wantsSystemLogs && running && relay.systemLogs === "unavailable"
       ? ["no system logs found"]
       : []),

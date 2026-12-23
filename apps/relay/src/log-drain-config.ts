@@ -33,9 +33,12 @@ export interface LogDrainConfigInput {
     readonly key: string
     readonly name: string
   }>
+  readonly installationId: string | null
   readonly relayName: string
   /** Only containers of this Relay, which shares its Docker host. */
   readonly resourceNamespace: string | null
+  /** The Relay's own container: its name, or how its ID starts. */
+  readonly self: string
   readonly serverIdLabel: string
   readonly systemLogs: SystemLogs | null
 }
@@ -92,27 +95,69 @@ function rule(rule: Rule): string {
 }
 
 const CONTAINER_NAME = "__meta_docker_container_name"
+// Ours to use while labelling, and never sent.
+const OURS = "__tmp_ours"
 const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
 function containerRules(input: LogDrainConfigInput): Array<Rule> {
   const appId = metaLabel("kiln.app.id")
+  const appService = metaLabel("kiln.app.service")
   const databaseId = metaLabel("kiln.database.id")
   const serverId = metaLabel(input.serverIdLabel)
+  const owner = metaLabel("kiln.relay.owner")
+  const services = [
+    "kiln.relay.owned",
+    "kiln.relay.infrastructure",
+    "kiln.relay.storage-gateway",
+    "kiln.tunnel.id",
+    "io.kiln.platform.role",
+  ].map(metaLabel)
   return [
     {
       action: "drop",
       from: [CONTAINER_NAME],
       matching: `/${escapeRegex(input.containerName)}`,
     },
-    ...(input.resourceNamespace
+    // Whose a container is, as kiln-containers.ts has it. The Relay's own
+    // may have no label to say so.
+    {
+      from: [CONTAINER_NAME],
+      matching: `/${escapeRegex(input.self)}`,
+      to: OURS,
+      value: "true",
+    },
+    {
+      from: ["__meta_docker_container_id"],
+      matching: `${escapeRegex(input.self)}.*`,
+      to: OURS,
+      value: "true",
+    },
+    ...(input.installationId
       ? [
           {
-            action: "keep" as const,
-            from: [metaLabel("kiln.relay.owner")],
-            matching: escapeRegex(input.resourceNamespace),
+            from: [metaLabel("io.kiln.installation")],
+            matching: escapeRegex(input.installationId),
+            to: OURS,
+            value: "true",
           },
         ]
       : []),
+    ...(input.resourceNamespace
+      ? [
+          {
+            from: [owner],
+            matching: escapeRegex(input.resourceNamespace),
+            to: OURS,
+            value: "true",
+          },
+          { action: "keep" as const, from: [OURS] },
+        ]
+      : // Another Relay's on this host is like any Kiln doesn't manage.
+        [appId, appService, databaseId, serverId, ...services].map((label) => ({
+          from: [owner],
+          to: label,
+          value: "",
+        }))),
     { from: [CONTAINER_NAME], matching: "/(.*)", to: "container_name" },
     // Kiln's one-off helpers are each named with an ID of their own, which
     // would leave the drain a stream for every run.
@@ -125,23 +170,8 @@ function containerRules(input: LogDrainConfigInput): Array<Rule> {
     { from: [CONTAINER_NAME], to: "service_namespace", value: "docker" },
     // An App's containers are named after their deployment, and its services
     // aren't.
-    { from: [metaLabel("kiln.app.service")], to: "container_name" },
-    {
-      from: [
-        "kiln.relay.owned",
-        "kiln.relay.infrastructure",
-        "kiln.relay.storage-gateway",
-        "kiln.tunnel.id",
-        // The images of Kiln itself, as the installer's own Relay has no
-        // other label.
-        "io.kiln.component",
-        "io.kiln.platform.role",
-        "io.kiln.installation",
-        "io.kiln.update-helper",
-      ].map(metaLabel),
-      to: "service_namespace",
-      value: "kiln",
-    },
+    { from: [appService], to: "container_name" },
+    { from: [OURS, ...services], to: "service_namespace", value: "kiln" },
     { from: [appId], to: "service_namespace", value: "app" },
     { from: [databaseId], to: "service_namespace", value: "database" },
     { from: [serverId], to: "service_namespace", value: "game-server" },

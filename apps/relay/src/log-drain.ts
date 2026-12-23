@@ -49,6 +49,7 @@ import {
   type SystemLogs,
 } from "./log-drain-config.js"
 import {
+  credentialsRefused,
   deliveries,
   judgeDelivery,
   type Deliveries,
@@ -144,6 +145,8 @@ export class LogDrain {
   #systemLogsLookAt = 0
   /** The configuration the running collector is known to have. */
   #loaded: string | null = null
+  /** The credentials in it. */
+  #auth: string | null = null
   /** Why the collector isn't running as it should, if it isn't. */
   #problem: string | null = null
   #delivery: Deliveries | null = null
@@ -415,13 +418,15 @@ export class LogDrain {
       const file = join(directory, CONFIG_FILE)
       const data = join(this.#directory, "data")
       const current = existing?.Config.Labels ?? {}
-      // What it refused was dropped, as with a mistyped password, so whatever
-      // changed starts over. Loki keeps one of a line it's sent twice.
+      const auth = JSON.stringify(drain.auth)
+      const reauthorized = this.#auth !== null && this.#auth !== auth
+      if (reauthorized) yield* this.#measure({ now: true })
+      // What's sent with refused credentials is dropped, so with others it
+      // starts over. Loki keeps one of a line it's sent twice.
       const refused =
-        this.#loaded !== null &&
-        this.#loaded !== text &&
-        this.#status.state === "failing" &&
-        (this.#delivery?.dropped ?? 0) > 0
+        reauthorized &&
+        this.#delivery !== null &&
+        credentialsRefused(this.#delivery)
       const replaced =
         existing === null ||
         refused ||
@@ -461,11 +466,13 @@ export class LogDrain {
           )
       }
       this.#loaded = text
+      this.#auth = auth
     })
   }
 
   #forget(): void {
     this.#loaded = null
+    this.#auth = null
     this.#delivery = null
     this.#status = { problem: null, state: "waiting" }
   }
@@ -524,8 +531,10 @@ export class LogDrain {
         key: physicalKey(id),
         name,
       })),
+      installationId: this.#config.installationId,
       relayName: this.#options.relayName(),
       resourceNamespace: this.#config.resourceNamespace,
+      self: this.#config.selfContainer ?? hostname(),
       serverIdLabel: this.#config.serverIdLabel,
       systemLogs: systemLogs && {
         ...systemLogs,
@@ -631,12 +640,14 @@ export class LogDrain {
     )
   }
 
-  /** Reads how the collector is getting on, at most every few seconds. */
-  #measure(): Effect.Effect<void> {
+  /** Reads how the collector is getting on, or was a few seconds ago. */
+  #measure({
+    now: fresh = false,
+  }: { readonly now?: boolean } = {}): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       const now = yield* Clock.currentTimeMillis
       const previous = this.#delivery
-      if (previous && now - previous.at < 3_000) return
+      if (!fresh && previous && now - previous.at < 3_000) return
       const output = yield* this.#engine
         .exec(this.#name, METRICS_COMMAND, { timeout: 10_000 })
         .pipe(Effect.orElseSucceed(() => null))
