@@ -12,6 +12,7 @@ import {
   type InstalledLink,
 } from "@/lib/shared-values"
 import {
+  instanceCreatePermissions,
   appEnvironmentWith,
   appEnvironmentVariables,
   appVariableReference,
@@ -352,20 +353,13 @@ const createKilnApp = operation<PreparedKilnApp>()({
       Effect.tap(({ person }) =>
         promiseEffect(async () => {
           const { input } = args
-          await requireRelayPermission({
-            permission: "app.create",
-            relayId: input.relayId,
-            user: person,
-          })
-          // What it deploys is a file in a repository, which can bind the
-          // node's own files and publish its ports: it takes what choosing
-          // a repository for an App does, on its Relay, since the App
-          // isn't there yet to hold it on.
-          await requireRelayPermission({
-            permission: "app.manage",
-            relayId: input.relayId,
-            user: person,
-          })
+          for (const permission of instanceCreatePermissions.app) {
+            await requireRelayPermission({
+              permission,
+              relayId: input.relayId,
+              user: person,
+            })
+          }
           await requireKilnSettings(
             person,
             { relayId: input.relayId },

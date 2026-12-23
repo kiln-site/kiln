@@ -372,7 +372,7 @@ describeMysql("Creating an App with a database", () => {
     )
     it.effect("won't copy credentials someone can't read", () =>
       Effect.gen(function* () {
-        yield* seed(["app.create", "database.network.write"])
+        yield* seed(["app.create", "app.manage", "database.network.write"])
 
         const refused = yield* createApp({
           database: { id: database, kind: "existing" },
@@ -386,7 +386,7 @@ describeMysql("Creating an App with a database", () => {
 
     it.effect("won't connect a database someone can't change", () =>
       Effect.gen(function* () {
-        yield* seed(["app.create", "database.credentials.read"])
+        yield* seed(["app.create", "app.manage", "database.credentials.read"])
 
         yield* createApp({
           database: { id: database, kind: "existing" },
@@ -401,6 +401,7 @@ describeMysql("Creating an App with a database", () => {
       Effect.gen(function* () {
         yield* seed([
           "app.create",
+          "app.manage",
           "database.credentials.read",
           "database.network.write",
         ])
@@ -417,56 +418,45 @@ describeMysql("Creating an App with a database", () => {
       })
     )
 
-    // A port published on the Relay is reachable by anyone who can reach
-    // the Relay. Publishing one in an App's settings takes `app.manage`,
-    // so installing a Brick that publishes one takes it too.
-    it.effect(
-      "won't install a Brick that publishes a port for someone who may only create Apps",
-      () =>
-        Effect.gen(function* () {
-          yield* seed(["app.create"])
-          const mail = { brick: "https://bricks.test/mail.yml", name: "Mail" }
+    // Any image an App runs can come from a private registry, and its owner
+    // reads its logs, so even the plainest App takes configuring Apps.
+    it.effect("won't make an App for someone who may only create Apps", () =>
+      Effect.gen(function* () {
+        yield* seed(["app.create"])
+        const refused = yield* createApp({}).pipe(Effect.flip)
+        assert.include(String(refused), "permission")
+        assert.lengthOf(yield* apps, 0)
 
-          const refused = yield* createApp(mail).pipe(Effect.flip)
-          assert.include(String(refused), "permission")
-          assert.lengthOf(yield* apps, 0)
+        yield* seed(["app.manage"])
+        yield* createApp({}).pipe(Effect.flip)
+        assert.lengthOf(yield* apps, 0)
 
-          yield* seed(["app.create", "app.manage"])
-          yield* createApp(mail)
-          assert.lengthOf(yield* apps, 1)
-        })
+        yield* seed(["app.create", "app.manage"])
+        yield* createApp({})
+        assert.lengthOf(yield* apps, 1)
+      })
     )
 
-    // A Compose file can bind the node's own files and network. Writing
-    // one in an App's settings takes `app.manage`, so installing a Brick
-    // that carries one takes it too, and the file is the App's from then.
-    it.effect(
-      "installs the file a Brick carries as the App's own, for someone who may manage Apps",
-      () =>
-        Effect.gen(function* () {
-          yield* seed(["app.create"])
-          const stack = {
-            brick: "https://bricks.test/stack.yml",
-            name: "Stack",
-          }
+    it.effect("installs the file a Brick carries as the App's own", () =>
+      Effect.gen(function* () {
+        const stack = {
+          brick: "https://bricks.test/stack.yml",
+          name: "Stack",
+        }
 
-          const refused = yield* createApp(stack).pipe(Effect.flip)
-          assert.include(String(refused), "permission")
-          assert.lengthOf(yield* apps, 0)
-
-          yield* seed(["app.create", "app.manage"])
-          const created = yield* createApp(stack)
-          const app = yield* loadAppConfigEffect(relayId, created.id)
-          assert.deepInclude(app?.config, {
-            compose: "services:\n  web:\n    image: ghcr.io/acme/site:1\n",
-            sourceType: "compose",
-          })
-          // Its answer reaches the file as a variable, never written in it.
-          assert.match(app?.config.environment ?? "", /^SECRET_KEY=\S+\n$/u)
-          assert.isTrue(app?.brick?.written)
-          // It has all it needs to deploy: no source is still to be chosen.
-          assert.isTrue(created.deployable)
+        yield* seed(["app.create", "app.manage"])
+        const created = yield* createApp(stack)
+        const app = yield* loadAppConfigEffect(relayId, created.id)
+        assert.deepInclude(app?.config, {
+          compose: "services:\n  web:\n    image: ghcr.io/acme/site:1\n",
+          sourceType: "compose",
         })
+        // Its answer reaches the file as a variable, never written in it.
+        assert.match(app?.config.environment ?? "", /^SECRET_KEY=\S+\n$/u)
+        assert.isTrue(app?.brick?.written)
+        // It has all it needs to deploy: no source is still to be chosen.
+        assert.isTrue(created.deployable)
+      })
     )
 
     // GitHub lets the repository be read, so only asking for what a

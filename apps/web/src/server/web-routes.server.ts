@@ -1,4 +1,5 @@
 import {
+  instanceCreatePermissions,
   APP_SERVICE,
   NO_ROUTE_PATH,
   relayInstanceWebRouteInputSchema,
@@ -36,7 +37,7 @@ import {
   loadAppConfigEffect,
   loadAppKilnFileEffect,
 } from "@/effect/managed-apps"
-import { requireRelayPermission } from "@/lib/access-control"
+import { requireRelayPermissionsEffect } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { dnsKey } from "@/lib/dns-operations"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -927,13 +928,11 @@ export const serveNewApp = operation<ServeNewAppInput>()({
   authorize: ({ input, user }) =>
     signedIn(user).pipe(
       Effect.tap((person) =>
-        promiseEffect(() =>
-          requireRelayPermission({
-            permission: "app.create",
-            relayId: input.relayId,
-            user: person,
-          })
-        )
+        requireRelayPermissionsEffect({
+          permissions: instanceCreatePermissions.app,
+          relayId: input.relayId,
+          user: person,
+        })
       )
     ),
   locks: ({ input }) => [exclusive(dnsKey(newApp(input)))],

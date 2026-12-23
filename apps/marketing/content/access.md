@@ -15,7 +15,13 @@ This choice applies to your account across tabs in this browser. The **Platform 
 3. Deliver the invitation privately. It expires in seven days. Anyone with a shared link can set up an unclaimed account. The recipient signs in or chooses **Create account & join**.
 4. Verify they can open the intended resource. Check inherited Relay grants if they can see more than expected.
 
-Apps and tunnels have no direct invitations. Check ownership and Relay permissions. An App owner can read the App and its logs and delete it. Managing, deploying or powering it requires Relay permissions.
+## Know what can be shared on its own
+
+You can invite someone to one game server or one database, and they get nothing else on the Relay.
+
+Apps are different. Creating and managing them is always access to the whole Relay, because an App can run any container, including one that reaches the Relay's host. Grant **Create apps** and **Configure apps** on a Relay only to someone you trust with that machine and every App on it. Creating an App takes both.
+
+Someone who owns an App can read it and its logs and delete it. Configuring, deploying or powering it takes permissions on its Relay. Tunnels have no direct invitations either.
 
 ## Select by tag
 

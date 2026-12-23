@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-import type { ResourceType, ScopeType } from "./instance-kind.js"
+import type { ResourceKind, ResourceType, ScopeType } from "./instance-kind.js"
 
 // A tunnel is no scope yet: its own permissions come with the permission
 // model (docs/instances.md, step 14).
@@ -382,6 +382,17 @@ export function instancePowerPermission(
   return `instance.power.${action}`
 }
 
+/**
+ * What making an instance of each kind takes, all of it held on the Relay
+ * it's made on. An App can run any container, with whatever that reaches on
+ * the Relay's host, so making one takes configuring Apps there too.
+ */
+export const instanceCreatePermissions = {
+  server: ["instance.create"],
+  app: ["app.create", "app.manage"],
+  database: ["database.create"],
+} as const satisfies Record<ResourceKind, readonly AccessPermission[]>
+
 /** Legacy umbrella permissions kept only so migrated selections stay valid. */
 const compatibilityOnlyPermissions: ReadonlySet<AccessPermission> = new Set([
   "instance.power",
@@ -611,12 +622,13 @@ const permissionCopy: Record<
   },
   "app.create": {
     label: "Create apps",
-    description: "Add apps on this Relay.",
+    description:
+      "Add apps on this Relay. Only works together with Configure apps.",
   },
   "app.manage": {
-    label: "Configure and deploy apps",
+    label: "Configure apps",
     description:
-      "Change an app's source, environment, and published ports, and deploy it. Apps can run any container, with the access that gives on the Relay's host.",
+      "Change the source, environment, and published ports of every app on this Relay. Apps can run any container, with the access that gives on the Relay's host.",
   },
   "app.delete": {
     label: "Delete apps",

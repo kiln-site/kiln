@@ -909,8 +909,7 @@ export function canAccessInfrastructureDestination(
         "relay",
       ]) ||
       hasScopedPermission(capabilities, "instance.create", ["relay"]) ||
-      hasScopedPermission(capabilities, "app.read", ["relay", "app"]) ||
-      hasScopedPermission(capabilities, "app.create", ["relay"])
+      hasScopedPermission(capabilities, "app.read", ["relay", "app"])
     )
   }
   if (destination.access === "deployments") {
@@ -931,14 +930,12 @@ export function canAccessInfrastructureDestination(
         canAccessInfrastructureDestination(capabilities, kind)
     )
   }
-  // Each list also opens for people who can only create there; its create
-  // action is what they came for.
+  // Creating Apps on a Relay takes configuring them, which sees them.
   if (destination.access === "app-read") {
-    return (
-      hasScopedPermission(capabilities, "app.read", ["relay", "app"]) ||
-      hasScopedPermission(capabilities, "app.create", ["relay"])
-    )
+    return hasScopedPermission(capabilities, "app.read", ["relay", "app"])
   }
+  // Game servers and databases also open for people who can only create
+  // there; the create action is what they came for.
   if (destination.access === "instance-read") {
     return (
       capabilities.pendingScopes?.some(

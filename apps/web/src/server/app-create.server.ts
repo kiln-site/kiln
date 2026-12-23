@@ -15,6 +15,7 @@ import type { GatewayGrant } from "@/effect/storage-paths"
 import { randomUUID } from "node:crypto"
 
 import {
+  instanceCreatePermissions,
   appConfigSchema,
   appEnvironmentWith,
   relayAppSchema,
@@ -221,7 +222,9 @@ export const createAppOperation = operation<CreateAppInput & CreateAppIds>()({
           const permissions: Array<{
             databaseId?: string
             permission: AccessPermission
-          }> = [{ permission: "app.create" }]
+          }> = instanceCreatePermissions.app.map((permission) => ({
+            permission,
+          }))
           if (database?.kind === "new") {
             permissions.push({ permission: "database.create" })
           } else if (database) {
@@ -415,11 +418,6 @@ async function createAppHandler(
   )
   const grants: InstalledLink[] = []
   if (requests.length || variables.size) {
-    await requireRelayPermission({
-      user,
-      relayId: relay.id,
-      permission: "app.manage",
-    })
     await runAppEffect(
       "app.variables",
       Effect.gen(function* () {
@@ -484,21 +482,6 @@ async function createAppHandler(
   ) {
     throw new InvalidRequestError({
       message: `This ${builds.type === "compose" ? "Compose file" : "Dockerfile"} is longer than an App's can be`,
-    })
-  }
-  // A Brick that publishes ports on the Relay, or carries the file its
-  // App runs, takes what doing either in an App's settings does: a
-  // Compose file can bind the node's own files, and creating an App alone
-  // opens and writes neither.
-  if (
-    deploys.destination ||
-    (deploys.ports?.length ?? 0) > 0 ||
-    (deploys.type !== "image" && deploys.content !== undefined)
-  ) {
-    await requireRelayPermission({
-      permission: "app.manage",
-      relayId: relay.id,
-      user,
     })
   }
   // What it holds was settled from the folders the Brick kept then.

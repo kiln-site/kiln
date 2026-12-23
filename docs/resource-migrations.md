@@ -154,12 +154,10 @@ takes the volumes made for it alone with it, for someone who may delete
 volumes there; otherwise they stay.
 
 Copying one needs its `app.manage`, since its settings carry its secrets,
-and `instance.files.read`, and `app.create` on the Relay the copy goes to,
-with what making an App with its settings takes there besides: the
-Relay's `relay.files.write` for a path on the node, as saving one in its
-settings takes, and its `app.manage` for published ports or a Compose
-file or Dockerfile, as installing one from a Brick takes. It has an owner
-and web routes to hand over. Handing its routes over takes
+and `instance.files.read`, and `app.create` and `app.manage` on the Relay the
+copy goes to, as making any App there does, with that Relay's
+`relay.files.write` for a path on the node, as saving one in its settings
+takes. It has an owner and web routes to hand over. Handing them over takes
 `instance.network.write` on the Relay the copy goes to as well as on the old
 one, since owning an App doesn't carry it. Deploying the copy takes
 `instance.deploy` there.

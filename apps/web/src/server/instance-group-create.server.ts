@@ -2,6 +2,7 @@ import { applyInstallTags } from "@/server/tags.server"
 import { connectionLinks } from "@/lib/shared-values"
 import type { GatewayGrant } from "@/effect/storage-paths"
 import {
+  instanceCreatePermissions,
   appEnvironmentWith,
   connectedGroupApp,
   memberInstanceName,
@@ -169,27 +170,13 @@ const createInstanceGroup = operation<
         promiseEffect(async () => {
           const { plan, relayId } = args.input
           if (plan.apps.length > 0) {
-            await requireRelayPermission({
-              permission: "app.create",
-              relayId,
-              user: person,
-            })
-          }
-          // Publishing a port on the Relay, or running a file the Brick
-          // carries, takes what doing either in an App's settings does.
-          if (
-            plan.apps.some(
-              (app) =>
-                app.destination ||
-                (app.ports?.length ?? 0) > 0 ||
-                app.runs.type !== "image"
-            )
-          ) {
-            await requireRelayPermission({
-              permission: "app.manage",
-              relayId,
-              user: person,
-            })
+            for (const permission of instanceCreatePermissions.app) {
+              await requireRelayPermission({
+                permission,
+                relayId,
+                user: person,
+              })
+            }
           }
           if (plan.databases.length > 0) {
             await requireRelayPermission({

@@ -267,7 +267,7 @@ describeMysql("Installing a group Brick", () => {
       "combines group and member tags without assigning catalog keywords",
       () =>
         Effect.gen(function* () {
-          yield* seed(["app.create", "database.create"])
+          yield* seed(["app.create", "app.manage", "database.create"])
           const user: AuthenticatedUser = { ...person("alice"), role: "admin" }
           const credentialId = randomUUID()
           const group = yield* Effect.promise(() =>
@@ -331,7 +331,7 @@ describeMysql("Installing a group Brick", () => {
       "keeps each folder its Brick names on a volume made before the App is, held while it follows the Brick",
       () =>
         Effect.gen(function* () {
-          yield* seed(["app.create", "database.create"])
+          yield* seed(["app.create", "app.manage", "database.create"])
 
           const { created } = yield* install()
 
@@ -399,7 +399,7 @@ describeMysql("Installing a group Brick", () => {
     // installed it to keep or delete.
     it.effect("keeps what it made when a later member can't be made", () =>
       Effect.gen(function* () {
-        yield* seed(["app.create", "database.create"])
+        yield* seed(["app.create", "app.manage", "database.create"])
         relay.refusesApps = true
 
         const { refused } = yield* install()
@@ -425,7 +425,7 @@ describeMysql("Installing a group Brick", () => {
     // group, deleting the group couldn't reach it.
     it.effect("keeps in the group a member it can't be sure wasn't made", () =>
       Effect.gen(function* () {
-        yield* seed(["app.create", "database.create"])
+        yield* seed(["app.create", "app.manage", "database.create"])
 
         relay.silentAbout = "app"
         const app = yield* install()
@@ -440,7 +440,7 @@ describeMysql("Installing a group Brick", () => {
         )
 
         // The first member too, which would otherwise leave no group.
-        yield* seed(["app.create", "database.create"])
+        yield* seed(["app.create", "app.manage", "database.create"])
         relay.silentAbout = "database"
         yield* install()
         const [kept] = yield* databases
@@ -458,14 +458,20 @@ describeMysql("Installing a group Brick", () => {
       "makes nothing for someone who may not make every member, or under a name that's taken",
       () =>
         Effect.gen(function* () {
-          // Creating an App doesn't carry creating its database.
-          yield* seed(["app.create"])
-          const { refused } = yield* install()
-          assert.include(refused, "permission")
+          // Creating an App takes configuring Apps too, and neither carries
+          // creating its database.
+          for (const permissions of [
+            ["app.create", "database.create"],
+            ["app.create", "app.manage"],
+          ] as const) {
+            yield* seed(permissions)
+            const { refused } = yield* install()
+            assert.include(refused, "permission")
+          }
           assert.deepStrictEqual(relay.jobs, [])
           assert.strictEqual(yield* count("instance_group"), 0)
 
-          yield* seed(["app.create", "database.create"])
+          yield* seed(["app.create", "app.manage", "database.create"])
           yield* install()
           relay.jobs.length = 0
           const again = yield* install()
@@ -543,13 +549,13 @@ describeMysql("Installing a group Brick", () => {
           )
 
           // In a catalog only someone else sees, it isn't hers to install.
-          yield* seed(["app.create", "database.create"])
+          yield* seed(["app.create", "app.manage", "database.create"])
           yield* insertUser("bob")
           yield* addCatalog("bob")
           assert.include((yield* installBillys).refused, "in your catalogs")
           assert.deepStrictEqual(relay.jobs, [])
 
-          yield* seed(["app.create", "database.create"])
+          yield* seed(["app.create", "app.manage", "database.create"])
           yield* addCatalog("alice")
           const { created } = yield* installBillys
           const [app] = created?.apps ?? []
