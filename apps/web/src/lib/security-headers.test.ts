@@ -40,13 +40,18 @@ describe("withSecurityHeaders", () => {
     const { headers } = withSecurityHeaders(
       page,
       new Response("archive", {
-        headers: { "Content-Disposition": 'attachment; filename="b.zip"' },
+        headers: {
+          "Content-Disposition": 'attachment; filename="b.zip"',
+          "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
       })
     )
 
-    // Safari drops a framed download these refuse.
+    // Safari drops a framed download this refuses.
     expect(headers.has("x-frame-options")).toBe(false)
-    expect(headers.has("content-security-policy")).toBe(false)
+    expect(headers.get("content-security-policy")).toBe(
+      "default-src 'none'; sandbox"
+    )
     expect(headers.get("x-content-type-options")).toBe("nosniff")
   })
 
