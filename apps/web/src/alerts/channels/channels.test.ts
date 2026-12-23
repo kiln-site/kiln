@@ -275,15 +275,17 @@ describeMysql("alert channels", () => {
         yield* Effect.gen(function* () {
           const { id } = yield* add("https://hooks.example.com/kiln")
           yield* openAlertEffect(shop)
+          yield* openAlertEffect(
+            condition("instance.unreachable", "app000000003", "Back")
+          )
           yield* deliverAlertsEffect()
-          const [alert] = (yield* openAlertsEffect([
-            "instance.unreachable",
-          ])).values()
-          if (!alert) return assert.fail("It isn't open")
-          yield* updateAlertEffect(alert, {
-            ...shop.subject,
-            detail: "Said since",
-          } as typeof shop.subject)
+          const open = yield* openAlertsEffect(["instance.unreachable"])
+          for (const [key, alert] of open) {
+            const said = { ...alert, detail: "Said since" }
+            yield* updateAlertEffect(alert, said)
+            // One is over before the channel heard any of it.
+            if (key !== shop.key) yield* endAlertEffect(said, true)
+          }
           yield* openAlertEffect(
             condition("instance.unreachable", "app000000002", "Untold")
           )
@@ -297,7 +299,13 @@ describeMysql("alert channels", () => {
           const bodies = service.posted.map(({ body }) => body)
           assert.deepEqual(
             bodies.map((body) => JSON.parse(body).type),
-            ["webhook.test", "alert.opened", "alert.resolved"]
+            [
+              "webhook.test",
+              "alert.opened",
+              "alert.opened",
+              "alert.resolved",
+              "alert.resolved",
+            ]
           )
           assert.notInclude(bodies.join(), "Said since")
           assert.isNull(yield* nextAlertDeliveryEffect())

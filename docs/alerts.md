@@ -179,7 +179,10 @@ full what happened and what to do, on hover and when the channel is opened.
 
 - **Discord** keeps one message per alert, laid out with
   [its components](https://docs.discord.com/developers/components/reference),
-  and edits it as the alert changes and ends. An edit pings nobody. Names and
+  and edits it as the alert changes and ends. An edit pings nobody. Discord's
+  notifications say nothing of what components do, only "Sent an image", so a
+  message is posted as words (`send`), which they show, and made a card at once
+  (`revise`). If that fails, only that is tried again. Names and
   errors are escaped and can mention no one. A card shows the instance's own
   icon, or its kind's when it has none or only an SVG or ICO, which Discord can't
   show. Cards are as wide as their longest line, so each has a blank one, longer

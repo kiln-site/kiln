@@ -451,6 +451,15 @@ const endDeliveries = Effect.fnUntraced(function* (
   values: ReadonlyArray<string>
 ) {
   const now = yield* Clock.currentTimeMillis
+  // Its end may already wait to be sent, saying more than was ever told.
+  yield* tx.execute(
+    `UPDATE ${deliveries()}
+        SET content = JSON_SET(told, '$.resolvedAt',
+              CAST(JSON_EXTRACT(content, '$.resolvedAt') AS UNSIGNED)),
+            revision = revision + 1
+      WHERE outcome IS NOT NULL AND told IS NOT NULL AND ${which}`,
+    [...values]
+  )
   yield* tx.execute(
     `UPDATE ${deliveries()}
         SET content = JSON_SET(COALESCE(told, content), '$.resolvedAt', ?),
@@ -576,7 +585,9 @@ const deliverTo = Effect.fnUntraced(function* (
   const until = (yield* Clock.currentTimeMillis) + channelTurnMs
   for (const row of rows) {
     if ((yield* Clock.currentTimeMillis) > until) return
-    if (!(yield* stillWaits(row))) continue
+    const waits = yield* stillWaits(row)
+    if (waits === "paused") return
+    if (waits === "changed") continue
     // Read each time, as whoever was just taken off mustn't be notified.
     const mentions =
       (yield* loadMentions([channel.id])).get(channel.id) ?? noMentions
@@ -614,16 +625,22 @@ const deliverTo = Effect.fnUntraced(function* (
 })
 
 // Those before it can take a while, in which its channel may be deleted, or its
-// alert end or change. One that changed is still due, for the next pass.
+// alert end or change. One that changed is still due, for the next pass. A test
+// meanwhile can have its service ask for quiet.
 const stillWaits = Effect.fnUntraced(function* (row: DeliveryRow) {
   const database = yield* Database
-  const found = yield* database.queryRows<RowDataPacket>(
+  const [found] = yield* database.queryRows<
+    RowDataPacket & { quiet_until: number | string | null }
+  >(
     "alertChannels.stillWaits",
-    `SELECT 1 FROM ${deliveries()}
+    `SELECT channel.quiet_until FROM ${deliveries()} delivery
+       JOIN ${channels()} channel ON channel.id = delivery.channel_id
       WHERE channel_id = ? AND alert_id = ? AND revision = ?`,
     [row.channel_id, row.alert_id, row.revision]
   )
-  return found.length > 0
+  if (!found) return "changed"
+  const now = yield* Clock.currentTimeMillis
+  return Number(found.quiet_until ?? 0) > now ? "paused" : "due"
 })
 
 const deliverOne = Effect.fn("alertChannels.send")(function* (
@@ -665,13 +682,32 @@ const deliverOne = Effect.fn("alertChannels.send")(function* (
     messageId = yield* connector.send(address, report)
     told = row.content
     yield* recordSent(channel.id)
-  } else if (connector.revise && messageId !== null) {
+    // Now, so if the rest fails it's only the rest that's tried again.
+    if (connector.revise) yield* keepTold(row, messageId)
+  }
+  if (connector.revise && messageId !== null) {
     yield* connector.revise(address, messageId, report)
     told = row.content
     yield* recordSent(channel.id)
   }
   yield* alert.resolvedAt === null ? settle(row, messageId, told) : forget(row)
 })
+
+const keepTold = Effect.fnUntraced(function* (
+  row: DeliveryRow,
+  messageId: string | null
+) {
+  const database = yield* Database
+  yield* database.execute(
+    "alertChannels.told",
+    `UPDATE ${deliveries()} SET told = ?, message_id = ?
+      WHERE channel_id = ? AND alert_id = ?`,
+    [jsonText(row.content), messageId, row.channel_id, row.alert_id]
+  )
+})
+
+const jsonText = (value: unknown) =>
+  typeof value === "string" ? value : JSON.stringify(value)
 
 // Kept while its alert is open, to change what it said. One that changed
 // while it was being sent stays due.
@@ -687,13 +723,7 @@ const settle = Effect.fnUntraced(function* (
         SET told = ?, message_id = ?, attempts = 0,
             due_at = IF(revision = ?, NULL, due_at)
       WHERE channel_id = ? AND alert_id = ?`,
-    [
-      typeof told === "string" ? told : JSON.stringify(told),
-      messageId,
-      row.revision,
-      row.channel_id,
-      row.alert_id,
-    ]
+    [jsonText(told), messageId, row.revision, row.channel_id, row.alert_id]
   )
 })
 

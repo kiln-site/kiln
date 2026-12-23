@@ -56,6 +56,7 @@ const CONTAINER = 17
 const COLLAPSIBLE = 24
 
 const LINK_STYLE = 5
+const SUPPRESS_EMBEDS = 1 << 2
 const COMPONENTS_V2 = 1 << 15
 
 const colors = {
@@ -118,6 +119,14 @@ const idsOf = (
   kind: AlertMention["kind"]
 ) => mentions.filter((it) => it.kind === kind).map(({ id }) => id)
 
+// Names and errors come from anywhere, so nothing in them may notify anyone:
+// only whom the channel's settings name.
+const allowed = (mentions: ReadonlyArray<AlertMention>) => ({
+  parse: [],
+  roles: idsOf(mentions, "role"),
+  users: idsOf(mentions, "user"),
+})
+
 // A card is as wide as its longest line. This one is blank, and longer than what
 // they say, so they're all as wide. There's room for it beside the icon, and
 // zero-width spaces keep Discord from trimming it.
@@ -144,13 +153,7 @@ function message(card: Card, buttons: boolean) {
     at !== null && `<t:${Math.floor(at / 1_000)}:R>`,
   ].filter(Boolean)
   return {
-    // Names and errors come from anywhere, so nothing in them may notify
-    // anyone: only whom the channel's settings name.
-    allowed_mentions: {
-      parse: [],
-      roles: idsOf(mentions, "role"),
-      users: idsOf(mentions, "user"),
-    },
+    allowed_mentions: allowed(mentions),
     attachments: [{ filename: iconName(card), id: 0 }],
     components: [
       ...(mentions.length ? [text(mentioned(mentions))] : []),
@@ -204,6 +207,8 @@ function message(card: Card, buttons: boolean) {
         type: CONTAINER,
       },
     ],
+    // The words it was posted with, which its card says too.
+    content: null,
     flags: COMPONENTS_V2,
   }
 }
@@ -241,6 +246,24 @@ const plain = (value: string) =>
     // Discord pings nobody for these, but would still show "@everyone" as if it
     // had. A backslash doesn't stop it; a zero-width space does.
     .replaceAll("@", "@\u200b")
+
+// What a phone's notification shows as it is, so without backslashes. Zero-width
+// spaces keep it from making mentions and links.
+const noticeText = (value: string) =>
+  value
+    .replace(/\s+/gu, " ")
+    .trim()
+    .replaceAll("<", "<\u200b")
+    .replaceAll("](", "]\u200b(")
+    .replaceAll("@", "@\u200b")
+
+/** "Storefront is down · Exited with code 137", for a notification. */
+function alertNotice({ alert }: AlertReport) {
+  const [line = ""] = (alertTitle(alert).detail ?? "").trim().split("\n")
+  return [clipped(alertHeadline(alert, false), 150), clipped(line, 150)]
+    .filter(Boolean)
+    .join(" · ")
+}
 
 /** What went wrong: its first line in brief, and all of it if there's more. */
 function reason(detail: string | null) {
@@ -433,24 +456,14 @@ function refusal(answer: PublicHttpsAnswer) {
 const succeeded = ({ status }: PublicHttpsAnswer) =>
   status >= 200 && status < 300
 
-const submit = Effect.fnUntraced(function* (
+const layOut = Effect.fnUntraced(function* (
   address: Address,
-  card: Card,
-  messageId?: string
+  messageId: string,
+  card: Card
 ) {
   const attempt = Effect.fnUntraced(function* (buttons: boolean) {
     const form = new FormData()
-    form.set(
-      "payload_json",
-      JSON.stringify({
-        ...message(card, buttons),
-        // Only a new message can say who it's from.
-        ...(messageId === undefined && {
-          avatar_url: "https://kiln.site/icon-192.png",
-          username: "Kiln",
-        }),
-      })
-    )
+    form.set("payload_json", JSON.stringify(message(card, buttons)))
     const { bytes, type } = card.icon
     form.set(
       "files[0]",
@@ -462,15 +475,12 @@ const submit = Effect.fnUntraced(function* (
     return yield* requestChannel({
       body: new Uint8Array(body),
       headers: { "Content-Type": encoded.headers.get("content-type") ?? "" },
-      method: messageId === undefined ? "POST" : "PATCH",
+      method: "PATCH",
       url: webhookUrl(
         address,
-        messageId === undefined ? "" : `/messages/${messageId}`,
+        `/messages/${messageId}`,
         // Without it, Discord drops components from a webhook a person made.
-        {
-          with_components: "true",
-          ...(messageId === undefined && { wait: "true" }),
-        }
+        { with_components: "true" }
       ),
     })
   })
@@ -482,18 +492,48 @@ const submit = Effect.fnUntraced(function* (
   const answer = yield* attempt(buttons)
   // Or to one it doesn't like for another reason. An alert matters more than
   // how its links look.
-  return buttons &&
+  const last =
+    buttons &&
     answer.status === 400 &&
     read(answer).code !== UNKNOWN_CHANNEL &&
     card.links.length
-    ? yield* attempt(false)
-    : answer
+      ? yield* attempt(false)
+      : answer
+  if (succeeded(last)) return
+  // Someone deleted the message, so there's nothing left to correct.
+  if (read(last).code === UNKNOWN_MESSAGE) return
+  return yield* refusal(last)
 })
 
-const post = Effect.fnUntraced(function* (address: Address, card: Card) {
-  const answer = yield* submit(address, card)
+// Discord's notifications say nothing of what components do, only "Sent an
+// image" (https://github.com/discord/discord-api-docs/issues/7854). So a
+// message is posted as words, which they do show, and becomes a card at once.
+const post = Effect.fnUntraced(function* (
+  address: Address,
+  notice: string,
+  mentions: ReadonlyArray<AlertMention> = []
+) {
+  const answer = yield* requestChannel({
+    body: JSON.stringify({
+      allowed_mentions: allowed(mentions),
+      avatar_url: "https://kiln.site/icon-192.png",
+      content: [noticeText(notice), mentioned(mentions)]
+        .filter(Boolean)
+        .join("\n"),
+      flags: SUPPRESS_EMBEDS,
+      username: "Kiln",
+    }),
+    headers: { "Content-Type": "application/json" },
+    method: "POST",
+    url: webhookUrl(address, "", { wait: "true" }),
+  })
   if (!succeeded(answer)) return yield* refusal(answer)
   return read(answer).id ?? null
+})
+
+const postCard = Effect.fnUntraced(function* (address: Address, card: Card) {
+  const messageId = yield* post(address, card.title)
+  if (messageId) yield* layOut(address, messageId, card)
 })
 
 // What Discord calls a webhook nobody named, which says nothing of it here.
@@ -527,7 +567,7 @@ export const discordConnector: AlertConnector<Address> = {
           })
         : refusal(answer)
     const name = read(answer).name?.trim()
-    yield* post(
+    yield* postCard(
       address,
       kilnCard("Kiln is connected", "Alerts show up here as they happen.")
     )
@@ -539,13 +579,9 @@ export const discordConnector: AlertConnector<Address> = {
     }
   }),
   test: (address, mentions) =>
-    post(address, kilnCard("Test from Kiln", testText(mentions))),
-  send: (address, report) => post(address, alertCard(report)),
-  revise: Effect.fnUntraced(function* (address, messageId, report) {
-    const answer = yield* submit(address, alertCard(report), messageId)
-    if (succeeded(answer)) return
-    // Someone deleted the message, so there's nothing left to correct.
-    if (read(answer).code === UNKNOWN_MESSAGE) return
-    return yield* refusal(answer)
-  }),
+    postCard(address, kilnCard("Test from Kiln", testText(mentions))),
+  send: (address, report) =>
+    post(address, alertNotice(report), report.mentions),
+  revise: (address, messageId, report) =>
+    layOut(address, messageId, alertCard(report)),
 }

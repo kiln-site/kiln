@@ -300,7 +300,11 @@ export const NotificationRow = React.memo(function NotificationRow({
               <span aria-hidden className="opacity-60">
                 ·
               </span>
-              <span className="truncate">{detail}</span>
+              <span
+                className={variant === "page" ? "wrap-anywhere" : "truncate"}
+              >
+                {detail}
+              </span>
             </>
           ) : null}
         </p>

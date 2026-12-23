@@ -83,13 +83,17 @@ export interface AlertConnector<Address = unknown> {
     address: Address,
     mentions: AlertMentions
   ) => Effect.Effect<void, AlertChannelError>
-  /** Says something new. Answers with what `revise` needs to find it again. */
+  /**
+   * Says something new. Answers with what `revise` needs to find it again,
+   * which is called right after: a service whose notifications can't show its
+   * own layouts is sent words first, and laid out then.
+   */
   readonly send: (
     address: Address,
     report: AlertReport
   ) => Effect.Effect<string | null, AlertChannelError>
   /**
-   * Changes what an earlier message says, for a service that can. Without
+   * Makes an earlier message say all of this, for a service that can. Without
    * it, only an alert opening and ending are sent, each on its own.
    */
   readonly revise?: (
