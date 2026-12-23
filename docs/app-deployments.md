@@ -484,8 +484,11 @@ Hearth records a deployment as running before sending it to the Relay, and
 records the Relay's deployment ID once the Relay accepts it. A send that
 fails marks the record failed. Hearth follows the deployment there until it
 ends: a Relay that is offline or paused is checked again when it's back,
-and a deployment the Relay lost track of, because it restarted mid-way,
-ends as **Unknown**. A Hearth restart resumes a deployment's operation where
+and a deployment cut off because its Relay restarted mid-way ends as
+**Unknown**. Hearth then makes it again, once: the same ask, with its commit
+or digest, whoever asked checked again, unless something newer waits for the
+app by then. One that is cut off a second time stays as it is, since it may be
+what takes the Relay down. A Hearth restart resumes a deployment's operation where
 it left off; every minute Hearth also settles a running record that no
 operation follows. A poll that fails to prepare its ask is logged, not
 recorded. Each app keeps its 200 latest records.
