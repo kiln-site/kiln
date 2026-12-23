@@ -224,6 +224,7 @@ describeMysql("alert channels", () => {
           yield* add("https://hooks.example.com/kiln", "instance")
           const relay = condition("relay.offline", relayId, "Frankfurt")
           yield* openAlertEffect(relay)
+          yield* deliverAlertsEffect()
           yield* openAlertEffect({ ...shop, toldBy: [relay.key] })
           yield* deliverAlertsEffect()
           assert.lengthOf(service.shown(), 1)

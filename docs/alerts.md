@@ -128,7 +128,8 @@ A **channel** hears of alerts on behalf of whoever is there: a Discord channel,
 or any address that takes a webhook. Platform administrators add them beside
 the list, and each hears of every alert or only one scope's. Preferences are a
 person's own, so none of them apply. `toldBy` does: a channel told of an alert
-isn't told of another it explains.
+isn't told of another it explains. One still waiting to be sent explains
+nothing yet: better both than neither.
 
 A channel is added from one pasted address. Its service is known from the
 address, and Hearth says hello there before saving it, so a channel that's

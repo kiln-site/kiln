@@ -387,7 +387,7 @@ export const queueOpenedAlert = Effect.fnUntraced(function* (
                  JOIN ${databaseTable("alert")} alert ON alert.id = told.alert_id
                 WHERE told.channel_id = channel.id
                   AND told.outcome IS NULL
-                  AND (told.told IS NOT NULL OR told.due_at IS NOT NULL)
+                  AND told.told IS NOT NULL
                   AND alert.open_key IN (${toldBy.map(() => "?").join(", ")}))`
           : ""
       }`,
