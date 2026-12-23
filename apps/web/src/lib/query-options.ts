@@ -44,7 +44,11 @@ import {
 } from "@/server/backups"
 import { getTagRetention } from "@/server/backup-tag-retention"
 import { getBackupStorage } from "@/server/backup-storage"
-import { getKilnInstallationId, getKilnSettings } from "@/server/kiln-settings"
+import {
+  getKilnHeartbeat,
+  getKilnInstallationId,
+  getKilnSettings,
+} from "@/server/kiln-settings"
 import {
   getLogDrain,
   getLogDrainApps,
@@ -413,6 +417,7 @@ export const queryKeys = {
   // The installation's settings, and where each Relay stands with them.
   kilnSettings: {
     all: ["kiln-settings"] as const,
+    heartbeat: ["kiln-settings", "heartbeat"] as const,
     installationId: ["kiln-installation-id"] as const,
     rows: ["kiln-settings", "rows"] as const,
   },
@@ -1259,6 +1264,19 @@ export function kilnSettingsQueryOptions() {
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
     staleTime: Infinity,
+  })
+}
+
+/**
+ * How the heartbeat is getting there. Hearth says when that changes; it's
+ * read again meanwhile for when the last one was sent.
+ */
+export function kilnHeartbeatQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.kilnSettings.heartbeat,
+    queryFn: () => getKilnHeartbeat(),
+    refetchInterval: 60_000,
+    staleTime: 30_000,
   })
 }
 

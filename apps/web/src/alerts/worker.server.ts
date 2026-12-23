@@ -91,6 +91,12 @@ const runSource = (source: AlertSource) =>
     const failure = yield* Ref.make(Option.none<string>())
     yield* watchSourceEffect(source, pending).pipe(
       Effect.andThen(Ref.set(failure, Option.none())),
+      Effect.andThen(Clock.currentTimeMillis),
+      Effect.tap((now) =>
+        Effect.sync(() => {
+          workerState.__kilnAlertsLookedAt = now
+        })
+      ),
       Effect.catchCause((cause) =>
         Effect.gen(function* () {
           // It fails again every time while MySQL is down: say so once.
@@ -109,8 +115,16 @@ const runSource = (source: AlertSource) =>
 
 // Process-wide, so a reloaded module doesn't start the workers twice.
 const workerState = globalThis as typeof globalThis & {
+  __kilnAlertsLookedAt?: number
   __kilnAlertsStarted?: boolean
 }
+
+/**
+ * When a source was last looked at without failing, which takes the workers
+ * and the database: null until one has been.
+ */
+export const lastAlertLookAt = (): number | null =>
+  workerState.__kilnAlertsLookedAt ?? null
 
 export function startAlerts(sources: ReadonlyArray<AlertSource>): void {
   if (workerState.__kilnAlertsStarted) return

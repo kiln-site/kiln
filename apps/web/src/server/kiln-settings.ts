@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start"
 import { kilnSettingWriteSchema } from "@workspace/contracts"
 import { z } from "zod"
 
+import type { HeartbeatState } from "@/alerts/heartbeat.server"
 import type {
   KilnSettingsSent,
   KilnSettingState,
@@ -10,12 +11,19 @@ import type {
 // Kiln's Settings page, for its platform administrators; see
 // `kiln-settings.server.ts`.
 
-export type { KilnSettingsSent, KilnSettingState }
+export type { HeartbeatState, KilnSettingsSent, KilnSettingState }
 
 export const getKilnSettings = createServerFn({ method: "GET" }).handler(
   async (): Promise<Array<KilnSettingState>> => {
     const { kilnSettingStates } = await import("@/server/kiln-settings.server")
     return kilnSettingStates()
+  }
+)
+
+export const getKilnHeartbeat = createServerFn({ method: "GET" }).handler(
+  async (): Promise<HeartbeatState> => {
+    const { kilnHeartbeat } = await import("@/server/kiln-settings.server")
+    return kilnHeartbeat()
   }
 )
 

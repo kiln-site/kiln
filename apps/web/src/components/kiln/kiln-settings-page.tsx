@@ -32,6 +32,7 @@ import {
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
 
+import { HeartbeatStatus } from "@/components/kiln/heartbeat-status"
 import {
   LogDrainSection,
   logDrainSearchText,
@@ -169,13 +170,18 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
             <SettingsPanel key={group} icon={<Settings2 />} title={group}>
               {group === LOGS && showsLogDrain ? <LogDrainSection /> : null}
               {settings.map((setting) => (
-                <SettingRow
-                  key={setting.name}
-                  row={byName.get(setting.name)}
-                  setting={setting}
-                  onSave={save}
-                  onSync={sync}
-                />
+                <React.Fragment key={setting.name}>
+                  <SettingRow
+                    row={byName.get(setting.name)}
+                    setting={setting}
+                    onSave={save}
+                    onSync={sync}
+                  />
+                  {setting.name === "KILN_HEARTBEAT_URL" &&
+                  byName.get(setting.name)?.set ? (
+                    <HeartbeatStatus />
+                  ) : null}
+                </React.Fragment>
               ))}
             </SettingsPanel>
           ))

@@ -75,6 +75,12 @@ The page's **Logs** panel also holds the [log drain](log-drain.md), which
 isn't a variable: it's saved in a table of its own and sent to Relays apart
 from the settings.
 
+## Outages
+
+`KILN_HEARTBEAT_URL` is where Hearth says every minute that it works, for a
+monitor outside Kiln to notice when that stops. See
+[Heartbeat](heartbeat.md).
+
 ## Kiln's address
 
 `KILN_URL` is where people open Hearth, and it's a setting like the others:

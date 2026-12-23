@@ -60,6 +60,7 @@ import {
 import { failedSchedulesSource } from "./alerts/schedule-sources.server"
 import { startLogDrain } from "./server/log-drain.server"
 import { startUptimeChecks } from "./uptime/worker.server"
+import { startHeartbeat } from "./alerts/heartbeat.server"
 import { startAlerts } from "./alerts/worker.server"
 import { startDiskLimitWarnings } from "./lib/disk-limit-warnings.server"
 import { startNotificationPushes } from "./lib/notification-pushes.server"
@@ -243,6 +244,7 @@ startAlerts([
   failedKilnBackupsSource,
   stuckBackupDeletesSource,
 ])
+startHeartbeat()
 startUptimeChecks()
 startLogDrain()
 startNotificationPushes()

@@ -436,7 +436,8 @@ Set these on the Relay. Everything else is generated.
 | `KILN_PLATFORM_BACKUP_KEY`         | Generated                                       | First start only; encrypts platform backups                                                               |
 
 These are passed on to Hearth when set on the Relay: `KILN_ENABLE_SIGNUPS`,
-`KILN_MARKETING_URL`, `KILN_PROFILE_SIGNING_FILE`, `KILN_SUPER_USER_EMAIL`, `KILN_SUPER_USER_PASSWORD`,
+`KILN_HEARTBEAT_URL`, `KILN_MARKETING_URL`, `KILN_PROFILE_SIGNING_FILE`,
+`KILN_SUPER_USER_EMAIL`, `KILN_SUPER_USER_PASSWORD`,
 `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `SMTP_HOST`, `SMTP_PORT`,
 `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `MCLOGS_API_URL`, `BETTER_AUTH_URL`,
 `BETTER_AUTH_TRUSTED_ORIGINS`, `TZ`, `DO_NOT_TRACK`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
