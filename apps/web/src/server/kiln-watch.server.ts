@@ -253,6 +253,7 @@ const seal = (
       device,
       {
         body,
+        state: "down",
         tag: kilnOutageTag,
         title: kilnOutageTitles[kind],
         url: alertUrl,

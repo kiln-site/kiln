@@ -55,20 +55,35 @@ self.addEventListener("push", (event) => {
   const message = readPushMessage(event.data)
   event.waitUntil(
     Promise.all([
-      self.registration.showNotification(message.title, {
-        badge: message.badge,
-        body: message.body,
-        // When it was shown, so an open page can tell one cleared since
-        // from one its inbox hasn't loaded yet.
-        data: { shownAt: Date.now(), url: message.url },
-        icon: message.icon,
-        tag: message.tag,
-        renotify: message.renotify === true,
-      }),
+      showPushMessage(message),
       closeNotifications(message.close).catch(() => undefined),
     ])
   )
 })
+
+async function showPushMessage(message) {
+  const renotify =
+    message.renotify === true ||
+    (await replacesOtherState(message).catch(() => false))
+  await self.registration.showNotification(message.title, {
+    badge: message.badge,
+    body: message.body,
+    // When it was shown, so an open page can tell one cleared since
+    // from one its inbox hasn't loaded yet.
+    data: { shownAt: Date.now(), state: message.state, url: message.url },
+    icon: message.icon,
+    tag: message.tag,
+    renotify,
+  })
+}
+
+// Several may say the same, and only the first is news. One that says
+// otherwise than what it replaces is too.
+async function replacesOtherState({ state, tag }) {
+  if (!state || !tag) return false
+  const shown = await self.registration.getNotifications({ tag })
+  return shown.some(({ data }) => data?.state !== state)
+}
 
 // Closes the notifications this device still shows that were read or cleared
 // since, on this device or another. Browsers let a push close notifications

@@ -483,13 +483,13 @@ function closeSettledDeviceNotifications(
           continue
       } else if (shown.tag === kilnOutageTag) {
         // Relays send these too, before the inbox has anything of it.
-        const outages = inbox.filter(
-          (row) => row.content.kind === "kiln.unreachable"
-        )
+        const [latest] = inbox
+          .filter((row) => row.content.kind === "kiln.unreachable")
+          .sort((left, right) => right.createdAt - left.createdAt)
         // One read before this was shown was of an earlier outage. The inbox
         // may be an old one, since a Hearth that's down sends no other.
-        const readAt = Math.max(...outages.map((row) => row.readAt ?? Infinity))
-        if (readAt !== Infinity && readAt >= shownAtOf(shown)) shown.close()
+        if (latest?.readAt != null && latest.readAt >= shownAtOf(shown))
+          shown.close()
         continue
       } else if (!notificationTagPattern.test(shown.tag)) continue
       const current = byId.get(shown.tag)

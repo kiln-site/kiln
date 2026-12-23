@@ -52,6 +52,8 @@ export interface PushMessage {
   icon: string
   tag: string
   renotify?: boolean
+  /** It's news when what it replaces on the device had another state. */
+  state?: string
   title: string
   url: string
 }
@@ -718,8 +720,11 @@ export const pushPendingNotificationsEffect = Effect.fn("notifications.push")(
         message: pushMessage({
           body: notificationDetail(content) ?? undefined,
           ...(content.kind === "kiln.unreachable"
-            ? // A Relay may have said it's down; that it's over is news.
-              { renotify: content.resolvedAt !== null, tag: kilnOutageTag }
+            ? // A Relay may have said so already.
+              {
+                state: content.resolvedAt === null ? "down" : "over",
+                tag: kilnOutageTag,
+              }
             : { tag: id }),
           title: notificationTitle(content),
           url: `/notifications/${id}`,
