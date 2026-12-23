@@ -168,6 +168,19 @@ Backups being made or deleted go back in their queue instead. So an update,
   installs keep their place in their queues on disk, a transfer's files wait to
   be installed, and a restore of Kiln itself is refused.
 
+Before an update or a restart, its confirmation says what runs on the chosen
+Relays and how long Kiln can wait, links to the deployments, and offers **Update
+now** or **Restart now** to skip the wait. While a Relay waits, the updater and
+its **Restart Relay** dialog offer the same, which ends the wait
+(`relay.restart.wait.end`), and say what it cuts off, warning of a restore. That
+takes the permission asking for what waits does: for the host's restart,
+`relay.terminal` and the account password. Asking for an update its Relay
+already waits to begin, as one a schedule started, joins it, and **Update now**
+then ends its wait too. In an **Update all** that also updates Hearth, the
+confirmation speaks of the Relays that update with it. Those whose turn comes
+after always wait for what they're doing by then. When Kiln can't read what a
+Relay does, it says so, and asks again before going ahead at once.
+
 What still runs when the time is up is cut off. An App's deployment is then
 [made again](app-deployments.md#recording), once.
 

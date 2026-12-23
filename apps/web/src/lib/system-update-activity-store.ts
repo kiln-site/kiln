@@ -1,6 +1,7 @@
 export interface SystemUpdateActivity {
   name: string
   operationId: string
+  relayId: string
   phase?: string
   targetKey: string
 }

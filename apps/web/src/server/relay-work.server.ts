@@ -1,9 +1,19 @@
-import { longestWorkWaitMs, type RelayWork } from "@workspace/contracts"
+import {
+  longestWorkWaitMs,
+  type RelayWork,
+  type RelayWorkWait,
+} from "@workspace/contracts"
 import { Clock, Effect } from "effect"
+import { z } from "zod"
 
 import { deploymentTimingsEffect } from "@/effect/app-deployments"
+import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
+import { requireRelayPermission } from "@/lib/access-control"
 import { relayWork } from "@/lib/relay-connection"
+import { exclusive, partKey, relayKey } from "@/operations/lanes"
+import { operation, signedIn } from "@/operations/operation"
+import { databaseRpc, requiredRelay } from "@/server/managed-database-access"
 
 const minute = 60_000
 
@@ -51,3 +61,56 @@ export const relayWorkWaitEffect = Effect.fn("relay.work.wait")(function* (
 
 export const relayWorkWait = (relayId: string): Promise<number> =>
   runAppEffect("relay.work.wait", relayWorkWaitEffect(relayId))
+
+// Has the update or restart a Relay waits to begin go ahead now. It takes
+// what asking for that takes, since going ahead cuts off what the wait was
+// for: a restart of the host, a root shell there and the account password.
+export const endRelayWaitOperation = operation<{
+  before: RelayWorkWait["before"]
+  password?: string
+  relayId: string
+}>()({
+  name: "relay.restart.wait.end",
+  doing: "Restarting this Relay",
+  authorize: ({ input, user }) =>
+    signedIn(user).pipe(
+      Effect.flatMap((person) =>
+        promiseEffect(async () => {
+          const host = input.before === "hostRestart"
+          await requireRelayPermission({
+            permission: host ? "relay.terminal" : "relay.update",
+            relayId: input.relayId,
+            user: person,
+          })
+          if (host) {
+            const { requireAccountPassword } =
+              await import("@/lib/auth-password")
+            await requireAccountPassword(person, input.password ?? "")
+          }
+          return requiredRelay(input.relayId)
+        })
+      )
+    ),
+  // Not its process: another update for it may be on its way there.
+  locks: ({ input }) => [
+    exclusive(partKey(relayKey(input.relayId), "restart-wait")),
+  ],
+  run: ({ context: relay, input, subject }) =>
+    promiseEffect(async () =>
+      z.object({ ended: z.boolean() }).parse(
+        await databaseRpc(
+          relay,
+          "relay.restart.wait.end",
+          // Named, so it doesn't hurry something else that waits by then.
+          { before: input.before },
+          15_000,
+          subject
+        )
+      )
+    ),
+  audit: ({ input }) => ({
+    id: input.relayId,
+    kind: "relay",
+    relayId: input.relayId,
+  }),
+})

@@ -18,6 +18,11 @@ const progressByPhase: Readonly<Record<string, SystemUpdateProgress>> = {
   awaitingReload: { label: "Update complete", percent: 100, step: 5 },
   completed: { label: "Update complete", percent: 100, step: 5 },
   reconnecting: { label: "Reconnecting to Kiln", percent: 88, step: 3 },
+  waitForWork: {
+    label: "Waiting for running work",
+    percent: 5,
+    step: 0,
+  },
   "replace.inspectContainer": {
     label: "Checking container",
     percent: 10,

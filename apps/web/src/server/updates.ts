@@ -1,5 +1,9 @@
 import { createServerFn, createServerOnlyFn } from "@tanstack/react-start"
-import { relayIdSchema } from "@workspace/contracts"
+import {
+  relayIdSchema,
+  type RelaySystemUpdate,
+  updateWaitingPhase,
+} from "@workspace/contracts"
 import { Effect, Option } from "effect"
 import { z } from "zod"
 
@@ -48,7 +52,10 @@ import {
 } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { authorizedRelay } from "@/server/relay-access"
-import { relayWorkWait } from "@/server/relay-work.server"
+import {
+  endRelayWaitOperation,
+  relayWorkWait,
+} from "@/server/relay-work.server"
 
 const componentSchema = z.enum(["hearth", "relay"])
 const startUpdateTargetSchema = z.object({
@@ -56,6 +63,8 @@ const startUpdateTargetSchema = z.object({
   relayId: z.string().min(1).nullable(),
 })
 const startUpdatesSchema = z.object({
+  // Without waiting for the Relays' deployments and restores.
+  now: z.boolean().optional(),
   // Names the updates this request starts, so the browser can find them in
   // the Relays' snapshots if the reply is lost.
   requestId: z.uuid().optional(),
@@ -943,6 +952,29 @@ const handOverUpdates = operation<{
   }),
 })
 
+/**
+ * The updates asked for, when their Relay already waits to begin them, as
+ * ones a schedule or someone else started. Asking again joins them, since the
+ * Relay refuses a second.
+ */
+function waitingUpdates(
+  reported: ReadonlyArray<RelaySystemUpdate> | null,
+  targets: ReadonlyArray<{ readonly component: "hearth" | "relay" }>,
+  version: string
+): ReadonlyArray<RelaySystemUpdate> | null {
+  const waiting = targets.flatMap(
+    ({ component }) =>
+      reported?.find(
+        (update) =>
+          update.component === component &&
+          update.status === "running" &&
+          update.phase === updateWaitingPhase &&
+          update.version === version
+      ) ?? []
+  )
+  return waiting.length === targets.length ? waiting : null
+}
+
 export const startSystemUpdates = createServerFn({ method: "POST" })
   .validator(startUpdatesSchema)
   .handler(async ({ data }) => {
@@ -972,19 +1004,22 @@ export const startSystemUpdates = createServerFn({ method: "POST" })
         started: [],
       }
     }
-    const [manifest, relays, { relayRpc }, hearthContainer] = await Promise.all(
-      [
-        runAppEffect(
-          "updates.manifest",
-          kilnReleaseManifestEffect(latestRelease.tag)
-        ),
-        updateRelaysForUser(user),
-        import("@/lib/relay-connection"),
-        data.targets.some(({ component }) => component === "hearth")
-          ? getContainerHostname()
-          : Promise.resolve(null),
-      ]
-    )
+    const [
+      manifest,
+      relays,
+      { relayRpc, relaySystemUpdates },
+      hearthContainer,
+    ] = await Promise.all([
+      runAppEffect(
+        "updates.manifest",
+        kilnReleaseManifestEffect(latestRelease.tag)
+      ),
+      updateRelaysForUser(user),
+      import("@/lib/relay-connection"),
+      data.targets.some(({ component }) => component === "hearth")
+        ? getContainerHostname()
+        : Promise.resolve(null),
+    ])
     const prepared = await Effect.runPromise(
       Effect.forEach(
         data.targets,
@@ -1106,6 +1141,21 @@ export const startSystemUpdates = createServerFn({ method: "POST" })
         (group) =>
           Effect.tryPromise({
             try: async () => {
+              const waiting = waitingUpdates(
+                relaySystemUpdates(group.relay.id),
+                group.targets,
+                latestRelease.version
+              )
+              if (waiting) {
+                if (data.now) {
+                  await runOperationPromise(
+                    endRelayWaitOperation,
+                    { before: "update", relayId: group.relay.id },
+                    { user }
+                  )
+                }
+                return { group, operations: waiting }
+              }
               const operations = await runOperationPromise(
                 handOverUpdates,
                 {
@@ -1113,7 +1163,7 @@ export const startSystemUpdates = createServerFn({ method: "POST" })
                   relay: group.relay,
                   request: systemUpdateRequest(manifest, group.targets, {
                     requestId: data.requestId,
-                    waitMs: await relayWorkWait(group.relay.id),
+                    waitMs: data.now ? 0 : await relayWorkWait(group.relay.id),
                   }),
                 },
                 { user }

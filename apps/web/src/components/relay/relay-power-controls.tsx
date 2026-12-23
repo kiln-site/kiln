@@ -10,6 +10,7 @@ import {
   RotateCw,
 } from "lucide-react"
 
+import type { RelayWorkWait } from "@workspace/contracts/relay-instance"
 import { Button } from "@workspace/ui/components/button"
 import {
   Dialog,
@@ -38,12 +39,20 @@ import {
 } from "@/components/relay/relay-actions"
 import { AccountUsernameField } from "@/components/account-username-field"
 import { useRelayLiveStatus } from "@/components/relay/relay-presentation"
+import {
+  cutOffWarning,
+  describeWork,
+  RelayWorkNotice,
+  relaysAreBusy,
+  useRelaysWork,
+} from "@/components/relay/relay-work-notice"
 import { PowerActionButton } from "@/components/workspace-power-controls"
 import { relayHostAccessQueryOptions } from "@/lib/relay-host-access"
 import { messageFrom } from "@/lib/error-message"
 import { isDevelopmentBypassIdentity } from "@/lib/development-bypass"
 import type { RelayDirectoryEntry } from "@/lib/relay-route"
 import { restartRelay, restartRelayHost } from "@/server/relay-host"
+import { endRelayWait, type RelaysWork } from "@/server/relay-work"
 
 type RelayRestartTarget = "relay" | "host"
 
@@ -196,6 +205,7 @@ export const RelayPowerControls = React.memo(function RelayPowerControls({
         <RelayPauseDialog relay={relay} onClose={() => setConfirming(null)} />
       ) : confirming ? (
         <RelayRestartDialog
+          permissions={permissions}
           relay={relay}
           target={confirming}
           onClose={() => setConfirming(null)}
@@ -207,38 +217,35 @@ export const RelayPowerControls = React.memo(function RelayPowerControls({
 
 // Mounted only while open, so each opening starts with an empty password.
 function RelayRestartDialog({
+  permissions,
   relay,
   target,
   onClose,
 }: {
+  permissions: RelayRestartPermissions
   relay: RelayDirectoryEntry
   target: RelayRestartTarget
   onClose: () => void
 }) {
   const copy = restartCopy[target]
-  const passwordRequired = useRouteContext({
-    from: "/_app",
-    select: ({ user }) =>
-      target === "host" && !isDevelopmentBypassIdentity(user),
-  })
-  const email = useRouteContext({
-    from: "/_app",
-    select: ({ user }) => user.email,
-  })
+  const passwordRequired = useAccountPasswordRequired() && target === "host"
   const [password, setPassword] = React.useState("")
+  const relayIds = [relay.id]
+  const work = useRelaysWork(relayIds)
+  const busyWork = work && relaysAreBusy(work) ? work : null
   const restart = useMutation({
-    mutationFn: () =>
+    mutationFn: (now: boolean) =>
       target === "relay"
-        ? restartRelay({ data: { relayId: relay.id } })
-        : restartRelayHost({ data: { password, relayId: relay.id } }),
-    onSuccess: () => {
+        ? restartRelay({ data: { now, relayId: relay.id } })
+        : restartRelayHost({ data: { now, password, relayId: relay.id } }),
+    onSuccess: ({ waits }) => {
       onClose()
+      const name = target === "relay" ? relay.name : `${relay.name}’s host`
       showToast({
         type: "info",
-        message:
-          target === "relay"
-            ? `Restarting ${relay.name}`
-            : `Restarting ${relay.name}’s host`,
+        message: waits
+          ? `Restarting ${name} once its work finishes`
+          : `Restarting ${name}`,
         duration: 4_000,
       })
     },
@@ -256,7 +263,23 @@ function RelayRestartDialog({
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (pending || (passwordRequired && !password)) return
-    restart.mutate()
+    restart.mutate(false)
+  }
+
+  if (work?.wait) {
+    return (
+      <RelayWaitDialog
+        allowed={
+          work.wait.before === "hostRestart"
+            ? permissions.restartHost
+            : permissions.restartRelay
+        }
+        relay={relay}
+        wait={work.wait}
+        work={work}
+        onClose={onClose}
+      />
+    )
   }
 
   return (
@@ -273,32 +296,16 @@ function RelayRestartDialog({
         </DialogHeader>
         <form className="grid gap-4" onSubmit={submit}>
           {passwordRequired ? (
-            <div className="grid gap-1.5">
-              <AccountUsernameField email={email} />
-              <label
-                htmlFor="restart-host-password"
-                className="type-technical-label text-muted-foreground"
-              >
-                Account password
-              </label>
-              <Input
-                id="restart-host-password"
-                aria-label="Account password"
-                type="password"
-                value={password}
-                onChange={(event) => {
-                  setPassword(event.currentTarget.value)
-                  restart.reset()
-                }}
-                autoComplete="current-password"
-                autoFocus
-                placeholder="Enter your account password"
-                className="bg-background"
-                disabled={pending}
-                required
-              />
-            </div>
+            <HostRestartPassword
+              disabled={pending}
+              value={password}
+              onChange={(value) => {
+                setPassword(value)
+                restart.reset()
+              }}
+            />
           ) : null}
+          <RelayWorkNotice action="restart" relayIds={relayIds} work={work} />
           {error ? (
             <p role="alert" className="type-meta text-destructive">
               {error}
@@ -313,10 +320,24 @@ function RelayRestartDialog({
             >
               Cancel
             </Button>
+            {busyWork ? (
+              <Button
+                disabled={pending || (passwordRequired && !password)}
+                type="button"
+                variant={target === "host" ? "destructive" : "outline"}
+                onClick={() => restart.mutate(true)}
+              >
+                Restart now
+              </Button>
+            ) : null}
             <Button
               disabled={pending || (passwordRequired && !password)}
               type="submit"
-              variant={target === "host" ? "destructive" : "default"}
+              // Cutting the work off is the harsher choice, so it's the red
+              // one.
+              variant={
+                target === "host" && !busyWork ? "destructive" : "default"
+              }
             >
               {pending ? (
                 <LoaderCircle className="animate-spin" />
@@ -325,8 +346,173 @@ function RelayRestartDialog({
               ) : (
                 <Power />
               )}
-              {copy.action}
+              {busyWork ? "Wait and restart" : copy.action}
             </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+type RelayRestartPermissions = {
+  restartHost: boolean
+  restartRelay: boolean
+}
+
+// The development user has no password to ask for.
+const useAccountPasswordRequired = () =>
+  useRouteContext({
+    from: "/_app",
+    select: ({ user }) => !isDevelopmentBypassIdentity(user),
+  })
+
+function HostRestartPassword({
+  disabled,
+  value,
+  onChange,
+}: {
+  disabled: boolean
+  value: string
+  onChange: (value: string) => void
+}) {
+  const email = useRouteContext({
+    from: "/_app",
+    select: ({ user }) => user.email,
+  })
+  return (
+    <div className="grid gap-1.5">
+      <AccountUsernameField email={email} />
+      <label
+        htmlFor="restart-host-password"
+        className="type-technical-label text-muted-foreground"
+      >
+        Account password
+      </label>
+      <Input
+        id="restart-host-password"
+        aria-label="Account password"
+        type="password"
+        value={value}
+        onChange={(event) => onChange(event.currentTarget.value)}
+        autoComplete="current-password"
+        autoFocus
+        placeholder="Enter your account password"
+        className="bg-background"
+        disabled={disabled}
+        required
+      />
+    </div>
+  )
+}
+
+const waitCopy = {
+  hostRestart: { now: "Restart now", what: "Its host restarts" },
+  restart: { now: "Restart now", what: "It restarts" },
+  update: { now: "Update now", what: "It updates" },
+} satisfies Record<RelayWorkWait["before"], unknown>
+
+// Shown instead of asking to restart when a restart or an update already
+// waits for what the Relay is doing. Going ahead takes what asking for that
+// restart or update does.
+function RelayWaitDialog({
+  allowed,
+  relay,
+  wait,
+  work,
+  onClose,
+}: {
+  allowed: boolean
+  relay: RelayDirectoryEntry
+  wait: RelayWorkWait
+  work: RelaysWork
+  onClose: () => void
+}) {
+  const copy = waitCopy[wait.before]
+  const host = wait.before === "hostRestart"
+  const passwordRequired = useAccountPasswordRequired() && host && allowed
+  const [password, setPassword] = React.useState("")
+  const end = useMutation({
+    mutationFn: () =>
+      endRelayWait({
+        data: {
+          before: wait.before,
+          ...(host && { password }),
+          relayId: relay.id,
+        },
+      }),
+    onSuccess: onClose,
+  })
+  const unready = end.isPending || (passwordRequired && !password)
+  // Nothing in the moment between the last one finishing and the restart.
+  const running = describeWork(work)
+  const warning = allowed ? cutOffWarning(work) : null
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+    >
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>
+            {relay.name} is waiting for {running} to finish
+          </DialogTitle>
+          <DialogDescription>
+            {copy.what} after that, by{" "}
+            {new Date(wait.until).toLocaleTimeString([], {
+              hour: "numeric",
+              minute: "2-digit",
+            })}{" "}
+            at the latest.
+            {allowed ? ` Going ahead now cuts off ${running}.` : null}
+            {warning ? (
+              <>
+                {" "}
+                <span className="font-medium text-foreground">{warning}</span>
+              </>
+            ) : null}
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (allowed && !unready) end.mutate()
+          }}
+        >
+          {passwordRequired ? (
+            <HostRestartPassword
+              disabled={end.isPending}
+              value={password}
+              onChange={(value) => {
+                setPassword(value)
+                end.reset()
+              }}
+            />
+          ) : null}
+          {end.error ? (
+            <p role="alert" className="type-meta text-destructive">
+              {messageFrom(end.error, "Could not go ahead now.")}
+            </p>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={onClose}>
+              {allowed ? "Keep waiting" : "Close"}
+            </Button>
+            {allowed ? (
+              <Button
+                disabled={unready}
+                type="submit"
+                variant={host ? "destructive" : "default"}
+              >
+                {end.isPending ? (
+                  <LoaderCircle className="animate-spin" />
+                ) : null}
+                {copy.now}
+              </Button>
+            ) : null}
           </DialogFooter>
         </form>
       </DialogContent>
