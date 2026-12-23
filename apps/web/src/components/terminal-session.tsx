@@ -44,6 +44,7 @@ import {
 import { showToast } from "@workspace/ui/components/sonner"
 
 import { OverlayNotice } from "@/components/overlay-notice"
+import { useElapsed } from "@/components/use-elapsed"
 import { WorkspaceToolbarTooltip } from "@/components/workspace-toolbar-tooltip"
 import { ensuringPromise, forkPromise, recoverPromise } from "@/effect/promise"
 import {
@@ -105,7 +106,7 @@ type SessionNotice =
 
 // Whether this page is the one in control of the session: it sets the size
 // and is the one typed in. Only one of the person's pages is at a time.
-// "claiming" is this page taking control, until the Relay confirms it.
+// "claiming" is this page taking it from another, until the Relay confirms it.
 type TerminalControl = SessionControl | "claiming"
 
 interface TerminalSize {
@@ -122,7 +123,7 @@ interface TerminalSessionInfo {
 const CLAIM_DEBOUNCE_MS = 150
 const RECONNECT_MAX_DELAY_MS = 5_000
 
-// A session notice stays up this long unless dismissed sooner.
+// A session notice stays up this long unless closed sooner.
 const NOTICE_VISIBLE_MS = 10_000
 // How long a tab that took over from another says it's now the active one.
 const ACTIVATED_VISIBLE_MS = 2_500
@@ -175,7 +176,10 @@ export function TerminalSession({
   const events = React.useMemo<TerminalSurfaceEvents>(
     () => ({
       onActivated: () => setActivated(true),
-      onControl: setControl,
+      onControl: (next) => {
+        setControl(next)
+        if (next !== "self") setActivated(false)
+      },
       onFind: () => {
         searchInput.current?.focus()
         searchInput.current?.select()
@@ -212,11 +216,7 @@ export function TerminalSession({
     )
     return () => window.clearTimeout(timer)
   }, [activated])
-  React.useEffect(() => {
-    if (!notice) return
-    const timer = window.setTimeout(() => setNotice(null), NOTICE_VISIBLE_MS)
-    return () => window.clearTimeout(timer)
-  }, [notice])
+  const dismissNotice = React.useCallback(() => setNotice(null), [])
 
   return (
     <section
@@ -278,7 +278,7 @@ export function TerminalSession({
           noun={backend.noun}
           notice={notice}
           status={status}
-          onDismissNotice={() => setNotice(null)}
+          onDismissNotice={dismissNotice}
         />
         <TerminalOverlay
           noun={backend.noun}
@@ -435,12 +435,11 @@ function TerminalNotice({
   if (status.kind === "reconnecting") {
     return (
       <OverlayNotice
+        key="reconnecting"
         loading
-        message={
-          status.cause === "relay"
-            ? "CAN'T REACH THE RELAY · SESSION STILL RUNNING · RECONNECTING…"
-            : "LOST HEARTH · SESSION STILL RUNNING · RECONNECTING…"
-        }
+        message={`Reconnecting to ${
+          status.cause === "relay" ? "the Relay" : "Hearth"
+        }… your session is still running`}
       />
     )
   }
@@ -448,21 +447,25 @@ function TerminalNotice({
   if (control === "self" && activated) {
     return (
       <OverlayNotice
+        key="activated"
         icon={otherTabIcon}
-        message="THIS TAB IS NOW ACTIVE"
+        message="This tab is now active"
         tone="info"
       />
     )
   }
-  // Still active elsewhere until the Relay confirms this tab took over.
-  if (control === "other" || control === "claiming") {
+  // About to say this tab is active: anything else would only flash.
+  if (control === "claiming") return null
+
+  if (control === "other") {
     return (
       <OverlayNotice
+        key="other"
         icon={otherTabIcon}
         message={
           window.matchMedia("(pointer: coarse)").matches
-            ? "ACTIVE IN ANOTHER TAB · TAP TO USE"
-            : "ACTIVE IN ANOTHER TAB · CLICK TO USE"
+            ? "Active in another tab · tap to use here"
+            : "Active in another tab · click to use here"
         }
         tone="info"
       />
@@ -470,21 +473,43 @@ function TerminalNotice({
   }
   if (!notice) return null
   return (
+    <NewSessionNotice noun={noun} notice={notice} onDismiss={onDismissNotice} />
+  )
+}
+
+// Its time runs only while it shows, not while another notice is up instead.
+function NewSessionNotice({
+  noun,
+  notice,
+  onDismiss,
+}: {
+  noun: string
+  notice: SessionNotice
+  onDismiss: () => void
+}) {
+  React.useEffect(() => {
+    const timer = window.setTimeout(onDismiss, NOTICE_VISIBLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [notice, onDismiss])
+  return (
     <OverlayNotice
+      // Another tab may be about to take control of the new session, which
+      // takes it about half a second.
+      delayMs={1_500}
       icon={noticeIcon}
-      message={`NEW SESSION · ${
+      message={`New session · ${
         notice.kind === "relay-restarted"
-          ? "THE RELAY RESTARTED"
+          ? "the Relay restarted"
           : endedLabel(notice.ended, noun)
       }`}
       tone="info"
-      onDismiss={onDismissNotice}
+      onDismiss={onDismiss}
     />
   )
 }
 
-const noticeIcon = <Info className="size-3" />
-const otherTabIcon = <AppWindow className="size-3" />
+const noticeIcon = <Info className="size-3 shrink-0" />
+const otherTabIcon = <AppWindow className="size-3 shrink-0" />
 
 function TerminalOverlay({
   noun,
@@ -498,14 +523,7 @@ function TerminalOverlay({
   status: TerminalStatus
 }) {
   if (status.kind === "connecting") {
-    return (
-      <div className="pointer-events-none absolute inset-0 grid place-items-center">
-        <span className="type-meta flex items-center gap-2 text-muted-foreground">
-          <LoaderCircle className="size-3.5 animate-spin" />
-          Opening your session…
-        </span>
-      </div>
-    )
+    return <OpeningSession />
   }
   if (
     status.kind !== "ended" &&
@@ -555,6 +573,19 @@ function TerminalOverlay({
   )
 }
 
+// Most sessions open before this is worth saying, some on the second try.
+function OpeningSession() {
+  if (!useElapsed(1_000)) return null
+  return (
+    <div className="pointer-events-none absolute inset-0 grid place-items-center">
+      <span className="type-meta flex items-center gap-2 text-muted-foreground">
+        <LoaderCircle className="size-3.5 animate-spin" />
+        Opening your session…
+      </span>
+    </div>
+  )
+}
+
 function endedDescription(ended: TerminalEnd, noun: string) {
   switch (ended.reason) {
     case "exited":
@@ -576,17 +607,17 @@ function endedDescription(ended: TerminalEnd, noun: string) {
 function endedLabel(ended: TerminalEnd, noun: string) {
   switch (ended.reason) {
     case "exited":
-      return "THE SHELL EXITED"
+      return "the shell exited"
     case "stopped":
-      return `THE ${noun.toUpperCase()} STOPPED`
+      return `the ${noun} stopped`
     case "timed-out":
-      return "THE LAST ONE TIMED OUT"
+      return "the last one timed out"
     case "restarted":
-      return "RESTARTED FROM ANOTHER PAGE"
+      return "restarted from another page"
     case "deleting":
-      return `THE ${noun.toUpperCase()} IS BEING DELETED`
+      return `the ${noun} is being deleted`
     case "failed":
-      return "THE LAST ONE COULDN'T START"
+      return "the last one couldn't start"
   }
 }
 
@@ -976,7 +1007,10 @@ class TerminalConnection {
   }
 
   #showControl() {
-    const control: TerminalControl = this.#claim ? "claiming" : this.#reported
+    const control: TerminalControl =
+      this.#claim && (this.#takingOver || this.#reported === "other")
+        ? "claiming"
+        : this.#reported
     if (control === this.#shownControl) return
     this.#shownControl = control
     this.#events.onControl(control)

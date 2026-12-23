@@ -32,6 +32,7 @@ import type { ConsoleStreamSnapshot } from "@/components/console/console-stores"
 import {
   openRelayConsoleStream,
   RelayConsoleConnectionError,
+  type RelayConsoleTransport,
 } from "@/lib/relay-console-stream"
 import { consoleCopy } from "@/lib/console-copy"
 import type { ConsoleLoadTiming } from "@/lib/console-performance"
@@ -91,9 +92,8 @@ export function useRelayConsoleStream(
     connection: relayConnected ? "opening" : "unavailable",
     consoleData: consoleDataRef.current,
     error: relayConnected ? null : "Hearth cannot reach this Relay right now.",
+    fallbackRelayId: null,
     loading: !consoleDataRef.current,
-    transport: null,
-    transportMessage: null,
   }))
 
   const commitConsole = React.useCallback(
@@ -285,7 +285,7 @@ export function useRelayConsoleStream(
     let refreshRoute = retryVersion !== lastRetryVersionRef.current
     lastRetryVersionRef.current = retryVersion
     let openingTimer: number | null = null
-    let activeTransport: ConsoleStreamSnapshot["transport"] = null
+    let activeTransport: RelayConsoleTransport | null = null
     let flushTimer: number | null = null
     const pending: Array<RelayConsoleLine> = []
     const seen = new Set(
@@ -296,15 +296,18 @@ export function useRelayConsoleStream(
       updateConsoleStreamSnapshot(current, {
         connection: hasEverBeenLiveRef.current ? "reconnecting" : "opening",
         error: null,
+        fallbackRelayId: null,
         loading: !consoleDataRef.current,
-        transport: null,
-        transportMessage: null,
       })
     )
 
     function commitSnapshot(patch: Partial<ConsoleStreamSnapshot>) {
       if (disposed) return
       setSnapshot((current) => updateConsoleStreamSnapshot(current, patch))
+    }
+
+    function tryingConnection() {
+      return hasEverBeenLiveRef.current ? "reconnecting" : "opening"
     }
 
     function clearOpeningTimeout() {
@@ -319,9 +322,7 @@ export function useRelayConsoleStream(
         const error = `The ${consoleCopy[resourceKind].stream} is taking too long to connect.`
         loadTiming?.markRetryableFailure(new Error(error))
         commitSnapshot({
-          connection: hasEverBeenLiveRef.current
-            ? "reconnecting"
-            : "unavailable",
+          connection: tryingConnection(),
           error,
           loading: false,
         })
@@ -447,19 +448,17 @@ export function useRelayConsoleStream(
                 if (disposed) return
                 if (event.type === "reconnecting") {
                   watchOpening()
-                  commitSnapshot({
-                    connection: hasEverBeenLiveRef.current
-                      ? "reconnecting"
-                      : "unavailable",
-                    error: event.message,
-                    loading: false,
-                  })
+                  commitSnapshot({ connection: tryingConnection() })
                 } else if (event.type === "transport") {
                   activeTransport = event.transport
                   loadTiming?.markTransport(event.transport)
+                  // A retry looks the route up again. When that fails, a
+                  // Relay known to go through Hearth still hasn't fallen back.
                   commitSnapshot({
-                    transport: event.transport,
-                    transportMessage: event.message,
+                    fallbackRelayId:
+                      event.fallback && consoleTransport !== "hearth"
+                        ? relayId
+                        : null,
                   })
                 } else if (event.type === "ready") {
                   refreshRoute = false
@@ -586,14 +585,13 @@ export function useRelayConsoleStream(
           if (failure === null) continue
           loadTiming?.markRetryableFailure(failure)
           clearOpeningTimeout()
+          const waitsForAccess = shouldWaitForRelayBrowserAuthorization(failure)
           commitSnapshot({
-            connection: hasEverBeenLiveRef.current
-              ? "reconnecting"
-              : "unavailable",
+            connection: waitsForAccess ? "unavailable" : tryingConnection(),
             error: consoleConnectionMessage(failure, resourceKind),
             loading: false,
           })
-          if (shouldWaitForRelayBrowserAuthorization(failure)) {
+          if (waitsForAccess) {
             yield* Queue.take(authorizationChanges)
             continue
           }
@@ -734,9 +732,8 @@ function updateConsoleStreamSnapshot(
   return current.connection === next.connection &&
     current.consoleData === next.consoleData &&
     current.error === next.error &&
-    current.loading === next.loading &&
-    current.transport === next.transport &&
-    current.transportMessage === next.transportMessage
+    current.fallbackRelayId === next.fallbackRelayId &&
+    current.loading === next.loading
     ? current
     : next
 }

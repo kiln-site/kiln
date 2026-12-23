@@ -496,9 +496,8 @@ export function SavedDeploymentLog({
           truncated: log.dropped > 0,
         },
         error: null,
+        fallbackRelayId: null,
         loading: false,
-        transport: null,
-        transportMessage: null,
       },
     [instance.id, log]
   )

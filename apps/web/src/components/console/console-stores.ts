@@ -3,7 +3,6 @@ import type {
   RelayConsoleLevel,
   RelayConsoleLine,
 } from "@workspace/contracts"
-import type { RelayConsoleTransport } from "@/lib/relay-console-stream"
 
 export const consoleLevels: Array<RelayConsoleLevel> = [
   "info",
@@ -45,12 +44,16 @@ export interface ConsoleUiStore {
 }
 
 export interface ConsoleStreamSnapshot {
+  // "unavailable" waits for the Relay or for access to come back; the others
+  // that aren't live are still trying, whatever `error` says about the last
+  // attempt.
   connection: "live" | "opening" | "reconnecting" | "unavailable"
   consoleData: RelayConsole | null
   error: string | null
+  // The Relay whose output comes through Hearth only because connecting to it
+  // directly failed.
+  fallbackRelayId: string | null
   loading: boolean
-  transport: RelayConsoleTransport | null
-  transportMessage: string | null
 }
 
 export interface ConsoleStreamStore {
@@ -70,9 +73,8 @@ export function createConsoleStreamStore(): ConsoleStreamStore {
     connection: "opening",
     consoleData: null,
     error: null,
+    fallbackRelayId: null,
     loading: true,
-    transport: null,
-    transportMessage: null,
   }
   const listeners = new Set<() => void>()
   return {
@@ -92,9 +94,8 @@ export function createConsoleStreamStore(): ConsoleStreamStore {
         snapshot.consoleData === nextSnapshot.consoleData &&
         snapshot.connection === nextSnapshot.connection &&
         snapshot.error === nextSnapshot.error &&
-        snapshot.loading === nextSnapshot.loading &&
-        snapshot.transport === nextSnapshot.transport &&
-        snapshot.transportMessage === nextSnapshot.transportMessage
+        snapshot.fallbackRelayId === nextSnapshot.fallbackRelayId &&
+        snapshot.loading === nextSnapshot.loading
       ) {
         return
       }
@@ -215,4 +216,3 @@ export function createConsoleUiStore({
     },
   }
 }
-

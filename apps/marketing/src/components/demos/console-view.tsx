@@ -101,9 +101,8 @@ export default function ConsoleView({
           truncated: false,
         },
         error: null,
+        fallbackRelayId: null,
         loading: false,
-        transport: null,
-        transportMessage: null,
       })
     },
     [statsStore, streamStore]

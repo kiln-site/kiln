@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import type { RelayConsole, RelayConsoleLine } from "@workspace/contracts"
-import { ArrowDown, LoaderCircle, WifiOff } from "lucide-react"
+import { ArrowDown, LoaderCircle } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 
@@ -19,7 +19,7 @@ import type {
 import { useConsoleCopy } from "@/components/console/console-copy-context"
 import { ConsoleTooltip } from "@/components/console/console-tooltip"
 import { ConsoleRetryButton } from "@/components/console/console-retry-button"
-import { OverlayNotice } from "@/components/overlay-notice"
+import { ConsoleConnectionNotice } from "@/components/console/console-connection-notice"
 import type { ConsoleLoadTiming } from "@/lib/console-performance"
 import { redactSensitiveTextWithRanges } from "@/lib/redaction"
 
@@ -160,7 +160,7 @@ function ConsoleLogViewport({
   streamStore,
   uiStore,
 }: ConsoleLogViewportProps) {
-  const { connection, error, loading, transport } = snapshot
+  const { connection, error, fallbackRelayId, loading } = snapshot
   const copy = useConsoleCopy()
   const [autoScroll, setAutoScroll] = React.useState(true)
   const query = React.useSyncExternalStore(
@@ -289,12 +289,13 @@ function ConsoleLogViewport({
         </div>
       ) : null}
 
-      <ConsoleConnectionNotice
-        connection={connection}
-        hasConsoleData={Boolean(consoleData)}
-        transport={transport}
-        error={error}
-      />
+      {consoleData ? (
+        <ConsoleConnectionNotice
+          connection={connection}
+          error={error}
+          fallbackRelayId={fallbackRelayId}
+        />
+      ) : null}
 
       {loading && !consoleData ? (
         <div className="absolute inset-0 grid place-items-center bg-card/70 backdrop-blur-[2px]">
@@ -329,68 +330,5 @@ function ConsoleLogViewport({
         </div>
       ) : null}
     </div>
-  )
-}
-
-const ConsoleConnectionNotice = React.memo(function ConsoleConnectionNotice({
-  connection,
-  hasConsoleData,
-  transport,
-  error,
-}: {
-  connection: ConsoleStreamSnapshot["connection"]
-  hasConsoleData: boolean
-  transport: ConsoleStreamSnapshot["transport"]
-  error: string | null
-}) {
-  const copy = useConsoleCopy()
-  if (!hasConsoleData) return null
-  if (error)
-    return (
-      <ConsoleConnectionNoticeContent
-        message={`${copy.notice} CONNECTION FAILED`}
-      />
-    )
-  if (connection === "opening") return <DelayedConsoleOpeningNotice />
-  if (connection === "live" && transport !== "hearth") return null
-
-  const message =
-    connection === "reconnecting"
-      ? "RECONNECTING · OUTPUT MAY BE DELAYED"
-      : connection === "live"
-        ? // TODO(platform): with KILN_RELAY_PROXY=hearth, as a Relay that
-          // installed Kiln runs, going through Hearth is normal, not a
-          // fallback, but this reads like a warning. Revisit the copy.
-          "CONNECTED THROUGH HEARTH · DIRECT RELAY UNAVAILABLE"
-        : "LIVE OUTPUT PAUSED"
-
-  return <ConsoleConnectionNoticeContent message={message} />
-})
-
-function DelayedConsoleOpeningNotice() {
-  const [visible, setVisible] = React.useState(false)
-  React.useEffect(() => {
-    const timer = window.setTimeout(() => setVisible(true), 500)
-    return () => window.clearTimeout(timer)
-  }, [])
-  return visible ? (
-    <ConsoleConnectionNoticeContent
-      loading
-      message="CONNECTING TO LIVE OUTPUT…"
-    />
-  ) : null
-}
-
-const offlineIcon = <WifiOff className="size-3" />
-
-function ConsoleConnectionNoticeContent({
-  loading = false,
-  message,
-}: {
-  loading?: boolean
-  message: string
-}) {
-  return (
-    <OverlayNotice icon={offlineIcon} loading={loading} message={message} />
   )
 }
