@@ -58,6 +58,11 @@ import {
   stuckBackupDeletesSource,
 } from "./alerts/kiln-sources.server"
 import { failedSchedulesSource } from "./alerts/schedule-sources.server"
+import {
+  holdKilnWatch,
+  startKilnWatch,
+  unreachableKilnSource,
+} from "./server/kiln-watch.server"
 import { startLogDrain } from "./server/log-drain.server"
 import { startUptimeChecks } from "./uptime/worker.server"
 import { startHeartbeat } from "./alerts/heartbeat.server"
@@ -243,10 +248,12 @@ startAlerts([
   failedUpdatesSource,
   failedKilnBackupsSource,
   stuckBackupDeletesSource,
+  unreachableKilnSource,
 ])
 startHeartbeat()
 startUptimeChecks()
 startLogDrain()
+startKilnWatch()
 startNotificationPushes()
 startBackupMaintenance()
 startDnsWorker()
@@ -277,6 +284,9 @@ export function handleUpgrade(
     handleDesktopUpgrade(request, socket, head)
   )
 }
+
+/** What's done while Hearth still serves, once it's told to stop. */
+export const prepareShutdown = holdKilnWatch
 
 let shutdownPromise: Promise<void> | undefined
 

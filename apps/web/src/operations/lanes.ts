@@ -161,6 +161,12 @@ export const settingsKey = partKey(hearthKey, "settings")
 export const logDrainKey = partKey(hearthKey, "log-drain")
 
 /**
+ * What Relays watch of Kiln, held by everything that sends it to one, so none
+ * is left with messages that newer ones replaced.
+ */
+export const kilnWatchKey = partKey(hearthKey, "kiln-watch")
+
+/**
  * How a change holds what it changes (docs/hearth-operations.md):
  * - `"whole"`: replacing or removing it. Everything else on it is turned
  *   away until it ends.

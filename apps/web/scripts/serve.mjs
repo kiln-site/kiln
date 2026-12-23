@@ -71,6 +71,8 @@ async function shutdown(signal) {
     )
   })
   const stopped = (async () => {
+    // Closing the server drops the Relays that dialed in.
+    await appModule.prepareShutdown?.()
     await server.close(true)
     await appModule.shutdownHearth?.()
   })()

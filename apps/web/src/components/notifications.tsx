@@ -47,6 +47,7 @@ import { notificationDestination } from "@/lib/notification-links"
 import { notificationDetail, notificationTitle } from "@/lib/notification-text"
 import {
   isAlertContent,
+  kilnOutageTag,
   type KilnNotification,
   type NotificationContent,
 } from "@/lib/notifications"
@@ -472,6 +473,14 @@ function closeSettledDeviceNotifications(
           inbox.some((row) => row.content.kind === kind && row.readAt === null)
         )
           continue
+      } else if (shown.tag === kilnOutageTag) {
+        // Relays send these too, before the inbox has anything of it.
+        const outages = inbox.filter(
+          (row) => row.content.kind === "kiln.unreachable"
+        )
+        if (outages.length > 0 && outages.every((row) => row.readAt !== null))
+          shown.close()
+        continue
       } else if (!notificationTagPattern.test(shown.tag)) continue
       const current = byId.get(shown.tag)
       if (current) {

@@ -234,6 +234,7 @@ request is answered once.
 | `hearth`                            | Hearth: its update, backups, services and database     |
 | `hearth#settings`                   | Kiln's settings: saving one, sending them to Relays    |
 | `hearth#log-drain`                  | The log drain: saving it, and telling Relays of it     |
+| `hearth#kiln-watch`                 | What Relays watch of Kiln: telling them, testing it    |
 | `hearth#milestones`                 | The setup milestones its usage telemetry has seen      |
 | `backup:<id>`                       | A backup: changing it, or restoring from it            |
 | `backup-storage:<id>`               | A backup destination; `#settings` saving it            |

@@ -36,13 +36,27 @@ Choose which you hear about under **Settings → Notifications → Kiln**, or fo
 
 ## Hear when Kiln is down
 
-Kiln can't send you anything while it's down, so have a monitor outside it do that:
+Kiln can't send you anything while it's down, so something else has to notice. There are two ways, and they work well together.
+
+### Relays watch Kiln
+
+This is on by itself. The Relay that Hearth runs beside checks on it, and so do up to three others that platform admins own. When Kiln has stopped working for three minutes, they push that to the devices of platform admins. Updates and restarts don't count, unless Kiln hasn't come back after ten minutes.
+
+1. Turn on push notifications on your phone or computer under **Settings → Notifications**.
+2. As a platform admin, open **Kiln → Info → Settings** and find **Relays watch Kiln**. It shows which Relays watch and what each one sees.
+3. Choose **Send a test**.
+
+A Relay on another machine also notices when Kiln's address, certificate or proxy breaks, and when the machine Kiln runs on goes down. Once Kiln works again, it tells you how long it didn't, and **Monitoring → Alerts → Kiln** keeps that.
+
+### Heartbeat
+
+Use this if all of Kiln is on one machine, or to hear by email, text or phone call. A monitor outside Kiln waits for a sign of life every minute and tells you when it stops:
 
 1. Create a check with a monitor that waits for a heartbeat, such as [Healthchecks.io](https://healthchecks.io), a **Push** monitor in Uptime Kuma, or a heartbeat in Better Stack. Have it expect one every minute, and allow about ten minutes for updates and restarts.
 2. Copy the address it gives you.
 3. As a platform admin, open **Kiln → Info → Settings** and save it as `KILN_HEARTBEAT_URL`.
 
-Kiln then asks for that address every minute while it works, and the page shows whether that gets there. When it stops, the monitor tells you however you set it to, such as by email or text. Run a monitor of your own somewhere other than Kiln's machine, or they go down together.
+The page shows whether the heartbeat arrives. If you run the monitor yourself, keep it off Kiln's machine, or they go down together.
 
 ## Read the inbox
 

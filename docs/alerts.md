@@ -23,6 +23,7 @@ There are two scopes, and a kind of alert belongs to one of them
 | `relay.disk-low`             | A Relay's host stays low on disk space for five minutes       | It has clearly more for five minutes   |
 | `relay.memory-low`           | A Relay's host stays low on memory for five minutes           | It has clearly more for five minutes   |
 | `relay.offline`              | Hearth can't reach an enabled Relay for two minutes           | It's connected again                   |
+| `kiln.unreachable`           | A [Relay](kiln-watch.md) finds Kiln not working for a while   | It has worked for a minute             |
 | `kiln.update-failed`         | The newest update of Hearth or a Relay failed                 | It runs that version                   |
 | `kiln.backup-failed`         | The newest backup of Kiln, or of a shared volume, failed      | A newer one is complete                |
 | `kiln.backup-cleanup-failed` | A Relay failed to delete the same backup three times in a day | None failed that often in the last day |
@@ -114,8 +115,9 @@ they were told. A deployment, backup or schedule that works again only clears it
 
 Deleting an instance or a Relay removes its alerts.
 
-Hearth finds and sends all of these, so none can say that Hearth is down. A
-[heartbeat](heartbeat.md) has a monitor outside Kiln say so.
+Hearth finds and sends all of these, so it can't say itself that it's down.
+[Its Relays do](kiln-watch.md), and Hearth records that once it's back. A
+[heartbeat](heartbeat.md) has a monitor outside Kiln say so too.
 
 **Monitoring → Alerts** lists the open and the ended ones, everything each
 person can see. Those who can see a Relay can look at the two scopes apart.

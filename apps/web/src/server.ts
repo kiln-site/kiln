@@ -17,5 +17,6 @@ await loadKilnSettings()
 const hearth = await import("./hearth")
 
 export const handleUpgrade = hearth.handleUpgrade
+export const prepareShutdown = hearth.prepareShutdown
 export const shutdownHearth = hearth.shutdownHearth
 export default hearth.default

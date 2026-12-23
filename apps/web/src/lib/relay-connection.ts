@@ -2847,6 +2847,20 @@ class RelayConnection {
           )
         )
       )
+      forkAppEffect(
+        "kilnWatch.offerOnConnect",
+        promiseEffect(async () => {
+          const { offerKilnWatch } = await import("@/server/kiln-watch.server")
+          offerKilnWatch(this.#relay.id)
+        }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("A Relay wasn't told to watch Kiln", {
+              cause,
+              relayId: this.#relay.id,
+            })
+          )
+        )
+      )
       // Reconcile fully once per connection, then retry only outstanding
       // changes. Repeated failures matter because a revocation may be pending.
       this.#storageFiber?.interruptUnsafe()

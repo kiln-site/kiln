@@ -1,4 +1,5 @@
 import { scopeTypeSchema } from "@workspace/contracts/instance-kind"
+import { kilnOutageKindSchema } from "@workspace/contracts/kiln-watch"
 import { z } from "zod"
 
 const releaseUrlSchema = z.url({ protocol: /^https$/ })
@@ -203,6 +204,14 @@ export const notificationContentSchema = z.discriminatedUnion("kind", [
     name: z.string(),
     scheduleId: z.string(),
   }),
+  // Hearth stopped working, or people can't reach it, as a Relay saw it. Told
+  // by that Relay while it lasts (docs/kiln-watch.md), and by Hearth after.
+  z.object({
+    ...alertFields,
+    kind: z.literal("kiln.unreachable"),
+    seenBy: z.string(),
+    state: kilnOutageKindSchema,
+  }),
   // The newest update of a Relay failed, or of Hearth, which names none.
   z.object({
     ...alertFields,
@@ -237,6 +246,12 @@ export function isAlertContent(
 ): content is AlertContent {
   return "alertId" in content
 }
+
+/**
+ * The tag of whatever says Kiln is down or works again, so that what several
+ * Relays say, and Hearth after them, is one notification on a device.
+ */
+export const kilnOutageTag = "kiln-unreachable"
 
 /** The schedules these are about, which decide who may see them. */
 export function scheduleIdsOf(

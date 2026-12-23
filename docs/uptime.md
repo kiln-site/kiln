@@ -127,5 +127,6 @@ Hearth runs the checks, so nothing is checked while Hearth is down, and that
 time counts as neither up nor down. A state more than five minutes overdue
 shows as unknown rather than as it last was, and opens no alert. The share of
 checks that passed counts only checks: not those, and not a failure too short
-to be called down. A [heartbeat](heartbeat.md) has a monitor outside Kiln
-notice an outage of Hearth itself.
+to be called down. An outage of Hearth itself is noticed by [its
+Relays](kiln-watch.md), and by a monitor outside Kiln that it sends a
+[heartbeat](heartbeat.md).

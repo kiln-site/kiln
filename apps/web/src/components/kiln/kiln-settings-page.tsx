@@ -34,6 +34,10 @@ import {
 
 import { HeartbeatStatus } from "@/components/kiln/heartbeat-status"
 import {
+  KilnWatchSection,
+  kilnWatchSearchText,
+} from "@/components/kiln/kiln-watch-section"
+import {
   LogDrainSection,
   logDrainSearchText,
 } from "@/components/kiln/log-drain-section"
@@ -91,7 +95,7 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
     () => groupsMatching(deferredSearch),
     [deferredSearch]
   )
-  const showsLogDrain = matches(logDrainSearchText, wordsOf(deferredSearch))
+  const words = wordsOf(deferredSearch)
 
   const sent = React.useCallback(
     async (send: () => Promise<KilnSettingsSent>, done: string) => {
@@ -168,7 +172,12 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
         ) : (
           groups.map(([group, settings]) => (
             <SettingsPanel key={group} icon={<Settings2 />} title={group}>
-              {group === LOGS && showsLogDrain ? <LogDrainSection /> : null}
+              {group === LOGS && matches(logDrainSearchText, words) ? (
+                <LogDrainSection />
+              ) : null}
+              {group === OUTAGES && matches(kilnWatchSearchText, words) ? (
+                <KilnWatchSection />
+              ) : null}
               {settings.map((setting) => (
                 <React.Fragment key={setting.name}>
                   <SettingRow
@@ -473,6 +482,13 @@ function DifferingNotice({
 }
 
 const LOGS = "Logs"
+const OUTAGES = "Outages"
+
+// What a group holds beside its settings, which may match alone.
+const sectionSearchText: Partial<Record<string, string>> = {
+  [LOGS]: logDrainSearchText,
+  [OUTAGES]: kilnWatchSearchText,
+}
 
 const wordsOf = (search: string) =>
   search.toLowerCase().split(/\s+/u).filter(Boolean)
@@ -486,9 +502,9 @@ function groupsMatching(search: string): Array<[string, Array<KilnSetting>]> {
   const words = wordsOf(search)
   const groups = new Map<string, Array<KilnSetting>>()
   for (const setting of kilnSettings) {
-    // The log drain is in this group, and may match alone.
-    if (setting.group === LOGS && matches(logDrainSearchText, words)) {
-      groups.set(LOGS, groups.get(LOGS) ?? [])
+    const section = sectionSearchText[setting.group]
+    if (section && matches(section, words)) {
+      groups.set(setting.group, groups.get(setting.group) ?? [])
     }
     const text =
       `${setting.name} ${setting.name.replaceAll("_", " ")} ${setting.description} ${setting.group}`.toLowerCase()

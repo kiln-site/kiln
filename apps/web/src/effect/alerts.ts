@@ -240,10 +240,79 @@ export const endAlertEffect = Effect.fn("alerts.end")(function* (
   publishNotificationChange(changed)
 })
 
+// The clocks of what saw it and of Hearth never quite agree.
+const pastAlertSlackMs = 2 * 60_000
+// As with pushes: what ended longer ago is only for the record.
+const pastAlertNewsMs = 60 * 60_000
+
+/**
+ * Records an alert that opened and ended without Hearth, as while it was
+ * down, unless one of its kind says so already. Whoever should hear of it is
+ * told that it's over.
+ */
+export const recordPastAlertEffect = Effect.fn("alerts.recordPast")(function* (
+  subject: AlertSubject,
+  {
+    id: alertId,
+    openedAt,
+    resolvedAt,
+  }: {
+    readonly id: string
+    readonly openedAt: number
+    readonly resolvedAt: number
+  }
+) {
+  const database = yield* Database
+  const now = yield* Clock.currentTimeMillis
+  const content: AlertContent = { ...subject, alertId, openedAt, resolvedAt }
+  const { kind, ...data } = subject
+  const resource = alertResource(subject)
+  const wanted =
+    now - resolvedAt < pastAlertNewsMs
+      ? yield* alertAudienceEffect(content)
+      : []
+  const table = databaseTable("alert")
+  const recorded = yield* database.transaction("alerts.recordPast", (tx) =>
+    Effect.gen(function* () {
+      const [known] = yield* tx.queryRows<RowDataPacket>(
+        `SELECT 1 FROM ${table}
+          WHERE id = ? OR (kind = ? AND opened_at <= ?
+            AND (resolved_at IS NULL OR resolved_at >= ?))
+          LIMIT 1`,
+        [alertId, kind, resolvedAt + pastAlertSlackMs, openedAt]
+      )
+      if (known) return false
+      yield* tx.execute(
+        `INSERT INTO ${table}
+           (id, alert_key, open_key, scope, kind, relay_id, resource_id,
+            content, opened_at, resolved_at)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          alertId,
+          kind,
+          alertScope(subject),
+          kind,
+          resource?.relayId ?? null,
+          resource?.id ?? null,
+          JSON.stringify(data),
+          openedAt,
+          resolvedAt,
+        ]
+      )
+      yield* notifyUsersEffect(wanted, sourceKey(alertId), content)
+      return true
+    })
+  )
+  if (!recorded) return
+  publishAlertChange()
+  publishNotificationChange(wanted)
+})
+
 /** A deployment, backup or schedule that works again says so for itself. */
 const recoveryIsNews: ReadonlySet<AlertKind> = new Set([
   "instance.unhealthy",
   "instance.unreachable",
+  "kiln.unreachable",
   "relay.disk-low",
   "relay.memory-low",
   "relay.offline",

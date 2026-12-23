@@ -206,6 +206,12 @@ export const notificationPreferenceGroups = [
     id: "kiln",
     kinds: [
       {
+        adminOnly: true,
+        description: "Kiln stopped working, or people can't reach it.",
+        kind: "kiln.unreachable",
+        label: "Kiln down",
+      },
+      {
         description: "Hearth can't reach a Relay.",
         kind: "relay.offline",
         label: "Relay offline",
@@ -301,6 +307,7 @@ const emailedByDefault: ReadonlySet<NotificationKind> = new Set([
   "instance.unreachable",
   "kiln.backup-failed",
   "kiln.backup-overdue",
+  "kiln.unreachable",
   "kiln.update-failed",
   "relay.disk-low",
   "relay.memory-low",
@@ -329,6 +336,7 @@ const allKinds: ReadonlyArray<NotificationKind> = [
   "relay.offline",
   "relay.disk-low",
   "relay.memory-low",
+  "kiln.unreachable",
   "kiln.update-failed",
   "kiln.backup-failed",
   "kiln.backup-cleanup-failed",

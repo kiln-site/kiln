@@ -48,6 +48,10 @@ export const relayControlOperations = [
   "relay.capacity.read",
   "relay.rename",
   "relay.settings.write",
+  "relay.kiln-watch.read",
+  "relay.kiln-watch.write",
+  "relay.kiln-watch.hold",
+  "relay.kiln-watch.test",
   "relay.log-drain.read",
   "relay.log-drain.write",
   "relay.audit.list",
@@ -380,6 +384,10 @@ export function relayControlOperationChanges(
     case "hearth.terminal.output":
     case "sftp.authorization.resolve":
     case "relay.log-drain.read":
+    case "relay.kiln-watch.read":
+    // Only puts off what the Relay would say, and is safe to send again.
+    case "relay.kiln-watch.hold":
+    case "relay.kiln-watch.test":
     case "schedule.backup.take":
     case "backup.repository.access":
     case "operation.get":
@@ -389,6 +397,7 @@ export function relayControlOperationChanges(
     case "relay.restart":
     case "relay.rename":
     case "relay.settings.write":
+    case "relay.kiln-watch.write":
     case "relay.log-drain.write":
     case "tunnel.apply":
     case "tunnel.dns":
@@ -540,6 +549,8 @@ export function relayControlDeadlineMs(
   if (operation === "relay.host.files.mount") return 60_000
   // Every address it's asked about may take its whole wait.
   if (operation === "relay.uptime.check") return 30_000
+  // Every push service it's sent to may take its whole wait.
+  if (operation === "relay.kiln-watch.test") return 30_000
   // Docker counts every image's layers to answer.
   if (operation === "relay.docker.storage") return 90_000
   // A repair can wait for MySQL to become healthy.

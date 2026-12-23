@@ -116,6 +116,7 @@ export function notificationCommands(
     case "relay.offline":
     case "relay.disk-low":
     case "relay.memory-low":
+    case "kiln.unreachable":
       return open(notificationHref(content, platformAdmin))
     case "instance.deploy-failed":
       return open(notificationHref(content, platformAdmin), "Logs")

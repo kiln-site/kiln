@@ -49,6 +49,7 @@ import {
   getKilnInstallationId,
   getKilnSettings,
 } from "@/server/kiln-settings"
+import { getKilnWatch } from "@/server/kiln-watch"
 import {
   getLogDrain,
   getLogDrainApps,
@@ -418,6 +419,7 @@ export const queryKeys = {
   kilnSettings: {
     all: ["kiln-settings"] as const,
     heartbeat: ["kiln-settings", "heartbeat"] as const,
+    watch: ["kiln-settings", "watch"] as const,
     installationId: ["kiln-installation-id"] as const,
     rows: ["kiln-settings", "rows"] as const,
   },
@@ -1277,6 +1279,17 @@ export function kilnHeartbeatQueryOptions() {
     queryFn: () => getKilnHeartbeat(),
     refetchInterval: 60_000,
     staleTime: 30_000,
+  })
+}
+
+/** How Kiln looks to the Relays that watch it, asked of them while shown. */
+export function kilnWatchQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.kilnSettings.watch,
+    queryFn: () => getKilnWatch(),
+    refetchInterval: 15_000,
+    retry: false,
+    staleTime: 5_000,
   })
 }
 

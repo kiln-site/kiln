@@ -1771,6 +1771,7 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     case "relay.update.status":
     case "relay.resources.read":
     case "relay.capacity.read":
+    case "relay.kiln-watch.read":
     case "relay.log-drain.read":
       return "relay.read"
     case "relay.update.apply":
@@ -1785,6 +1786,9 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
       return "relay.configure"
     // Only a Hearth of the Relay's installation, which the handler checks.
     case "relay.settings.write":
+    case "relay.kiln-watch.write":
+    case "relay.kiln-watch.hold":
+    case "relay.kiln-watch.test":
     case "relay.log-drain.write":
       return "relay.configure"
     case "relay.audit.list":
