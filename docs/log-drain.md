@@ -46,7 +46,8 @@ both on to begin with:
 A new drain starts with what Docker and journald still have from the past
 week. Loki refuses older lines as it's set up by default. Log files start
 with what's written from then on: their lines have no time of their own, so
-old ones would look new.
+old ones would look new. That first read is heavy on the disk of a Relay with
+long logs.
 
 Logs hold whatever a container prints, secrets included. Choose a
 destination as trusted as the Relays.
@@ -91,8 +92,12 @@ container.
 
 - New credentials and names are picked up without a restart.
 - A new destination starts over with what Docker still has.
-- While the destination is down, Alloy keeps its place and tries again.
-  Nothing is lost unless Docker drops it first, at the size limit.
+- While the destination is down, Alloy keeps its place and tries again, for as
+  long as Docker still has the lines. What it was sending is lost if it
+  restarts meanwhile.
+- The Observability stack's collector takes logs before Loki has them, and
+  holds them in memory. If its Loki is down for more than a few minutes, some
+  are lost, though the Relay counts them as sent.
 - A destination that refuses the credentials makes Alloy drop those lines.
   Once they're corrected the Relay starts over, and Loki keeps one of a line
   it's sent twice.
