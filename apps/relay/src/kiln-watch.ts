@@ -40,6 +40,8 @@ const HOLD_MS = 10 * 60_000
 const STARTING_MS = 5 * 60_000
 // The machine slept, or the Relay was paused: what it saw before is old.
 const STALE_LOOK_MS = 2 * 60_000
+// Hearth asks what each watcher sees twice a minute, for as long as it runs.
+const HEARTH_ASKED_MS = 90_000
 
 // Written only as Hearth asks, so only in the watch's lane.
 const orderedSchema = relayKilnWatchWriteSchema.extend({
@@ -97,6 +99,8 @@ export class KilnWatch {
   #verdict: KilnVerdict | null = null
   #startedAt: number | null = null
   #lookedAt = 0
+  /** When Hearth last asked what this Relay sees. */
+  #askedAt: number | null = null
 
   constructor(config: Config, options: KilnWatchOptions) {
     this.#config = config
@@ -147,6 +151,7 @@ export class KilnWatch {
     { self: this },
     function* (this: KilnWatch) {
       const at = yield* Clock.currentTimeMillis
+      this.#askedAt = at
       const watch = (yield* this.#readOrdered())?.watch
       const { known, last, trouble } = yield* this.#readSeen()
       const verdict = this.#verdict
@@ -215,11 +220,19 @@ export class KilnWatch {
       if (now - this.#lookedAt > STALE_LOOK_MS && !seen.trouble?.telling)
         seen = { ...seen, trouble: null }
       this.#lookedAt = now
-      this.#verdict = judgeKiln({
+      const verdict = judgeKiln({
         address,
         hearth,
         known: seen.known === watch.url,
       })
+      this.#verdict = verdict
+      // Hearth runs, so it hears of this from every watcher, and can tell a
+      // broken address from one Relay's own network.
+      const leftToHearth =
+        verdict.state === "failing" &&
+        verdict.kind === "unreachable" &&
+        this.#askedAt !== null &&
+        now - this.#askedAt < HEARTH_ASKED_MS
       const before: KilnWatchProgress = seen
       const after = followKiln({
         newId: randomUUID,
@@ -230,16 +243,16 @@ export class KilnWatch {
           (yield* this.#readOrdered())?.quietUntil ?? 0,
           this.#startedAt + STARTING_MS
         ),
-        verdict: this.#verdict,
+        verdict: leftToHearth ? { ...verdict, certain: false } : verdict,
       })
       seen = {
         ...seen,
         ...after,
         told: before.trouble?.id === after.trouble?.id ? seen.told : [],
       }
-      const tells =
-        this.#verdict.state === "failing" && seen.trouble?.telling === true
-      if (tells && !before.trouble?.telling) {
+      const telling =
+        verdict.state === "failing" && seen.trouble?.telling === true
+      if (telling && !before.trouble?.telling) {
         yield* Effect.logWarning("Kiln isn't working", {
           detail: seen.trouble?.detail,
           kind: seen.trouble?.kind,
@@ -249,7 +262,7 @@ export class KilnWatch {
       }
       // Before anything is sent, so a Relay that stops meanwhile goes on.
       yield* this.#keepSeen(seen)
-      if (tells) yield* this.#tell(watch, seen, now)
+      if (telling && !leftToHearth) yield* this.#tell(watch, seen, now)
     })
   }
 

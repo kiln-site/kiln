@@ -38,7 +38,9 @@ Relays can't open it at all: Kiln may be on `localhost`, or on a network
 they aren't on. What a Relay can't tell changes nothing.
 
 After three minutes without Kiln working it tells everyone, once
-(`kiln-watch-decisions.ts`). It's over when Kiln has worked for a minute. What
+(`kiln-watch-decisions.ts`), unless only the address fails and Hearth still
+asks it what it sees: Hearth hears from every watcher, so [it
+decides](#what-hearth-makes-of-it). It's over when Kiln has worked for a minute. What
 a Relay saw is kept in its data folder, so restarting it tells nobody twice.
 
 **Updates and restarts** aren't outages. Hearth says it's stopping
@@ -74,7 +76,9 @@ Hearth asks the Relays every half minute what they see.
 - **While it runs**, a Relay that can't reach Kiln means its address, its
   certificate or its proxy broke. Once that's still so a minute later, Hearth
   opens the [alert](alerts.md) `kiln.unreachable`, which is also emailed. It
-  counts from when the first Relay saw it.
+  counts from when the first Relay saw it. At least half of the Relays that
+  can tell have to agree, since one alone may have trouble of its own. A tie is
+  enough because the Relay beside Hearth may reach an address nobody else can.
 - **After it was down**, it records the outage as an alert that's over, once
   for all Relays that saw it, and tells administrators that Kiln works again
   and for how long it didn't. One that ended over an hour ago is only
@@ -86,7 +90,7 @@ seen down, something answered in Kiln's place, or a push got through.
 ## Limits
 
 - Relays don't send email, or anything to someone without push notifications.
-- They can't ask each other, so one whose own route to Kiln breaks says that
-  it can't reach Kiln, naming itself.
+- They can't ask each other. One that loses Hearth altogether, but not the
+  internet, says that it can't reach Kiln, naming itself.
 - Someone who loses access, or signs out, while Hearth is down can still get
   what it left with its Relays. It says no more than that Kiln is down.

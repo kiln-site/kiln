@@ -119,6 +119,24 @@ it.effect("holds back while Hearth restarts, but not for good", () =>
   })
 )
 
+it.effect("leaves an address to Hearth only while Hearth asks", () =>
+  Effect.gen(function* () {
+    const { pass, start, world } = yield* fixture
+    const relay = start()
+    yield* relay.write({ installationId, watch })
+    yield* pass(relay, 6)
+    world.address = fails
+    for (let minute = 0; minute < 10; minute++) {
+      yield* relay.status()
+      yield* pass(relay, 1)
+    }
+    expect(yield* relay.status()).toMatchObject({ state: "down" })
+    expect(world.sent).toEqual([])
+    yield* pass(relay, 2)
+    expect(world.sent).toEqual([phone, laptop])
+  })
+)
+
 it.effect("sends nothing for another installation's Hearth", () =>
   Effect.gen(function* () {
     const { start, world } = yield* fixture

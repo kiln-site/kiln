@@ -418,10 +418,21 @@ export const unreachableKilnSource: AlertSource = {
             ]
           : []
     )
+    // As with uptime, one Relay's own network isn't Kiln's trouble. A tie is:
+    // the Relay beside Hearth may reach an address nobody else can.
+    const tellers = answers.filter(
+      ({ status }) => status.state === "watching" || status.state === "down"
+    )
+    const agreed =
+      conditions.length * 2 >= tellers.length ||
+      answers.some(
+        ({ status }) =>
+          status.state === "down" && status.outage?.kind === "stopped"
+      )
     // They share an alert, which is of the first to see it.
     conditions.sort((left, right) => left.since - right.since)
     return {
-      conditions: conditions.slice(0, 1),
+      conditions: agreed ? conditions.slice(0, 1) : [],
       outcome: () =>
         answers.some(({ status }) => status.state === "watching")
           ? "recovered"
