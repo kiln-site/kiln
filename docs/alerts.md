@@ -67,8 +67,10 @@ names the first target and why. Each Relay runs its part by itself, so any one
 failing there counts. A run that was missed, or had nothing to do, says nothing
 either way. Turning a schedule off ends its alert, and a failure from before it
 was last saved isn't news. Kiln's own automations run often and try again by
-themselves, so one has to fail twice in a row. Hearth collects the runs its
-Relays finished each time it looks ([Schedules](schedules.md#results)).
+themselves, so one has to fail twice in a row. Each look asks every Relay how
+its schedules do now, by the runs it keeps itself, rather than going by the
+history Hearth has, which can be behind. While a Relay can't say, nothing
+changes.
 
 Each source runs in a fiber of its own, so a slow or failing one holds up no
 other. Looking exports no traces; opening and ending an alert does, and

@@ -702,16 +702,92 @@ export const relayScheduleOverviewSchema = z
   .strict()
 
 /**
- * Some of the runs a Relay recorded as finished after a cursor, in the order
- * it recorded them: as many as fit one message, with `more` when others wait.
+ * How a schedule fails, from its newest run that says: enough to tell someone,
+ * and small however much its commands printed.
  */
-export const relayFinishedRunsSchema = z.strictObject({
-  cursor: z.number().int().nonnegative(),
-  more: z.boolean(),
-  runs: z.array(scheduleRunSchema),
+export const scheduleFailureSchema = z.strictObject({
+  error: z.string().max(280).nullable(),
+  /** When the first of the failures in a row it ends finished. */
+  failingSince: z.number().int().nonnegative(),
+  finishedAt: z.number().int().nonnegative(),
+  revision: z.number().int().positive(),
+  /** The first target it failed on, if it was on any, and how many it was. */
+  target: z.string().max(120).nullable(),
+  targets: z.number().int().nonnegative(),
+  /**
+   * The backups and deployments that failed, when nothing else did: those have
+   * alerts of their own.
+   */
+  steps: z
+    .array(
+      z.strictObject({
+        action: z.enum(["backup", "deploy"]),
+        id: z.string(),
+        kind: scheduleTargetKindSchema,
+        relayId: z.string(),
+      })
+    )
+    .max(200),
 })
 
-export type RelayFinishedRuns = z.infer<typeof relayFinishedRunsSchema>
+export type ScheduleFailure = z.infer<typeof scheduleFailureSchema>
+
+/** How each schedule a Relay runs does, of those with a run that says. */
+export const relayScheduleOutcomesSchema = z.strictObject({
+  outcomes: z.array(
+    z.strictObject({
+      failure: scheduleFailureSchema.nullable(),
+      scheduleId: z.uuid(),
+    })
+  ),
+})
+
+const attemptFailed = ({ status }: ScheduleActionAttempt) =>
+  status === "failed" ||
+  status === "interrupted" ||
+  status === "skipped_missing" ||
+  status === "unknown"
+
+/** What there is to tell of a run that failed, wholly or in part. */
+export function scheduleFailure(
+  run: ScheduleRun,
+  failingSince: number
+): ScheduleFailure {
+  const targets = run.targetRuns.filter(
+    ({ status }) => status === "failed" || status === "interrupted"
+  )
+  const [first] = targets
+  const error =
+    first?.error ??
+    first?.attempts.find(attemptFailed)?.error ??
+    run.sequenceAttempts.find(attemptFailed)?.error ??
+    (run.status === "interrupted"
+      ? "It was interrupted before it finished"
+      : null)
+  const steps: ScheduleFailure["steps"] = []
+  let explained = !run.sequenceAttempts.some(attemptFailed)
+  for (const { attempts, target } of targets) {
+    const failed = attempts.filter(attemptFailed)
+    explained &&= failed.length > 0
+    for (const { actionType: action } of failed) {
+      if ((action !== "backup" && action !== "deploy") || steps.length >= 200) {
+        explained = false
+        break
+      }
+      const { id, kind, relayId } = target
+      steps.push({ action, id, kind, relayId })
+    }
+  }
+  return {
+    error: error?.split("\n")[0]?.trim().slice(0, 280) || null,
+    failingSince,
+    finishedAt: run.finishedAt,
+    revision: run.revision,
+    steps: explained ? steps : [],
+    target: first?.target.name ?? null,
+    targets: targets.length,
+  }
+}
 
 export function scheduleStableId(...parts: ReadonlyArray<string | number>) {
   const value = parts.map(String).join("\u001f")

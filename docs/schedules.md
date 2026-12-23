@@ -232,12 +232,9 @@ start it records one `missed` run per schedule and runs the next one on
 time. Occurrences running when the Relay stopped are marked `interrupted`
 and never run again, keeping what they had recorded of their commands.
 
-Hearth collects runs when it lists schedules, as above, right after **Run
-now**, and once a minute those a Relay has recorded since the last it has, so a
-failed one [opens an alert](alerts.md) without anyone opening the page. While a Relay
-is unreachable, Hearth keeps the last next run and history it had, and records
-nothing as failed. It keeps the latest 1,000 finished runs of each schedule on
-each Relay.
+Hearth collects runs when it lists schedules, as above, and right after
+**Run now**. While a Relay is unreachable, Hearth keeps the last next run and
+history it had, and records nothing as failed.
 
 ## Run now
 

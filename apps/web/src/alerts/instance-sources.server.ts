@@ -328,15 +328,17 @@ interface OwnedFailedBackup {
 }
 
 /**
- * The one App that uses a volume on these Relays, whose failed backups are the
- * App's: null when none or several do, undefined for one that isn't there.
- * Only its Relay knows, and those that can't say now are in `unsure`.
+ * Whose the volumes on these Relays are. `appOf` is the one App that uses a
+ * volume, whose failed backups are the App's: null when none or several do,
+ * undefined for one that isn't there. `sharedBy` is those an App uses with
+ * others. Only its Relay knows, and those that can't say now are in `unsure`.
  */
 export const volumeAppsEffect = Effect.fnUntraced(function* (
   relayIds: ReadonlySet<string>
 ) {
   const relays = relayIds.size ? yield* listPersistedRelaysEffect() : []
   const apps = new Map<string, string | null>()
+  const shared = new Map<string, Array<string>>()
   const unsure = new Set(relayIds)
   yield* Effect.forEach(
     relays.filter(({ enabled, id }) => enabled && relayIds.has(id)),
@@ -348,10 +350,13 @@ export const volumeAppsEffect = Effect.fnUntraced(function* (
           for (const { id, users } of volumes) {
             if (id === null) continue
             const [appId, ...others] = new Set(users.map(({ appId }) => appId))
-            apps.set(
-              `${relay.id}:${id}`,
-              appId !== undefined && !others.length ? appId : null
-            )
+            const only = appId !== undefined && !others.length ? appId : null
+            apps.set(`${relay.id}:${id}`, only)
+            if (only !== null || appId === undefined) continue
+            for (const user of [appId, ...others]) {
+              const key = `${relay.id}:${user}`
+              shared.set(key, [...(shared.get(key) ?? []), id])
+            }
           }
         }),
         Effect.ignore
@@ -360,6 +365,8 @@ export const volumeAppsEffect = Effect.fnUntraced(function* (
   )
   return {
     appOf: (relayId: string, id: string) => apps.get(`${relayId}:${id}`),
+    sharedBy: (relayId: string, appId: string) =>
+      shared.get(`${relayId}:${appId}`) ?? [],
     unsure,
   }
 })

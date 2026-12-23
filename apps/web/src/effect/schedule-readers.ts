@@ -49,26 +49,31 @@ export const scheduleReadersEffect = Effect.fnUntraced(function* (
         AND schedule.id IN (${ids.map(() => "?").join(", ")})`,
     [...ids]
   )
-  const targets = new Map<string, Array<ScheduleTarget>>()
+  const bySchedule = new Map<string, Array<TargetRow>>()
   for (const row of rows) {
-    const known = targets.get(row.schedule_id) ?? []
-    known.push({
+    const known = bySchedule.get(row.schedule_id)
+    if (known) known.push(row)
+    else bySchedule.set(row.schedule_id, [row])
+  }
+  for (const [id, found] of bySchedule) {
+    const [first] = found
+    if (!first) continue
+    const targets = found.map((row): ScheduleTarget => ({
       id: row.target_id,
       kind: row.target_kind,
       name: row.target_name,
       relayId: row.relay_id,
-    })
-    targets.set(row.schedule_id, known)
-    readers.set(row.schedule_id, {
-      createdBy: row.created_by,
+    }))
+    readers.set(id, {
+      createdBy: first.created_by,
       kiln:
-        row.created_by === systemOwner ||
-        !known.some(
+        first.created_by === systemOwner ||
+        !targets.some(
           ({ kind }) =>
             kind === "all" || resourceTypeSchema.safeParse(kind).success
         ),
-      tagged: Boolean(row.tagged),
-      targets: known,
+      tagged: Boolean(first.tagged),
+      targets,
     })
   }
   return readers

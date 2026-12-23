@@ -11,8 +11,9 @@ import {
   relayCreateInstanceSchema,
   relayInstanceSchema,
   type BackupTaskInput,
-  relayControlMaxFrameBytes,
 } from "@workspace/contracts"
+
+import type { ScheduleRun } from "@workspace/contracts/schedules"
 
 import { ProvisioningConflictError } from "./errors.js"
 import { makeRelayStateLayer, RelayStateStore } from "./state.js"
@@ -418,75 +419,102 @@ describe("Relay state", () => {
       })
   )
 
-  it.effect(
-    "hands Hearth every run it finished, however much they say, late it saves one, or old its state",
-    () =>
-      withTemporaryDirectory((directory) =>
-        Effect.gen(function* () {
-          const filename = join(directory, "relay.sqlite")
-          const open = <A, E>(
-            use: Effect.Effect<A, E, RelayStateStore>
-          ): Effect.Effect<A, unknown> =>
-            use.pipe(Effect.provide(makeRelayStateLayer(filename)))
-          const finish = (index: number) =>
-            Effect.flatMap(RelayStateStore, ({ schedules }) =>
-              schedules.completeRun({
-                finishedAt: index,
-                id: `run-${index}`,
-                revision: 1,
-                scheduledAt: index,
-                scheduleId: "14bb1e12-fab9-45f3-8f85-ae22d2f074e5",
-                sequenceAttempts: Array.from({ length: 5 }, (_, attempt) => ({
-                  actionId: "8ff172c1-dc22-45fa-8457-b899ca25a8f8",
-                  actionType: "wait" as const,
-                  error: "x".repeat(2_000),
-                  finishedAt: index,
-                  id: `attempt-${index}-${attempt}`,
-                  startedAt: index,
-                  status: "failed" as const,
-                })),
-                startedAt: index,
-                status: "failed",
-                targetRuns: [],
-              })
-            )
-          const collect = Effect.fnUntraced(function* (after: number) {
-            const { schedules } = yield* RelayStateStore
-            const ids: Array<string> = []
-            let cursor = after
-            for (let more = true; more;) {
-              const page = yield* schedules.finishedRuns(cursor)
-              assert.isBelow(
-                Buffer.byteLength(JSON.stringify(page)),
-                relayControlMaxFrameBytes
-              )
-              ids.push(...page.runs.map(({ id }) => id))
-              ;({ cursor, more } = page)
-            }
-            return { cursor, ids }
-          })
-          const indexes = Array.from({ length: 250 }, (_, index) => index + 10)
-          const all = indexes.map((index) => `run-${index}`)
-          yield* open(Effect.forEach(indexes, finish, { discard: true }))
-          // As a Relay left it before it numbered them.
-          yield* Effect.gen(function* () {
-            const sql = yield* SqlClient.SqlClient
-            yield* sql`DROP INDEX relay_schedule_runs_finished_order`
-            yield* sql`ALTER TABLE relay_schedule_runs DROP COLUMN finished_order`
-            yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 59`
-          }).pipe(Effect.provide(SqliteClient.layer({ filename })))
-
-          yield* open(
-            Effect.gen(function* () {
-              const { cursor, ids } = yield* collect(0)
-              assert.deepStrictEqual(ids, all)
-              // One that ended before those, saved only now.
-              yield* finish(1)
-              assert.deepStrictEqual((yield* collect(cursor)).ids, ["run-1"])
-            })
-          )
-        })
+  stateTest("says how each schedule does by its newest run that tells", () =>
+    Effect.gen(function* () {
+      const { schedules } = yield* RelayStateStore
+      const scheduleId = "14bb1e12-fab9-45f3-8f85-ae22d2f074e5"
+      yield* schedules.apply(
+        {
+          actions: [
+            {
+              command: "vacuum",
+              id: "8ff172c1-dc22-45fa-8457-b899ca25a8f8",
+              type: "console_command",
+            },
+          ],
+          cron: "daily",
+          enabled: true,
+          id: scheduleId,
+          name: "Nightly",
+          revision: 1,
+          targets: [
+            { id: "db", kind: "database", name: "Shop", relayId: "relay" },
+          ],
+        },
+        null
       )
+      const finish = (
+        scheduledAt: number,
+        status: ScheduleRun["status"],
+        { finishedAt = scheduledAt, revision = 1 } = {}
+      ) => {
+        const attempts = Array.from({ length: 32 }, (_, index) => ({
+          actionId: "8ff172c1-dc22-45fa-8457-b899ca25a8f8",
+          actionType: "console_command" as const,
+          error: status === "failed" ? "The command exited with code 3" : null,
+          finishedAt,
+          id: `attempt-${index}`,
+          // More than one message could carry in all.
+          result: { exitCode: 3, output: "x".repeat(4_096), truncated: true },
+          startedAt: scheduledAt,
+          status: status === "failed" ? "failed" : "succeeded",
+        })) satisfies ScheduleRun["targetRuns"][number]["attempts"]
+        return schedules.completeRun({
+          finishedAt,
+          id: `run-${scheduledAt}`,
+          revision,
+          scheduledAt,
+          scheduleId,
+          sequenceAttempts: [],
+          startedAt: scheduledAt,
+          status,
+          targetRuns: Array.from({ length: 12 }, (_, index) => ({
+            attempts,
+            error: attempts[0]!.error,
+            finishedAt,
+            id: `target-${index}`,
+            startedAt: scheduledAt,
+            status: status === "failed" ? "failed" : "succeeded",
+            target: {
+              id: `db-${index}`,
+              kind: "database",
+              name: `Shop ${index}`,
+              relayId: "relay",
+            },
+          })),
+        })
+      }
+      const outcome = Effect.map(
+        schedules.outcomes(),
+        ({ outcomes }) => outcomes
+      )
+      assert.deepStrictEqual(yield* outcome, [])
+
+      yield* finish(1, "succeeded")
+      yield* finish(2, "failed")
+      yield* finish(3, "failed", { revision: 2 })
+      // It took long, while others found it running.
+      yield* finish(4, "failed", { finishedAt: 40, revision: 2 })
+      yield* finish(5, "noop", { revision: 2 })
+      yield* finish(6, "missed", { revision: 2 })
+      assert.deepStrictEqual(yield* outcome, [
+        {
+          failure: {
+            error: "The command exited with code 3",
+            failingSince: 3,
+            finishedAt: 40,
+            revision: 2,
+            steps: [],
+            target: "Shop 0",
+            targets: 12,
+          },
+          scheduleId,
+        },
+      ])
+
+      yield* finish(7, "succeeded", { revision: 2 })
+      assert.deepStrictEqual(yield* outcome, [{ failure: null, scheduleId }])
+    })
   )
 
   stateTest("scrubs repository passwords from terminal journal rows", () =>

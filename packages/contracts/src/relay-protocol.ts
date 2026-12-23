@@ -151,7 +151,7 @@ export const relayControlOperations = [
   "schedule.run",
   "schedule.remove",
   "schedule.overview",
-  "schedule.finished-runs",
+  "schedule.outcomes",
   "instance.create",
   "instance.provision.prepare",
   "instance.provision.claim",
@@ -350,7 +350,7 @@ export function relayControlOperationChanges(
     case "transfer.pull.get":
     case "transfer.space":
     case "schedule.overview":
-    case "schedule.finished-runs":
+    case "schedule.outcomes":
     case "instance.resources.read":
     case "instance.files.list":
     case "instance.files.directory.list":

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto"
 
 import { createServerFn, createServerOnlyFn } from "@tanstack/react-start"
 import { Clock, Data, Effect, Result } from "effect"
-import type { RowDataPacket } from "mysql2/promise"
+import type { ResultSetHeader, RowDataPacket } from "mysql2/promise"
+import { z } from "zod"
 
 import {
   normalizeScheduleCron,
@@ -83,10 +84,6 @@ import { waitingSchedule } from "@/lib/schedule-tags"
 import { allInstancesName, systemOwner } from "@/lib/system-schedules"
 import { refuseKilnAutomationChange } from "@/server/system-schedules.server"
 import { tagKey } from "@/server/tag-membership.server"
-import {
-  importRelayScheduleOverview,
-  importScheduleRun,
-} from "@/server/schedule-runs.server"
 import { saveTagSelection } from "@/server/schedule-tags.server"
 import {
   scheduleIdSchema,
@@ -112,6 +109,10 @@ let nextScheduleReconciliationAt = 0
 class ScheduleRevisionConflictError extends Data.TaggedError(
   "ScheduleRevisionConflictError"
 )<{ readonly message: string }> {}
+
+interface StoredScheduleIdRow extends RowDataPacket {
+  id: string
+}
 
 interface ScheduleTombstoneRow extends RowDataPacket {
   desired_revision: number
@@ -1459,6 +1460,134 @@ async function reconcileScheduleTombstones(
       { concurrency: scheduleReconciliationConcurrency, discard: true }
     )
   )
+}
+
+async function importRelayScheduleOverview(
+  relayId: string,
+  overview: z.infer<typeof relayScheduleOverviewSchema>
+) {
+  const [storedDeploymentIds, storedRunIds] = await Promise.all([
+    loadStoredScheduleIds(
+      "schedule_deployment",
+      "schedule_id",
+      relayId,
+      overview.deployments.map((deployment) => deployment.scheduleId)
+    ),
+    loadStoredScheduleIds(
+      "schedule_run",
+      "id",
+      relayId,
+      overview.runs.map((run) => run.id)
+    ),
+  ])
+  const now = Date.now()
+  let changed = false
+  for (const deployment of overview.deployments) {
+    // updated_at is assigned first so it compares against the stored row and
+    // only moves when something changes, keeping affectedRows meaningful.
+    // Counted applied by the same rule as a reply to sending it: only
+    // once the Relay has the newest revision and generation Hearth issued.
+    // A Relay that names no generation has none.
+    const [result] = await databasePool.execute<ResultSetHeader>(
+      `INSERT INTO ${databaseTable("schedule_deployment")}
+         (schedule_id, relay_id, desired_revision, acknowledged_revision,
+          acknowledged_generation, status, next_run_at, last_error,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'applied', ?, NULL, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         updated_at = IF(
+           VALUES(acknowledged_revision) > COALESCE(acknowledged_revision, 0)
+             OR VALUES(acknowledged_generation)
+               > COALESCE(acknowledged_generation, 0)
+             OR (VALUES(acknowledged_revision) >= desired_revision
+               AND VALUES(acknowledged_generation) >= desired_generation
+               AND NOT (status <=> 'applied'
+                 AND next_run_at <=> VALUES(next_run_at)
+                 AND last_error IS NULL)),
+           VALUES(updated_at), updated_at),
+         status = IF(VALUES(acknowledged_revision) >= desired_revision
+             AND VALUES(acknowledged_generation) >= desired_generation,
+           'applied', status),
+         next_run_at = IF(VALUES(acknowledged_revision) >= desired_revision
+             AND VALUES(acknowledged_generation) >= desired_generation,
+           VALUES(next_run_at), next_run_at),
+         last_error = IF(VALUES(acknowledged_revision) >= desired_revision
+             AND VALUES(acknowledged_generation) >= desired_generation,
+           NULL, last_error),
+         acknowledged_generation = GREATEST(
+           COALESCE(acknowledged_generation, 0),
+           VALUES(acknowledged_generation)),
+         acknowledged_revision = GREATEST(
+           COALESCE(acknowledged_revision, 0),
+           VALUES(acknowledged_revision))`,
+      [
+        deployment.scheduleId,
+        relayId,
+        deployment.acknowledgedRevision,
+        deployment.acknowledgedRevision,
+        deployment.acknowledgedGeneration ?? 0,
+        deployment.nextRunAt,
+        now,
+        now,
+      ]
+    )
+    changed ||=
+      !storedDeploymentIds.has(deployment.scheduleId) || result.affectedRows > 1
+  }
+  for (const run of overview.runs) {
+    const result = await importScheduleRun(relayId, run, now)
+    changed ||= !storedRunIds.has(run.id) || result.affectedRows > 1
+  }
+  if (changed) publishScheduleCollectionChange([relayId])
+}
+
+async function loadStoredScheduleIds(
+  table: "schedule_deployment" | "schedule_run",
+  idColumn: "id" | "schedule_id",
+  relayId: string,
+  ids: ReadonlyArray<string>
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set()
+  const placeholders = ids.map(() => "?").join(", ")
+  const [rows] = await databasePool.query<StoredScheduleIdRow[]>(
+    `SELECT ${idColumn} AS id
+       FROM ${databaseTable(table)}
+      WHERE relay_id = ?
+        AND ${idColumn} IN (${placeholders})`,
+    [relayId, ...ids]
+  )
+  return new Set(rows.map((row) => row.id))
+}
+
+async function importScheduleRun(
+  relayId: string,
+  run: ScheduleRun,
+  now: number
+) {
+  // updated_at is assigned first so an unchanged run is not reported as changed.
+  const [result] = await databasePool.execute<ResultSetHeader>(
+    `INSERT INTO ${databaseTable("schedule_run")}
+       (id, schedule_id, relay_id, scheduled_at, status, run_json,
+        created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE
+       updated_at = IF(status <=> VALUES(status)
+           AND run_json <=> VALUES(run_json),
+         updated_at, VALUES(updated_at)),
+       status = IF(relay_id = VALUES(relay_id), VALUES(status), status),
+       run_json = IF(relay_id = VALUES(relay_id), VALUES(run_json), run_json)`,
+    [
+      run.id,
+      run.scheduleId,
+      relayId,
+      run.scheduledAt,
+      run.status,
+      JSON.stringify(run),
+      now,
+      now,
+    ]
+  )
+  return result
 }
 
 // The schedules a Relay hasn't acknowledged the newest generation of.
