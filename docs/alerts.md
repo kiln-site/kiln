@@ -94,9 +94,10 @@ says which Apps use a volume, so nothing changes while it can't.
 One failure can open several alerts: an App whose Relay went away can't be
 reached either. A condition names the alerts that explain it (`toldBy`), and
 whoever was told of one of those isn't told again. The alert itself still
-opens, for the record. So does that of a schedule whose backup or deployment
-failed, which waits three minutes for the alert of that to come first, or up to
-fifteen while its Relay can't say whose the volumes are.
+opens, for the record. A schedule's names none: a backup or deployment it made
+that failed has an alert of its own too, but that one can be older, of one of
+many targets, or turned off, so having it doesn't mean knowing of the schedule.
+Both are usually in one email.
 
 A schedule's alert is for whoever can see the schedule: with `schedule.read` on
 every target, or only platform administrators when it follows a tag. One of

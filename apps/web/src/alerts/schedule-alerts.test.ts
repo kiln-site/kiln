@@ -12,7 +12,7 @@ import {
 import type { AlertsPending } from "@/alerts/decisions"
 import { failedSchedulesSource } from "@/alerts/schedule-sources.server"
 import { watchSourceEffect } from "@/alerts/worker.server"
-import { listAlertsEffect, openAlertEffect } from "@/effect/alerts"
+import { listAlertsEffect } from "@/effect/alerts"
 import { Database } from "@/effect/database"
 import { listNotificationsEffect } from "@/effect/notifications"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -41,36 +41,17 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
     )
     const newest = runs.at(-1)
     if (!newest) return { outcomes: [] }
-    const worked = runs.map(({ status }) => status).lastIndexOf("succeeded")
-    const first = runs
-      .slice(worked + 1)
-      .find(({ revision }) => revision === newest.revision)
     return {
       outcomes: [
         {
-          failure: first ? scheduleFailure(newest, first.finishedAt) : null,
+          failure:
+            newest.status === "succeeded" ? null : scheduleFailure(newest),
           scheduleId: newest.scheduleId,
         },
       ],
     }
   },
 }))
-// Which Apps use the one volume there is.
-const volumeApps = vi.hoisted((): Array<string> => [])
-const volumesUnread = vi.hoisted(() => new Set<string>())
-vi.mock("@/lib/volume-reads.server", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/volume-reads.server")>()),
-  readRelayVolumes: async ({ id }: { id: string }) => {
-    if (volumesUnread.has(id)) throw new Error("Timed out")
-    return {
-      protection: { ready: true, reason: null },
-      volumes: [
-        { id: "volume", users: volumeApps.map((appId) => ({ appId })) },
-      ],
-    }
-  },
-}))
-
 const start = Date.parse("2026-12-01T12:00:00.000Z")
 const minute = 60_000
 const relayId = "relay0000001"
@@ -93,8 +74,6 @@ const kiln = Effect.gen(function* () {
   yield* resetDatabase
   ranOn.clear()
   away.clear()
-  volumeApps.length = 0
-  volumesUnread.clear()
   yield* TestClock.setTime(start)
   yield* insertUser("admin", { role: "admin" })
   yield* insertRelay(relayId)
@@ -153,11 +132,7 @@ const nightly = Effect.fnUntraced(function* (row: object = {}) {
   )
 })
 
-const runAt = (
-  at: number,
-  status: ScheduleRun["status"],
-  actionType: "backup" | "power" = "power"
-): ScheduleRun => {
+const runAt = (at: number, status: ScheduleRun["status"]): ScheduleRun => {
   const times = { finishedAt: at, startedAt: at }
   const failed = status !== "succeeded" && status !== "missed"
   return {
@@ -176,7 +151,7 @@ const runAt = (
               {
                 ...times,
                 actionId: "a4c1e6b9-2f7d-4c0a-8e35-7b9d2c6f1e44",
-                actionType,
+                actionType: "power",
                 error: "The container didn't stop",
                 id: "attempt",
                 status: "failed",
@@ -292,101 +267,6 @@ describeMysql("schedule alerts", () => {
       })
     )
 
-    it.effect("doesn't tell twice of a backup that failed", () =>
-      Effect.gen(function* () {
-        yield* kiln
-        yield* nightly()
-        ranOn.set(relayId, [runAt(start, "failed", "backup")])
-        // The backup's own alert has a moment to come first.
-        yield* look
-        assert.deepStrictEqual(yield* open(admin), [])
-        yield* openAlertEffect({
-          key: `instance.backup-failed:${relayId}:${lobby}`,
-          news: true,
-          subject: {
-            detail: null,
-            kind: "instance.backup-failed",
-            resource: { id: lobby, name: "Lobby", relayId, type: "instance" },
-          },
-        })
-        yield* TestClock.adjust("3 minutes")
-        yield* look
-        assert.lengthOf(yield* open(admin), 2)
-        assert.deepStrictEqual(yield* heard(admin), ["instance.backup-failed"])
-      })
-    )
-
-    it.effect("doesn't tell twice of a volume's backup, whoever it's of", () =>
-      Effect.gen(function* () {
-        const shop = "app000000001"
-        const inApp = `instance.backup-failed:${relayId}:${shop}`
-        const shared = `kiln.backup-failed:${relayId}:volume:volume`
-        // What the schedule backs up, which Apps use the volume, and which
-        // alert tells of it.
-        for (const [kind, apps, key] of [
-          ["volume", [shop], inApp],
-          ["volume", [shop, "app000000002"], shared],
-          ["app", [shop, "app000000002"], shared],
-        ] as const) {
-          yield* kiln
-          yield* nightly()
-          volumeApps.push(...apps)
-          const failed = runAt(start, "failed", "backup")
-          ranOn.set(relayId, [
-            {
-              ...failed,
-              targetRuns: failed.targetRuns.map((each) => ({
-                ...each,
-                target: {
-                  id: kind === "app" ? shop : "volume",
-                  kind,
-                  name: "Shop",
-                  relayId,
-                },
-              })),
-            },
-          ])
-          yield* openAlertEffect({
-            key,
-            news: true,
-            subject: {
-              detail: null,
-              kind: "instance.backup-failed",
-              resource: { id: shop, name: "Shop", relayId, type: "app" },
-            },
-          })
-          // Its Relay can't say whose it is at first.
-          volumesUnread.add(relayId)
-          yield* TestClock.adjust("3 minutes")
-          yield* look
-          assert.lengthOf(yield* open(admin), 1)
-          volumesUnread.clear()
-          yield* look
-          assert.lengthOf(yield* open(admin), 2)
-          assert.deepStrictEqual(yield* heard(admin), [
-            "instance.backup-failed",
-          ])
-        }
-      })
-    )
-
-    it.effect("doesn't tell twice of a backup of very many", () =>
-      Effect.gen(function* () {
-        yield* kiln
-        yield* nightly()
-        const failed = runAt(start, "failed", "backup")
-        const [each] = failed.targetRuns
-        ranOn.set(relayId, [
-          {
-            ...failed,
-            targetRuns: Array.from({ length: 2_000 }, () => each!),
-          },
-        ])
-        yield* look
-        assert.deepStrictEqual(yield* open(admin), [])
-      })
-    )
-
     it.effect("stays while a Relay can't say how it does", () =>
       Effect.gen(function* () {
         yield* kiln
@@ -404,38 +284,6 @@ describeMysql("schedule alerts", () => {
         ranOn.set(relayId, [runAt(start + minute, "succeeded")])
         yield* look
         assert.deepStrictEqual(yield* open(admin), [])
-      })
-    )
-
-    it.effect("goes by the runs since it was last saved", () =>
-      Effect.gen(function* () {
-        yield* kiln
-        yield* nightly({ revision: 2 })
-        ranOn.set(relayId, [
-          runAt(start - 60 * minute, "failed", "backup"),
-          { ...runAt(start, "failed", "backup"), revision: 2 },
-        ])
-        // The backup's own alert still has its moment to come first.
-        yield* look
-        assert.deepStrictEqual(yield* open(admin), [])
-        yield* TestClock.adjust("3 minutes")
-        yield* look
-        assert.lengthOf(yield* open(admin), 1)
-      })
-    )
-
-    it.effect("tells of a backup that keeps failing before it's told of", () =>
-      Effect.gen(function* () {
-        yield* kiln
-        yield* nightly()
-        ranOn.set(relayId, [])
-        for (const at of [0, 1, 2, 3].map((each) => start + each * minute)) {
-          assert.deepStrictEqual(yield* open(admin), [])
-          yield* TestClock.setTime(at)
-          ranOn.get(relayId)?.push(runAt(at, "failed", "backup"))
-          yield* look
-        }
-        assert.lengthOf(yield* open(admin), 1)
       })
     )
 

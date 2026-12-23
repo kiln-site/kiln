@@ -567,24 +567,13 @@ export function makeRelayScheduleState(sql: SqlClient) {
                 outcomes.push({ failure: null, scheduleId })
                 continue
               }
-              // In a row, and since the schedule was last saved.
-              const [row] = yield* sql<
-                RunRow & { failing_since: number }
-              >`SELECT runs.*, (
-            SELECT finished_at FROM relay_schedule_runs AS failures
-            WHERE failures.schedule_id = runs.schedule_id
-              AND failures.revision = runs.revision
-              AND failures.status IN ${settled}
-              AND failures.scheduled_at > COALESCE((
-                SELECT MAX(scheduled_at) FROM relay_schedule_runs AS good
-                WHERE good.schedule_id = runs.schedule_id
-                  AND good.status = 'succeeded'), -1)
-            ORDER BY failures.scheduled_at LIMIT 1) AS failing_since
-          FROM relay_schedule_runs AS runs WHERE runs.run_id = ${run_id}`
+              // One at a time, as each can hold much of what its commands printed.
+              const [row] = yield* sql<RunRow>`SELECT * FROM relay_schedule_runs
+          WHERE run_id = ${run_id}`
               const failed = Result.try(() => readRun(row!))
               if (Result.isSuccess(failed))
                 outcomes.push({
-                  failure: scheduleFailure(failed.success, row!.failing_since),
+                  failure: scheduleFailure(failed.success),
                   scheduleId,
                 })
               else

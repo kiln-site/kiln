@@ -701,38 +701,17 @@ export const relayScheduleOverviewSchema = z
   })
   .strict()
 
-/** Enough to find who was told of them, as most hear of several. */
-const scheduleFailureSteps = 50
-
 /**
  * How a schedule fails, from its newest run that says: enough to tell someone,
  * and small however much its commands printed.
  */
 export const scheduleFailureSchema = z.strictObject({
   error: z.string().max(280).nullable(),
-  /** When the first of the failures in a row it ends finished. */
-  failingSince: z.number().int().nonnegative(),
   finishedAt: z.number().int().nonnegative(),
   revision: z.number().int().positive(),
   /** The first target it failed on, if it was on any, and how many it was. */
   target: z.string().max(120).nullable(),
   targets: z.number().int().nonnegative(),
-  /**
-   * The backups and deployments that failed, or the first of them, when
-   * nothing else did: those have alerts of their own. Null when something else
-   * did too.
-   */
-  steps: z
-    .array(
-      z.strictObject({
-        action: z.enum(["backup", "deploy"]),
-        id: z.string(),
-        kind: scheduleTargetKindSchema,
-        relayId: z.string(),
-      })
-    )
-    .max(scheduleFailureSteps)
-    .nullable(),
 })
 
 export type ScheduleFailure = z.infer<typeof scheduleFailureSchema>
@@ -754,10 +733,7 @@ const attemptFailed = ({ status }: ScheduleActionAttempt) =>
   status === "unknown"
 
 /** What there is to tell of a run that failed, wholly or in part. */
-export function scheduleFailure(
-  run: ScheduleRun,
-  failingSince: number
-): ScheduleFailure {
+export function scheduleFailure(run: ScheduleRun): ScheduleFailure {
   const targets = run.targetRuns.filter(
     ({ status }) => status === "failed" || status === "interrupted"
   )
@@ -769,27 +745,10 @@ export function scheduleFailure(
     (run.status === "interrupted"
       ? "It was interrupted before it finished"
       : null)
-  const steps: Array<NonNullable<ScheduleFailure["steps"]>[number]> = []
-  let explained = !run.sequenceAttempts.some(attemptFailed)
-  for (const { attempts, target } of targets) {
-    const failed = attempts.filter(attemptFailed)
-    explained &&= failed.length > 0
-    for (const { actionType: action } of failed) {
-      if (action !== "backup" && action !== "deploy") {
-        explained = false
-        break
-      }
-      const { id, kind, relayId } = target
-      if (steps.length < scheduleFailureSteps)
-        steps.push({ action, id, kind, relayId })
-    }
-  }
   return {
     error: error?.split("\n")[0]?.trim().slice(0, 280) || null,
-    failingSince,
     finishedAt: run.finishedAt,
     revision: run.revision,
-    steps: explained && steps.length ? steps : null,
     target: first?.target.name ?? null,
     targets: targets.length,
   }

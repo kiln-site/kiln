@@ -213,13 +213,6 @@ function newestUpdate(
     )
 }
 
-/** The key of a failed backup of Kiln, or of a volume no one App owns. */
-export const kilnBackupFailureKey = (
-  relayId: string,
-  kind: string,
-  id: string
-) => `kiln.backup-failed:${relayId}:${kind}:${id}`
-
 /**
  * Backups of Kiln itself, and of volumes that belong to no one App, whose
  * newest failed.
@@ -241,11 +234,7 @@ export const failedKilnBackupsSource: AlertSource = {
           const failedAt = Number(row.failed_at)
           return [
             {
-              key: kilnBackupFailureKey(
-                row.relay_id,
-                row.target_kind,
-                row.target_id
-              ),
+              key: `kiln.backup-failed:${row.relay_id}:${row.target_kind}:${row.target_id}`,
               news: now - failedAt < failureIsNews,
               subject: {
                 detail: backupFailureTitle(row.error_code),

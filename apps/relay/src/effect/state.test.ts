@@ -501,10 +501,8 @@ describe("Relay state", () => {
         {
           failure: {
             error: "The command exited with code 3",
-            failingSince: 3,
             finishedAt: 40,
             revision: 2,
-            steps: null,
             target: "Shop 0",
             targets: 12,
           },

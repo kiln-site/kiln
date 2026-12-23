@@ -8,15 +8,9 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect, Option } from "effect"
 
 import type { AlertCondition } from "@/alerts/decisions"
-import {
-  failureIsNews,
-  instanceFailureKey,
-  volumeAppsEffect,
-} from "@/alerts/instance-sources.server"
-import { kilnBackupFailureKey } from "@/alerts/kiln-sources.server"
+import { failureIsNews } from "@/alerts/instance-sources.server"
 import type { AlertSource } from "@/alerts/worker.server"
 import { Database } from "@/effect/database"
-import { loadedKilnInstallationId } from "@/effect/installation"
 import { promiseEffect } from "@/effect/promise"
 import { scheduleReadersEffect } from "@/effect/schedule-readers"
 import { databaseTable } from "@/lib/database-config"
@@ -24,13 +18,6 @@ import { relayConnected, relayRpc } from "@/lib/relay-connection"
 import { listPersistedRelaysEffect } from "@/lib/relay-registry"
 import { systemOwner } from "@/lib/system-schedules"
 import { jsonValue } from "@/server/schedule-deployment.server"
-
-// How long the failed backup or deployment a run made has to be told of
-// before the run is: whoever heard of that isn't told twice.
-const stepExplainsFor = 3 * 60_000
-// And while a Relay can't say whose its volumes are, which is what tells whose
-// alert a failed backup has. Not for good, or nobody would hear of it.
-const stepExplainsUnsureFor = 15 * 60_000
 
 interface ScheduleRow extends RowDataPacket {
   created_by: string
@@ -43,9 +30,8 @@ interface ScheduleRow extends RowDataPacket {
 }
 
 interface HearthRunRow extends RowDataPacket {
-  first_id: string | null
-  first_json: unknown
-  id: string
+  /** How the one before it went. */
+  previous_status: string | null
   run_json: unknown
   schedule_id: string
   status: string
@@ -110,45 +96,23 @@ export const failedSchedulesSource: AlertSource = {
         : []
     })
     const readers = yield* scheduleReadersEffect(failing.map(({ id }) => id))
-    const steps = failing.flatMap(({ failures }) =>
-      failures.flatMap((failure) => failure.steps ?? [])
-    )
-    const volumes = yield* volumeAppsEffect(
-      new Set(
-        steps.flatMap(({ action, kind, relayId }) =>
-          action === "backup" && inVolumes(kind) ? [relayId] : []
-        )
-      )
-    )
     return {
-      conditions: failing.map(({ failures, id, row }): AlertCondition => {
-        const toldBy = explainedBy(failures, volumes)
-        const waits = !toldBy.length
-          ? 0
-          : ownersUnsure(failures, volumes)
-            ? stepExplainsUnsureFor
-            : stepExplainsFor
-        return {
-          key: scheduleKey(id),
-          // Saving it again, or turning it back on, doesn't make an earlier
-          // failure new. The wait counts from the first failure in a row, or
-          // one that runs more often than that would never be told of.
-          news: failures.some(
-            ({ failingSince, finishedAt, revision }) =>
-              revision === row.revision &&
-              now - finishedAt < failureIsNews &&
-              now - failingSince >= waits
-          ),
-          subject: {
-            detail: failureDetail(failures),
-            kiln: readers.get(id)?.kiln ?? false,
-            kind: "schedule.failed",
-            name: row.name,
-            scheduleId: id,
-          },
-          toldBy,
-        }
-      }),
+      conditions: failing.map(({ failures, id, row }): AlertCondition => ({
+        key: scheduleKey(id),
+        // Saving it again, or turning it back on, doesn't make an earlier
+        // failure new.
+        news: failures.some(
+          ({ finishedAt, revision }) =>
+            revision === row.revision && now - finishedAt < failureIsNews
+        ),
+        subject: {
+          detail: failureDetail(failures),
+          kiln: readers.get(id)?.kiln ?? false,
+          kind: "schedule.failed",
+          name: row.name,
+          scheduleId: id,
+        },
+      })),
       outcome: (key) => {
         const found = schedules.get(key.slice(scheduleKey("").length))
         // One deleted or turned off isn't among them.
@@ -234,27 +198,20 @@ const hearthOutcomesEffect = Effect.fnUntraced(function* (
   const settled = "('succeeded', 'failed', 'partial', 'interrupted')"
   const rows = yield* database.queryRows<HearthRunRow>(
     "alerts.hearthScheduleRuns",
-    `SELECT newest.id, newest.schedule_id, newest.status,
+    `SELECT newest.schedule_id, newest.status,
             IF(newest.status = 'succeeded', NULL, newest.run_json) AS run_json,
-            first_one.id AS first_id, first_one.run_json AS first_json
+            (SELECT previous.status FROM ${run} previous
+              WHERE previous.schedule_id = schedule.id
+                AND previous.relay_id IS NULL
+                AND previous.status IN ${settled}
+              ORDER BY previous.scheduled_at DESC, previous.id DESC
+              LIMIT 1 OFFSET 1) AS previous_status
        FROM ${databaseTable("schedule")} schedule
        JOIN ${run} newest ON newest.id = (
          SELECT each_one.id FROM ${run} each_one
           WHERE each_one.schedule_id = schedule.id
             AND each_one.relay_id IS NULL AND each_one.status IN ${settled}
           ORDER BY each_one.scheduled_at DESC, each_one.id DESC LIMIT 1)
-       LEFT JOIN ${run} first_one ON newest.status <> 'succeeded'
-        AND first_one.id = (
-         SELECT failure.id FROM ${run} failure
-          WHERE failure.schedule_id = schedule.id
-            AND failure.relay_id IS NULL AND failure.status IN ${settled}
-            AND JSON_EXTRACT(failure.run_json, '$.revision')
-              = JSON_EXTRACT(newest.run_json, '$.revision')
-            AND failure.scheduled_at > COALESCE((
-              SELECT MAX(good.scheduled_at) FROM ${run} good
-               WHERE good.schedule_id = schedule.id
-                 AND good.relay_id IS NULL AND good.status = 'succeeded'), 0)
-          ORDER BY failure.scheduled_at, failure.id LIMIT 1)
       WHERE schedule.id IN (${ids.map(() => "?").join(", ")})`,
     ids
   )
@@ -265,15 +222,14 @@ const hearthOutcomesEffect = Effect.fnUntraced(function* (
     }
     // Kiln's own checks run often and try again by themselves, so one that
     // failed once is nobody's to do something about.
-    if (owners.get(row.schedule_id) === systemOwner && row.first_id === row.id)
+    if (
+      owners.get(row.schedule_id) === systemOwner &&
+      (row.previous_status ?? "succeeded") === "succeeded"
+    )
       continue
     const newest = scheduleRunSchema.safeParse(jsonValue(row.run_json))
-    const first = scheduleRunSchema.safeParse(jsonValue(row.first_json))
-    if (newest.success && first.success)
-      outcomes.set(
-        row.schedule_id,
-        scheduleFailure(newest.data, first.data.finishedAt)
-      )
+    if (newest.success)
+      outcomes.set(row.schedule_id, scheduleFailure(newest.data))
   }
   return outcomes
 })
@@ -291,75 +247,4 @@ function failureDetail(failures: ReadonlyArray<ScheduleFailure>) {
       .join(": ")
       .slice(0, 280) || null
   )
-}
-
-type FailedStep = NonNullable<ScheduleFailure["steps"]>[number]
-type Volumes = Effect.Success<ReturnType<typeof volumeAppsEffect>>
-
-// The alerts that already say why, when all that failed was backing up and
-// deploying, which have alerts of their own.
-function explainedBy(
-  failures: ReadonlyArray<ScheduleFailure>,
-  volumes: Volumes
-): ReadonlyArray<string> {
-  if (failures.some(({ steps }) => !steps)) return []
-  return [
-    ...new Set(
-      failures.flatMap(({ steps }) =>
-        (steps ?? []).flatMap((step) => stepFailureKeys(step, volumes))
-      )
-    ),
-  ]
-}
-
-// Backing up an App is backing up its volumes.
-const inVolumes = (kind: FailedStep["kind"]) =>
-  kind === "volume" || kind === "app"
-
-const ownersUnsure = (
-  failures: ReadonlyArray<ScheduleFailure>,
-  { unsure }: Volumes
-) =>
-  failures.some(({ steps }) =>
-    steps?.some(
-      ({ action, kind, relayId }) =>
-        action === "backup" && inVolumes(kind) && unsure.has(relayId)
-    )
-  )
-
-function stepFailureKeys(
-  { action, id, kind, relayId }: FailedStep,
-  { appOf, sharedBy }: Volumes
-): ReadonlyArray<string> {
-  switch (kind) {
-    case "app":
-    case "database":
-    case "instance":
-      if (action === "deploy")
-        return [instanceFailureKey("instance.deploy-failed", relayId, id)]
-      return [
-        instanceFailureKey("instance.backup-failed", relayId, id),
-        // A volume it shares with others has an alert of its own.
-        ...(kind === "app" ? sharedBy(relayId, id) : []).map((volumeId) =>
-          kilnBackupFailureKey(relayId, "volume", volumeId)
-        ),
-      ]
-    case "relay": {
-      const installationId = loadedKilnInstallationId()
-      return installationId === null
-        ? []
-        : [kilnBackupFailureKey(relayId, "platform", installationId)]
-    }
-    case "volume": {
-      const appId = appOf(relayId, id)
-      return [
-        appId
-          ? instanceFailureKey("instance.backup-failed", relayId, appId)
-          : kilnBackupFailureKey(relayId, "volume", id),
-      ]
-    }
-    case "all":
-    case "node":
-      return []
-  }
 }

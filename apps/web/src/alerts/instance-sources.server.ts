@@ -36,13 +36,6 @@ const failureWindow = 30 * day
 export const backupFailureWindow = failureWindow
 export const failureIsNews = 3 * day
 
-/** The key of an instance's failed backup or deployment. */
-export const instanceFailureKey = (
-  kind: "instance.backup-failed" | "instance.deploy-failed",
-  relayId: string,
-  id: string
-) => `${kind}:${relayId}:${id}`
-
 type NamedInstance = Pick<NotificationResource, "id" | "relayId"> & {
   readonly type: ResourceType
 }
@@ -328,50 +321,6 @@ interface OwnedFailedBackup {
 }
 
 /**
- * Whose the volumes on these Relays are. `appOf` is the one App that uses a
- * volume, whose failed backups are the App's: null when none or several do,
- * undefined for one that isn't there. `sharedBy` is those an App uses with
- * others. Only its Relay knows, and those that can't say now are in `unsure`.
- */
-export const volumeAppsEffect = Effect.fnUntraced(function* (
-  relayIds: ReadonlySet<string>
-) {
-  const relays = relayIds.size ? yield* listPersistedRelaysEffect() : []
-  const apps = new Map<string, string | null>()
-  const shared = new Map<string, Array<string>>()
-  const unsure = new Set(relayIds)
-  yield* Effect.forEach(
-    relays.filter(({ enabled, id }) => enabled && relayIds.has(id)),
-    (relay) =>
-      promiseEffect(() => readRelayVolumes(relay, undefined, 15_000)).pipe(
-        Effect.map(({ protection, volumes }) => {
-          if (!protection.ready) return
-          unsure.delete(relay.id)
-          for (const { id, users } of volumes) {
-            if (id === null) continue
-            const [appId, ...others] = new Set(users.map(({ appId }) => appId))
-            const only = appId !== undefined && !others.length ? appId : null
-            apps.set(`${relay.id}:${id}`, only)
-            if (only !== null || appId === undefined) continue
-            for (const user of [appId, ...others]) {
-              const key = `${relay.id}:${user}`
-              shared.set(key, [...(shared.get(key) ?? []), id])
-            }
-          }
-        }),
-        Effect.ignore
-      ),
-    { concurrency: 8, discard: true }
-  )
-  return {
-    appOf: (relayId: string, id: string) => apps.get(`${relayId}:${id}`),
-    sharedBy: (relayId: string, appId: string) =>
-      shared.get(`${relayId}:${appId}`) ?? [],
-    unsure,
-  }
-})
-
-/**
  * Failed backups, newest first, with the instance each is of: null for Kiln's
  * own, and for a volume that no App or several use. Only a volume's Relay
  * knows which Apps use it, so those of a Relay that can't say now are left
@@ -386,15 +335,42 @@ export const ownedFailedBackupsEffect = Effect.fnUntraced(function* (
       row.target_kind === "volume" ? [row.relay_id] : []
     )
   )
-  const { appOf, unsure } = yield* volumeAppsEffect(asked)
+  const relays = asked.size ? yield* listPersistedRelaysEffect() : []
+  const users = new Map<string, ReadonlySet<string>>()
+  const unsure = new Set(asked)
+  yield* Effect.forEach(
+    relays.filter(({ enabled, id }) => enabled && asked.has(id)),
+    (relay) =>
+      promiseEffect(() => readRelayVolumes(relay, undefined, 15_000)).pipe(
+        Effect.map(({ protection, volumes }) => {
+          if (!protection.ready) return
+          unsure.delete(relay.id)
+          for (const volume of volumes)
+            if (volume.id !== null)
+              users.set(
+                `${relay.id}:${volume.id}`,
+                new Set(volume.users.map(({ appId }) => appId))
+              )
+        }),
+        Effect.ignore
+      ),
+    { concurrency: 8, discard: true }
+  )
   const backups = failed.flatMap((row): Array<OwnedFailedBackup> => {
     const { relay_id: relayId, target_id: id, target_kind: type } = row
     if (type === "platform") return [{ instance: null, row }]
     if (type !== "volume") return [{ instance: { id, type }, row }]
-    const appId = appOf(relayId, id)
-    if (appId === undefined) return []
+    const apps = users.get(`${relayId}:${id}`)
+    if (!apps) return []
+    const [appId] = apps
     return [
-      { instance: appId === null ? null : { id: appId, type: "app" }, row },
+      {
+        instance:
+          appId !== undefined && apps.size === 1
+            ? { id: appId, type: "app" }
+            : null,
+        row,
+      },
     ]
   })
   return { backups, unsure }
@@ -459,7 +435,7 @@ const failuresReading = Effect.fnUntraced(function* (
     conditions: failures.flatMap((failure): Array<AlertCondition> => {
       const { actorUserId, at, detail, id, relayId, type } = failure
       const name = nameOf(failure)
-      const key = instanceFailureKey(kind, relayId, id)
+      const key = `${kind}:${relayId}:${id}`
       // Several of an App's volumes can fail, and its alert tells of the newest.
       if (name === undefined || seen.has(key)) return []
       seen.add(key)
