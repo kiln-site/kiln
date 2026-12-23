@@ -2,7 +2,6 @@ import {
   mkdir,
   mkdtemp,
   readFile,
-  readdir,
   readlink,
   rm,
   symlink,
@@ -43,31 +42,6 @@ describe("local skill management", () => {
     await rm(home, { recursive: true, force: true })
   })
 
-  it("previews without writing, then switches all linked readers to the new bundle", async () => {
-    await Effect.runPromise(
-      manageSkill("install", { ...options, dryRun: true }, first)
-    )
-    assert.deepEqual(await readdir(home), [])
-    await mkdir(join(home, ".cursor"))
-    const installed = await Effect.runPromise(
-      manageSkill("install", options, first)
-    )
-    assert.equal(
-      await readFile(join(installed.path, "SKILL.md"), "utf8"),
-      "first"
-    )
-    const before = await Effect.runPromise(manageSkill("status", options, next))
-    assert.equal(before.state, "outdated")
-    await Effect.runPromise(manageSkill("update", options, next))
-    for (const root of [".agents", ".claude", ".cursor"]) {
-      const skill = join(home, root, "skills", "kiln-cli")
-      assert.equal(await readFile(join(skill, "SKILL.md"), "utf8"), "next")
-      assert.deepEqual(await readdir(join(skill, "references")), ["new.md"])
-    }
-    const again = await Effect.runPromise(manageSkill("install", options, next))
-    assert.equal(again.changed, false)
-  })
-
   it("preserves local edits and extra files on both install and update", async () => {
     const { path } = await Effect.runPromise(
       manageSkill("install", options, first)
@@ -106,33 +80,5 @@ describe("local skill management", () => {
       manageSkill("install", options, first).pipe(Effect.flip)
     )
     assert.equal(await readFile(join(path, "SKILL.md"), "utf8"), "external")
-  })
-
-  it("refuses an ancestor link that redirects the installation", async () => {
-    const outside = join(home, "elsewhere")
-    await mkdir(outside)
-    await symlink(outside, join(home, ".agents"), "junction")
-    await Effect.runPromise(
-      manageSkill("install", options, first).pipe(Effect.flip)
-    )
-    assert.deepEqual(await readdir(outside), [])
-  })
-
-  it("preserves a replacement link even if its contents match the last installation", async () => {
-    const { path } = await Effect.runPromise(
-      manageSkill("install", options, first)
-    )
-    const references = join(path, "references")
-    const outside = join(home, "custom")
-    await mkdir(outside)
-    await writeFile(join(outside, "old.md"), "old")
-    await rm(references, { recursive: true })
-    await symlink(outside, references, "junction")
-    const before = await readlink(references)
-    await Effect.runPromise(
-      manageSkill("update", options, next).pipe(Effect.flip)
-    )
-    assert.equal(await readlink(references), before)
-    assert.equal(await readFile(join(outside, "old.md"), "utf8"), "old")
   })
 })

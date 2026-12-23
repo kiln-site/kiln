@@ -28,9 +28,39 @@ export function testDatabaseClient(database: string) {
   return Layer.unwrap(Effect.as(create, MysqlClient.layer(config)))
 }
 
-// Building every table takes seconds alone, and minutes beside other schema
-// builds on the box's MySQL.
-export const schemaBuildTimeout = 300_000
+// Replaying every migration takes over ten seconds, and MySQL changes one
+// schema at a time however many databases ask. So a run migrates one database
+// (test/global-setup.ts), and every other starts as a copy of it.
+export const migrateTemplate = (name: string) =>
+  applyMigrations(migrations).pipe(Effect.provide(testDatabaseClient(name)))
+
+// Fills the current database, which has no tables, from the migrated one. The
+// migration ledger goes last: a database that has it was copied whole.
+export const copyTemplate = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const ledger = databaseTableName("schema_migration")
+  const template = process.env.KILN_TEST_TEMPLATE_DB ?? ""
+  const tables = yield* sql<{ name: string }>`
+    SELECT table_name AS name FROM information_schema.tables
+    WHERE table_schema = ${template} ORDER BY table_name = ${ledger}
+  `
+  // One connection throughout, so foreign key checks stay off for it.
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`SET FOREIGN_KEY_CHECKS = 0`
+      for (const { name } of tables) {
+        const [created] = yield* sql.unsafe<Record<string, string>>(
+          `SHOW CREATE TABLE \`${template}\`.\`${name}\``
+        )
+        yield* sql.unsafe(created?.["Create Table"] ?? "")
+        yield* sql.unsafe(
+          `INSERT INTO \`${name}\` SELECT * FROM \`${template}\`.\`${name}\``
+        )
+      }
+      yield* sql`SET FOREIGN_KEY_CHECKS = 1`
+    })
+  )
+})
 
 // Drops every table of the current database, for a suite that builds its own
 // schema in a database of its own.
@@ -53,7 +83,23 @@ export const dropAllTables = Effect.gen(function* () {
   )
 })
 
-const migratedClient = Layer.effectDiscard(applyMigrations(migrations)).pipe(
+// An earlier run's database only takes the migrations it hasn't had. A new
+// one, or one whose copy was cut off, is copied from the start.
+const migrated = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const copied = yield* sql`
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = DATABASE()
+      AND table_name = ${databaseTableName("schema_migration")}
+  `
+  if (copied.length === 0) {
+    yield* dropAllTables
+    yield* copyTemplate
+  }
+  yield* applyMigrations(migrations)
+})
+
+const migratedClient = Layer.effectDiscard(migrated).pipe(
   Layer.provideMerge(testDatabaseClient(process.env.DB_NAME ?? ""))
 )
 

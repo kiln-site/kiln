@@ -20,58 +20,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Static checks
-            stage: static
-            env: {}
-          - name: Tests
-            stage: tests
-            env: {}
-          # Hearth's suites on real MySQL, shared between four jobs by how
-          # long their files take (apps/web/scripts/test-shards.ts). Each
-          # gets a whole runner for its import-heavy share. The first also
-          # keeps MySQL's files for later runs.
-          - name: Hearth tests (1/4)
-            database: mysql
-            keeps-mysql: true
-            stage: hearth
-            arguments: --project mysql --shard=1/4
-            env: &hearth-env
-              KILN_TEST_MYSQL: "1"
-              DB_HOST: 127.0.0.1
-              DB_PORT: "3306"
-              DB_NAME: kiln_test
-              DB_USERNAME: root
-              DB_PASSWORD: root
-          - name: Hearth tests (2/4)
-            database: mysql
-            stage: hearth
-            arguments: --project mysql --shard=2/4
-            env: *hearth-env
-          - name: Hearth tests (3/4)
-            database: mysql
-            stage: hearth
-            arguments: --project mysql --shard=3/4
-            env: *hearth-env
-          - name: Hearth tests (4/4)
-            database: mysql
-            stage: hearth
-            arguments: --project mysql --shard=4/4
-            env: *hearth-env
-          # Some installations run Hearth on MariaDB, which rejects MySQL's
-          # newer syntax, reports JSON columns differently and ends
-          # transactions MySQL lets through. A pull request runs the suites
-          # of Hearth's data layer there, its migrations and queries; every
-          # suite runs there once it is on main.
-          - name: Hearth tests (MariaDB)
+          - name: Static checks and build
+            job: static
+            run: |
+              node scripts/verify.mjs static
+              node scripts/verify.mjs build
+          # Every test that needs no database. Some installations run Hearth
+          # on MariaDB, which rejects MySQL's newer syntax, reports JSON
+          # columns differently and ends transactions MySQL lets through. A
+          # pull request runs the suites of Hearth's data layer there, its
+          # migrations and queries; every suite runs there once it is on main.
+          - name: Tests, and Hearth on MariaDB
+            job: tests
             database: mariadb
-            stage: hearth
-            arguments: >-
-              --project mysql
-              ${{ github.event_name == 'pull_request' && 'src/effect/' || '' }}
-            env: *hearth-env
-          - name: Build
-            stage: build
-            env: {}
+            run: |
+              node scripts/verify.mjs tests
+              KILN_TEST_MYSQL=1 node scripts/verify.mjs hearth --project mysql \
+                ${{ github.event_name == 'pull_request' && 'src/effect/' || '' }}
+          - name: Hearth on MySQL
+            job: hearth
+            database: mysql
+            run: KILN_TEST_MYSQL=1 node scripts/verify.mjs hearth
     env:
       # The databases back the real-MySQL suites
       # (apps/web/src/test/database.ts). Their data is disposable, so it
@@ -81,6 +50,11 @@ jobs:
         --skip-log-bin --innodb-flush-log-at-trx-commit=0
         --innodb-doublewrite=0 --innodb-stats-persistent=0
         --performance-schema=OFF
+      DB_HOST: 127.0.0.1
+      DB_PORT: "3306"
+      DB_NAME: kiln_test
+      DB_USERNAME: root
+      DB_PASSWORD: root
     steps:
       # MySQL's image is 800 MB, most of it MySQL Shell, and takes 10 to 30
       # seconds to pull. Its files without the Shell are kept from week to
@@ -149,7 +123,7 @@ jobs:
 
       # Compare the prospective merge to its first parent (the PR base).
       - name: Preserve published Brick revisions
-        if: matrix.stage == 'tests' && github.event_name == 'pull_request'
+        if: matrix.job == 'tests' && github.event_name == 'pull_request'
         run: |
           if ! git diff --quiet --no-renames --diff-filter=MDT HEAD^1 HEAD -- apps/bricks/versions/; then
             echo "::error::Published Brick revisions are immutable. Add a new revision instead."
@@ -186,11 +160,11 @@ jobs:
 
       # One job keeps them, before any check writes its own files there.
       - name: Copy Node.js to keep
-        if: steps.dependencies.outputs.cache-hit != 'true' && matrix.stage == 'static'
+        if: steps.dependencies.outputs.cache-hit != 'true' && matrix.job == 'static'
         run: mkdir ~/node && cp "$(node --print process.execPath)" ~/node/node
 
       - name: Keep dependencies
-        if: steps.dependencies.outputs.cache-hit != 'true' && matrix.stage == 'static'
+        if: steps.dependencies.outputs.cache-hit != 'true' && matrix.job == 'static'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *installed
@@ -205,23 +179,22 @@ jobs:
             { cat "$RUNNER_TEMP/database.log"; docker logs database; exit 1; }
 
       - name: Run ${{ matrix.name }}
-        env: ${{ matrix.env }}
-        run: node scripts/verify.mjs ${{ matrix.stage }} ${{ matrix.arguments }}
+        run: ${{ matrix.run }}
 
       - name: Check recipes against published Kiln schemas
-        if: matrix.stage == 'tests' && github.event_name == 'pull_request' && github.repository == 'kiln-site/kiln'
+        if: matrix.job == 'tests' && github.event_name == 'pull_request' && github.repository == 'kiln-site/kiln'
         run: node apps/bricks/tests/check-releases.mjs
 
-      # One job keeps MySQL's files when it had to pull the image.
+      # Keep MySQL's files when it had to pull the image.
       - name: Take MySQL's files
-        if: matrix.keeps-mysql && steps.start.outputs.kept != 'true'
+        if: matrix.database == 'mysql' && steps.start.outputs.kept != 'true'
         run: |
           docker create --name mysql-files mysql:8.4
           docker export mysql-files |
             tar --delete --file - usr/lib/mysqlsh usr/bin/mysqlsh > ~/mysql.tar
 
       - name: Keep MySQL
-        if: matrix.keeps-mysql && steps.start.outputs.kept != 'true'
+        if: matrix.database == 'mysql' && steps.start.outputs.kept != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/mysql.tar

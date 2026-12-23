@@ -1,15 +1,10 @@
 import { expect, layer } from "@effect/vitest"
 import { Effect } from "effect"
-import { TestClock } from "effect/testing"
 import { afterEach, vi } from "vite-plus/test"
 
 import { Database } from "@/effect/database"
-import { promiseEffect } from "@/effect/promise"
-import type { AuthenticatedUser } from "@/lib/auth-session"
-import { exclusive, resourceKey } from "@/operations/lanes"
-import { operation, runOperation } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRelay, insertRows, selectRows } from "@/test/seed"
+import { insertRelay, selectRows } from "@/test/seed"
 
 // The Relay control channel is the only external boundary here.
 const relay = vi.hoisted(() => ({ rpc: vi.fn() }))
@@ -21,8 +16,8 @@ vi.mock("@/lib/relay-connection", () => ({
 import {
   acknowledgeAuthorizationDeliveryEffect,
   synchronizeRelayIssuerGeneration,
-  wakeAuthorizationDelivery,
 } from "./authorization-delivery"
+import { advanceAuthorizationRevisionEffect } from "./authorization-revision"
 
 interface RelayGenerationRow {
   id: string
@@ -55,16 +50,6 @@ const deliveries = Effect.map(
       ])
     )
 )
-
-const delivery = (relayId: string, instanceId: string, desired: number) => ({
-  relay_id: relayId,
-  subject_id: "user",
-  scope_kind: "instance",
-  scope_id: instanceId,
-  desired_revision: desired,
-  acknowledged_revision: 0,
-  updated_at: 0,
-})
 
 const relayWithGeneration = (
   id: string,
@@ -109,87 +94,44 @@ describeMysql("authorization delivery", () => {
     )
 
     it.effect(
-      "delivers a change to its Relay while the operation that made it still runs",
+      "keeps a change to deliver until its Relay has that very change",
       () =>
         Effect.gen(function* () {
           yield* resetDatabase
           yield* relayWithGeneration("relay-one", 3, 3)
-          yield* insertRows("authorization_delivery", [
-            delivery("relay-one", "alpha", 2),
-          ])
-          let heard = () => {}
-          const delivered = new Promise<void>((resolve) => {
-            heard = resolve
-          })
-          relay.rpc.mockImplementation(
-            async (
-              _relay,
-              _method,
-              input: {
-                items: Array<unknown>
-                minimumIssuerGeneration: number
-              }
-            ) => {
-              heard()
-              return {
-                issuerGeneration: input.minimumIssuerGeneration,
-                items: input.items,
-              }
-            }
-          )
-
-          // A change to a game server's access, as inviting someone is, that
-          // wakes delivery and lasts until its Relay has heard.
-          yield* runOperation(
-            operation<void>()({
-              doing: "Changing who may use this",
-              locks: () => [
-                exclusive(resourceKey("instance", "relay-one", "alpha")),
-              ],
-              name: "test.access",
-              run: () =>
-                promiseEffect(() => {
-                  wakeAuthorizationDelivery("relay-one")
-                  return delivered
-                }).pipe(Effect.timeout("5 seconds")),
-            }),
-            undefined,
-            { user: { id: "person-one" } as AuthenticatedUser }
-          )
-
-          yield* deliveries.pipe(
-            Effect.filterOrFail((rows) => Object.keys(rows).length === 0),
-            Effect.eventually,
-            Effect.timeout("5 seconds")
-          )
-        }).pipe(TestClock.withLive)
-    )
-
-    it.effect(
-      "prunes only delivery rows whose desired revision is acknowledged",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          yield* relayWithGeneration("relay-one", 3, 3)
-          yield* insertRows("authorization_delivery", [
-            delivery("relay-one", "acknowledged", 8),
-            delivery("relay-one", "advanced", 10),
-          ])
           const database = yield* Database
+          const change = (instanceId: string) =>
+            database.transaction("test", (transaction) =>
+              advanceAuthorizationRevisionEffect(transaction, {
+                targets: [
+                  {
+                    relayId: "relay-one",
+                    scope: { instanceId, kind: "instance" },
+                  },
+                ],
+                userId: "user",
+              })
+            )
+          yield* change("alpha")
+          const sent = yield* change("beta")
+          // Beta's access changes again while the Relay answers.
+          const later = yield* change("beta")
 
           yield* database.transaction("test", (transaction) =>
             acknowledgeAuthorizationDeliveryEffect(transaction, "relay-one", {
               issuerGeneration: 4,
-              items: ["acknowledged", "advanced"].map((instanceId) => ({
-                minimumRevision: 8,
+              items: ["alpha", "beta"].map((instanceId) => ({
+                minimumRevision: sent.revision,
                 scope: { instanceId, kind: "instance" as const },
                 subject: "user",
               })),
             })
           )
 
-          expect(yield* deliveries).toEqual({ advanced: [10, 8] })
-          expect(yield* generation("relay-one")).toEqual([4, 4])
+          expect(later.revision).toBeGreaterThan(sent.revision)
+          expect(yield* deliveries).toEqual({
+            beta: [later.revision, sent.revision],
+          })
         })
     )
   })

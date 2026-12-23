@@ -284,19 +284,6 @@ export const loadWebHostnameEffect = Effect.fn("webHostnames.load")(function* (
   return row && usedByWeb(row) ? forWebRoutes(row) : null
 })
 
-export const loadWebHostnameByNameEffect = Effect.fn("webHostnames.byName")(
-  function* (hostname: string) {
-    const database = yield* Database
-    const [found] = yield* database.queryRows<AddressRow>(
-      "webHostnames.byName",
-      `${addressSelect} WHERE hostname = ? LIMIT 1`,
-      [hostname]
-    )
-    const row = found ? address(found) : null
-    return row && usedByWeb(row) ? forWebRoutes(row) : null
-  }
-)
-
 /** The hostnames an instance's web routes may answer on, generated first. */
 export const listResourceWebHostnamesEffect = Effect.fn(
   "webHostnames.resource"

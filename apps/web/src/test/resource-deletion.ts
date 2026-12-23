@@ -108,10 +108,6 @@ const deletionOf = (resourceId: string) =>
     Effect.map((rows) => rows.find((row) => row.resource_id === resourceId))
   )
 
-/** A tunnel's gateway on a Relay: an ID of its own. */
-export const tunnelOf = (tunnelId: string, relay = relayId) =>
-  `${relay.slice(0, 6)}${tunnelId.slice(0, 6)}`
-
 /** Waits, on the live clock, for a deletion to reach one of `statuses`. */
 export const deletionUntil = (
   resourceId: string,
@@ -154,17 +150,6 @@ export const failBackup = (backupId: string) =>
     )
   })
 
-/** The Relay finished a final backup, as reconciling records it. */
-export const finishBackup = (backupId: string) =>
-  Effect.gen(function* () {
-    const database = yield* Database
-    yield* database.execute(
-      "test.finishBackup",
-      `UPDATE kiln_backup SET status = 'available' WHERE id = ?`,
-      [backupId]
-    )
-  })
-
 export const serverRecords = selectRows<{ instance_id: string }>(
   "instance"
 ).pipe(Effect.map((rows) => rows.map((row) => row.instance_id)))
@@ -178,24 +163,11 @@ export const serverRecords = selectRows<{ instance_id: string }>(
 export const deletionRelay = {
   apps: new Set<string>(),
   changes: [] as Array<string>,
-  // The databases it lists, running unless they are among those stopped.
   databases: new Set<string>(),
-  stoppedDatabases: new Set<string>(),
   frozen: new Map<string, string>(),
   journal: new Map<string, unknown>(),
   servers: new Set<string>(),
-  // tunnels by ID, with their members' IDs, as
-  // `tunnel.state` reports them; and the hostnames Hearth
-  // last wrote to each network's DNS.
-  stacks: new Map<string, Array<string>>(),
-  stackDns: new Map<string, Array<string>>(),
-  // Who each request said asked, by its operation.
-  subjects: [] as Array<[string, string | undefined]>,
   volumes: [] as Array<FakeVolume>,
-  // Whether it can say yet which Apps use its volumes.
-  volumesReady: true,
-  // Whether Hearth can reach it at all.
-  reachable: true,
 }
 
 /** A volume as the Relay lists it, with only what deletion reads. */
@@ -243,16 +215,10 @@ function resetDeletionRelay(servers: ReadonlyArray<string>): void {
   deletionRelay.apps.clear()
   deletionRelay.changes.length = 0
   deletionRelay.databases.clear()
-  deletionRelay.stoppedDatabases.clear()
   deletionRelay.frozen.clear()
   deletionRelay.journal.clear()
   deletionRelay.servers.clear()
-  deletionRelay.stacks.clear()
-  deletionRelay.stackDns.clear()
-  deletionRelay.subjects.length = 0
   deletionRelay.volumes.length = 0
-  deletionRelay.volumesReady = true
-  deletionRelay.reachable = true
   for (const id of servers) deletionRelay.servers.add(id)
 }
 
@@ -267,13 +233,11 @@ export const deletionRelayConnection = {
     operation: string,
     payload: Record<string, unknown>,
     _timeout?: number,
-    subject?: string,
+    _subject?: string,
     _signal?: AbortSignal,
     frame: { operationId?: string } = {}
   ): Promise<unknown> => {
     const state = deletionRelay
-    if (!state.reachable) throw new Error("The Relay is not connected")
-    state.subjects.push([operation, subject])
     if (operation === "operation.get") {
       return (
         state.journal.get(String(payload.operationId)) ?? { status: "unknown" }
@@ -285,30 +249,10 @@ export const deletionRelayConnection = {
         (payload.requests as Array<{ id: string }>)[0]?.id ?? ""
       )
       if (operation === "app.list") return state.apps.has(id) ? [{ id }] : []
-      return state.databases.has(id)
-        ? [
-            {
-              id,
-              observedState: state.stoppedDatabases.has(id)
-                ? "stopped"
-                : "running",
-            },
-          ]
-        : []
+      return state.databases.has(id) ? [{ id, observedState: "running" }] : []
     }
     if (operation === "relay.volumes.read") return listedVolumes()
-    if (operation === "tunnel.state") return stackStates()
-    if (operation === "tunnel.dns") {
-      const gatewayId = String(payload.id)
-      state.stackDns.set(
-        [...state.stacks.keys()].find((id) => tunnelOf(id) === gatewayId) ??
-          gatewayId,
-        (payload.records as Array<{ name: string }>).map(({ name }) =>
-          name.replace(/\.test$/u, "")
-        )
-      )
-      return { httpsError: null }
-    }
+    if (operation === "tunnel.state") return []
     // Backups are queued and followed by Hearth's own records here.
     if (operation === "backup.task.list") return relayBackupTaskPage([])
     if (operation === "backup.task.enqueue") {
@@ -336,7 +280,6 @@ export const deletionRelayConnection = {
         if (operation === "app.delete") {
           // It goes without any volume it used.
           state.apps.delete(id)
-          leaveNetworks(id)
         } else {
           state.volumes = state.volumes.filter((volume) => volume.id !== id)
         }
@@ -348,7 +291,6 @@ export const deletionRelayConnection = {
       case "database.delete":
         state.servers.delete(id)
         state.databases.delete(id)
-        leaveNetworks(id)
         state.frozen.delete(id)
         result =
           operation === "instance.delete"
@@ -365,41 +307,11 @@ export const deletionRelayConnection = {
   },
 }
 
-// The fake's networks as its Relay reports them. A member's ID names its
-// resource second (`instance:<id>`, `app:<id>:<service>`), and its hostname
-// is its ID; it's frozen while its resource is.
-function stackStates() {
-  return [...deletionRelay.stacks].map(([id, members]) => ({
-    bindings: members.map((memberId, index) => ({
-      address: `10.1.1.${index + 10}`,
-      enabled: true,
-      frozen: deletionRelay.frozen.has(memberId.split(":")[1] ?? ""),
-      memberId,
-    })),
-    id: tunnelOf(id),
-    removalPending: false,
-    tailnetId: id,
-  }))
-}
-
-// A deleted resource's members leave their networks, as its Relay takes
-// them off once it has deleted it.
-function leaveNetworks(resourceId: string) {
-  for (const [id, members] of deletionRelay.stacks) {
-    deletionRelay.stacks.set(
-      id,
-      members.filter((member) => member.split(":")[1] !== resourceId)
-    )
-  }
-}
-
 function listedVolumes() {
   return {
     filesAvailable: false,
     measuring: false,
-    protection: deletionRelay.volumesReady
-      ? { ready: true, reason: null }
-      : { ready: false, reason: "Still reading its containers" },
+    protection: { ready: true, reason: null },
     missing: [],
     uncovered: [],
     volumes: deletionRelay.volumes.map((volume) => ({

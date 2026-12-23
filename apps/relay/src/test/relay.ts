@@ -43,7 +43,6 @@ import { ResourceFreezes } from "../resource-freezes.js"
 import { appRouteOwner, relayResourceNames } from "../relay-resources.js"
 import { ResourcePower } from "../resource-power.js"
 import { RuntimeRecoveryManager } from "../runtime-recovery.js"
-import { ScheduleManager } from "../schedules.js"
 import {
   WebCertificates,
   webCertificateStorePath,
@@ -317,45 +316,4 @@ export async function relayHarness(
       })
     },
   }
-}
-
-/**
- * The Relay's schedule worker over a harness's drivers, wired as index.ts
- * wires it. It stops when the test finishes.
- */
-export async function scheduleWorker(harness: RelayHarness) {
-  const directory = await mkdtemp(join(tmpdir(), "kiln-relay-schedules-"))
-  const manager = await ScheduleManager.make({
-    findInstance: (instanceId) => harness.docker.findInstance(instanceId),
-    findVolume: async () => null,
-    getBackup: async () => null,
-    isPaused: () => harness.lanes.paused,
-    listAppIds: async () =>
-      new Set((await harness.apps.list()).map(({ id }) => id)),
-    listDatabaseIds: async () =>
-      new Set((await harness.databases.list()).map(({ id }) => id)),
-    platformTargetId: () => "platform",
-    takeBackups: async () => {
-      throw new Error("not used")
-    },
-    powerIntent: (kind, id) => harness.power.intent(kind, id),
-    relayId: "relay-a",
-    runContainerCommand: (target, command) =>
-      harness.commands.run(target, command),
-    runPower: (kind, id, action, powerIntent) =>
-      harness.power.scheduled(kind, id, action, powerIntent),
-    takeBucketBackups: async () => {
-      throw new Error("not used")
-    },
-    sendConsoleCommand: async () => {
-      throw new Error("not used")
-    },
-    state: harness.state.schedules,
-    stateDirectory: directory,
-  })
-  onTestFinished(async () => {
-    manager.close()
-    await rm(directory, { force: true, recursive: true })
-  })
-  return manager
 }

@@ -328,12 +328,13 @@ Before pushing, run the same checks as CI:
 pnpm verify
 ```
 
-`pnpm verify` runs the four **Code checks** stages in order and stops on the
-first failure. CI runs those same stages in separate jobs. The command uses
-the box's shared MySQL for Hearth tests, starting it if needed, and never
-silently skips database tests. Tests run as the stack's own user, in databases
-only it can reach, so stacks' runs can't touch each other's data. Two full runs
-at once can still time out on a small box, for lack of CPU.
+`pnpm verify` runs the four **Code checks** stages, Hearth's MySQL suites
+beside the rest, and runs them all even when one fails. It prints one line per
+stage, and the whole output of any that failed; each stage's output is in
+`artifacts/verify/<stage>.log`. The command uses the box's shared MySQL for
+Hearth tests, starting it if needed, and never silently skips database tests.
+Tests run as the stack's own user, in databases only it can reach, so stacks'
+runs can't touch each other's data.
 
 | Command              | Checks                                               |
 | -------------------- | ---------------------------------------------------- |
@@ -351,15 +352,15 @@ database. Validate user-visible changes in the browser.
 
 To use a disposable MySQL outside the dev stack, set `KILN_TEST_MYSQL=1`
 and `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USERNAME`, and `DB_PASSWORD`.
-`DB_NAME` must end in `_test`; the test runner creates per-worker databases.
-CI supplies these variables for its MySQL container, and shares the suites
-between four jobs. Some installations run Hearth on MariaDB, so CI runs the
-suites there too: those under `src/effect`, Hearth's migrations and queries,
-for a pull request, and all of them once it is on `main`. Point these
-variables at a `mariadb:11.8` container to check a query there.
+`DB_NAME` must end in `_test`; the test runner migrates one database and
+copies it for each worker. CI supplies these variables for its containers.
+Some installations run Hearth on MariaDB, so CI runs the suites there too:
+those under `src/effect`, Hearth's migrations and queries, for a pull request,
+and all of them once it is on `main`. Point these variables at a
+`mariadb:11.8` container to check a query there.
 
-The build stage writes to `artifacts/verify/build.log`, then prints the log
-and returns the build's exit status. This avoids Vite+ output-forwarding
+The build stage writes to `artifacts/verify/build-output.log`, then prints the
+log and returns the build's exit status. This avoids Vite+ output-forwarding
 errors on long asset lists. A successful build also requires
 `apps/web/src/routeTree.gen.ts` to match the checked-in version.
 

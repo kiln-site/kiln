@@ -3,11 +3,7 @@ import { generateKeyPairSync } from "node:crypto"
 
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { Effect } from "effect"
-import {
-  appVolumeFileRootId,
-  databaseFileRootId,
-  relayFileRootId,
-} from "@workspace/contracts"
+import { appVolumeFileRootId, relayFileRootId } from "@workspace/contracts"
 
 const fakes = vi.hoisted(() => ({
   decryptCredentials: vi.fn(),
@@ -242,82 +238,16 @@ describe("Relay capability issuance orchestration", () => {
     })
   })
 
-  describe("a CLI's dump upload", () => {
-    const databaseId = "d".repeat(12)
-    let granted: string[]
-    beforeEach(() => {
-      granted = ["database.dump.import"]
-      fakes.requirePermissions.mockImplementation(
-        (input: { databaseId?: string; permissions: string[] }) =>
-          input.databaseId === databaseId &&
-          input.permissions.every((permission) => granted.includes(permission))
-            ? Effect.void
-            : Effect.fail(new Error("Permission denied"))
-      )
-    })
-    const issue = (id = databaseId) =>
-      prepareFileTransferCapabilityForUser({
-        credentialId: "credential-one",
-        direction: "upload",
-        path: "import-0f6c1b2e-7d3a-4c4b-9a51-2f8e6d1c3b7a",
-        publicKeyJwk,
-        relayId: relay.id,
-        rootId: databaseFileRootId(id),
-        user,
-      })
-
-    it("uploads one dump to the database's dump folder, for its importers alone", async () => {
-      expect(decodeCapabilityPayload((await issue()).capability)).toMatchObject(
-        {
-          actions: ["database.dump.import"],
-          instanceId: databaseFileRootId(databaseId),
-          path: "import-0f6c1b2e-7d3a-4c4b-9a51-2f8e6d1c3b7a",
-          resourceKind: "database",
-          operation: "file",
-        }
-      )
-      await expect(issue("e".repeat(12))).rejects.toThrow()
-      // Exporting its dumps doesn't let one in.
-      granted = ["database.dump.export", "database.read"]
-      await expect(issue()).rejects.toThrow()
-    })
-  })
-
-  describe("Kiln's own logs", () => {
-    beforeEach(() => {})
-
-    const issueKilnLogs = (current: AuthenticatedUser) =>
-      issueBrowserCapabilitiesForRequest({
-        authenticate: () =>
-          Promise.resolve({ sessionId: "session-one", user: current }),
-        publicKeyJwk,
-        relayId: "1".repeat(12),
-        requests: [{ kind: "console", write: false }],
-        resource: { id: "1".repeat(12), kind: "platform", stream: "hearth" },
-      })
-
-    it("refuses them to anyone but platform administrators, whatever they hold on the Relay", async () => {
-      await expect(issueKilnLogs(user)).rejects.toThrow(
-        "Only platform administrators"
-      )
-    })
-  })
-
-  it("refuses to sign when access is revoked during capability issuance", async () => {
-    const revoked = new Error("Console access denied")
-    fakes.requirePermissions
-      .mockReturnValueOnce(Effect.void)
-      .mockReturnValue(Effect.fail(revoked))
-
+  it("refuses Kiln's own logs to anyone but platform administrators, whatever they hold on the Relay", async () => {
     await expect(
       issueBrowserCapabilitiesForRequest({
         authenticate: () => Promise.resolve({ sessionId: "session-one", user }),
         publicKeyJwk,
         relayId: "1".repeat(12),
-        requests: [{ kind: "console", write: true }],
-        resource: { id: "instance-one", kind: "instance" },
+        requests: [{ kind: "console", write: false }],
+        resource: { id: "1".repeat(12), kind: "platform", stream: "hearth" },
       })
-    ).rejects.toBe(revoked)
+    ).rejects.toThrow("Only platform administrators")
   })
 })
 

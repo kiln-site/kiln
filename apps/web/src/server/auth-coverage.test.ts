@@ -142,6 +142,7 @@ const sessionChecks = new Set([
 ])
 
 const webRoot = resolve(import.meta.dirname, "../..")
+const sourceRoot = `${resolve(webRoot, "src")}/`
 const authFile = resolve(webRoot, "src/server/auth.ts")
 const operationFile = resolve(webRoot, "src/operations/operation.ts")
 const durableOperationFile = resolve(webRoot, "src/operations/durable.ts")
@@ -305,11 +306,28 @@ function loadProgram() {
     }
   )
   if (!config) throw new Error("Could not read apps/web/tsconfig.json")
+  // The checks below follow references within `src` alone, by name and
+  // never by type, so libraries and other packages aren't read: reading
+  // them takes most of this file's time and leads nowhere. An import left
+  // out can only make a handler reach less, which fails the checks.
+  const options = { ...config.options, noLib: true, types: [] }
+  const host = ts.createCompilerHost(options)
+  const cache = ts.createModuleResolutionCache(webRoot, (name) => name, options)
+  host.resolveModuleNameLiterals = (literals, containingFile) =>
+    literals.map(({ text }) => {
+      const { resolvedModule } = /^(?:\.|@\/)/.test(text)
+        ? ts.resolveModuleName(text, containingFile, options, host, cache)
+        : { resolvedModule: undefined }
+      return resolvedModule?.resolvedFileName.startsWith(sourceRoot)
+        ? { resolvedModule }
+        : { resolvedModule: undefined }
+    })
   const program = ts.createProgram({
     rootNames: config.fileNames.filter(
-      (file) => file.includes("/src/") && !/\.test\.tsx?$/.test(file)
+      (file) => file.startsWith(sourceRoot) && !/\.test\.tsx?$/.test(file)
     ),
-    options: config.options,
+    options,
+    host,
   })
   return { program, checker: program.getTypeChecker() }
 }
@@ -323,10 +341,7 @@ interface ServerFunctionHandler {
 function serverFunctionHandlers(program: ts.Program) {
   const handlers: Array<ServerFunctionHandler> = []
   for (const file of program.getSourceFiles()) {
-    if (
-      file.isDeclarationFile ||
-      !file.fileName.startsWith(resolve(webRoot, "src"))
-    ) {
+    if (file.isDeclarationFile || !file.fileName.startsWith(sourceRoot)) {
       continue
     }
     const visit = (node: ts.Node) => {
@@ -556,9 +571,7 @@ function isDynamicImport(node: ts.Node): node is ts.CallExpression {
 
 function isSourceDeclaration(node: ts.Node) {
   const file = node.getSourceFile()
-  return (
-    !file.isDeclarationFile && file.fileName.startsWith(resolve(webRoot, "src"))
-  )
+  return !file.isDeclarationFile && file.fileName.startsWith(sourceRoot)
 }
 
 function isSessionCheck(declaration: ts.Node) {

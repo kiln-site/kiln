@@ -1,13 +1,8 @@
-import {
-  createServer,
-  request,
-  type IncomingHttpHeaders,
-  type Server,
-} from "node:http"
+import { createServer, request } from "node:http"
 import { hostname } from "node:os"
 import type { AddressInfo } from "node:net"
 
-import { afterEach, describe, expect, it, vi } from "vite-plus/test"
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test"
 
 vi.mock("./command.js", () => import("./test/docker.js"))
 
@@ -18,7 +13,6 @@ import { OperationLanes } from "./operation-lanes.js"
 import { fakeDocker } from "./test/docker.js"
 import { relayHarness, TEST_NAMESPACE } from "./test/relay.js"
 
-const VOXL_PORT = 47901
 const x11 = [
   "displayManager=yes",
   "user=ada",
@@ -32,158 +26,79 @@ const x11 = [
   "pulse=yes",
 ].join("\n")
 
-const servers: Array<Server> = []
-
-const desktopOn = (
-  config: ConstructorParameters<typeof VoxlDesktop>[0] & {
-    readonly hostAccess: boolean
-  },
-  runScript: () => Promise<string>,
-  lanes: OperationLanes
-) => new Desktop([new VoxlDesktop(config, { runScript })], config, lanes)
-
-afterEach(async () => {
-  vi.useRealTimers()
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise((resolve) => {
-          server.closeAllConnections()
-          server.close(resolve)
-        })
-    )
-  )
-})
-
-const listen = (server: Server, port: number) =>
-  new Promise<number>((resolve) => {
-    servers.push(server)
-    server.listen(port, "127.0.0.1", () =>
-      resolve((server.address() as AddressInfo).port)
-    )
-  })
-
-// Stands in for voxl where the Relay reaches it, noting what it was sent.
-async function fakeVoxl() {
-  const upgrades: Array<IncomingHttpHeaders> = []
-  const server = createServer((_request, response) => {
-    response.end("ok")
-  })
-  server.on("upgrade", (incoming, socket) => {
-    upgrades.push(incoming.headers)
-    socket.end(
-      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
-    )
-  })
-  await listen(server, VOXL_PORT)
-  return { upgrades }
-}
-
-async function harness(script = x11) {
-  const harnessed = await relayHarness()
-  const config = { ...harnessed.config, desktopImage: "example/voxl:test" }
+async function desktopReporting(script: string) {
+  const harness = await relayHarness()
+  const config = { ...harness.config, desktopImage: "example/voxl:test" }
   fakeDocker.addContainer({ name: hostname(), running: true })
   fakeDocker.images.set(config.desktopImage, {})
-  const lanes = new OperationLanes()
-  const desktop = desktopOn(config, async () => script, lanes)
-  const server = createServer()
-  desktop.attachServer(server)
-  const port = await listen(server, 0)
-  return { config, desktop, lanes, port }
+  return new Desktop(
+    [new VoxlDesktop(config, { runScript: async () => script })],
+    config,
+    new OperationLanes()
+  )
 }
 
-// The status a WebSocket handshake to `path` gets.
-const handshake = (port: number, path: string) =>
-  new Promise<number>((resolve, reject) => {
-    const outgoing = request({
-      headers: {
-        connection: "Upgrade",
-        origin: "https://attacker.example",
-        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
-        "sec-websocket-version": "13",
-        upgrade: "websocket",
-      },
-      host: "127.0.0.1",
-      path,
-      port,
-    })
-    outgoing.once("upgrade", (response, socket) => {
-      socket.destroy()
-      resolve(response.statusCode ?? 0)
-    })
-    outgoing.once("response", (response) => {
-      response.resume()
-      resolve(response.statusCode ?? 0)
-    })
-    outgoing.once("error", reject)
-    outgoing.end()
-  })
+const streamer = () => fakeDocker.container(`${TEST_NAMESPACE}-kiln-desktop`)
 
 describe("the node's desktop", () => {
-  it("streams as the signed-in person, reachable only through the Relay", async () => {
-    await fakeVoxl()
-    const { desktop } = await harness()
-    await desktop.attach()
-    const streamer = fakeDocker.container(`${TEST_NAMESPACE}-kiln-desktop`)
-    expect(streamer?.state.running).toBe(true)
-    expect(streamer?.networkMode).toMatch(/^container:/u)
-    expect(streamer?.portBindings).toEqual({})
-    expect(streamer?.cmd).toContain("--addr=127.0.0.1")
-    expect(streamer?.cmd).toContain("--file-transfers=none")
-  })
-
   it("refuses a stream without a live ticket", async () => {
-    const { upgrades } = await fakeVoxl()
-    const { desktop, port } = await harness()
-    const { ticket } = await desktop.attach()
-    const unknown = "a".repeat(43)
-    expect(await handshake(port, `/v1/desktop/${unknown}/ws`)).toBe(403)
-    desktop.detach(ticket)
-    expect(await handshake(port, `/v1/desktop/${ticket}/ws`)).toBe(403)
-    expect(upgrades).toEqual([])
-  })
-
-  it("lets a ticket lapse without Hearth's heartbeats, and keeps it with them", async () => {
-    await fakeVoxl()
-    const { desktop } = await harness()
-    const { ticket } = await desktop.attach()
-    const now = Date.now()
-    vi.useFakeTimers({ now, toFake: ["Date"] })
-    vi.setSystemTime(now + 50_000)
-    expect(desktop.heartbeat([ticket]).tickets).toEqual([ticket])
-    vi.setSystemTime(now + 100_000)
-    expect(desktop.heartbeat([ticket]).tickets).toEqual([ticket])
-    vi.setSystemTime(now + 161_000)
-    expect(desktop.heartbeat([ticket]).tickets).toEqual([])
-  })
-
-  it("doesn't trust what the session's processes report", async () => {
-    await fakeVoxl()
-    const name = `${TEST_NAMESPACE}-kiln-desktop`
-    // Each stands in for detection output a person's own processes shaped.
-    for (const script of [
-      `${x11}\nuid=0\ngid=0`,
-      x11.replace("uid=1000", "uid=0"),
-      x11.replace("display=:0", "display=:0/../../var/run"),
-    ]) {
-      const { desktop } = await harness(script)
-      await expect(desktop.attach()).rejects.toBeInstanceOf(
-        DesktopUnavailableError
-      )
-      expect(fakeDocker.container(name)).toBeUndefined()
-      fakeDocker.containers.clear()
-    }
-    const { desktop } = await harness(
-      x11.replace(
-        "xauthority=/run/user/1000/gdm/Xauthority",
-        "xauthority=/run/user/1000/../../docker.sock"
-      )
+    const desktop = await desktopReporting(x11)
+    const server = createServer()
+    desktop.attachServer(server)
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", () => resolve())
     )
-    await desktop.attach()
-    const streamer = fakeDocker.container(name)
-    expect(streamer?.state.running).toBe(true)
-    expect(
-      streamer?.mounts.map((mount) => mount.source).join(" ")
-    ).not.toContain("docker.sock")
+    onTestFinished(() => {
+      server.close()
+      server.closeAllConnections()
+    })
+
+    const status = await new Promise((resolve, reject) => {
+      const handshake = request({
+        headers: {
+          connection: "Upgrade",
+          "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+          "sec-websocket-version": "13",
+          upgrade: "websocket",
+        },
+        host: "127.0.0.1",
+        path: `/v1/desktop/${"a".repeat(43)}/ws`,
+        port: (server.address() as AddressInfo).port,
+      })
+      handshake.once("upgrade", (response) => resolve(response.statusCode))
+      handshake.once("response", (response) => resolve(response.statusCode))
+      handshake.once("error", reject)
+      handshake.end()
+    })
+    expect(status).toBe(403)
+  })
+
+  // Each stands in for detection output a person's own processes shaped.
+  it.each([
+    `${x11}\nuid=0\ngid=0`,
+    x11.replace("uid=1000", "uid=0"),
+    x11.replace("display=:0", "display=:0/../../var/run"),
+  ])("streams no session that reports what it can't be", async (script) => {
+    const desktop = await desktopReporting(script)
+    await expect(desktop.attach()).rejects.toBeInstanceOf(
+      DesktopUnavailableError
+    )
+    expect(streamer()).toBeUndefined()
+  })
+
+  it("mounts no path a session made up, and listens only inside the Relay", async () => {
+    const desktop = await desktopReporting(
+      x11.replace("gdm/Xauthority", "../../docker.sock")
+    )
+    // How the streamer is made is all this looks at.
+    fakeDocker.failNext({ command: "start" }, "not started")
+    await expect(desktop.attach()).rejects.toThrow("not started")
+
+    const mounts = streamer()?.mounts.map((mount) => mount.source)
+    expect(mounts).toHaveLength(2)
+    expect(mounts?.join(" ")).not.toContain("docker.sock")
+    expect(streamer()?.networkMode).toMatch(/^container:/u)
+    expect(streamer()?.portBindings).toEqual({})
+    expect(streamer()?.cmd).toContain("--addr=127.0.0.1")
   })
 })

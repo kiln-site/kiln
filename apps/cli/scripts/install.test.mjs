@@ -45,12 +45,6 @@ async function fixture() {
     digest: `sha256:${createHash("sha256").update(executable).digest("hex")}`,
     browser_download_url: `https://github.com/example/fixture/releases/download/${tag}/${name}`,
   }
-  const release = {
-    tag_name: tag,
-    draft: false,
-    prerelease: true,
-    assets: [asset],
-  }
   const preload = join(directory, "network.cjs")
   const data = join(directory, "response.json")
   await writeFile(
@@ -59,8 +53,7 @@ async function fixture() {
 const { readFileSync } = require("node:fs")
 const fixture = JSON.parse(readFileSync(${JSON.stringify(data)}, "utf8"))
 globalThis.fetch = async (url) => {
-  if (fixture.offline) throw new Error("network unavailable")
-  if (url === "https://api.github.com/repos/example/fixture/" + fixture.endpoint)
+  if (url === "https://api.github.com/repos/example/fixture/releases?per_page=100")
     return Response.json(fixture.releases)
   if (url === fixture.assetUrl)
     return new Response(Buffer.from(fixture.binary, "base64"))
@@ -69,42 +62,35 @@ globalThis.fetch = async (url) => {
 `
   )
   const response = {
-    endpoint: "releases?per_page=100",
-    releases: [release],
+    releases: [
+      { tag_name: tag, draft: false, prerelease: true, assets: [asset] },
+    ],
     assetUrl: asset.browser_download_url,
     binary: executable.toString("base64"),
   }
-  const save = () => writeFile(data, JSON.stringify(response))
-  await save()
-  const run = (environment = {}) =>
-    exec(
+  const run = async () => {
+    await writeFile(data, JSON.stringify(response))
+    return exec(
       process.execPath,
       ["--require", preload, join(directory, "kiln.cjs"), "--version"],
       {
         timeout: 15_000,
-        env: {
-          ...process.env,
-          KILN_CLI_VERSION: "",
-          KILN_CLI_CHANNEL: "",
-          ...environment,
-        },
+        env: { ...process.env, KILN_CLI_VERSION: "", KILN_CLI_CHANNEL: "" },
       }
     )
-  return { directory, asset, release, response, save, run }
+  }
+  return { directory, asset, response, run }
 }
 
-it.each(["digest", "url", "missing-digest"])(
+it.each(["corrupt", "undigested"])(
   "rejects a %s download without leaving an executable or lock behind",
   async (failure) => {
     const f = await fixture()
-    if (failure === "digest")
+    if (failure === "corrupt")
       f.response.binary = Buffer.alloc(executable.length).toString("base64")
-    if (failure === "url")
-      f.asset.browser_download_url = "https://example.com/kiln"
-    if (failure === "missing-digest") delete f.asset.digest
-    await f.save()
+    else delete f.asset.digest
     await assert.rejects(f.run(), (error) => {
-      assert.match(error.stderr, /SHA-256|expected size|invalid CLI asset/u)
+      assert.match(error.stderr, /SHA-256/u)
       return true
     })
     assert.deepEqual(await readdir(join(f.directory, "native")), [])

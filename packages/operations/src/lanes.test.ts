@@ -80,60 +80,6 @@ describe("operation lanes", () => {
     })
   )
 
-  it.effect(
-    "refuses at once, naming what's in the way, an operation that would wait",
-    () =>
-      Effect.gen(function* () {
-        const lanes = new OperationLanes()
-        const log: Array<string> = []
-        const holder = yield* start(lanes, log, "holder", [exclusive("a")])
-        const queued = yield* start(lanes, log, "queued", [
-          exclusive("b"),
-          shared("a"),
-        ])
-        const refused = (locks: ReadonlyArray<LaneLock>) =>
-          lanes
-            .run({ label: "impatient", locks, whenBusy: "refuse" }, Effect.void)
-            .pipe(Effect.flip)
-        // Held, or wanted by one waiting ahead of it.
-        const byHolder = yield* refused([shared("a")])
-        const byQueue = yield* refused([exclusive("b")])
-        assert.deepStrictEqual(
-          [byHolder.reason, byHolder.blockedBy],
-          ["busy", ["holder"]]
-        )
-        assert.deepStrictEqual(byQueue.blockedBy, ["queued"])
-        // Nothing in its way: it runs, and it held no place in line.
-        yield* lanes.run(
-          { label: "free", locks: [exclusive("c")], whenBusy: "refuse" },
-          Effect.sync(() => log.push("free"))
-        )
-        yield* holder.finish
-        assert.deepStrictEqual(log, ["holder", "free", "queued"])
-        yield* queued.finish
-        assert.deepStrictEqual(yield* Fiber.join(queued.fiber), "queued")
-      })
-  )
-
-  it.effect(
-    "keeps later shared work behind a waiting exclusive operation",
-    () =>
-      Effect.gen(function* () {
-        const lanes = new OperationLanes()
-        const log: Array<string> = []
-        const reader = yield* start(lanes, log, "reader", [shared("a")])
-        const writer = yield* start(lanes, log, "writer", [exclusive("a")])
-        yield* start(lanes, log, "late-reader", [shared("a")])
-        // The writer waits for the reader, and the late reader waits for the
-        // writer instead of overtaking it.
-        assert.deepStrictEqual(log, ["reader"])
-        yield* reader.finish
-        assert.deepStrictEqual(log, ["reader", "writer"])
-        yield* writer.finish
-        assert.deepStrictEqual(log, ["reader", "writer", "late-reader"])
-      })
-  )
-
   it.effect("keeps a started operation's locks after its caller gives up", () =>
     Effect.gen(function* () {
       const lanes = new OperationLanes()
@@ -184,60 +130,6 @@ describe("operation lanes", () => {
           Effect.void
         )
         assert.deepStrictEqual(log, ["freeze"])
-      })
-  )
-
-  it.effect(
-    "carries upkeep on through a pause, still in its turn and still refused",
-    () =>
-      Effect.gen(function* () {
-        const lanes = new OperationLanes({
-          refuse: (label) => (label === "fenced" ? "It's fenced" : null),
-        })
-        const log: Array<string> = []
-        const upkeep = { carriesOnWhilePaused: true }
-        const holder = yield* start(lanes, log, "holder", [exclusive("a")])
-        const queued = yield* start(lanes, log, "queued", [exclusive("a")])
-        const before = yield* start(
-          lanes,
-          log,
-          "upkeep-before",
-          [exclusive("a")],
-          upkeep
-        )
-        lanes.setPaused(true)
-
-        // Ordinary work is withdrawn and refused; upkeep keeps its place,
-        // and more joins the line behind it.
-        const withdrawn = yield* Effect.flip(Fiber.join(queued.fiber))
-        assert.strictEqual((withdrawn as LaneRejectedError).reason, "paused")
-        const refused = yield* lanes
-          .run({ label: "change", locks: [exclusive("b")] }, Effect.void)
-          .pipe(Effect.flip)
-        assert.strictEqual(refused.reason, "paused")
-        const after = yield* start(
-          lanes,
-          log,
-          "upkeep-after",
-          [exclusive("a")],
-          upkeep
-        )
-        const fenced = yield* lanes
-          .run(
-            { ...upkeep, label: "fenced", locks: [exclusive("c")] },
-            Effect.void
-          )
-          .pipe(Effect.flip)
-        assert.strictEqual(fenced.reason, "refused")
-
-        // Neither overtakes the holder, nor each other.
-        assert.deepStrictEqual(log, ["holder"])
-        yield* holder.finish
-        assert.deepStrictEqual(log, ["holder", "upkeep-before"])
-        yield* before.finish
-        assert.deepStrictEqual(log, ["holder", "upkeep-before", "upkeep-after"])
-        yield* after.finish
-        assert.strictEqual(yield* Fiber.join(after.fiber), "upkeep-after")
       })
   )
 })

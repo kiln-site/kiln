@@ -165,8 +165,7 @@ The Relay image ships no `docker` CLI, so builds and Compose deploys don't
 start it. (Compose still starts buildx for `build:` services.) It ships Compose v5.5.1 at
 `/usr/local/bin/docker-compose` and buildx v0.37.2 at
 `/usr/local/libexec/docker/cli-plugins/docker-buildx`, both pinned by checksum
-for amd64 and arm64. `scripts/relay-docker-cli.test.mjs` fails if Relay code
-starts `docker` or the image definitions install the CLI.
+for amd64 and arm64.
 
 ### Adding Docker calls
 
