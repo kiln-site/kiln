@@ -23,6 +23,7 @@ import {
   uptimeMonitorsEffect,
   uptimeOwnersEffect,
   uptimeRecordsEffect,
+  type UptimeRecord,
 } from "@/effect/uptime"
 import {
   relayConnected,
@@ -248,24 +249,6 @@ const checkDueEffect = Effect.fnUntraced(function* (
       )
     : []
 
-  const due = watched.flatMap((target) => {
-    const { intervalSeconds } = timingOf(target.appId)
-    const url = checkedUrl(target.url, settingsOf(target.appId))
-    const record = records.get(target.appId)
-    // What another address did says nothing about this one.
-    const previous = record?.url === target.url ? record : null
-    // A tick early rather than one late.
-    const isDue =
-      !previous ||
-      startedAt - previous.checkedAt >= intervalSeconds * 1000 - 2_500
-    return isDue ? [{ previous, target, url }] : []
-  })
-  // A request takes as long as its slowest address, so those that may not answer
-  // share theirs with each other.
-  const likelyUp = ({ previous }: (typeof due)[number]) =>
-    previous?.state === "up" && previous.failures === 0
-  due.sort((left, right) => Number(likelyUp(right)) - Number(likelyUp(left)))
-
   // By Relay, since only an App's own can say that someone stopped it.
   const stopped = new Map(
     relays.map(({ id }) => [
@@ -280,19 +263,40 @@ const checkDueEffect = Effect.fnUntraced(function* (
     ])
   )
   const runningIds = new Set(relays.map(({ id }) => id))
-  const relayPaused = ({ target }: (typeof due)[number]) =>
-    !runningIds.has(target.relayId)
+  const relayPaused = (target: UptimeTarget) => !runningIds.has(target.relayId)
   // While its Relay is away, one that was stopped still is.
-  const isPaused = (app: (typeof due)[number]) => {
-    const { previous, target } = app
-    return (
-      relayPaused(app) ||
-      stopped.get(target.relayId)?.has(target.appId) ||
-      (previous?.state === "paused" &&
-        previous.detail === null &&
-        relayInstanceHealth(target.relayId) === null)
-    )
-  }
+  const isPaused = ({
+    previous,
+    target,
+  }: {
+    readonly previous: UptimeRecord | null
+    readonly target: UptimeTarget
+  }) =>
+    relayPaused(target) ||
+    stopped.get(target.relayId)?.has(target.appId) ||
+    (previous?.state === "paused" &&
+      previous.detail === null &&
+      relayInstanceHealth(target.relayId) === null)
+
+  const due = watched.flatMap((target) => {
+    const { intervalSeconds } = timingOf(target.appId)
+    const url = checkedUrl(target.url, settingsOf(target.appId))
+    const record = records.get(target.appId)
+    // What another address did says nothing about this one.
+    const previous = record?.url === target.url ? record : null
+    // At once when it's no longer paused, however long it is between checks:
+    // resting counted as one. Otherwise a tick early rather than one late.
+    const isDue =
+      !previous ||
+      (previous.state === "paused" && !isPaused({ previous, target })) ||
+      startedAt - previous.checkedAt >= intervalSeconds * 1000 - 2_500
+    return isDue ? [{ previous, target, url }] : []
+  })
+  // A request takes as long as its slowest address, so those that may not answer
+  // share theirs with each other.
+  const likelyUp = ({ previous }: (typeof due)[number]) =>
+    previous?.state === "up" && previous.failures === 0
+  due.sort((left, right) => Number(likelyUp(right)) - Number(likelyUp(left)))
 
   const connected = relays.filter(({ id }) => relayConnected(id))
   const asked = new Map<string, Array<UptimeCheck>>()
@@ -355,7 +359,7 @@ const checkDueEffect = Effect.fnUntraced(function* (
           standing: pausedStanding(
             previous,
             startedAt,
-            relayPaused(app) ? "Its Relay is paused" : null
+            relayPaused(target) ? "Its Relay is paused" : null
           ),
         }
       : nextStanding(

@@ -408,6 +408,30 @@ describeMysql("checking Apps", () => {
       })
     )
 
+    // Whatever paused it: the pause isn't a check that the next can wait for.
+    it.effect("checks at once an App that's back, however seldom it is", () =>
+      Effect.gen(function* () {
+        const { aWhile } = yield* watched
+        yield* saveUptimeSettingsEffect(
+          { appId: app, relayId: oldRelay },
+          { intervalSeconds: 3_600 }
+        )
+        fake.domains.clear()
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(app), "paused")
+        fake.domains.set(oldRelay, shop(app))
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(app), "up")
+        yield* TestClock.adjust("1 hour")
+        fake.stopped.add(app)
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(app), "paused")
+        fake.stopped.clear()
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(app), "up")
+      })
+    )
+
     it.effect("rests without a domain, and knows it when it's back", () =>
       Effect.gen(function* () {
         const { aWhile } = yield* watched

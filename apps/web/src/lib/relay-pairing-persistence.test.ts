@@ -182,6 +182,17 @@ describeMysql("Relay pairing persistence", () => {
         yield* Effect.flip(share("relay-theirs", false))
         yield* Effect.flip(share("relay-theirs", true))
         assert.isTrue((yield* share("relay-kiln", true)).uptimePool)
+        // Turning its checks off ends it, and turning them on isn't sharing.
+        const check = (uptimeChecks: boolean) =>
+          Effect.promise(() =>
+            updatePersistedRelay({
+              canRestrict: false,
+              id: "relay-kiln",
+              uptimeChecks,
+            })
+          )
+        yield* check(false)
+        assert.isFalse((yield* check(true)).uptimePool)
       })
     )
 

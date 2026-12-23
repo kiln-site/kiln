@@ -26,14 +26,16 @@ Hearth decides what is due and asks; a Relay only asks the address it's given
 - **Kiln's Relays fill in:** a platform administrator can have a Relay of Kiln's
   own, one an administrator or nobody owns, check for everyone
   (`relay.uptime_pool`, off by default). It's asked only for as many as an
-  App's owner is short of, and not at all once they turn that off. Nobody else
+  App's owner is short of, and not at all once they turn that off. Turning the
+  Relay's checks off ends the sharing. Nobody else
   can share a Relay, and one whose owner stops being an administrator is no
   longer shared.
 - **Opting a Relay out:** someone who may configure a Relay can turn off its
   uptime checks as they pair it or later (`relay.uptime_checks`, on by
   default). It's then asked about its own Apps at most, when no other Relay
   can check them. Pairing it again keeps the choice.
-- **How often:** each minute, or every 30 seconds to an hour as the App or its owner says. All Apps
+- **How often:** each minute, or every 30 seconds to an hour as the App or its owner says,
+  and at once when an App is no longer paused. All Apps
   one Relay checks go in the same requests, 40 to each, four at a time. A Relay
   that fails to answer one isn't asked the rest that round.
 - **What passes:** any answer under 500, or one exact status when someone set

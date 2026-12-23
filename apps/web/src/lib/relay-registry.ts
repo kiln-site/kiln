@@ -1230,6 +1230,8 @@ export async function updatePersistedRelay(input: {
       )
     }
   }
+  // One that checks nothing is no longer shared, or whoever turned its checks
+  // on again would share it, administrator or not.
   const [result] = await databasePool.execute<
     import("mysql2/promise").ResultSetHeader
   >(
@@ -1240,7 +1242,8 @@ export async function updatePersistedRelay(input: {
             control_fallback = COALESCE(?, control_fallback),
             control_routes = COALESCE(?, control_routes),
             uptime_checks = COALESCE(?, uptime_checks),
-            uptime_pool = COALESCE(?, uptime_pool), updated_at = ?
+            uptime_pool = IF(uptime_checks, COALESCE(?, uptime_pool), 0),
+            updated_at = ?
       WHERE id = ?`,
     [
       input.hostname ?? null,
