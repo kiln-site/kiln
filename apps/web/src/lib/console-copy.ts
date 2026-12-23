@@ -7,19 +7,16 @@ export interface ConsoleCopy {
   readonly search: string
   // The stream, lowercase, as in "the console stream".
   readonly stream: string
-  // Notices over the output, uppercase, as in "CONSOLE CONNECTION FAILED".
-  readonly notice: string
 }
 
 export const consoleCopy: Record<RelayBrowserResourceKind, ConsoleCopy> = {
-  app: { notice: "LOG", search: "Search logs", stream: "log stream" },
-  database: { notice: "LOG", search: "Search logs", stream: "log stream" },
+  app: { search: "Search logs", stream: "log stream" },
+  database: { search: "Search logs", stream: "log stream" },
   instance: {
-    notice: "CONSOLE",
     search: "Search console",
     stream: "console stream",
   },
-  platform: { notice: "LOG", search: "Search logs", stream: "log stream" },
-  tunnel: { notice: "LOG", search: "Search logs", stream: "log stream" },
-  relay: { notice: "LOG", search: "Search logs", stream: "log stream" },
+  platform: { search: "Search logs", stream: "log stream" },
+  tunnel: { search: "Search logs", stream: "log stream" },
+  relay: { search: "Search logs", stream: "log stream" },
 }

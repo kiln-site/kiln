@@ -32,9 +32,10 @@ export type RelayConsoleTransport = "direct" | "hearth"
 
 export type KilnConsoleStreamEvent =
   | RelayConsoleStreamEvent
-  | { type: "reconnecting"; message: string }
+  | { type: "reconnecting" }
   | {
-      message: string | null
+      // Through Hearth only because a direct connection failed.
+      fallback: boolean
       transport: RelayConsoleTransport
       type: "transport"
     }
@@ -43,8 +44,8 @@ export class RelayConsoleConnectionError extends Error {
   readonly code:
     | "browser_offline"
     | "console_unavailable"
-    | "direct_secure_channel_failed"
     | "hearth_proxy_failed"
+    | "routed_through_hearth"
 
   constructor(
     code: RelayConsoleConnectionError["code"],
@@ -77,24 +78,24 @@ export function openRelayConsoleStream(
     )
   }
 
-  const openHearth = (fallbackMessage: string | null) =>
-    openHearthConsoleStream(relayId, resource, fallbackMessage, timing).pipe(
+  const openHearth = (fallback: boolean) =>
+    openHearthConsoleStream(relayId, resource, fallback, timing).pipe(
       Stream.catch((cause) =>
         isTerminalRelayBrowserFailure(cause)
           ? Stream.fail(cause)
           : Stream.fail(
               new RelayConsoleConnectionError(
                 "hearth_proxy_failed",
-                fallbackMessage === null
-                  ? `Hearth can reach this Relay, but its secure ${stream} could not be opened.`
-                  : `Hearth can reach this Relay, but neither the secure direct stream nor the Hearth fallback could read the ${stream}.`,
+                fallback
+                  ? `Hearth can reach this Relay, but neither the secure direct stream nor the Hearth fallback could read the ${stream}.`
+                  : `Hearth can reach this Relay, but its secure ${stream} could not be opened.`,
                 { cause }
               )
             )
       )
     )
 
-  if (consoleTransport === "hearth") return openHearth(null)
+  if (consoleTransport === "hearth") return openHearth(false)
 
   return openDirectRelayConsoleStream(
     relayId,
@@ -104,18 +105,21 @@ export function openRelayConsoleStream(
     write
   ).pipe(
     Stream.retry(relayBrowserReconnectSchedule),
-    Stream.catch((directFailure) =>
-      isTerminalRelayBrowserFailure(directFailure)
-        ? Stream.fail(directFailure)
-        : openHearth(directFallbackMessage(directFailure)).pipe(
-            Stream.prepend<KilnConsoleStreamEvent>([
-              {
-                type: "reconnecting",
-                message: `The direct ${stream} failed. Trying to reconnect through Hearth.`,
-              },
-            ])
-          )
-    )
+    Stream.catch((directFailure) => {
+      if (isTerminalRelayBrowserFailure(directFailure)) {
+        return Stream.fail(directFailure)
+      }
+      // The Relay's own setting, which the page didn't have yet: not a failure.
+      if (
+        directFailure instanceof RelayConsoleConnectionError &&
+        directFailure.code === "routed_through_hearth"
+      ) {
+        return openHearth(false)
+      }
+      return openHearth(true).pipe(
+        Stream.prepend<KilnConsoleStreamEvent>([{ type: "reconnecting" }])
+      )
+    })
   )
 }
 
@@ -243,7 +247,7 @@ function openDirectRelayConsoleStream(
       )
       return events.pipe(
         Stream.prepend<KilnConsoleStreamEvent>([
-          { message: null, transport: "direct", type: "transport" },
+          { fallback: false, transport: "direct", type: "transport" },
         ])
       )
     })
@@ -290,7 +294,7 @@ function connectDirectRelayConsole(
     if (capability.proxyMode === "hearth") {
       return yield* Effect.fail(
         new RelayConsoleConnectionError(
-          "direct_secure_channel_failed",
+          "routed_through_hearth",
           "This Relay is configured to stream through Hearth."
         )
       )
@@ -685,7 +689,7 @@ function canReuseRelayConsoleSocket(
 function openHearthConsoleStream(
   relayId: string,
   resource: RelayConsoleResource,
-  fallbackMessage: string | null,
+  fallback: boolean,
   timing?: ConsoleLoadTiming
 ): Stream.Stream<KilnConsoleStreamEvent, Error> {
   return Stream.unwrap(
@@ -737,11 +741,7 @@ function openHearthConsoleStream(
       )
       return events.pipe(
         Stream.prepend<KilnConsoleStreamEvent>([
-          {
-            message: fallbackMessage,
-            transport: "hearth",
-            type: "transport",
-          },
+          { fallback, transport: "hearth", type: "transport" },
         ])
       )
     })
@@ -815,13 +815,6 @@ function traceInitialSnapshot<TError, TRequirements>(
         )
       )
     })
-}
-
-function directFallbackMessage(cause: Error): string {
-  return cause instanceof RelayConsoleConnectionError &&
-    cause.code === "direct_secure_channel_failed"
-    ? "Secure direct connection unavailable. Streaming through Hearth."
-    : "Direct Relay stream interrupted. Streaming through Hearth."
 }
 
 function asError(cause: unknown): Error {

@@ -33,7 +33,9 @@ through Hearth:
   direct.
 
 Console and usage also fall back to Hearth when a direct connection fails. An
-authorization or protocol failure doesn't switch transports.
+authorization or protocol failure doesn't switch transports. A console or log
+that fell back says so over its output until someone closes the notice, which
+that browser remembers for each Relay. In `hearth` proxy mode it says nothing.
 
 ## Capabilities
 

@@ -435,12 +435,11 @@ function TerminalNotice({
   if (status.kind === "reconnecting") {
     return (
       <OverlayNotice
+        key="reconnecting"
         loading
-        message={
-          status.cause === "relay"
-            ? "CAN'T REACH THE RELAY · SESSION STILL RUNNING · RECONNECTING…"
-            : "LOST HEARTH · SESSION STILL RUNNING · RECONNECTING…"
-        }
+        message={`Reconnecting to ${
+          status.cause === "relay" ? "the Relay" : "Hearth"
+        }… your session is still running`}
       />
     )
   }
@@ -448,8 +447,9 @@ function TerminalNotice({
   if (control === "self" && activated) {
     return (
       <OverlayNotice
+        key="activated"
         icon={otherTabIcon}
-        message="THIS TAB IS NOW ACTIVE"
+        message="This tab is now active"
         tone="info"
       />
     )
@@ -458,11 +458,12 @@ function TerminalNotice({
   if (control === "other" || control === "claiming") {
     return (
       <OverlayNotice
+        key="other"
         icon={otherTabIcon}
         message={
           window.matchMedia("(pointer: coarse)").matches
-            ? "ACTIVE IN ANOTHER TAB · TAP TO USE"
-            : "ACTIVE IN ANOTHER TAB · CLICK TO USE"
+            ? "Active in another tab · tap to use here"
+            : "Active in another tab · click to use here"
         }
         tone="info"
       />
@@ -471,10 +472,11 @@ function TerminalNotice({
   if (!notice) return null
   return (
     <OverlayNotice
+      key="session"
       icon={noticeIcon}
-      message={`NEW SESSION · ${
+      message={`New session · ${
         notice.kind === "relay-restarted"
-          ? "THE RELAY RESTARTED"
+          ? "the Relay restarted"
           : endedLabel(notice.ended, noun)
       }`}
       tone="info"
@@ -483,8 +485,8 @@ function TerminalNotice({
   )
 }
 
-const noticeIcon = <Info className="size-3" />
-const otherTabIcon = <AppWindow className="size-3" />
+const noticeIcon = <Info className="size-3 shrink-0" />
+const otherTabIcon = <AppWindow className="size-3 shrink-0" />
 
 function TerminalOverlay({
   noun,
@@ -576,17 +578,17 @@ function endedDescription(ended: TerminalEnd, noun: string) {
 function endedLabel(ended: TerminalEnd, noun: string) {
   switch (ended.reason) {
     case "exited":
-      return "THE SHELL EXITED"
+      return "the shell exited"
     case "stopped":
-      return `THE ${noun.toUpperCase()} STOPPED`
+      return `the ${noun} stopped`
     case "timed-out":
-      return "THE LAST ONE TIMED OUT"
+      return "the last one timed out"
     case "restarted":
-      return "RESTARTED FROM ANOTHER PAGE"
+      return "restarted from another page"
     case "deleting":
-      return `THE ${noun.toUpperCase()} IS BEING DELETED`
+      return `the ${noun} is being deleted`
     case "failed":
-      return "THE LAST ONE COULDN'T START"
+      return "the last one couldn't start"
   }
 }
 
