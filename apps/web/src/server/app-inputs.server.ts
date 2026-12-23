@@ -15,6 +15,7 @@ import {
   relayIdSchema,
 } from "@workspace/contracts"
 
+import { appRegistryLoginIdsSchema } from "@/lib/registry-logins"
 import { sourceSelections, variableName } from "@/lib/shared-values"
 import { tagIds } from "@/lib/tags"
 
@@ -51,6 +52,8 @@ export const createAppInputSchema = z.strictObject({
   tagIds: tagIds.optional(),
   idempotencyKey: z.uuid(),
   name: appNameSchema,
+  // The saved registry logins it pulls its images with, by ID.
+  registryLogins: appRegistryLoginIdsSchema.optional(),
   relayId: relayIdSchema,
   // Where the file its Brick builds is: a repository branch, or the file.
   source: z

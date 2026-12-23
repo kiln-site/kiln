@@ -66,6 +66,7 @@ import { Route as AppInfraDomainsRouteImport } from './routes/_app.infra.domains
 import { Route as AppInfraGroupsRouteImport } from './routes/_app.infra.groups'
 import { Route as AppInfraOverviewRouteImport } from './routes/_app.infra.overview'
 import { Route as AppInfraPlatformRouteImport } from './routes/_app.infra.platform'
+import { Route as AppInfraRegistriesRouteImport } from './routes/_app.infra.registries'
 import { Route as AppInfraRelaysRouteImport } from './routes/_app.infra.relays'
 import { Route as AppInfraServersRouteImport } from './routes/_app.infra.servers'
 import { Route as AppInfraSourcesRouteImport } from './routes/_app.infra.sources'
@@ -444,6 +445,11 @@ const AppInfraOverviewRoute = AppInfraOverviewRouteImport.update({
 const AppInfraPlatformRoute = AppInfraPlatformRouteImport.update({
   id: '/platform',
   path: '/platform',
+  getParentRoute: () => AppInfraRoute,
+} as any)
+const AppInfraRegistriesRoute = AppInfraRegistriesRouteImport.update({
+  id: '/registries',
+  path: '/registries',
   getParentRoute: () => AppInfraRoute,
 } as any)
 const AppInfraRelaysRoute = AppInfraRelaysRouteImport.update({
@@ -991,6 +997,7 @@ export interface FileRoutesByFullPath {
   '/infra/groups': typeof AppInfraGroupsRouteWithChildren
   '/infra/overview': typeof AppInfraOverviewRoute
   '/infra/platform': typeof AppInfraPlatformRoute
+  '/infra/registries': typeof AppInfraRegistriesRoute
   '/infra/relays': typeof AppInfraRelaysRoute
   '/infra/servers': typeof AppInfraServersRoute
   '/infra/sources': typeof AppInfraSourcesRoute
@@ -1136,6 +1143,7 @@ export interface FileRoutesByTo {
   '/infra/groups': typeof AppInfraGroupsRouteWithChildren
   '/infra/overview': typeof AppInfraOverviewRoute
   '/infra/platform': typeof AppInfraPlatformRoute
+  '/infra/registries': typeof AppInfraRegistriesRoute
   '/infra/relays': typeof AppInfraRelaysRoute
   '/infra/servers': typeof AppInfraServersRoute
   '/infra/sources': typeof AppInfraSourcesRoute
@@ -1288,6 +1296,7 @@ export interface FileRoutesById {
   '/_app/infra/groups': typeof AppInfraGroupsRouteWithChildren
   '/_app/infra/overview': typeof AppInfraOverviewRoute
   '/_app/infra/platform': typeof AppInfraPlatformRoute
+  '/_app/infra/registries': typeof AppInfraRegistriesRoute
   '/_app/infra/relays': typeof AppInfraRelaysRoute
   '/_app/infra/servers': typeof AppInfraServersRoute
   '/_app/infra/sources': typeof AppInfraSourcesRoute
@@ -1443,6 +1452,7 @@ export interface FileRouteTypes {
     | '/infra/groups'
     | '/infra/overview'
     | '/infra/platform'
+    | '/infra/registries'
     | '/infra/relays'
     | '/infra/servers'
     | '/infra/sources'
@@ -1588,6 +1598,7 @@ export interface FileRouteTypes {
     | '/infra/groups'
     | '/infra/overview'
     | '/infra/platform'
+    | '/infra/registries'
     | '/infra/relays'
     | '/infra/servers'
     | '/infra/sources'
@@ -1739,6 +1750,7 @@ export interface FileRouteTypes {
     | '/_app/infra/groups'
     | '/_app/infra/overview'
     | '/_app/infra/platform'
+    | '/_app/infra/registries'
     | '/_app/infra/relays'
     | '/_app/infra/servers'
     | '/_app/infra/sources'
@@ -2282,6 +2294,13 @@ declare module '@tanstack/react-router' {
       path: '/platform'
       fullPath: '/infra/platform'
       preLoaderRoute: typeof AppInfraPlatformRouteImport
+      parentRoute: typeof AppInfraRoute
+    }
+    '/_app/infra/registries': {
+      id: '/_app/infra/registries'
+      path: '/registries'
+      fullPath: '/infra/registries'
+      preLoaderRoute: typeof AppInfraRegistriesRouteImport
       parentRoute: typeof AppInfraRoute
     }
     '/_app/infra/relays': {
@@ -3010,6 +3029,7 @@ interface AppInfraRouteChildren {
   AppInfraGroupsRoute: typeof AppInfraGroupsRouteWithChildren
   AppInfraOverviewRoute: typeof AppInfraOverviewRoute
   AppInfraPlatformRoute: typeof AppInfraPlatformRoute
+  AppInfraRegistriesRoute: typeof AppInfraRegistriesRoute
   AppInfraRelaysRoute: typeof AppInfraRelaysRoute
   AppInfraServersRoute: typeof AppInfraServersRoute
   AppInfraSourcesRoute: typeof AppInfraSourcesRoute
@@ -3028,6 +3048,7 @@ const AppInfraRouteChildren: AppInfraRouteChildren = {
   AppInfraGroupsRoute: AppInfraGroupsRouteWithChildren,
   AppInfraOverviewRoute: AppInfraOverviewRoute,
   AppInfraPlatformRoute: AppInfraPlatformRoute,
+  AppInfraRegistriesRoute: AppInfraRegistriesRoute,
   AppInfraRelaysRoute: AppInfraRelaysRoute,
   AppInfraServersRoute: AppInfraServersRoute,
   AppInfraSourcesRoute: AppInfraSourcesRoute,

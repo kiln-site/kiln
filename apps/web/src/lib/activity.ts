@@ -208,6 +208,11 @@ const operationActivity: Readonly<
     label: () => "Changed what an App mounts",
     type: "server",
   },
+  "app.registryLogins.update": {
+    configuration: true,
+    label: () => "Changed the registry logins an App uses",
+    type: "server",
+  },
   "app.source.save": {
     configuration: true,
     label: () => "Changed an App’s source",

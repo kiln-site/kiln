@@ -104,6 +104,8 @@ export interface CreateAppInput {
   // The same for every try of one create, so a retry gets the same IDs.
   idempotencyKey: string
   name: string
+  /** The saved registry logins it pulls its images with, by ID. */
+  registryLogins?: ReadonlyArray<string> | undefined
   relayId: string
   /**
    * Where the file a Brick builds is (`deploy.path`, no `content`): a
@@ -561,6 +563,7 @@ async function createAppHandler(
     environment,
     id,
     name: data.name,
+    registryLogins: data.registryLogins,
     volumes: data.volumes,
   })
   return {
@@ -601,6 +604,7 @@ export async function provisionApp(
     environment: string | undefined
     id: string
     name: string
+    registryLogins?: AppRecordInput["registryLogins"]
     /**
      * A volume for each folder its Brick keeps, which whoever calls holds
      * too. Made first, so the App is never kept without them.
@@ -642,6 +646,7 @@ export async function provisionApp(
     id: app.id,
     mounts: brickVolumeMounts(volumes),
     name: app.name,
+    registryLogins: app.registryLogins,
     volumes,
   })
 }
@@ -671,6 +676,7 @@ export async function provisionConfiguredApp(
     id: string
     mounts: NonNullable<AppRecordInput["mounts"]>
     name: string
+    registryLogins?: AppRecordInput["registryLogins"]
     volumes: ReadonlyArray<Pick<BrickVolume, "id" | "name">>
   }
 ) {
@@ -715,6 +721,7 @@ export async function provisionConfiguredApp(
       environment: app.environment,
       mounts: app.mounts,
       name: app.name,
+      registryLogins: app.registryLogins,
       relayId: relay.id,
       subject,
     })

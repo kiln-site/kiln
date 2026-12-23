@@ -18,6 +18,10 @@ import { getAccessCapabilities, getInvitationPreview } from "@/server/access"
 import type { InvitationReference } from "@/lib/invitation-auth"
 import { outdateBackupRuns } from "@/lib/pending-backup-runs"
 import { getAppDestinations } from "@/server/app-destinations"
+import {
+  getAppRegistryLogins,
+  getRegistryLogins,
+} from "@/server/registry-logins"
 import { getVariableScopes, getVariableTable } from "@/server/shared-values"
 import { listUsers } from "@/server/users"
 import {
@@ -264,6 +268,12 @@ export const queryKeys = {
       ["github-sync", "repository-count", connectionId] as const,
     runs: ["github-sync", "runs"] as const,
     sources: ["github-sync", "sources"] as const,
+  },
+  registryLogins: {
+    all: ["registry-logins"] as const,
+    app: (relayId: string, appId: string) =>
+      ["registry-logins", "app", relayId, appId] as const,
+    list: ["registry-logins", "list"] as const,
   },
   hearthEdge: ["hearth", "edge"] as const,
   // Apart from its source's keys, so their changes don't read the file from
@@ -1614,6 +1624,24 @@ export function githubSourcesQueryOptions() {
   return queryOptions({
     queryKey: queryKeys.github.sources,
     queryFn: () => getGitHubSources(),
+  })
+}
+
+/** The saved registry logins the viewer may use or manage. */
+export function registryLoginsQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.registryLogins.list,
+    queryFn: ({ signal }) => getRegistryLogins({ signal }),
+    staleTime: 30_000,
+  })
+}
+
+/** The registry logins an App uses, for those who manage it. */
+export function appRegistryLoginsQueryOptions(relayId: string, appId: string) {
+  return queryOptions({
+    queryKey: queryKeys.registryLogins.app(relayId, appId),
+    queryFn: ({ signal }) =>
+      getAppRegistryLogins({ data: { appId, relayId }, signal }),
   })
 }
 

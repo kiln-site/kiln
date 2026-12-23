@@ -52,6 +52,10 @@ import {
   githubSourceDraftReady,
   type GitHubSourceDraft,
 } from "@/components/app/app-github-source-fields"
+import {
+  RegistryLoginField,
+  useRegistryLoginPicks,
+} from "@/components/registries/registry-login-field"
 import type { AddableKind } from "@/components/brick-kinds"
 import {
   BrickRelayField,
@@ -101,6 +105,8 @@ interface NewAppValues {
   alias?: string
   kilnGroup: boolean
   name: string
+  /** The saved registry logins it pulls its images with, by ID. */
+  registryLogins: string[]
   relayId: string
   /** Where a Brick that builds a file finds it. Null, it is written later. */
   repository: GitHubSourceDraft | null
@@ -156,6 +162,7 @@ export const AddAppPane = React.memo(function AddAppPane({
           mode: kilnFile,
           name: values.name,
           ...(values.alias && { alias: values.alias }),
+          registryLogins: values.registryLogins,
           relayId: values.relayId,
           repository: repository.repository,
         }
@@ -467,6 +474,13 @@ const fileNames: Record<Exclude<AppBrickDeployType, "image">, string> = {
   dockerfile: "Dockerfile",
 }
 
+// The image a Brick deploys with the answers given, or nothing for one that
+// builds a file.
+const deployedImage = (installed: ReturnType<typeof appBrickDeploy> | null) =>
+  installed && "deploy" in installed && installed.deploy.type === "image"
+    ? installed.deploy.image
+    : ""
+
 function NewAppForm({
   tagField,
   brick,
@@ -592,6 +606,24 @@ function NewAppForm({
     () => editableBrickOptions(kiln ? null : brick),
     [brick, kiln]
   )
+  const image = deployedImage(installed)
+  // The image its Brick comes with is one anyone can pull.
+  const ownImage = React.useMemo(
+    () =>
+      brick
+        ? deployedImage(
+            appBrickDeploy(
+              brick,
+              withSecretsToCome(brick, defaultBrickVariables(brick))
+            )
+          )
+        : "",
+    [brick]
+  )
+  const logins = useRegistryLoginPicks({
+    relayId,
+    typedImage: image === ownImage ? "" : image,
+  })
 
   return (
     <BrickSetup
@@ -632,6 +664,7 @@ function NewAppForm({
           ...(alias && { alias }),
           kilnVariables,
           name: name.trim(),
+          registryLogins: logins.ids,
           relayId,
           repository: fromRepository ? repository : null,
           variables,
@@ -795,6 +828,14 @@ function NewAppForm({
             relayId={relayId}
             onChoose={chooseKilnDatabase}
             onGroup={setKilnGroup}
+          />
+        ) : null}
+        {brick && relayId ? (
+          <RegistryLoginField
+            disabled={pending}
+            image={image}
+            picks={logins}
+            relayId={relayId}
           />
         ) : null}
         <PublishedPorts

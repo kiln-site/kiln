@@ -14,6 +14,10 @@ import {
 } from "@/effect/app-deployments"
 import { ExternalServiceError } from "@/effect/errors"
 import {
+  createRegistryLoginEffect,
+  saveAppRegistryLoginsEffect,
+} from "@/effect/registry-logins"
+import {
   createAppRecordEffect,
   loadAppConfigEffect,
   updateAppConfigEffect,
@@ -38,6 +42,8 @@ const relay = vi.hoisted(() => ({
   configs: [] as Array<{ environment?: string } | undefined>,
   deployments: new Map<string, { id: string; state: string }>(),
   journal: new Map<string, { result: unknown; status: "succeeded" }>(),
+  // The registry logins each deployment it was sent carried.
+  logins: [] as Array<unknown>,
   // Whether it is away when told which volumes an App's configuration
   // mounts, which keeps that configuration from being saved.
   refusesVolumes: false,
@@ -62,6 +68,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       config?: { environment?: string }
       id?: string
       operationId?: string
+      registryLogins?: unknown
       requests?: Array<{ id: string }>
     },
     _timeout?: number,
@@ -84,6 +91,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       relay.sent.push(appId)
       relay.subjects.push(subject)
       relay.configs.push(payload.config)
+      relay.logins.push(payload.registryLogins)
       const result = relayApp(appId)
       if (frame.operationId) {
         relay.journal.set(frame.operationId, { result, status: "succeeded" })
@@ -560,6 +568,59 @@ describeMysql("App deployments", () => {
             history.succeeded?.relayDeploymentId,
             "deployment-1"
           )
+        }).pipe(TestClock.withLive),
+      60_000
+    )
+
+    it.effect(
+      "carry the App's registry logins, and keep their passwords nowhere",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          relay.count = 0
+          relay.deployments.clear()
+          relay.journal.clear()
+          relay.logins.length = 0
+          relay.sent.length = 0
+          yield* insertRelay(relayId)
+          yield* insertUser("owner")
+          yield* insertRows("relay_database_connection_import", {
+            acknowledged_at: 0,
+            configs_cleared_at: 0,
+            relay_id: relayId,
+          })
+          // An App no other test here deploys, whose lanes are free.
+          const site = "7".repeat(12)
+          yield* seedApp(site)
+          const login = {
+            password: "the-registry-token",
+            registry: "ghcr.io",
+            username: "kiln-site",
+          }
+          const id = "11111111-1111-4111-8111-111111111111"
+          yield* createRegistryLoginEffect(id, "owner", {
+            ...login,
+            name: "GitHub",
+            relays: [relayId],
+          })
+          yield* saveAppRegistryLoginsEffect(relayId, site, [id])
+
+          yield* deploy(site)
+          yield* until(() => sentTo(site) === 1)
+          assert.deepStrictEqual(relay.logins, [[login]])
+
+          // What the deployment kept of itself, its record and its steps'.
+          const sql = yield* SqlClient.SqlClient
+          const tables = yield* sql<{ name: string }>`
+            SELECT table_name AS name FROM information_schema.tables
+             WHERE table_schema = DATABASE()
+               AND (table_name LIKE ${`${operationsTablePrefix()}%`}
+                    OR table_name = ${databaseTableName("deployment")})`
+          assert.isAbove(tables.length, 1)
+          for (const { name } of tables) {
+            const rows = yield* sql`SELECT * FROM ${sql(name)}`
+            assert.notInclude(JSON.stringify(rows), login.password, name)
+          }
         }).pipe(TestClock.withLive),
       60_000
     )

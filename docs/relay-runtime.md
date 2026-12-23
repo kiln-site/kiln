@@ -186,8 +186,9 @@ either; it only wraps the binaries.
 
 A private image is pulled with a login from one of two places.
 
-**The App's own logins.** Hearth sends them with each deployment of the App
-and each check of its image, as it sends a GitHub deployment's checkout token,
+**The App's own logins.** Hearth keeps them (see
+[Registry logins](app-deployments.md#registry-logins)) and sends them with each
+deployment of the App and each check of its image, as it sends a GitHub deployment's checkout token,
 and the Relay uses them for that request alone
 (`apps/relay/src/registry-auth.ts`):
 

@@ -32,6 +32,7 @@ import {
   StateConflictError,
 } from "@/effect/errors"
 import { removeIconsEffect } from "@/effect/icons"
+import { pickRegistryLogins } from "@/effect/registry-logins"
 import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
 import {
   configuredVolumeIds,
@@ -286,6 +287,8 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
     /** What it mounts from the start: the volumes its Brick keeps. */
     mounts?: AppConfig["mounts"]
     name: string
+    /** The saved registry logins it pulls its images with, by ID. */
+    registryLogins?: ReadonlyArray<string> | undefined
     relayId: string
     /** How its Relay is told who made it (`relaySubject`). */
     subject?: string | undefined
@@ -367,15 +370,31 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
         )
       : insert
     const links = input.installedLinks
-    const save = links?.length
-      ? database.transaction("app_create_links", (tx) =>
-          create.pipe(
-            Effect.andThen(
-              reconcileLinks(tx, input.appId, "", config.environment, links)
+    const picked = input.registryLogins
+    const save =
+      links?.length || picked?.length
+        ? database.transaction("app_create_links", (tx) =>
+            create.pipe(
+              Effect.andThen(
+                links?.length
+                  ? reconcileLinks(
+                      tx,
+                      input.appId,
+                      "",
+                      config.environment,
+                      links
+                    )
+                  : Effect.void
+              ),
+              Effect.andThen(
+                picked?.length
+                  ? pickRegistryLogins(tx, input.relayId, input.appId, picked)
+                  : Effect.void
+              ),
+              Effect.asVoid
             )
           )
-        )
-      : create
+        : Effect.asVoid(create)
     yield* save.pipe(Effect.tapError(() => unkept))
   }
 )
@@ -1012,6 +1031,10 @@ export const deleteAppRecordEffect = Effect.fn("apps.delete")(function* (
       )
       yield* tx.execute(
         `DELETE FROM ${databaseTable("value_link")} WHERE app_id=? AND EXISTS (SELECT 1 FROM ${databaseTable("app")} WHERE app_id=? AND relay_id=?)`,
+        [appId, appId, relayId]
+      )
+      yield* tx.execute(
+        `DELETE FROM ${databaseTable("app_registry_login")} WHERE app_id=? AND EXISTS (SELECT 1 FROM ${databaseTable("app")} WHERE app_id=? AND relay_id=?)`,
         [appId, appId, relayId]
       )
       yield* tx.execute(

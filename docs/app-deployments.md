@@ -184,6 +184,43 @@ A trusted push deploys the branch as it is, commits pushed before it by
 anyone included. A skipped commit is the app's head, so polling doesn't ask
 about it again; the next push asks afresh.
 
+## Registry logins
+
+An App pulls private images with the registry logins picked for it: whatever
+it deploys, its image, its Compose file's services, or its Dockerfile's `FROM`
+lines. **Infrastructure → Registries** saves logins, and an App's **Configure**
+dialog, or the form that creates it, picks them.
+
+- A login is for one registry host, such as `ghcr.io`, and names the Relays
+  whose Apps may use it. An App uses at most one login for each registry,
+  since Docker's config holds one. Different Apps can use different logins for
+  the same registry.
+- Typing an image from a registry that one saved login matches picks that
+  login. When several match, you choose.
+- A change applies on the App's next deployment. What's running stays.
+- A registry the App has no login for uses the Relay's own Docker config, if
+  one is mounted. Game servers and databases always use that. See
+  [Private registries](relay-runtime.md#private-registries).
+
+Who may use, change and delete a login is in
+[Access control](access-control.md#registry-logins).
+
+Hearth keeps each password encrypted with its instance secret, bound to that
+login and registry (`apps/web/src/effect/registry-logins.ts`), and never sends
+it to a browser or the CLI. It reads an App's logins as it sends a deployment
+or an image check, and they travel in the request's `registryLogins`. Like a
+GitHub checkout token, they aren't kept in the deployment's record, its
+workflow steps, or the Relay's journal. A deployment whose login can't be read
+fails and names the login, rather than reporting the image as missing.
+
+Deleting a login, or taking it from a Relay, stops the Apps there using it.
+They keep running but can't pull private images until another is picked. A copy
+or a move to another Relay takes the logins offered to that Relay's Apps, and
+leaves the rest.
+
+Logins that expire on their own, such as Amazon ECR's twelve-hour tokens, have
+to be saved again by hand.
+
 ## Image updates
 
 Every instance that runs an image by tag is checked for a newer one: an App

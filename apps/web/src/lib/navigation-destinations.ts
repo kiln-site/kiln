@@ -5,6 +5,7 @@ import {
   CalendarDays,
   CircleUserRound,
   CloudCog,
+  Container,
   CreditCard,
   Folder,
   FolderDown,
@@ -67,6 +68,7 @@ export type InfrastructureDestinationAccess =
   | "instance-read"
   | "instances"
   | "manage-relays"
+  | "registries"
   | "sources"
   | "tunnels"
 
@@ -178,6 +180,21 @@ export const infrastructureDestinations = [
     keywords: ["infrastructure", "github", "git", "repositories"],
     label: "Sources",
     to: "/infra/sources",
+  },
+  {
+    access: "registries",
+    group: "network",
+    icon: Container,
+    keywords: [
+      "infrastructure",
+      "docker",
+      "images",
+      "private",
+      "logins",
+      "ghcr",
+    ],
+    label: "Registries",
+    to: "/infra/registries",
   },
   {
     access: "deployments",
@@ -898,6 +915,14 @@ export function canAccessInfrastructureDestination(
   if (destination.access === "sources") {
     // Sources feed syncs. Each person's sources are their own.
     return canUseSyncs(capabilities)
+  }
+  if (destination.access === "registries") {
+    // Saved logins are used by every App of a Relay, so whoever manages
+    // them all there.
+    return (
+      capabilities.isPlatformAdmin ||
+      hasScopedPermission(capabilities, "app.manage", ["relay"])
+    )
   }
   if (destination.access === "domains") {
     // Each person's Cloudflare connections are their own, for the game

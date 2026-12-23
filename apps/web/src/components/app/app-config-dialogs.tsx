@@ -35,6 +35,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { appFileRootId } from "@workspace/contracts/app-keys"
 import type { AppSourceType } from "@workspace/contracts/app-sources"
 import type { AppConfig } from "@workspace/contracts"
+import { imageRegistry } from "@workspace/contracts/registry-logins"
 import type { HealthCheck } from "@workspace/contracts/health-check"
 import { LoaderCircle, Rocket } from "lucide-react"
 
@@ -68,14 +69,20 @@ import {
   type GitHubSourceDraft,
 } from "@/components/app/app-github-source-fields"
 import {
+  RegistryLoginField,
+  useRegistryLoginPicks,
+} from "@/components/registries/registry-login-field"
+import {
   appConfigQueryOptions,
   appDeploymentSummaryQueryOptions,
+  appRegistryLoginsQueryOptions,
   queryKeys,
 } from "@/lib/query-options"
 import { saveAppGitHubSource } from "@/server/app-deployments"
 import { deployInstanceAgain } from "@/lib/instance-actions"
 import type { AppMountChange } from "@/lib/app-mount-changes"
 import { updateAppConfig, updateAppMounts } from "@/server/apps"
+import { updateAppRegistryLogins } from "@/server/registry-logins"
 
 // Dialogs that change what an app runs. Each saves only its own fields, then
 // deploys when asked; changes otherwise apply on the next deploy.
@@ -644,6 +651,16 @@ export function AppSourceDialog({
   const save = useAppConfigSave(app)
   const { alias: savedAlias, canRename } = useInstanceAlias(app.id, app.name)
   const alias = useAliasDraft(app.id, savedAlias)
+  const queryClient = useQueryClient()
+  const saveLogins = useMutation({
+    mutationFn: (registryLogins: string[]) =>
+      updateAppRegistryLogins({
+        data: { appId: app.id, registryLogins, relayId: app.relayId },
+      }),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.registryLogins.all }),
+    onError: (error) => showAppOperationError("Could not save", error),
+  })
   const [pending, setPending] = React.useState<SaveNext | null>(null)
   const sourceChanged =
     draft.command !== initial.command ||
@@ -652,12 +669,27 @@ export function AppSourceDialog({
     (draft.sourceType === "github" && github !== null)
   const update = <K extends keyof SourceDraft>(key: K, value: SourceDraft[K]) =>
     setDraft((current) => ({ ...current, [key]: value }))
+  const deploysImage = draft.sourceType === "image" ? draft.image : ""
+  const { data: savedLogins } = useQuery(
+    appRegistryLoginsQueryOptions(app.relayId, app.id)
+  )
+  const logins = useRegistryLoginPicks({
+    relayId: app.relayId,
+    saved: savedLogins,
+    // Another tag of the same image asks for no login it hasn't been given.
+    typedImage:
+      initial.sourceType === "image" &&
+      imageRegistry(deploysImage) === imageRegistry(initial.image)
+        ? ""
+        : deploysImage,
+  })
   const aliasChanged = canRename && alias.changed
   const validAlias = !aliasChanged || alias.valid
   const sourceReady =
     draft.sourceType !== "github" || githubSourceDraftReady(githubDraft)
   const ready = pending === null && validAlias
-  const canSave = ready && (sourceChanged ? sourceReady : aliasChanged)
+  const canSave =
+    ready && (sourceChanged ? sourceReady : aliasChanged || logins.changed)
   const canDeploy = ready && sourceReady && !deploying
   const submit = async (next: SaveNext) => {
     if (!(next === "stay" ? canSave : canDeploy)) return
@@ -672,11 +704,17 @@ export function AppSourceDialog({
     // Relay's source config or requires a GitHub connection.
     const writeSource = sourceChanged || next === "deploy"
     let renamed = false
+    let loginsSaved = false
     const done = await recoverPromise(
       async () => {
         if (aliasChanged) {
           await alias.save.mutateAsync()
           renamed = true
+        }
+        // Before the source, whose deployment pulls with them.
+        if (logins.changed) {
+          await saveLogins.mutateAsync(logins.ids)
+          loginsSaved = true
         }
         if (writeSource) {
           await save.mutateAsync(
@@ -692,6 +730,11 @@ export function AppSourceDialog({
     // A source error leaves the dialog open with the alias already saved.
     if (renamed && (!writeSource || !done))
       showToast({ type: "success", message: "Alias updated" })
+    if (loginsSaved && (!writeSource || !done))
+      showToast({
+        type: "success",
+        message: "Registry logins saved. They apply on the next deploy.",
+      })
     if (done) onOpenChange(false)
     else setPending(null)
   }
@@ -776,6 +819,13 @@ export function AppSourceDialog({
               {document.hint} Edit the {document.noun} from the Source section.
             </p>
           ) : null}
+          <RegistryLoginField
+            disabled={pending !== null || savedLogins === undefined}
+            image={deploysImage}
+            labelClassName="type-technical-label mb-2 block text-muted-foreground"
+            picks={logins}
+            relayId={app.relayId}
+          />
           {singleContainer ? (
             <SourceField label="Start command">
               <Input

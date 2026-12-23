@@ -60,6 +60,7 @@ import {
   settleNotificationsEffect,
 } from "@/effect/notifications"
 import { promiseEffect } from "@/effect/promise"
+import { openAppRegistryLoginsEffect } from "@/effect/registry-logins"
 import {
   findResourceDeletionEffect,
   unfinishedDeletionStatuses,
@@ -1636,8 +1637,21 @@ const deployRequest = ({ appId, ...deploy }: DeployPlan["payload"]) => ({
   kind: "app" as const,
 })
 
-// The payload as it's sent: the app's saved configuration, read now, and a
-// token made now to check out its commit.
+// The registry logins the app pulls its images with, read as it's sent and
+// kept nowhere else. One that can't be read says which: without it the app's
+// image would only be reported as missing.
+const appRegistryLogins = Effect.fnUntraced(
+  function* ({ appId, relayId }: { appId: string; relayId: string }) {
+    const opened = yield* openAppRegistryLoginsEffect(relayId, [appId])
+    return yield* Effect.all(
+      (opened.get(appId) ?? []).map(({ login }) => login)
+    )
+  },
+  Effect.mapError((cause) => sendError("registry_login")(cause))
+)
+
+// The payload as it's sent: the app's saved configuration, read now, a
+// token made now to check out its commit, and its registry logins.
 const asSent = (plan: DeployPlan) =>
   Effect.gen(function* () {
     const app = yield* loadAppConfigEffect(
@@ -1705,8 +1719,10 @@ const asSent = (plan: DeployPlan) =>
     const { deploymentValues } = yield* Effect.promise(
       () => import("@/server/shared-values.server")
     )
+    const registryLogins = yield* appRegistryLogins(plan.record)
     const payload = {
       ...plan.payload,
+      ...(registryLogins.length > 0 ? { registryLogins } : {}),
       ...(app.storageGateway ? { storageGateway: true as const } : {}),
       // The Brick its configuration was made from, which the Relay keeps
       // on what it deploys, to say which revision runs.

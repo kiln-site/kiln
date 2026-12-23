@@ -43,6 +43,7 @@ import {
   removePolicyReferences,
   publishPolicyChange,
 } from "@/effect/security-policies"
+import { forgetRelayRegistryLogins } from "@/effect/registry-logins"
 import { removeUptime } from "@/effect/uptime"
 import { removeRelayFromInstanceGroups } from "@/effect/instance-groups"
 import {
@@ -1493,6 +1494,7 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
         ]
         const changed = yield* removePolicyReferences(transaction, removedIds)
         yield* removeUptime(transaction, removedIds)
+        yield* forgetRelayRegistryLogins(transaction, id)
         // Its instances leave their groups with it.
         yield* removeRelayFromInstanceGroups(transaction, id)
         yield* transaction.execute(
