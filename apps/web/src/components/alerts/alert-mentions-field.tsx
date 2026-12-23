@@ -183,6 +183,13 @@ function MentionChoices({
   const take = (input: string) => {
     const read = readDiscordMention(input)
     if (!read) return false
+    if (full && !editing && !value.includes(read.id)) {
+      showToast({
+        message: `Up to ${maxAlertMentions} mentions`,
+        type: "error",
+      })
+      return true
+    }
     const known = saved.find(({ id }) => id === read.id)
     if (known && !editing) add(known.id)
     else setDetails(known ?? { ...read, name: "" })

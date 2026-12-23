@@ -247,15 +247,18 @@ const plain = (value: string) =>
     // had. A backslash doesn't stop it; a zero-width space does.
     .replaceAll("@", "@\u200b")
 
-// What a phone's notification shows as it is, so without backslashes. Zero-width
-// spaces keep it from making mentions and links.
+// What a phone's notification shows as it is, so without backslashes. Lookalikes
+// and zero-width spaces keep it from making mentions, links or markdown.
 const noticeText = (value: string) =>
   value
     .replace(/\s+/gu, " ")
     .trim()
-    .replaceAll("<", "<\u200b")
-    .replaceAll("](", "]\u200b(")
-    .replaceAll("@", "@\u200b")
+    .replaceAll("*", "∗")
+    .replaceAll("`", "'")
+    // Within a word, as in my_app, they do nothing.
+    .replace(/(?<![a-z\d])_|_(?![a-z\d])/giu, "ˍ")
+    .replace(/[<@\]|~]/gu, "$&\u200b")
+    .replace(/^(?=[#>+-]|\d+\.)/u, "\u200b")
 
 /** "Storefront is down · Exited with code 137", for a notification. */
 function alertNotice({ alert }: AlertReport) {
