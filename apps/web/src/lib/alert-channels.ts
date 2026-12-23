@@ -25,6 +25,7 @@ export const alertChannelProblems = {
   refused: "Message refused",
   "server-error": "Server error",
   silent: "No answer",
+  "thread-deleted": "Thread deleted",
   unreachable: "Unreachable",
   unreadable: "Address unreadable",
 } as const

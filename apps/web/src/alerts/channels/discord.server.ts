@@ -240,6 +240,7 @@ const Answer = Schema.fromJsonString(
 )
 const decodeAnswer = Schema.decodeUnknownOption(Answer)
 
+const UNKNOWN_CHANNEL = 10_003
 const UNKNOWN_MESSAGE = 10_008
 
 const webhookUrl = (
@@ -261,7 +262,15 @@ const read = (answer: PublicHttpsAnswer) =>
 
 /** Why Discord refused something, for those who run Kiln. */
 function refusal(answer: PublicHttpsAnswer) {
-  const { message: reason, retry_after: seconds } = read(answer)
+  const { code, message: reason, retry_after: seconds } = read(answer)
+  // Only a thread can go and leave its webhook behind.
+  if (code === UNKNOWN_CHANNEL)
+    return AlertChannelError.make({
+      message:
+        "Discord no longer has the thread this posts in. Delete the channel and add it again with another.",
+      permanent: true,
+      problem: "thread-deleted",
+    })
   if (answer.status === 429)
     return AlertChannelError.make({
       message: "Discord is limiting how often Kiln posts. Alerts may be late.",
@@ -317,7 +326,9 @@ const submit = Effect.fnUntraced(function* (
   const answer = yield* attempt(true)
   // Discord refuses the whole message over a button to a host without a dot,
   // such as http://kiln:3000. An alert matters more than how its links look.
-  return answer.status === 400 && card.links.length
+  return answer.status === 400 &&
+    read(answer).code !== UNKNOWN_CHANNEL &&
+    card.links.length
     ? yield* attempt(false)
     : answer
 })
