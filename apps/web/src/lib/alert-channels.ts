@@ -63,6 +63,8 @@ export function readChannelUrl(
   const text = input.trim()
   if (!URL.canParse(text)) return { problem: "Paste a whole address" }
   const url = new URL(text)
+  // Never sent, so it makes no other address.
+  url.hash = ""
   if (url.protocol !== "https:")
     return { problem: "The address has to start with https://" }
   if (url.username || url.password)

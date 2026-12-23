@@ -108,7 +108,7 @@ Paste any other HTTPS address in **Add channel** and Kiln posts alerts there as 
 - `outcome` is `recovered`, or `ended` when it no longer applies, such as after you stop or delete the instance.
 - `resource` and `relay` are `null` when the alert isn't about one.
 
-Requests are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can verify them with the signing secret Kiln shows once, when you add the channel. A service that already checks signatures refuses the first message: set the secret there, then select **Send test**. Answer with any `2xx` status within 15 seconds. Kiln tries again for about a day and a half, with the same `webhook-id`, and stops if you answer `410`.
+Requests are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can verify them with the signing secret Kiln shows once, when you add the channel. A service that already checks signatures refuses the first message: set the secret there, then select **Send test**. Answer with any `2xx` status within 15 seconds. Kiln tries again for about a day and a half, with the same `webhook-id`, and stops sending alerts there if you answer `410`, until a **Send test** gets through.
 
 ## Read the inbox
 

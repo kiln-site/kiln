@@ -18,6 +18,7 @@ import {
   endAlertEffect,
   openAlertEffect,
   openAlertsEffect,
+  updateAlertEffect,
 } from "@/effect/alerts"
 import { disposeAppRuntime } from "@/effect/runtime"
 import { readChannelUrl } from "@/lib/alert-channels"
@@ -232,6 +233,39 @@ describeMysql("alert channels", () => {
       })
     )
 
+    it.effect(
+      "keeps what moved to Kiln's scope from an Instances channel",
+      () =>
+        Effect.gen(function* () {
+          const service = yield* setup
+          yield* Effect.gen(function* () {
+            yield* add(discordUrl, "instance")
+            const subject = {
+              detail: "Exit code 1",
+              kiln: false,
+              kind: "schedule.failed",
+              name: "Nightly",
+              scheduleId: "schedule-1",
+            } as const
+            yield* openAlertEffect({ key: "nightly", news: true, subject })
+            yield* deliverAlertsEffect()
+            const [alert] = (yield* openAlertsEffect([
+              "schedule.failed",
+            ])).values()
+            if (!alert) return assert.fail("It isn't open")
+            yield* updateAlertEffect(alert, {
+              ...subject,
+              detail: "Kiln's own secret",
+              kiln: true,
+            })
+            yield* deliverAlertsEffect()
+            assert.lengthOf(service.shown(), 1)
+            assert.notInclude(service.shown()[0], "Kiln's own secret")
+            assert.isNull(yield* nextAlertDeliveryEffect())
+          }).pipe(service.provide)
+        })
+    )
+
     it.effect("signs what it posts", () =>
       Effect.gen(function* () {
         const service = yield* setup
@@ -296,6 +330,10 @@ describeMysql("alert channels", () => {
             channels: [channel],
           } = yield* listAlertChannelsEffect()
           assert.isNotNull(channel?.failure)
+          yield* openAlertEffect(
+            condition("relay.offline", relayId, "Frankfurt")
+          )
+          assert.isNull(yield* nextAlertDeliveryEffect())
         }).pipe(service.provide)
       })
     )

@@ -7,7 +7,7 @@ import { Clock, Effect, Option } from "effect"
 import type { AlertCondition } from "@/alerts/decisions"
 import {
   queueAlertChange,
-  queueDeletedAlerts,
+  queueEndedAlerts,
   queueOpenedAlert,
 } from "@/effect/alert-channels"
 import { Database } from "@/effect/database"
@@ -174,9 +174,11 @@ export const openAlertEffect = Effect.fn("alerts.open")(function* (
 
 /** Keeps what an open alert says current, without making it news. */
 export const updateAlertEffect = Effect.fn("alerts.update")(function* (
-  { alertId, openedAt, resolvedAt }: AlertContent,
+  alert: AlertContent,
   subject: AlertSubject
 ) {
+  const { alertId, openedAt, resolvedAt } = alert
+  const scope = alertScope(subject)
   const { kind: _kind, ...data } = subject
   const database = yield* Database
   yield* database.transaction("alerts.update", (tx) =>
@@ -184,8 +186,12 @@ export const updateAlertEffect = Effect.fn("alerts.update")(function* (
       yield* tx.execute(
         `UPDATE ${databaseTable("alert")} SET content = ?, scope = ?
           WHERE id = ?`,
-        [JSON.stringify(data), alertScope(subject), alertId]
+        [JSON.stringify(data), scope, alertId]
       )
+      // As a schedule that now runs elsewhere: what it says from here on isn't
+      // for channels that only get the other scope's.
+      if (scope !== alertScope(alert))
+        yield* queueEndedAlerts(tx, [alertId], scope)
       yield* queueAlertChange(
         tx,
         { ...subject, alertId, openedAt, resolvedAt },
@@ -483,7 +489,7 @@ export const deleteAlertsEffect = Effect.fn("alerts.delete")(function* (
       >(`SELECT id, kind FROM ${table} WHERE ${where} FOR UPDATE`, values)
       if (!rows.length) return null
       yield* tx.execute(`DELETE FROM ${table} WHERE ${where}`, values)
-      yield* queueDeletedAlerts(
+      yield* queueEndedAlerts(
         tx,
         rows.map(({ id }) => id)
       )

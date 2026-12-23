@@ -132,7 +132,7 @@ isn't told of another it explains.
 
 A channel is added from one pasted address. Its service is known from the
 address, and Hearth says hello there before saving it, so a channel that's
-saved has worked once. The address is a secret: it is stored encrypted, never
+saved has been reached. The address is a secret: it is stored encrypted, never
 shown again, and never quoted in an error or a log.
 
 What a channel should hear is a row in `alert_delivery`, written in the same
@@ -142,7 +142,10 @@ alert said. One worker, `Alerts.deliver`, sends what's due:
 - A row that changes while it's being sent stays due (`revision`).
 - One that fails is tried again for about a day and a half, or when the service
   asks, and holds up only its own channel. One the service refuses for good
-  isn't. The channel shows why until something gets through.
+  isn't. The channel shows why until something gets through. Nothing more is
+  sent to an address that's gone (`deleted`) until a test gets through.
+- An alert whose scope changes, as when its schedule is given other targets,
+  ends in the channels limited to the scope it had.
 - An alert that's over before a channel heard of it is never sent.
 - A new channel isn't told of what was already open.
 - An outage of Kiln's own, recorded once it's back, isn't sent.

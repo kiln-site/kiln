@@ -66,8 +66,11 @@ const post = Effect.fnUntraced(function* (
   if (answer.status >= 200 && answer.status < 300) return null
   return {
     error: AlertChannelError.make({
-      message: `${url.hostname} answered HTTP ${answer.status}.`,
-      // Gone, which is how it says it wants no more.
+      // Gone is how it says it wants no more.
+      message:
+        answer.status === 410
+          ? "It answered HTTP 410, so Kiln stopped sending alerts. Send a test to start again."
+          : `It answered HTTP ${answer.status}.`,
       permanent: answer.status === 410,
       problem: problemOf(answer),
       retryAfterMs: retryAfterMs(answer),

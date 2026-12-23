@@ -367,6 +367,7 @@ export const queueOpenedAlert = Effect.fnUntraced(function* (
     `INSERT INTO ${deliveries()} (channel_id, alert_id, kind, content, due_at)
      SELECT channel.id, ?, ?, ?, ? FROM ${channels()} channel
       WHERE (channel.scope IS NULL OR channel.scope = ?)
+        AND (channel.problem IS NULL OR channel.problem <> 'deleted')
       ${
         toldBy.length
           ? `AND NOT EXISTS (
@@ -387,7 +388,10 @@ export const queueOpenedAlert = Effect.fnUntraced(function* (
   )
 })
 
-/** Has the channels told of an alert hear what it says now, or that it's over. */
+/**
+ * Has the channels told of an alert hear what it says now, or that it's over.
+ * One that ended there stays so, even for a source that read it before.
+ */
 export const queueAlertChange = Effect.fnUntraced(function* (
   tx: Pick<DatabaseTransaction, "execute">,
   alert: AlertContent,
@@ -397,7 +401,7 @@ export const queueAlertChange = Effect.fnUntraced(function* (
     `UPDATE ${deliveries()}
         SET content = ?, outcome = ?, revision = revision + 1, attempts = 0,
             due_at = ?
-      WHERE alert_id = ?`,
+      WHERE alert_id = ? AND outcome IS NULL`,
     [
       JSON.stringify(alert),
       outcome,
@@ -407,10 +411,14 @@ export const queueAlertChange = Effect.fnUntraced(function* (
   )
 })
 
-/** Closes what channels were told of alerts deleted with what they're about. */
-export const queueDeletedAlerts = Effect.fnUntraced(function* (
-  tx: DatabaseTransaction,
-  alertIds: ReadonlyArray<string>
+/**
+ * Closes what channels were told of these alerts, as it was said, once they
+ * were deleted, or for the channels limited to another scope than theirs now.
+ */
+export const queueEndedAlerts = Effect.fnUntraced(function* (
+  tx: Pick<DatabaseTransaction, "execute">,
+  alertIds: ReadonlyArray<string>,
+  movedTo?: AlertScope
 ) {
   const now = yield* Clock.currentTimeMillis
   yield* tx.execute(
@@ -418,8 +426,13 @@ export const queueDeletedAlerts = Effect.fnUntraced(function* (
         SET content = JSON_SET(content, '$.resolvedAt', ?), outcome = 'ended',
             revision = revision + 1, attempts = 0, due_at = ?
       WHERE outcome IS NULL
-        AND alert_id IN (${alertIds.map(() => "?").join(", ")})`,
-    [now, now, ...alertIds]
+        AND alert_id IN (${alertIds.map(() => "?").join(", ")})
+        ${
+          movedTo
+            ? `AND channel_id IN (SELECT id FROM ${channels()} WHERE scope <> ?)`
+            : ""
+        }`,
+    [now, now, ...alertIds, ...(movedTo ? [movedTo] : [])]
   )
 })
 
@@ -527,6 +540,7 @@ const deliverTo = Effect.fnUntraced(function* (
   mentions: AlertMentions
 ) {
   for (const row of rows) {
+    if (!(yield* stillWaits(row))) continue
     const failure = yield* openAddress(channel).pipe(
       Effect.flatMap((address) =>
         deliverOne(channel, address, row, relayNames, mentions)
@@ -552,10 +566,25 @@ const deliverTo = Effect.fnUntraced(function* (
     // only worth showing once waiting as asked didn't help.
     if (failure.problem !== "rate-limited" || row.attempts)
       yield* recordFailure(channel.id, failure)
+    // Nothing goes there again until a test gets through.
+    if (failure.problem === "deleted") return yield* forgetChannel(channel.id)
     // What's wrong with one message needn't be wrong with the next, but what
     // the service can't take now it can't take from any of them.
     if (yield* retryLater(row, failure)) return
   }
+})
+
+// Those before it can take a while, in which its channel may be deleted, or its
+// alert end or change. One that changed is still due, for the next pass.
+const stillWaits = Effect.fnUntraced(function* (row: DeliveryRow) {
+  const database = yield* Database
+  const found = yield* database.queryRows<RowDataPacket>(
+    "alertChannels.stillWaits",
+    `SELECT 1 FROM ${deliveries()}
+      WHERE channel_id = ? AND alert_id = ? AND revision = ?`,
+    [row.channel_id, row.alert_id, row.revision]
+  )
+  return found.length > 0
 })
 
 const deliverOne = Effect.fn("alertChannels.send")(function* (
@@ -628,6 +657,15 @@ const forget = Effect.fnUntraced(function* (row: DeliveryRow) {
     `DELETE FROM ${deliveries()}
       WHERE channel_id = ? AND alert_id = ? AND revision = ?`,
     [row.channel_id, row.alert_id, row.revision]
+  )
+})
+
+const forgetChannel = Effect.fnUntraced(function* (id: string) {
+  const database = yield* Database
+  yield* database.execute(
+    "alertChannels.forgetChannel",
+    `DELETE FROM ${deliveries()} WHERE channel_id = ?`,
+    [id]
   )
 })
 

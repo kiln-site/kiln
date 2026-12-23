@@ -29,7 +29,7 @@ export const requestChannel = Effect.fnUntraced(function* (
     // The cause can quote the address, which is a secret.
     catch: () =>
       AlertChannelError.make({
-        message: `Couldn't reach ${request.url.hostname} over the internet.`,
+        message: "Couldn't reach it over the internet.",
         permanent: false,
         problem: "unreachable",
       }),
@@ -38,7 +38,7 @@ export const requestChannel = Effect.fnUntraced(function* (
       duration: "15 seconds",
       orElse: () =>
         AlertChannelError.make({
-          message: `${request.url.hostname} didn't answer within 15 seconds.`,
+          message: "It didn't answer within 15 seconds.",
           permanent: false,
           problem: "silent",
         }),
@@ -53,8 +53,10 @@ export function problemOf({ status }: PublicHttpsAnswer): AlertChannelProblem {
   return status >= 500 ? "server-error" : "refused"
 }
 
-/** What a `Retry-After` header of whole seconds asks for. */
+/** What a `Retry-After` header of whole seconds asks for, up to a day. */
 export function retryAfterMs({ headers }: PublicHttpsAnswer) {
   const seconds = Number(headers["retry-after"])
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : undefined
+  return Number.isFinite(seconds) && seconds > 0
+    ? Math.min(seconds, 86_400) * 1_000
+    : undefined
 }
