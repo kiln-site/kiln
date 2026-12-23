@@ -5,6 +5,7 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import { Bell, BellOff, BellRing, ChevronDown, Users } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -47,7 +48,10 @@ import {
 import type { NotificationKind } from "@/lib/notifications"
 import { resourceTypeLabels } from "@/lib/notification-text"
 import type { SecurityNotificationSettings } from "@/lib/security"
-import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
+import {
+  accessCapabilitiesQueryOptions,
+  authStateQueryOptions,
+} from "@/lib/query-options"
 
 function minutesLabel(minutes: number) {
   return minutes === 1 ? "1 minute" : `${minutes} minutes`
@@ -55,6 +59,13 @@ function minutesLabel(minutes: number) {
 
 function selectPlatformAdmin(capabilities: { isPlatformAdmin: boolean }) {
   return capabilities.isPlatformAdmin
+}
+
+function selectEmailAddress(state: {
+  emailDeliveryEnabled: boolean
+  user: { email: string } | null
+}) {
+  return state.emailDeliveryEnabled ? (state.user?.email ?? null) : null
 }
 
 export const NotificationSettingsPage = React.memo(
@@ -66,6 +77,11 @@ export const NotificationSettingsPage = React.memo(
     const { data: platformAdmin = false } = useQuery({
       ...accessCapabilitiesQueryOptions(),
       select: selectPlatformAdmin,
+    })
+    // Where email goes, or null while Kiln can't send any.
+    const { data: emailAddress = null } = useQuery({
+      ...authStateQueryOptions(),
+      select: selectEmailAddress,
     })
     const { mutate } = useMutation(
       saveNotificationPreferencesMutationOptions(queryClient, (error) =>
@@ -107,6 +123,8 @@ export const NotificationSettingsPage = React.memo(
                       <KindRow
                         choice={preferences.kinds[entry.kind]}
                         description={entry.description}
+                        emailEnabled={emailAddress !== null}
+                        hasOwnEmail={"hasOwnEmail" in entry}
                         inboxRequired={"inboxRequired" in entry}
                         kind={entry.kind}
                         label={entry.label}
@@ -128,6 +146,8 @@ export const NotificationSettingsPage = React.memo(
         </SettingsPanel>
         <aside className="min-w-0 lg:max-h-full lg:overflow-y-auto">
           <DeliveryCard
+            emailAddress={emailAddress}
+            platformAdmin={platformAdmin}
             idleMinutes={preferences.idleMinutes}
             skipPushWhileActive={preferences.skipPushWhileActive}
             onChange={save}
@@ -160,6 +180,8 @@ function channelSummary(choice: NotificationKindPreference) {
 const KindRow = React.memo(function KindRow({
   choice,
   description,
+  emailEnabled,
+  hasOwnEmail,
   inboxRequired,
   kind,
   label,
@@ -167,12 +189,19 @@ const KindRow = React.memo(function KindRow({
 }: {
   choice: NotificationKindPreference
   description: string
+  emailEnabled: boolean
+  /** It always sends an email of its own, so there's nothing to choose. */
+  hasOwnEmail: boolean
   inboxRequired: boolean
   kind: NotificationKind
   label: string
   onChange: (kind: NotificationKind, choice: NotificationKindPreference) => void
 }) {
-  const summary = channelSummary(choice)
+  const sent = {
+    ...choice,
+    email: emailEnabled && (hasOwnEmail || choice.email),
+  }
+  const summary = channelSummary(sent)
   return (
     <PreferenceRow label={label} description={description}>
       <DropdownMenu>
@@ -187,20 +216,28 @@ const KindRow = React.memo(function KindRow({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-44">
-          {notificationChannels.map(({ key, label: channel }) => (
-            <DropdownMenuCheckboxItem
-              key={key}
-              checked={choice.inbox && choice[key]}
-              disabled={key === "inbox" ? inboxRequired : !choice.inbox}
-              // It stays open, to choose several.
-              onSelect={(event) => event.preventDefault()}
-              onCheckedChange={(on) =>
-                onChange(kind, { ...choice, [key]: on === true })
-              }
-            >
-              {channel}
-            </DropdownMenuCheckboxItem>
-          ))}
+          {notificationChannels.map(({ key, label: channel }) => {
+            const unavailable = key === "email" && !emailEnabled
+            const fixed = {
+              email: unavailable || hasOwnEmail,
+              inbox: inboxRequired,
+              push: false,
+            }[key]
+            return (
+              <DropdownMenuCheckboxItem
+                key={key}
+                checked={choice.inbox && sent[key]}
+                disabled={fixed || (key !== "inbox" && !choice.inbox)}
+                // It stays open, to choose several.
+                onSelect={(event) => event.preventDefault()}
+                onCheckedChange={(on) =>
+                  onChange(kind, { ...choice, [key]: on === true })
+                }
+              >
+                {unavailable ? `${channel} (not set up)` : channel}
+              </DropdownMenuCheckboxItem>
+            )
+          })}
         </DropdownMenuContent>
       </DropdownMenu>
     </PreferenceRow>
@@ -208,12 +245,16 @@ const KindRow = React.memo(function KindRow({
 })
 
 const DeliveryCard = React.memo(function DeliveryCard({
+  emailAddress,
   idleMinutes,
   onChange,
+  platformAdmin,
   skipPushWhileActive,
 }: {
+  emailAddress: string | null
   idleMinutes: number
   onChange: (update: NotificationPreferencesUpdate) => void
+  platformAdmin: boolean
   skipPushWhileActive: boolean
 }) {
   return (
@@ -252,6 +293,19 @@ const DeliveryCard = React.memo(function DeliveryCard({
             ))}
           </SelectContent>
         </Select>
+      </InfoFact>
+      <InfoFact label="Email to">
+        {emailAddress !== null ? (
+          <span className="min-w-0 truncate" title={emailAddress}>
+            {emailAddress}
+          </span>
+        ) : platformAdmin ? (
+          <Link className="font-medium underline" to="/kiln/settings">
+            Set up email
+          </Link>
+        ) : (
+          <span className="text-muted-foreground">Not set up</span>
+        )}
       </InfoFact>
     </InfoRailCard>
   )

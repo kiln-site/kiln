@@ -444,6 +444,9 @@ importers:
       mysql2:
         specifier: 3.25.0
         version: 3.25.0(@types/node@24.19.5)
+      nodemailer:
+        specifier: 10.6.6
+        version: 10.6.6
       obscenity:
         specifier: 0.4.6
         version: 0.4.6
@@ -6509,6 +6512,10 @@ packages:
   node-releases@2.0.57:
     resolution: {integrity: sha512-kQK9LGGFiHtrWiNhZtA7Qbw17AQz+dmsEKODRIVTXA9+e5MS/2gZEBhYJt13GrAz5/IOZKddH/0Z3TP/Zgo+yw==}
     engines: {node: '>=18'}
+
+  nodemailer@10.6.6:
+    resolution: {integrity: sha512-ExGtgSByaI7csV6iLLlyFGMRo8c9xvVR+p8zvnguI4/ndjIHpAiSlA3mK7G6GGzl6IkCUvdt2ibUnf4SBDOHoA==}
+    engines: {node: '>=20.0.0'}
 
   normalize-path@3.0.0:
     resolution: {integrity: sha512-6eZs5Ls3WtCisHWp9S2GUy8dqkpGi4BVSz3GaqiE6ezub0512ESztXUwUB6C6IKbQkY2Pnb/mD4WYojCRwcwLA==}
@@ -13597,6 +13604,8 @@ snapshots:
   negotiator@0.6.3: {}
 
   node-releases@2.0.57: {}
+
+  nodemailer@10.6.6: {}
 
   normalize-path@3.0.0: {}
 

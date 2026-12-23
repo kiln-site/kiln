@@ -16,6 +16,7 @@ import {
   emailDeliveryConfig,
   parseTrustedOrigins,
 } from "@/lib/environment"
+import { savedSettings } from "@/lib/settings"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 
 vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
@@ -115,9 +116,15 @@ describeMysql("Kiln's settings", () => {
         assert.isString(stored)
         assert.notInclude(stored, "re_secret_value")
 
-        // Sign-in reads these as Hearth loads, so the running Hearth keeps
+        // Email reads its settings as it sends.
+        const email = emailDeliveryConfig()
+        assert.strictEqual(email?.from, "kiln@example.com")
+        assert.strictEqual(
+          email?.provider === "resend" && Redacted.value(email.apiKey),
+          "re_secret_value"
+        )
+        // Sign-in reads this as Hearth loads, so the running Hearth keeps
         // what it started with.
-        assert.strictEqual(emailDeliveryConfig(), null)
         assert.notInclude(parseTrustedOrigins(), "https://panel.example.com")
         // Relays are sent what's saved, a secret as it's read.
         assert.strictEqual(
@@ -126,13 +133,27 @@ describeMysql("Kiln's settings", () => {
         )
 
         yield* startKilnSettings()
-        const email = emailDeliveryConfig()
-        assert.strictEqual(email?.from, "kiln@example.com")
+        const reopened = emailDeliveryConfig()
         assert.strictEqual(
-          email && Redacted.value(email.apiKey),
+          reopened?.provider === "resend" && Redacted.value(reopened.apiKey),
           "re_secret_value"
         )
         assert.include(parseTrustedOrigins(), "https://panel.example.com")
+      })
+    )
+
+    it.effect("keep the SMTP password from another server", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        vi.stubEnv("SMTP_HOST", "")
+        vi.stubEnv("SMTP_PASSWORD", "")
+        yield* startKilnSettings()
+        yield* saveKilnSetting("SMTP_PASSWORD", "for-one")
+        yield* saveKilnSetting("SMTP_HOST", "one.example.com")
+        assert.isNotNull(yield* storedValue("SMTP_PASSWORD"))
+        yield* saveKilnSetting("SMTP_HOST", "two.example.com")
+        assert.isNull(yield* storedValue("SMTP_PASSWORD"))
+        assert.isNull(savedSettings()?.rows.get("SMTP_PASSWORD"))
       })
     )
 

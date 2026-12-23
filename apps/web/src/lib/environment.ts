@@ -7,13 +7,23 @@ import {
 } from "@workspace/contracts"
 
 import type { VersionedSecret } from "../../keyring.mjs"
-import { rootDomainForHostname } from "@/lib/domain-name"
+import { registeredDomain, rootDomainForHostname } from "@/lib/domain-name"
 import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
-export interface EmailDeliveryConfig {
-  apiKey: Redacted.Redacted<string>
-  from: string
-}
+/** What Hearth sends email with, and the address it comes from. */
+export type EmailDeliveryConfig = { readonly from: string } & (
+  | {
+      readonly provider: "resend"
+      readonly apiKey: Redacted.Redacted<string>
+    }
+  | {
+      readonly provider: "smtp"
+      readonly host: string
+      readonly password: Redacted.Redacted<string> | undefined
+      readonly port: number
+      readonly username: string | undefined
+    }
+)
 
 export type KilnEnvironment = "dev" | "prod"
 
@@ -141,12 +151,35 @@ export function cliDefaultAccessDays(): number {
   return readHearthSetting(hearthSettings.cliDefaultAccessDays)
 }
 
+/**
+ * What Hearth sends email with: Resend once it has an API key, or else the
+ * SMTP server. Null without either, or without an address to send from, which
+ * a Kiln opened at an IP address has to set. It changes while Hearth runs.
+ */
 export function emailDeliveryConfig(): EmailDeliveryConfig | null {
-  const apiKey = readHearthSetting(hearthSettings.resendApiKey)
-  const from = readHearthSetting(hearthSettings.resendFromEmail)
-  return Option.isSome(apiKey) && Option.isSome(from)
-    ? { apiKey: apiKey.value, from: from.value }
-    : null
+  const { resendApiKey, resendFromEmail, smtpFromEmail } = hearthSettings
+  const apiKey = Option.getOrUndefined(readHearthSetting(resendApiKey))
+  const host = Option.getOrUndefined(readHearthSetting(hearthSettings.smtpHost))
+  const domain = registeredDomain(kilnPublicUrl().hostname)
+  const from = Option.getOrElse(
+    readHearthSetting(apiKey ? resendFromEmail : smtpFromEmail),
+    () => domain && `Kiln <kiln@${domain}>`
+  )
+  if (!from) return null
+  if (apiKey) return { apiKey, from, provider: "resend" }
+  if (!host) return null
+  return {
+    from,
+    host,
+    password: Option.getOrUndefined(
+      readHearthSetting(hearthSettings.smtpPassword)
+    ),
+    port: readHearthSetting(hearthSettings.smtpPort),
+    provider: "smtp",
+    username: Option.getOrUndefined(
+      readHearthSetting(hearthSettings.smtpUsername)
+    ),
+  }
 }
 
 export function parseTrustedOrigins(

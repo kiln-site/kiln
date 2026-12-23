@@ -274,6 +274,11 @@ export class TailscaleOrchestrationError extends Schema.TaggedError<TailscaleOrc
   }
 }
 
+/** An email wasn't sent. Its message is what the email service answered. */
+export class EmailError extends Schema.TaggedError<EmailError>()("EmailError", {
+  message: Schema.String,
+}) {}
+
 export type AppError =
   | AuthenticationError
   | BackupLimitError
@@ -282,6 +287,7 @@ export type AppError =
   | CliAccessError
   | CredentialError
   | DatabaseError
+  | EmailError
   | ExternalServiceError
   | FilePinLimitError
   | InvalidRequestError

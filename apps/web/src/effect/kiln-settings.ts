@@ -204,8 +204,19 @@ export const saveKilnSetting = Effect.fn("KilnSettings.save")(function* (
   })
   // Known, or its rule would have refused it.
   const setting = kilnSetting(name)!
-  yield* save(setting, value)
-  takeSavedSettings(new Map([...(savedSettings()?.rows ?? []), [name, value]]))
+  const rows = new Map(savedSettings()?.rows)
+  // The password was for the server it was saved with.
+  const host = name === "SMTP_HOST" && rows.get(name)
+  const forgetPassword = Boolean(host) && host !== value
+  const database = yield* Database
+  yield* database.transaction("kilnSettings.save", () =>
+    Effect.gen(function* () {
+      yield* save(setting, value)
+      if (forgetPassword) yield* save(kilnSetting("SMTP_PASSWORD")!, null)
+    })
+  )
+  if (forgetPassword) rows.set("SMTP_PASSWORD", null)
+  takeSavedSettings(rows.set(name, value))
   return value
 })
 

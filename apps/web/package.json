@@ -61,6 +61,7 @@
     "effect": "4.2.1",
     "lucide-react": "^1.94.0",
     "mysql2": "3.25.0",
+    "nodemailer": "10.6.6",
     "obscenity": "0.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

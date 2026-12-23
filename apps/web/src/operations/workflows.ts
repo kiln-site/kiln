@@ -3,6 +3,7 @@ import { Layer } from "effect"
 import { deliverInvitation } from "@/lib/access-invitation-delivery"
 import { deployAppOperation } from "@/lib/app-deployments.server"
 import { githubSyncRunOperation } from "@/lib/github-sync.server"
+import { emailNotifications } from "@/lib/notification-emails.server"
 import { deleteResource, keepResource } from "@/lib/resource-deletion.server"
 import { resourceMigration } from "@/lib/resource-migrations.server"
 import { deleteTunnel } from "@/lib/tunnel-deletion.server"
@@ -18,6 +19,7 @@ import { scheduledKilnUpdate } from "@/server/schedule-kiln-update.server"
 export const HearthWorkflows = Layer.mergeAll(
   scheduledKilnUpdate.layer,
   deliverInvitation.layer,
+  emailNotifications.layer,
   deployAppOperation.layer,
   githubSyncRunOperation.layer,
   deleteResource.layer,

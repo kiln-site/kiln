@@ -209,17 +209,52 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
   }),
   define("RESEND_API_KEY", text, {
     group: "Email",
-    description: "The Resend API key Hearth sends email with.",
+    description:
+      "Recommended. Hearth sends email through Resend with this API key, whether or not an SMTP server is set.",
     kind: "secret",
     hearth: true,
-    restart: true,
   }),
   define("RESEND_FROM_EMAIL", text, {
     group: "Email",
-    description: "The address Hearth's email comes from.",
+    description:
+      "The address email sent through Resend comes from, at a domain verified there. Unset, it's kiln@ Kiln's own domain.",
     kind: "text",
     hearth: true,
-    restart: true,
+  }),
+  define("SMTP_HOST", text, {
+    group: "Email",
+    description:
+      "Hearth sends email through this SMTP server when no Resend API key is set.",
+    kind: "text",
+    hearth: true,
+  }),
+  define("SMTP_PORT", whole(1, 65_535), {
+    group: "Email",
+    description:
+      "The SMTP server's port. 465 is encrypted from the start; any other has to offer STARTTLS before it's sent a password.",
+    kind: "number",
+    fallback: "587",
+    hearth: true,
+  }),
+  define("SMTP_USERNAME", text, {
+    group: "Email",
+    description: "The SMTP server's username, if it asks for one.",
+    kind: "text",
+    hearth: true,
+  }),
+  define("SMTP_PASSWORD", text, {
+    group: "Email",
+    description:
+      "The password for that username. Changing SMTP_HOST clears it.",
+    kind: "secret",
+    hearth: true,
+  }),
+  define("SMTP_FROM_EMAIL", text, {
+    group: "Email",
+    description:
+      "The address email sent through the SMTP server comes from. Unset, it's kiln@ Kiln's own domain.",
+    kind: "text",
+    hearth: true,
   }),
   define("KILN_RELAY_CRASH_RETRY_LIMIT", whole(0, 10), {
     group: "Game servers",

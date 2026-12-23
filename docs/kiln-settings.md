@@ -36,9 +36,17 @@ saved that Hearth couldn't start with. Then it writes the row, uses the value
 from the next read, and sends the settings to every connected Relay. Open
 Settings pages follow the table live.
 
-Some settings are read only as a process starts: sign-in's trusted origins,
-email, and telemetry. The page marks those **Restart to apply** until Hearth,
+Some settings are read only as a process starts: sign-in's trusted origins
+and telemetry. The page marks those **Restart to apply** until Hearth,
 or the Relay named, has restarted.
+
+## Email
+
+Hearth sends email through Resend once `RESEND_API_KEY` is set, which is
+recommended, or else through the SMTP server `SMTP_HOST` names. It comes from
+`RESEND_FROM_EMAIL` or `SMTP_FROM_EMAIL`, or `kiln` at Kiln's own domain; a
+Kiln opened at an IP address has to set one. A change applies to the next email.
+Everything goes through `sendEmail` (`apps/web/src/effect/email.ts`).
 
 ## Relays
 

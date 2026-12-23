@@ -59,7 +59,8 @@ other. Looking exports no traces; opening and ending an alert does, and
 
 To add a kind: add its notification to `lib/notifications.ts` with
 `alertFields`, its scope to `alertScopes`, and a source to the list
-`hearth.ts` starts.
+`hearth.ts` starts. If it should be emailed unless someone turns that off, add
+it to `emailedByDefault` in `lib/notification-preferences.ts`.
 
 ## Who hears
 

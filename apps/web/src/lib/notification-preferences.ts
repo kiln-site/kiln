@@ -15,11 +15,12 @@ import {
 } from "@/lib/security"
 
 // What each user hears about, and how: per kind, whether it reaches the inbox
-// and whether it's pushed to their devices, and whether a push waits to see
-// if they're already looking at Kiln. Stored as one JSON setting per user, so
+// and whether it's pushed to their devices or emailed, and whether a push waits
+// to see if they're already looking at Kiln. Stored as one JSON setting per user, so
 // a kind this version doesn't know keeps its stored choice.
 
 export interface NotificationKindPreference {
+  email: boolean
   inbox: boolean
   push: boolean
 }
@@ -108,6 +109,7 @@ export interface NotificationPreferences {
 export const notificationChannels = [
   { key: "inbox", label: "In Kiln" },
   { key: "push", label: "Push" },
+  { key: "email", label: "Email" },
 ] as const satisfies ReadonlyArray<{
   key: keyof NotificationKindPreference
   label: string
@@ -176,9 +178,11 @@ export const notificationPreferenceGroups = [
   {
     id: "access",
     kinds: [
-      // Invitations wait in the inbox for an answer, so they always arrive.
+      // Invitations wait in the inbox for an answer, so they always arrive,
+      // and each has an email of its own, with a link that accepts it.
       {
         description: "Someone invited you to an instance.",
+        hasOwnEmail: true,
         inboxRequired: true,
         kind: "access.invited",
         label: "Invitations",
@@ -240,6 +244,7 @@ export const notificationPreferenceGroups = [
   kinds: ReadonlyArray<{
     adminOnly?: boolean
     description: string
+    hasOwnEmail?: boolean
     inboxRequired?: boolean
     kind: NotificationKind
     label: string
@@ -259,13 +264,30 @@ export const notificationIdleMinuteOptions = [1, 2, 5, 10, 15, 30] as const
 
 const defaultIdleMinutes = 5
 
-const kindsWithRequiredInbox: ReadonlySet<NotificationKind> = new Set(
-  notificationPreferenceGroups.flatMap((group) =>
-    group.kinds.flatMap((entry) =>
-      "inboxRequired" in entry && entry.inboxRequired ? [entry.kind] : []
+const kindsMarked = (
+  mark: "hasOwnEmail" | "inboxRequired"
+): ReadonlySet<NotificationKind> =>
+  new Set(
+    notificationPreferenceGroups.flatMap((group) =>
+      group.kinds.flatMap((entry) => (mark in entry ? [entry.kind] : []))
     )
   )
-)
+const kindsWithRequiredInbox = kindsMarked("inboxRequired")
+const kindsWithOwnEmail = kindsMarked("hasOwnEmail")
+
+// What's emailed until someone chooses: what is broken, or could lose data,
+// and waits for them to do something. The rest can wait for the inbox.
+const emailedByDefault: ReadonlySet<NotificationKind> = new Set([
+  "instance.backup-failed",
+  "instance.deploy-failed",
+  "instance.unhealthy",
+  "instance.unreachable",
+  "kiln.backup-failed",
+  "kiln.backup-overdue",
+  "kiln.update-failed",
+  "relay.offline",
+  "resource.disk-limit",
+])
 
 const allKinds: ReadonlyArray<NotificationKind> = [
   "kiln.release",
@@ -290,6 +312,7 @@ const allKinds: ReadonlyArray<NotificationKind> = [
 ] satisfies ReadonlyArray<NotificationKind>
 
 const storedKindSchema = z.object({
+  email: z.boolean().optional(),
   inbox: z.boolean().optional(),
   push: z.boolean().optional(),
 })
@@ -397,6 +420,9 @@ export function normalizeNotificationPreferences(
       .map((name) => stored.kinds?.[name])
       .find((found) => found !== undefined)
     kinds[kind] = {
+      email: kindsWithOwnEmail.has(kind)
+        ? false
+        : (choice?.email ?? emailedByDefault.has(kind)),
       inbox: kindsWithRequiredInbox.has(kind) ? true : (choice?.inbox ?? true),
       push: choice?.push ?? true,
     }
@@ -431,7 +457,11 @@ export const notificationPreferencesUpdateSchema = z.strictObject({
   kinds: z
     .partialRecord(
       z.enum(allKinds as [NotificationKind, ...Array<NotificationKind>]),
-      z.strictObject({ inbox: z.boolean(), push: z.boolean() })
+      z.strictObject({
+        email: z.boolean(),
+        inbox: z.boolean(),
+        push: z.boolean(),
+      })
     )
     .optional(),
   // A resource's new choices, or null to go back to following the settings.

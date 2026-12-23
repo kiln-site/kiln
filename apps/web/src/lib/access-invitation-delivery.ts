@@ -1,11 +1,10 @@
-import { Resend } from "resend"
 import type { RowDataPacket } from "mysql2/promise"
-import { Clock, Duration, Effect, Redacted, Schema } from "effect"
+import { Clock, Duration, Effect, Schema } from "effect"
 import { Activity, DurableClock } from "effect/workflow"
 
 import { AccessInvitationEmail } from "@/emails/access-invitation-email"
-import { kilnEmailAttachments } from "@/emails/kiln-email"
 import { Database } from "@/effect/database"
+import { sendEmail } from "@/effect/email"
 import { databaseTable } from "@/lib/database-config"
 import { emailDeliveryConfig, kilnPublicUrl } from "@/lib/environment"
 import { invitationLinkKey } from "@/lib/invitation-link-key"
@@ -142,8 +141,7 @@ const sendInvitation = (
     ) {
       return "skipped" as const
     }
-    const delivery = emailDeliveryConfig()
-    if (!delivery) {
+    if (!emailDeliveryConfig()) {
       yield* database.execute(
         "invitations.delivery",
         `UPDATE ${databaseTable("invitation")}
@@ -155,29 +153,18 @@ const sendInvitation = (
     const inviteUrl = new URL("/invite", kilnPublicUrl())
     inviteUrl.searchParams.set("id", id)
     inviteUrl.searchParams.set("key", invitationLinkKey(id, "email"))
-    const sent = yield* Effect.tryPromise(async () => {
-      const { error } = await new Resend(
-        Redacted.value(delivery.apiKey)
-      ).emails.send(
-        {
-          attachments: kilnEmailAttachments,
-          from: delivery.from,
-          react: AccessInvitationEmail({
-            hearthUrl: kilnPublicUrl().toString(),
-            inviteUrl: inviteUrl.toString(),
-            inviterName: invitation.inviter_name ?? "Kiln",
-            resourceName: invitation.resource_name ?? "your resource",
-            role: "a member",
-            scope: invitation.resource_type!,
-          }),
-          subject: `You've been invited to ${invitation.resource_name ?? "your resource"}`,
-          to: [invitation.email],
-        },
-        // Resend sends one email per key, should an attempt whose answer
-        // was lost be tried again.
-        { idempotencyKey: `access-invitation/${id}` }
-      )
-      if (error) throw new Error(error.message || "Invitation delivery failed")
+    const sent = yield* sendEmail({
+      idempotencyKey: `access-invitation/${id}`,
+      react: AccessInvitationEmail({
+        hearthUrl: kilnPublicUrl().toString(),
+        inviteUrl: inviteUrl.toString(),
+        inviterName: invitation.inviter_name ?? "Kiln",
+        resourceName: invitation.resource_name ?? "your resource",
+        role: "a member",
+        scope: invitation.resource_type,
+      }),
+      subject: `You've been invited to ${invitation.resource_name ?? "your resource"}`,
+      to: invitation.email,
     }).pipe(
       Effect.as(true),
       Effect.catch(() => Effect.succeed(false))
@@ -208,8 +195,8 @@ const sendInvitation = (
     )
     return "failed" as const
   }).pipe(
-    // Reading or recording the attempt failed: it's tried again later,
-    // and Resend's key keeps a sent email from going twice.
+    // Reading or recording the attempt failed: it's tried again later, under
+    // the same idempotency key.
     Effect.catch(() => Effect.succeed("failed" as const)),
     Effect.withSpan("Invitations.deliver", {
       attributes: { "invitation.id": id },

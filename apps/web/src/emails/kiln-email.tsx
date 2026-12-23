@@ -24,14 +24,14 @@ declare const __KILN_EMAIL_THEME__: EmailTheme
 
 // Every send attaches the logo inline, so it shows even when the recipient
 // can't reach this Hearth.
-export const kilnEmailAttachments: Array<Attachment> = [
+export const kilnEmailAttachments = [
   {
     content: Buffer.from(kilnMark.slice(kilnMark.indexOf(",") + 1), "base64"),
     contentId: "kiln-mark",
     contentType: "image/png",
     filename: "kiln.png",
   },
-]
+] satisfies Array<Attachment>
 
 // Hearth's light colors, with a `-dark` variant of each for clients that honor
 // prefers-color-scheme. Built from globals.css by vite.config.ts.
