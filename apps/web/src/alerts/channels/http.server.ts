@@ -1,6 +1,7 @@
 import { Context, Effect } from "effect"
 
 import { AlertChannelError } from "@/alerts/channels/connector"
+import type { AlertChannelProblem } from "@/lib/alert-channels"
 import {
   sendPublicHttps,
   type PublicHttpsAnswer,
@@ -28,20 +29,29 @@ export const requestChannel = Effect.fnUntraced(function* (
     // The cause can quote the address, which is a secret.
     catch: () =>
       AlertChannelError.make({
-        message: "Not reachable at a public address",
+        message: `Couldn't reach ${request.url.hostname} over the internet.`,
         permanent: false,
+        problem: "unreachable",
       }),
   }).pipe(
     Effect.timeoutOrElse({
       duration: "15 seconds",
       orElse: () =>
         AlertChannelError.make({
-          message: "Didn't answer in time",
+          message: `${request.url.hostname} didn't answer within 15 seconds.`,
           permanent: false,
+          problem: "silent",
         }),
     })
   )
 })
+
+/** What a status that isn't a success says is wrong. */
+export function problemOf({ status }: PublicHttpsAnswer): AlertChannelProblem {
+  if (status === 429) return "rate-limited"
+  if (status === 410) return "deleted"
+  return status >= 500 ? "server-error" : "refused"
+}
 
 /** What a `Retry-After` header of whole seconds asks for. */
 export function retryAfterMs({ headers }: PublicHttpsAnswer) {

@@ -30,6 +30,7 @@ import { InfoRailCard } from "@/components/info-page"
 import { RelativeTime } from "@/components/relative-time"
 import {
   alertChannelLabels,
+  alertChannelProblems,
   type AlertChannelType,
   type AlertChannelView,
 } from "@/lib/alert-channels"
@@ -150,31 +151,43 @@ const ChannelRow = React.memo(function ChannelRow({
       showToast({ message: `Test sent to ${name}`, type: "success" }),
   })
   return (
-    <li className="flex h-14 items-center gap-2.5 pr-1.5 pl-3">
+    <li className="relative flex h-14 items-center gap-2.5 pr-1.5 pl-3 transition-colors hover:bg-muted/50 has-[>button:focus-visible]:bg-muted/50">
+      {/* Covers the row; what else can be used sits above it. */}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            aria-label={`Open ${name}`}
+            className="absolute inset-0 cursor-pointer focus-visible:outline-none"
+            type="button"
+            onClick={() => onDialog({ channel, kind: "edit" })}
+            onPointerEnter={() => void loadDialogs()}
+          />
+        </TooltipTrigger>
+        {failure ? (
+          <TooltipContent className="max-w-72" side="top">
+            {failure.message}
+          </TooltipContent>
+        ) : null}
+      </Tooltip>
       <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
         <AlertChannelIcon className="size-4" type={type} />
         <span className="sr-only">{alertChannelLabels[type]}</span>
       </span>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[0.8125rem] font-medium" title={name}>
-          {name}
-        </p>
+        <p className="truncate text-[0.8125rem] font-medium">{name}</p>
         {failure ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <p className="truncate text-xs text-destructive">
-                {failure.message}
-              </p>
-            </TooltipTrigger>
-            <TooltipContent side="top">{failure.message}</TooltipContent>
-          </Tooltip>
+          <p className="truncate text-xs text-destructive">
+            {alertChannelProblems[failure.problem]}
+            {" · "}
+            <RelativeTime className="relative" timestamp={failure.at} />
+          </p>
         ) : (
           <p className="truncate text-xs text-muted-foreground">
             {scope ? scopeLabels[scope] : "All alerts"}
             {lastSentAt === null ? null : (
               <>
                 {" · "}
-                <RelativeTime timestamp={lastSentAt} />
+                <RelativeTime className="relative" timestamp={lastSentAt} />
               </>
             )}
           </p>
@@ -184,7 +197,7 @@ const ChannelRow = React.memo(function ChannelRow({
         <DropdownMenuTrigger asChild>
           <Button
             aria-label={`Actions for ${name}`}
-            className="text-muted-foreground"
+            className="relative text-muted-foreground"
             size="icon-sm"
             type="button"
             variant="ghost"

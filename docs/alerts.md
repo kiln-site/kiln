@@ -155,6 +155,10 @@ recognize its address in `readChannelUrl` (`lib/alert-channels.ts`), then add it
 connector to `connectors.server.ts`. One that can change a message it sent gives
 `revise`; otherwise only an alert opening and ending are sent, each on its own.
 
+A failure names its `problem`, one of `alertChannelProblems`, whose brief label is
+what a channel's row shows, so it always fits on one line. Its `message` says in
+full what happened and what to do, on hover and when the channel is opened.
+
 - **Discord** keeps one message per alert, laid out with
   [its components](https://docs.discord.com/developers/components/reference),
   and edits it as the alert changes and ends. An edit pings nobody. Names and

@@ -1,7 +1,11 @@
 import { Schema } from "effect"
 import type { Effect } from "effect"
 
-import type { AlertChannelType } from "@/lib/alert-channels"
+import {
+  alertChannelProblems,
+  type AlertChannelProblem,
+  type AlertChannelType,
+} from "@/lib/alert-channels"
 import type { AlertContent } from "@/lib/notifications"
 
 /** What a channel is told: an alert, and how it ended once it has. */
@@ -13,14 +17,20 @@ export interface AlertReport {
   readonly relayName: string | null
 }
 
+const problems = Object.keys(alertChannelProblems) as Array<AlertChannelProblem>
+
 /** A channel's service couldn't be reached, or refused what it was sent. */
 export class AlertChannelError extends Schema.TaggedError<AlertChannelError>()(
   "AlertChannelError",
   {
-    /** Shown to those who run Kiln, so it never quotes the address. */
+    /**
+     * What went wrong in full, and what to do about it. Shown to those who
+     * run Kiln, so it never quotes the address.
+     */
     message: Schema.String,
     /** Trying again can't work until someone changes something. */
     permanent: Schema.Boolean,
+    problem: Schema.Literals(problems),
     /** How long the service asked to be left alone. */
     retryAfterMs: Schema.optional(Schema.Number),
   }

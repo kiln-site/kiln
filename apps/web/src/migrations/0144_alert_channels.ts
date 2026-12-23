@@ -20,6 +20,7 @@ export const alertChannels: Migration = {
       address_ciphertext mediumtext NOT NULL,
       address_hash char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       last_sent_at bigint unsigned NULL,
+      problem varchar(32) CHARACTER SET ascii COLLATE ascii_bin NULL,
       failure varchar(500) NULL,
       failed_at bigint unsigned NULL,
       created_by varchar(64) COLLATE utf8mb4_bin NOT NULL,

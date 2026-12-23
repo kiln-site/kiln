@@ -17,6 +17,7 @@ import {
   readChannelUrl,
   type AddAlertChannel,
   type AddedAlertChannel,
+  type AlertChannelProblem,
   type AlertChannelType,
   type AlertChannelView,
   type ChangeAlertChannel,
@@ -62,20 +63,26 @@ export const listAlertChannelsEffect = Effect.fn("alertChannels.list")(
       ChannelRow & {
         failed_at: number | string | null
         failure: string | null
+        problem: AlertChannelProblem | null
         last_sent_at: number | string | null
         name: string
         scope: AlertScope | null
       }
     >(
       "alertChannels.list",
-      `SELECT id, type, name, scope, last_sent_at, failure, failed_at
+      `SELECT id, type, name, scope, last_sent_at, problem, failure,
+              failed_at
          FROM ${channels()} ORDER BY created_at, id`
     )
     return rows.map((row): AlertChannelView => ({
       failure:
-        row.failure === null
+        row.failure === null || row.problem === null
           ? null
-          : { at: Number(row.failed_at), message: row.failure },
+          : {
+              at: Number(row.failed_at),
+              message: row.failure,
+              problem: row.problem,
+            },
       id: row.id,
       lastSentAt: row.last_sent_at === null ? null : Number(row.last_sent_at),
       name: row.name,
@@ -187,8 +194,10 @@ const openAddress = Effect.fnUntraced(
   // Not the cause, which could quote the address.
   Effect.mapError(() =>
     AlertChannelError.make({
-      message: "Address can't be read. Add it again.",
+      message:
+        "Hearth can't decrypt this channel's address, as when its auth secret was replaced. Delete the channel and add it again.",
       permanent: true,
+      problem: "unreadable",
     })
   )
 )
@@ -209,7 +218,7 @@ export const testAlertChannelEffect = Effect.fn("alertChannels.test")(
       })
     yield* openAddress(row).pipe(
       Effect.flatMap((address) => alertConnector(row.type).test(address)),
-      Effect.tapError((error) => recordFailure(id, error.message))
+      Effect.tapError((error) => recordFailure(id, error))
     )
     yield* recordSent(id)
   }
@@ -404,7 +413,7 @@ const deliverTo = Effect.fnUntraced(function* (
         "kiln.alert.id": row.alert_id,
       })
     )
-    yield* recordFailure(channel.id, failure.message)
+    yield* recordFailure(channel.id, failure)
     // What's wrong with one message needn't be wrong with the next, but what
     // the service can't take now it can't take from any of them.
     if (yield* retryLater(row, failure)) return
@@ -519,20 +528,22 @@ const recordSent = Effect.fnUntraced(function* (id: string) {
   yield* database.execute(
     "alertChannels.sent",
     `UPDATE ${channels()}
-        SET last_sent_at = ?, failure = NULL, failed_at = NULL WHERE id = ?`,
+        SET last_sent_at = ?, problem = NULL, failure = NULL, failed_at = NULL
+      WHERE id = ?`,
     [yield* Clock.currentTimeMillis, id]
   )
 })
 
 const recordFailure = Effect.fnUntraced(function* (
   id: string,
-  message: string
+  { message, problem }: AlertChannelError
 ) {
   const database = yield* Database
   yield* database.execute(
     "alertChannels.failed",
-    `UPDATE ${channels()} SET failure = ?, failed_at = ? WHERE id = ?`,
-    [message.slice(0, 500), yield* Clock.currentTimeMillis, id]
+    `UPDATE ${channels()} SET problem = ?, failure = ?, failed_at = ?
+      WHERE id = ?`,
+    [problem, message.slice(0, 500), yield* Clock.currentTimeMillis, id]
   )
 })
 

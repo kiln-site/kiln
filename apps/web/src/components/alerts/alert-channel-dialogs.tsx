@@ -19,7 +19,12 @@ import { AlertChannelIcon } from "@/components/alerts/alert-channels-card"
 import { InfoSecretValue } from "@/components/info-page"
 import { Field } from "@/components/network/fields"
 import { ConfirmDialog } from "@/components/network/network-page"
-import { readChannelUrl, type AlertChannelView } from "@/lib/alert-channels"
+import { RelativeTime } from "@/components/relative-time"
+import {
+  alertChannelProblems,
+  readChannelUrl,
+  type AlertChannelView,
+} from "@/lib/alert-channels"
 import type { AlertScope } from "@/lib/alerts"
 import { notALoginField } from "@/lib/not-a-login-field"
 import { queryKeys } from "@/lib/query-options"
@@ -239,6 +244,7 @@ export function EditAlertChannelDialog({
   channel: AlertChannelView
   onClose: () => void
 }) {
+  const { failure } = channel
   const changed = useChannelsChanged()
   const [name, setName] = React.useState(channel.name)
   const [scope, setScope] = React.useState(channel.scope)
@@ -256,7 +262,7 @@ export function EditAlertChannelDialog({
     <Dialog open onOpenChange={(open) => !open && !pending && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Edit {channel.name}</DialogTitle>
+          <DialogTitle className="truncate">{channel.name}</DialogTitle>
           <DialogDescription>
             To send alerts somewhere else, add another channel.
           </DialogDescription>
@@ -269,6 +275,16 @@ export function EditAlertChannelDialog({
             if (name.trim() && !pending) save.mutate()
           }}
         >
+          {failure ? (
+            <div className="grid gap-0.5 border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs leading-4.5">
+              <p className="font-medium text-destructive">
+                {alertChannelProblems[failure.problem]}
+                {" · "}
+                <RelativeTime timestamp={failure.at} />
+              </p>
+              <p className="wrap-anywhere">{failure.message}</p>
+            </div>
+          ) : null}
           <ChannelName disabled={pending} value={name} onChange={setName} />
           <ChannelScope disabled={pending} value={scope} onChange={setScope} />
           <DialogFooter>

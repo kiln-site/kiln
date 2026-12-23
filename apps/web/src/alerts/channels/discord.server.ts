@@ -5,7 +5,11 @@ import {
   type AlertConnector,
   type AlertReport,
 } from "@/alerts/channels/connector"
-import { requestChannel, retryAfterMs } from "@/alerts/channels/http.server"
+import {
+  problemOf,
+  requestChannel,
+  retryAfterMs,
+} from "@/alerts/channels/http.server"
 import { discordWebhook } from "@/lib/alert-channels"
 import { alertResource } from "@/lib/alerts"
 import { kilnPublicUrl } from "@/lib/environment"
@@ -255,18 +259,24 @@ function refusal(answer: PublicHttpsAnswer) {
   const { message: reason, retry_after: seconds } = read(answer)
   if (answer.status === 429)
     return AlertChannelError.make({
-      message: "Discord asked Kiln to slow down",
+      message: "Discord is limiting how often Kiln posts. Alerts may be late.",
       permanent: false,
+      problem: "rate-limited",
       retryAfterMs: seconds ? seconds * 1_000 : retryAfterMs(answer),
     })
   if (answer.status === 401 || answer.status === 404)
     return AlertChannelError.make({
-      message: "Webhook deleted. Add a new one.",
+      message:
+        "Discord no longer has this webhook. Make a new one there, then add it as a new channel.",
       permanent: true,
+      problem: "deleted",
     })
   return AlertChannelError.make({
-    message: reason ? `Refused: ${reason}` : `Answered HTTP ${answer.status}`,
+    message: reason
+      ? `Discord refused the message: ${reason}`
+      : `Discord answered HTTP ${answer.status}.`,
     permanent: answer.status >= 400 && answer.status < 500,
+    problem: problemOf(answer),
   })
 }
 
@@ -326,6 +336,7 @@ export const discordConnector: AlertConnector<Address> = {
       return yield* AlertChannelError.make({
         message: "That isn't a Discord webhook's URL",
         permanent: true,
+        problem: "refused",
       })
     const answer = yield* requestChannel({
       method: "GET",
@@ -336,6 +347,7 @@ export const discordConnector: AlertConnector<Address> = {
         ? AlertChannelError.make({
             message: "Discord doesn't know this webhook. Copy its URL again.",
             permanent: true,
+            problem: "deleted",
           })
         : refusal(answer)
     yield* post(address, {

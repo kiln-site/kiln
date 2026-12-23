@@ -15,6 +15,21 @@ export const alertChannelLabels = {
   webhook: "Webhook",
 } satisfies Record<AlertChannelType, string>
 
+/**
+ * What can be wrong with a channel, as briefly as its row has room for. The
+ * failure's own message says the rest.
+ */
+export const alertChannelProblems = {
+  deleted: "Webhook deleted",
+  "rate-limited": "Rate limited",
+  refused: "Message refused",
+  "server-error": "Server error",
+  silent: "No answer",
+  unreachable: "Unreachable",
+  unreadable: "Address unreadable",
+} as const
+export type AlertChannelProblem = keyof typeof alertChannelProblems
+
 const discordHosts: ReadonlySet<string> = new Set([
   "discord.com",
   "discordapp.com",
@@ -89,7 +104,7 @@ export type ChangeAlertChannel = z.infer<typeof changeAlertChannelSchema>
 export interface AlertChannelView {
   id: string
   /** The newest problem sending there, until something arrives again. */
-  failure: { at: number; message: string } | null
+  failure: { at: number; message: string; problem: AlertChannelProblem } | null
   lastSentAt: number | null
   name: string
   scope: AlertScope | null

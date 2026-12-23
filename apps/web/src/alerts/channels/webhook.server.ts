@@ -8,7 +8,11 @@ import {
   type AlertConnector,
   type AlertReport,
 } from "@/alerts/channels/connector"
-import { requestChannel, retryAfterMs } from "@/alerts/channels/http.server"
+import {
+  problemOf,
+  requestChannel,
+  retryAfterMs,
+} from "@/alerts/channels/http.server"
 import { alertResource } from "@/lib/alerts"
 import { kilnPublicUrl } from "@/lib/environment"
 import { notificationHref } from "@/lib/notification-links"
@@ -61,9 +65,10 @@ const deliver = Effect.fnUntraced(function* (
   })
   if (answer.status >= 200 && answer.status < 300) return
   return yield* AlertChannelError.make({
-    message: `Answered HTTP ${answer.status}`,
+    message: `${url.hostname} answered HTTP ${answer.status}.`,
     // Gone, which is how it says it wants no more.
     permanent: answer.status === 410,
+    problem: problemOf(answer),
     retryAfterMs: retryAfterMs(answer),
   })
 })
