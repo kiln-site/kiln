@@ -44,6 +44,31 @@ project files needs repository build context. `--file` sends only the file.
   For a repository use `--repo` instead of `--file`.
 - For an existing image use `kiln apps create <relay-id> docker-image --name api --variable image=nginx:alpine --variable port=80`.
 
+## Private images
+
+Whatever an App pulls (its image, Compose services or a Dockerfile's `FROM`)
+uses the saved registry logins it is given, one for each registry.
+
+```sh
+kiln registries list
+kiln registries add ghcr.io --username octocat --relay <relay-id> --password-stdin < token.txt
+kiln apps create <relay-id> docker-image --name api \
+  --variable image=ghcr.io/owner/api:1 --registry-login <login-id>
+kiln app config <app-id> --registry-login <login-id>
+```
+
+- Reuse a listed login for the image's registry. Several can match: ask which.
+  Use `docker.io` for Docker Hub.
+- Ask for a token that can only pull. Whoever controls an App that uses a
+  login could read it. Never put it in an argument.
+- `--registry-login` on `kiln app config` replaces every login the App had.
+  Repeat it for several registries, or pass `--no-registry-logins`.
+  It applies on the next deployment.
+- Replace an expiring token with
+  `kiln registries update <login-id> --password-stdin`.
+- A saved login is not tried until an App pulls with it. After a failed pull,
+  check the login's registry, username and token scope.
+
 ## Kiln files and variable references
 
 Reuse an existing Kiln file. A Dockerfile project can deploy without one.
@@ -126,7 +151,8 @@ See [networking](networking.md).
 ## Change an existing App
 
 - `kiln app config <id>` reads saved and deployed configuration. With flags
-  it changes the image, Compose file, Dockerfile, command or health check.
+  it changes the image, Compose file, Dockerfile, command, health check or
+  [registry logins](#private-images).
   `--health-check` takes a command, or an HTTP request as `GET :3000/health`.
   Check ownership first. Change file-controlled settings in the repository.
 - `kiln app env list <id>` shows names. Pass secret values privately via

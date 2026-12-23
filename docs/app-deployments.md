@@ -190,7 +190,8 @@ An App pulls private images with the registry logins picked for it: whatever
 it deploys, its image, its Compose file's services, or its Dockerfile's `FROM`
 lines. **Infrastructure → Registries** saves logins. The form that creates an
 App picks them, and later its **Configure** dialog does, or **Registry logins**
-for an App that follows a Brick.
+for an App that follows a Brick. The CLI does the same with `kiln registries`
+and `--registry-login`.
 
 - A login is for one registry host, such as `ghcr.io`, and names the Relays
   whose Apps may use it. An App uses at most one login for each registry,

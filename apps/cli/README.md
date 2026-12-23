@@ -259,6 +259,10 @@ kiln server console <server-id> "say deploy complete"
 kiln bricks list --kind app
 kiln sources list
 kiln sources repos [<source-id>]
+kiln registries list
+kiln registries add ghcr.io --username octocat --relay <relay-id>
+kiln registries update <login-id> --password-stdin < token.txt
+kiln registries remove <login-id>
 kiln apps create <relay-id> docker-image --name web --variable image=nginx:alpine --variable port=80
 kiln apps create <relay-id> compose --name stack --file ./compose.yml
 kiln apps create <relay-id> dockerfile --name api --repo owner/api --new-database postgres
@@ -269,6 +273,7 @@ kiln app env list <app-id>
 kiln app env set <app-id> --file - < secrets.env
 kiln app env unset <app-id> OLD_FLAG
 kiln app config <app-id> --image nginx:1.27-alpine
+kiln app config <app-id> --registry-login <login-id>
 kiln app source <app-id> --repo owner/site --branch main --deploy
 kiln app kiln-file follow <app-id>
 kiln databases create <relay-id> postgres --name app-db --variable version=16

@@ -17,6 +17,7 @@ import {
   sharedVariableFlag,
   kilnDatabaseFlag,
   readText,
+  registryLoginFlag,
   variableFlag,
 } from "../inputs.js"
 import { answer, line, lines } from "../output.js"
@@ -113,6 +114,7 @@ export const createApp = Command.make(
     ),
     bind: bindFlag,
     sharedVariable: sharedVariableFlag,
+    registryLogin: registryLoginFlag,
     variable: variableFlag,
     repo: Flag.String("repo").pipe(
       Flag.withDescription(
@@ -252,6 +254,9 @@ export const createApp = Command.make(
                 ...(input.sharedVariable.length
                   ? { sharedVariables: input.sharedVariable }
                   : {}),
+                ...(input.registryLogin.length
+                  ? { registryLogins: input.registryLogin }
+                  : {}),
                 ...(Option.isSome(input.alias)
                   ? { alias: input.alias.value }
                   : {}),
@@ -334,6 +339,9 @@ export const createApp = Command.make(
               ...(input.sharedVariable.length
                 ? { sharedVariables: input.sharedVariable }
                 : {}),
+              ...(input.registryLogin.length
+                ? { registryLogins: input.registryLogin }
+                : {}),
               ...(Option.isSome(input.alias)
                 ? { alias: input.alias.value }
                 : {}),
@@ -362,6 +370,11 @@ export const createApp = Command.make(
       command:
         "kiln apps create <relay-id> docker-image --name web --variable image=nginx:alpine --variable port=80",
       description: "An image from a registry",
+    },
+    {
+      command:
+        "kiln apps create <relay-id> docker-image --name web --variable image=ghcr.io/acme/web:1 --registry-login <login-id>",
+      description: "A private image, with a login from `kiln registries list`",
     },
     {
       command:

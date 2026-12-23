@@ -121,6 +121,11 @@ import {
   CliRevoked,
   CliSftp,
   CliSourceId,
+  CliRegistryLoginChange,
+  CliRegistryLoginChanged,
+  CliRegistryLoginId,
+  CliRegistryLoginRequest,
+  CliRegistryLogins,
   CliSources,
   CliStartupRequest,
   CliUploadUrlRequest,
@@ -338,6 +343,29 @@ export class CliSourcesApi extends HttpApiGroup.make("sources").add(
     params: { id: CliSourceId },
     success: CliRepositories,
   })
+) {}
+
+/**
+ * Saved logins for private registries, which Apps are given by ID. A
+ * password is sent to be saved and never answered.
+ */
+export class CliRegistriesApi extends HttpApiGroup.make("registries").add(
+  HttpApiEndpoint.get("list", "/registry-logins", {
+    success: CliRegistryLogins,
+  }),
+  HttpApiEndpoint.post("add", "/registry-logins", {
+    payload: CliRegistryLoginRequest,
+    success: Schema.Struct({ id: CliRegistryLoginId }),
+  }).middleware(CliChanges),
+  HttpApiEndpoint.patch("update", "/registry-logins/:id", {
+    params: { id: CliRegistryLoginId },
+    payload: CliRegistryLoginChange,
+    success: CliRegistryLoginChanged,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.delete("remove", "/registry-logins/:id", {
+    params: { id: CliRegistryLoginId },
+    success: CliRegistryLoginChanged,
+  }).middleware(CliChanges)
 ) {}
 
 export class CliAppsApi extends HttpApiGroup.make("apps").add(
@@ -755,6 +783,7 @@ export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliServersApi)
   .add(CliBricksApi)
   .add(CliSourcesApi)
+  .add(CliRegistriesApi)
   .add(CliAppsApi)
   .add(CliDatabasesApi)
   .add(CliLogsApi)
