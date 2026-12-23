@@ -96,6 +96,8 @@ function problemOf(status: string): string {
   switch (status) {
     case UNANSWERED:
       return "This Relay can't reach it. It keeps trying, and sends what it missed once it can."
+    case "400":
+      return "It turned some lines away (HTTP 400), as Loki does with old ones, and with ones it already has."
     case "401":
     case "403":
       return `It refused the credentials (HTTP ${status}). Correct them and this Relay sends again what Docker still has.`
