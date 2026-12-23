@@ -1,3 +1,4 @@
+import { instanceCreatePermissions } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import { isPlatformAdmin, listUserGrantsEffect } from "@/lib/access-control"
@@ -102,7 +103,10 @@ export const readInfraRelayOptions = Effect.fn("Infra.directory.relays")(
           resourceId: relay.id,
         })
         const canCreate =
-          isPlatformAdmin(user) || permissions.has(`${kind}.create`)
+          isPlatformAdmin(user) ||
+          instanceCreatePermissions[kind].every((permission) =>
+            permissions.has(permission)
+          )
         const canRead =
           isPlatformAdmin(user) ||
           permissions.has(`${kind}.read`) ||

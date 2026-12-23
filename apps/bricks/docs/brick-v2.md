@@ -549,12 +549,10 @@ is one too long to be a Brick's.
 
 An App made from such a Brick needs no source and deploys at once. The
 file is the Brick's while the App follows it, as an image is: a revision
-replaces it, and its owner can't edit it without detaching. Installing one
-takes `app.manage` on the Relay, as writing a Compose file in an App's
-settings does, since a Compose file can bind the node's own files and
-network. A revision that would change what the App deploys (an image where
-it had a Compose file), or that stops or starts carrying the file, is
-refused: install it again to take it.
+replaces it, and its owner can't edit it without detaching. A revision that
+would change what the App deploys (an image where it had a Compose file), or
+that stops or starts carrying the file, is refused: install it again to take
+it.
 
 Following such a Brick trusts its later revisions as much as the one that
 was installed: a revision replaces the whole file, and so can change what
@@ -586,9 +584,8 @@ would take the same port on the Relay are refused. They become the App's
 published ports, which are its owner's to change from then on; a fixed
 port already in use is reported by Docker when the App deploys. A Compose
 project publishes its ports in its own file. The install form lists what
-a Brick publishes before it is installed, and installing one takes
-`app.manage` on the Relay, as publishing a port in an App's settings does,
-since a published port is reached without the proxy.
+a Brick publishes before it is installed, since a published port is reached
+without the proxy.
 
 An input can answer a port (`port: "{{ port }}"`); an optional one left
 blank means the App has no website there, or publishes nothing. Later
@@ -795,10 +792,9 @@ privileged mode or the Docker socket.
 
 An App Brick that carries a Compose file is held to none of that: a Compose
 file can bind the node's files, join its network and mount the Docker
-socket, which is the node itself however it is mounted. So installing one
-takes `app.manage` on the Relay, which is what writing that file into an App
-by hand takes, whichever catalog the Brick is in. A catalog's author decides
-what its Bricks run, and what their later revisions run: read a Compose
+socket, which is the node itself however it is mounted. So making an App,
+from any Brick in any catalog, takes `app.create` and `app.manage` on its
+Relay. A catalog's author decides what its Bricks run, and what their later revisions run: read a Compose
 Brick's file before installing it, as you would one you were handed.
 
 A custom Brick's link must use HTTPS, and one on GitHub names a branch or a

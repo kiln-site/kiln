@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 
 import {
+  instanceCreatePermissions,
   RELAY_VOLUME_NAME_MAX_LENGTH,
   appEnvironmentWith,
   appFileRootId,
@@ -76,7 +77,7 @@ export const apps: MigratedKind = {
     // Its configuration carries its secrets, and its files are read as
     // they are anywhere.
     copy: ["app.manage", "instance.files.read"],
-    create: ["app.create"],
+    create: instanceCreatePermissions.app,
     delete: "app.delete",
     deploy: "instance.deploy",
     network: "instance.network.write",
@@ -84,24 +85,14 @@ export const apps: MigratedKind = {
     networkThere: true,
   },
   // What making an App with its configuration takes on its Relay, as
-  // installing one or saving its settings does: a path on the node reaches
-  // anything there, and a file it runs or ports it publishes are made
-  // there only with the Relay's `app.manage`.
+  // saving its settings does: a path on the node reaches anything there.
   createNeeds: Effect.fnUntraced(function* (source) {
     const record = yield* loadAppConfigEffect(source.relayId, source.id)
     if (!record) return []
     const { config } = record
-    return [
-      ...(config.mounts.some((mount) => mount.source.type === "host")
-        ? (["relay.files.write"] as const)
-        : []),
-      ...(record.storageGateway ||
-      config.ports.length > 0 ||
-      config.compose.trim() !== "" ||
-      config.dockerfile.trim() !== ""
-        ? (["app.manage"] as const)
-        : []),
-    ]
+    return config.mounts.some((mount) => mount.source.type === "host")
+      ? ["relay.files.write"]
+      : []
   }),
   reserveId: (createKey) =>
     reserveInstanceIdEffect("app", `app.copy:${createKey}`),

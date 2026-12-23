@@ -1,7 +1,7 @@
 import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
 import { listTagRetention } from "./backup-tag-retention.server"
 import { matchingPolicies, readPolicies } from "@/effect/security-policies"
-import { requireRelayPermissionEffect } from "@/lib/access-control"
+import { requireRelayPermissionsEffect } from "@/lib/access-control"
 import type { PolicyScope } from "@/lib/security-policies"
 import { verifyAction } from "./policy-verification.server"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -10,9 +10,9 @@ import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 import {
+  instanceCreatePermissions,
   instanceKind,
   scopeType,
-  type AccessPermission,
   type ResourceKind,
 } from "@workspace/contracts"
 import { refuseResourcesBeingDeleted } from "@/effect/resource-deletions"
@@ -272,22 +272,16 @@ const creationDefaults = Effect.fnUntraced(function* (
   return [...new Set(policies.flatMap((p) => p.defaultTags))]
 })
 
-const createPermission = {
-  server: "instance.create",
-  app: "app.create",
-  database: "database.create",
-} as const satisfies Record<ResourceKind, AccessPermission>
-
 /** The tags a new instance there would start with, for its create form. */
 export const listCreationTags = Effect.fn("Tags.creation")(function* (
   user: AuthenticatedUser,
   where: { kind: ResourceKind; relayId: string }
 ) {
   // Only someone who may create one there learns what it would get.
-  yield* requireRelayPermissionEffect({
+  yield* requireRelayPermissionsEffect({
     user,
     relayId: where.relayId,
-    permission: createPermission[where.kind],
+    permissions: instanceCreatePermissions[where.kind],
   })
   const ids = yield* creationDefaults(user.id, {
     resourceId: "",

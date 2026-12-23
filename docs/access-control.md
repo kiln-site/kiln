@@ -126,6 +126,30 @@ other address gets a platform invitation instead. It expires after seven
 days and is accepted by token from the invited account. Kiln emails it once
 when it's made, with no retries.
 
+## What access covers
+
+A person's access is either to a whole Relay or to one instance on it. Which
+of the two a kind can have follows from what it can do to its Relay's host:
+
+| Kind        | Access to it alone          | Making one takes, on its Relay      |
+| ----------- | --------------------------- | ----------------------------------- |
+| Game server | Yes                         | `instance.create`                   |
+| Database    | Yes                         | `database.create`                   |
+| App         | No: through its Relay only  | `app.create` and `app.manage`       |
+| Tunnel      | No: through its Relays only | See [Tunnels](instances.md#tunnels) |
+
+The Relay confines a game server or a database, so either can be handed to
+someone who gets nothing else there. An App can run any container: a Compose
+file can bind the node's files or its Docker socket, and any App can run an
+image its Relay can pull. So creating and configuring Apps are always
+Relay-wide. Give them only to someone you'd trust with the Relay's host and
+every App on it. `app.create` alone makes nothing: every way of making an
+App, from Hearth, the CLI, a Brick, a group, a Kiln file or a copy, takes
+`app.manage` with it (`instanceCreatePermissions`).
+
+Owning an App gives only what [Ownership](#ownership) says, which isn't
+configuring it.
+
 ## Permissions
 
 An account's authority on a resource is the union of everything that applies
@@ -330,5 +354,4 @@ game server or database removes its grants, presets, and open invitations.
   them. Schedules keep running in the background whatever their creator's
   current access, and nothing defines who controls a schedule whose targets
   only some people can reach.
-- Apps can't be shared on their own; App permissions are Relay-wide.
 - Custom presets can't be shared across resources, only copied.

@@ -100,6 +100,9 @@ Kiln's own, replacing the mclo.gs upload game servers have now.
   alone has keeps that kind's name.
 - A grant on a Relay reaches every instance on it. A grant on one instance
   stays on it.
+- Creating and configuring an App is always Relay-wide, since an App can
+  reach its Relay's host. Game servers and databases can be granted alone.
+  See [What access covers](access-control.md#what-access-covers).
 - A Relay's own host keeps `relay.*`: its files and its shell are the
   machine's.
 
