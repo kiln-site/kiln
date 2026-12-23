@@ -16,12 +16,7 @@ import {
   ConsoleSearchControl,
   consoleToolbarClassName,
 } from "@/components/console/console-filters"
-import { ConsoleLogViewportController } from "@/components/console/console-log-viewport"
-import {
-  createConsoleStreamStore,
-  createConsoleUiStore,
-  type ConsoleUiStore,
-} from "@/components/console/console-stores"
+import { createConsoleUiStore } from "@/components/console/console-stores"
 import { ConsoleTooltip } from "@/components/console/console-tooltip"
 import {
   ConsoleRedactButton,
@@ -35,84 +30,46 @@ import {
 } from "@/components/use-mclogs-share-action"
 
 import { useDemoShare } from "~/components/demos/demo-share"
-import { demoServer, type DemoServer } from "~/components/demos/demo-server"
-import { historyLines, type StatsStore } from "~/components/demos/console-stats"
+import type { DemoServer } from "~/components/demos/demo-server"
+import type { StatsStore } from "~/components/demos/console-stats"
+import { createLogView } from "~/components/demos/log-view"
+import { LogViewport } from "~/components/demos/log-viewport"
 import { createServerLog } from "~/components/demos/server-log"
+import { trackDemoReady } from "~/lib/analytics"
 
-const historyChunk = 25_000
 const streamInterval = 700
 // How long the console streams with nobody touching it.
 const idleLimit = 2 * 60_000
 
-// Hearth's console page, reading a simulated server's output: a long history,
-// new lines while it runs, and replies to a few commands.
+// Hearth's console page, reading a simulated server's output: a million lines
+// of history, new lines while it runs, and replies to a few commands.
 export default function ConsoleView({
+  now,
   running,
   server,
   statsStore,
 }: {
+  now: number
   running: boolean
   server: DemoServer
   statsStore: StatsStore
 }) {
-  const [log] = React.useState(() => createServerLog({ historyLines }))
-  const [streamStore] = React.useState(createConsoleStreamStore)
-  const searchStartedAt = React.useRef<number | null>(null)
-  const [uiStore] = React.useState<ConsoleUiStore>(() => {
-    const store = createConsoleUiStore()
-    return {
-      ...store,
-      setQuery(query) {
-        searchStartedAt.current = performance.now()
-        store.setQuery(query)
-      },
-      setFilteredLines(lines) {
-        store.setFilteredLines(lines)
-        const startedAt = searchStartedAt.current
-        searchStartedAt.current = null
-        if (!store.getQuerySnapshot()) {
-          statsStore.set({ searchedIn: null })
-        } else if (startedAt !== null) {
-          statsStore.set({
-            matches: lines.length,
-            searchedIn: performance.now() - startedAt,
-          })
-        } else {
-          statsStore.set({ matches: lines.length })
-        }
-      },
-    }
-  })
-  const linesRef = React.useRef<Array<RelayConsoleLine>>([])
+  const [startedAt] = React.useState(() => performance.now())
+  const [log] = React.useState(() =>
+    createServerLog({ length: statsStore.get().lines, now })
+  )
+  const [view] = React.useState(() => createLogView(log))
+  const [uiStore] = React.useState(createConsoleUiStore)
   const sectionRef = React.useRef<HTMLElement>(null)
   const runningRef = React.useRef(running)
   runningRef.current = running
 
-  const publish = React.useCallback(
-    (lines: Array<RelayConsoleLine>) => {
-      linesRef.current = lines
-      statsStore.set({ lines: lines.length })
-      streamStore.setSnapshot({
-        connection: "live",
-        consoleData: {
-          instanceId: demoServer.id,
-          lifecycle: [],
-          lines,
-          truncated: false,
-        },
-        error: null,
-        fallbackRelayId: null,
-        loading: false,
-      })
-    },
-    [statsStore, streamStore]
-  )
-
   const append = React.useCallback(
     (added: Array<RelayConsoleLine>) => {
-      publish(linesRef.current.concat(added))
+      view.append(added)
+      statsStore.set({ lines: view.total(), matches: view.matches() })
     },
-    [publish]
+    [statsStore, view]
   )
 
   React.useEffect(
@@ -120,34 +77,36 @@ export default function ConsoleView({
     [append, log, server]
   )
 
-  // Writes the history in chunks so the page stays responsive meanwhile.
   React.useEffect(() => {
-    let cancelled = false
-    const startedAt = performance.now()
-    const lines: Array<RelayConsoleLine> = []
-    function writeChunk() {
-      if (cancelled) return
-      log.fill(lines, Math.min(historyChunk, historyLines - lines.length))
-      statsStore.set({ lines: lines.length })
-      if (lines.length < historyLines) {
-        window.setTimeout(writeChunk, 0)
-        return
-      }
-      publish(lines)
-      window.requestAnimationFrame(() => {
-        if (!cancelled)
-          statsStore.set({ loadedIn: performance.now() - startedAt })
+    statsStore.set({ loadedIn: performance.now() - startedAt })
+    trackDemoReady()
+    return view.dispose
+  }, [startedAt, statsStore, view])
+
+  // Searches as the filters change.
+  React.useEffect(() => {
+    let applied = uiStore.getFilterSnapshot()
+    uiStore.setFilteredLines(view.list)
+    return uiStore.subscribe(() => {
+      const filters = uiStore.getFilterSnapshot()
+      if (filters === applied) return
+      applied = filters
+      uiStore.setFilteredLines(view.list)
+      const searchedAt = performance.now()
+      const searching = filters.query.trim() !== ""
+      statsStore.set({ searchedIn: null, searching })
+      view.filter(filters, () => {
+        statsStore.set({
+          matches: view.matches(),
+          searchedIn: searching ? performance.now() - searchedAt : null,
+          searching: false,
+        })
       })
-    }
-    writeChunk()
-    return () => {
-      cancelled = true
-    }
-  }, [log, publish, statsStore])
+    })
+  }, [statsStore, uiStore, view])
 
   // New output arrives while the server runs and the console is on screen,
-  // until nobody has touched it for a while. Every line stays, so each one
-  // costs a little more to show; a page left open stops adding them. Any
+  // until nobody has touched it for a while, so a page left open rests. Any
   // interaction, scrolling back to it, or starting the server resumes it.
   const wakeRef = React.useRef<() => void>(undefined)
   React.useEffect(() => {
@@ -164,11 +123,7 @@ export default function ConsoleView({
     function tick() {
       timer = undefined
       if (performance.now() - lastActive > idleLimit) return
-      if (
-        runningRef.current &&
-        linesRef.current.length >= historyLines &&
-        !document.hidden
-      ) {
+      if (runningRef.current && !document.hidden) {
         const added = [log.next()]
         if (Math.random() < 0.35) added.push(log.next())
         append(added)
@@ -220,11 +175,7 @@ export default function ConsoleView({
           <ConsoleTimestampButton uiStore={uiStore} />
         </div>
       </div>
-      <ConsoleLogViewportController
-        active
-        streamStore={streamStore}
-        uiStore={uiStore}
-      />
+      <LogViewport uiStore={uiStore} view={view} />
       <ConsoleCommand log={log} onOutput={append} running={running} />
     </section>
   )

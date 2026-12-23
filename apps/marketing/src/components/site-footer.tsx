@@ -1,6 +1,6 @@
 import type * as React from "react"
 import { Link } from "@tanstack/react-router"
-import { DEFAULT_KILN_GIT_REPO } from "@workspace/contracts"
+import { DEFAULT_KILN_GIT_REPO } from "@workspace/contracts/git-repository"
 
 import { socialLinks } from "@/lib/social-links"
 

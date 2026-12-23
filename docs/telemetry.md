@@ -77,7 +77,7 @@ resource attributes.
 - **The installer** (`curl -fsSL https://kiln.site/install | sh`) sends
   progress events to kiln.site.
 - **kiln.site** counts downloads of the install script and copies of the
-  install command.
+  install command, and measures how quickly its pages load.
 
 ## What's sent
 
@@ -234,7 +234,10 @@ sends nothing unless `KILN_TELEMETRY_URL` names a destination.
 kiln.site counts downloads of `/install` as `marketing.install.downloads`,
 by client type (curl, wget, a browser, or other) read from the User-Agent,
 which isn't stored, and without storing IP addresses. Its cookieless, self-hosted web
-analytics counts page visits and copies of the install command.
+analytics counts page visits and copies of the install command, and measures
+how quickly pages load and respond (their web vitals: TTFB, FCP, LCP, CLS, and
+INP, and how long the home page's console takes to work). Each is tagged with
+the commit the site was built from.
 
 ## What isn't sent
 

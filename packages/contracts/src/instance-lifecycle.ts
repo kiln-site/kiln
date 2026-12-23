@@ -23,9 +23,4 @@ export type RelayInstanceLifecycleEvent = z.infer<
   typeof relayInstanceLifecycleEventSchema
 >
 
-export function relayInstanceLifecycleEventTime(
-  lifecycle: ReadonlyArray<RelayInstanceLifecycleEvent> | null | undefined,
-  state: RelayInstanceLifecycleState
-): string | null {
-  return lifecycle?.find((event) => event.state === state)?.time ?? null
-}
+export { relayInstanceLifecycleEventTime } from "./instance-lifecycle-time.js"

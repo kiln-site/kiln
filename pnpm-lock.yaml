@@ -167,6 +167,9 @@ importers:
       marked:
         specifier: ^18.4.2
         version: 18.4.2
+      postcss:
+        specifier: 8.5.35
+        version: 8.5.35
       shiki:
         specifier: ^4.6.1
         version: 4.6.1

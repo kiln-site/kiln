@@ -1,19 +1,13 @@
 import { cn } from "@workspace/ui/lib/utils"
 
 import { CopyButton } from "~/components/copy-button"
+import { track } from "~/lib/analytics"
 import { installCommand, type InstallFlag } from "~/lib/site-origin"
 import { useSiteConfig } from "~/lib/use-site-config"
 
-declare global {
-  interface Window {
-    // Umami's tracker, when the site loads it (KILN_WEB_ANALYTICS_URL).
-    umami?: { track: (event: string, data?: Record<string, string>) => void }
-  }
-}
-
 // Counts a copied command in the site's cookieless analytics, if loaded.
 function trackCopy(command: string) {
-  window.umami?.track("Copy install command", {
+  track("Copy install command", {
     page: window.location.pathname,
     command: command.endsWith("--skill")
       ? "skill"

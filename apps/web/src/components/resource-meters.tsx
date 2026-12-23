@@ -1,5 +1,4 @@
 import * as React from "react"
-import { Result } from "effect"
 import { ChevronLeft, ChevronRight } from "lucide-react"
 import type { RelayInstanceResources } from "@workspace/contracts"
 
@@ -14,6 +13,7 @@ import {
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
 
+import { attempt } from "@/lib/attempt"
 import {
   RESOURCE_HISTORY_WINDOW_MS,
   type ResourceHistoryStore,
@@ -85,10 +85,8 @@ let unsavedMetersCollapsed: boolean | undefined
 
 function readMetersCollapsed(): boolean {
   if (unsavedMetersCollapsed !== undefined) return unsavedMetersCollapsed
-  return Result.getOrElse(
-    Result.try(
-      () => window.localStorage.getItem(metersCollapsedStorageKey) === "true"
-    ),
+  return attempt(
+    () => window.localStorage.getItem(metersCollapsedStorageKey) === "true",
     () => false
   )
 }
@@ -108,12 +106,15 @@ function subscribeMetersCollapsed(listener: () => void): () => void {
 }
 
 function setMetersCollapsed(collapsed: boolean) {
-  const saved = Result.try(() => {
-    if (collapsed)
-      window.localStorage.setItem(metersCollapsedStorageKey, "true")
-    else window.localStorage.removeItem(metersCollapsedStorageKey)
-  })
-  unsavedMetersCollapsed = Result.isSuccess(saved) ? undefined : collapsed
+  unsavedMetersCollapsed = attempt<boolean | undefined>(
+    () => {
+      if (collapsed)
+        window.localStorage.setItem(metersCollapsedStorageKey, "true")
+      else window.localStorage.removeItem(metersCollapsedStorageKey)
+      return undefined
+    },
+    () => collapsed
+  )
   window.dispatchEvent(new Event(metersCollapsedChangedEvent))
 }
 

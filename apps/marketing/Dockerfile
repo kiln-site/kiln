@@ -56,6 +56,7 @@ LABEL org.opencontainers.image.source="${KILN_IMAGE_SOURCE}" \
 COPY --from=runtime-deps --chown=65532:65532 /runtime/node_modules ./node_modules
 COPY --from=build --chown=65532:65532 /source/apps/marketing/dist ./dist
 COPY --from=build --chown=65532:65532 /source/apps/marketing/scripts/serve.mjs ./scripts/serve.mjs
+COPY --from=build --chown=65532:65532 /source/apps/marketing/scripts/critical-css-page.mjs ./scripts/critical-css-page.mjs
 COPY --from=build --chown=65532:65532 /source/apps/marketing/package.runtime.json ./package.json
 
 USER 65532:65532

@@ -1,5 +1,5 @@
 import type { RelayInstance, RelayObservedState } from "@workspace/contracts"
-import { relayInstanceLifecycleEventTime } from "@workspace/contracts/instance-lifecycle"
+import { relayInstanceLifecycleEventTime } from "@workspace/contracts/instance-lifecycle-time"
 
 import type { RelayFleetSnapshot } from "@/lib/relay-fleet"
 

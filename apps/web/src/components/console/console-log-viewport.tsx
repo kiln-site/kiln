@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import type { RelayConsole, RelayConsoleLine } from "@workspace/contracts"
+import type { RelayConsole } from "@workspace/contracts"
 import { ArrowDown, LoaderCircle } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -17,11 +17,11 @@ import type {
   ConsoleUiStore,
 } from "@/components/console/console-stores"
 import { useConsoleCopy } from "@/components/console/console-copy-context"
+import { prepareConsoleLine } from "@/components/console/console-prepared-line"
 import { ConsoleTooltip } from "@/components/console/console-tooltip"
 import { ConsoleRetryButton } from "@/components/console/console-retry-button"
 import { ConsoleConnectionNotice } from "@/components/console/console-connection-notice"
 import type { ConsoleLoadTiming } from "@/lib/console-performance"
-import { redactSensitiveTextWithRanges } from "@/lib/redaction"
 
 export const ConsoleLogViewportController = React.memo(
   function ConsoleLogViewportController({
@@ -56,7 +56,7 @@ export const ConsoleLogViewportController = React.memo(
       const normalizedQuery = filters.query.trim().toLowerCase()
       const filtered: Array<ConsoleDisplayLine> = []
       for (const line of consoleData?.lines ?? []) {
-        const prepared = prepareLine(line, filters.redactSensitive)
+        const prepared = prepareConsoleLine(line, filters.redactSensitive)
         if (
           filters.levels.has(line.level) &&
           (!normalizedQuery || prepared.searchText.includes(normalizedQuery))
@@ -109,35 +109,6 @@ export const ConsoleLogViewportController = React.memo(
     )
   }
 )
-
-interface PreparedLine {
-  display: ConsoleDisplayLine
-  searchText: string
-}
-
-// Lines never change once received, so each is redacted and lowercased once
-// rather than on every keystroke and batch. Reusing the shown line also keeps
-// its row from rendering again.
-const redactedLines = new WeakMap<RelayConsoleLine, PreparedLine>()
-const plainLines = new WeakMap<RelayConsoleLine, PreparedLine>()
-
-function prepareLine(line: RelayConsoleLine, redact: boolean): PreparedLine {
-  const cache = redact ? redactedLines : plainLines
-  const cached = cache.get(line)
-  if (cached) return cached
-  const redacted = redact ? redactSensitiveTextWithRanges(line.text) : null
-  const display: ConsoleDisplayLine = redacted?.redactions.length
-    ? {
-        ...line,
-        text: redacted.text,
-        segments: undefined,
-        sensitiveTextRedactions: redacted.redactions,
-      }
-    : line
-  const prepared = { display, searchText: display.text.toLowerCase() }
-  cache.set(line, prepared)
-  return prepared
-}
 
 interface ConsoleLogViewportProps {
   active: boolean

@@ -38,7 +38,7 @@ type LineFactory = (
 // A game server that only lives in the browser. It answers power actions the
 // way a Relay does, reports resources for Hearth's own meters, and writes what
 // it does to the console. Each window on the page runs its own, by `key`.
-export function createDemoServer(key: string) {
+export function createDemoServer(key: string, now: number) {
   const random = createRandom(11)
   const history = resourceHistoryStore(
     demoServer.relayId,
@@ -47,7 +47,7 @@ export function createDemoServer(key: string) {
   let state: DemoServerState = {
     action: null,
     observedState: "running",
-    startedAt: new Date(Date.now() - (3 * 24 + 4) * 3_600_000).toISOString(),
+    startedAt: new Date(now - (3 * 24 + 4) * 3_600_000).toISOString(),
   }
   const listeners = new Set<() => void>()
   const writers = new Set<ConsoleWrite>()
@@ -94,12 +94,13 @@ export function createDemoServer(key: string) {
   }
 
   // A few minutes of history, so the meters' charts have a line at once.
-  const now = Date.now()
   const past: Array<RelayInstanceResources> = []
   for (let at = now - 5 * 60_000; at < now; at += sampleInterval) {
     past.push(sample(at))
   }
-  history.record(past, sample(now))
+  const firstSample = sample(now)
+  // The store outlives the page's rendering, so the server leaves it alone.
+  if (typeof window !== "undefined") history.record(past, firstSample)
 
   function write(lines: Array<RelayConsoleLine>) {
     for (const writer of writers) writer(lines)
@@ -143,6 +144,8 @@ export function createDemoServer(key: string) {
   }
 
   return {
+    // What the meters show in the page's HTML.
+    firstSample,
     history,
     getState: () => state,
     subscribe(listener: () => void) {

@@ -1,5 +1,4 @@
 import * as React from "react"
-import { Effect } from "effect"
 import { Check, Clock3, Copy, EyeOff, X } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -12,6 +11,7 @@ import {
 import type { ConsoleUiStore } from "@/components/console/console-stores"
 import { ConsoleTooltip } from "@/components/console/console-tooltip"
 import { WorkspaceLineWrapButton } from "@/components/workspace-line-wrap-button"
+import { copyToClipboard } from "@/lib/copy-to-clipboard"
 
 export function ConsoleSelectionControl({
   active,
@@ -177,27 +177,5 @@ export function ConsoleTimestampButton({
         <Clock3 />
       </Button>
     </ConsoleTooltip>
-  )
-}
-
-export async function copyToClipboard(value: string) {
-  await Effect.runPromise(
-    Effect.tryPromise({
-      try: () => navigator.clipboard.writeText(value),
-      catch: (cause) => cause,
-    }).pipe(
-      Effect.catch(() =>
-        Effect.sync(() => {
-          const textarea = document.createElement("textarea")
-          textarea.value = value
-          textarea.style.position = "fixed"
-          textarea.style.opacity = "0"
-          document.body.append(textarea)
-          textarea.select()
-          document.execCommand("copy")
-          textarea.remove()
-        })
-      )
-    )
   )
 }

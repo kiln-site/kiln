@@ -6,15 +6,15 @@ import {
   RelayKindIcon,
   ServerKindIcon,
 } from "@/components/instance-kind-icon"
+import { withStyles } from "~/lib/styles-ready"
 
 const RelayWalkthrough = lazy(async () => {
-  const [{ Walkthrough }, { addRelay }] = await Promise.all([
-    import("./walkthrough"),
-    import("./add-relay"),
-  ])
+  const [{ Walkthrough }, { addRelay }] = await withStyles(() =>
+    Promise.all([import("./walkthrough"), import("./add-relay")])
+  )
   return { default: () => <Walkthrough scene={addRelay} /> }
 })
-const CatalogWalkthrough = lazy(() => import("./catalog"))
+const CatalogWalkthrough = lazy(() => withStyles(() => import("./catalog")))
 
 const tours = [
   {
