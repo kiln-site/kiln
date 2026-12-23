@@ -32,7 +32,7 @@ export const AlertRow = React.memo(function AlertRow({
       to={notificationHref(alert, platformAdmin) ?? "/notifications"}
       className={cn(
         "group flex min-w-0 items-center gap-3 text-[0.8125rem] transition-colors hover:bg-muted/50 focus-visible:bg-muted/50",
-        compact ? "px-3 py-2" : "px-4 py-3"
+        compact ? "h-13 px-3" : "h-15 px-4"
       )}
     >
       <span

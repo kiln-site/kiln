@@ -32,6 +32,30 @@ const alertScopes = {
   "schedule.failed": "instance",
 } satisfies Record<AlertKind, AlertScope>
 
+/**
+ * `critical` is something that doesn't work now. A `warning` needs someone too,
+ * but what runs goes on running.
+ */
+export type AlertSeverity = "critical" | "warning"
+
+const alertSeverities = {
+  "instance.backup-failed": "warning",
+  "instance.deploy-failed": "warning",
+  "instance.unhealthy": "critical",
+  "instance.unreachable": "critical",
+  "kiln.backup-cleanup-failed": "warning",
+  "kiln.backup-failed": "warning",
+  "kiln.unreachable": "critical",
+  "kiln.update-failed": "warning",
+  "relay.disk-low": "warning",
+  "relay.memory-low": "warning",
+  "relay.offline": "critical",
+  "schedule.failed": "warning",
+} satisfies Record<AlertKind, AlertSeverity>
+
+export const alertSeverity = (kind: AlertKind): AlertSeverity =>
+  alertSeverities[kind]
+
 export function alertScope(alert: AlertContent | AlertSubject): AlertScope {
   return alert.kind === "schedule.failed" && alert.kiln
     ? "kiln"

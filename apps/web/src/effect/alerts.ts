@@ -5,6 +5,11 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect, Option } from "effect"
 
 import type { AlertCondition } from "@/alerts/decisions"
+import {
+  queueAlertChange,
+  queueEndedAlerts,
+  queueOpenedAlert,
+} from "@/effect/alert-channels"
 import { Database } from "@/effect/database"
 import {
   decodeNotificationContent,
@@ -37,6 +42,7 @@ import {
   type NotificationContent,
 } from "@/lib/notifications"
 import { isPlatformAdmin } from "@/lib/permissions"
+import { wakePollingWorker } from "@/lib/polling-worker"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import {
   notificationAudienceEffect,
@@ -53,8 +59,12 @@ interface AlertRow extends RowDataPacket {
 
 const sourceKey = (alertId: string) => `alert:${alertId}`
 
-/** Has every open tab that shows alerts load them again. */
+/**
+ * Has every open tab that shows alerts load them again, and channels sent
+ * what's queued for them. Call it once the change is committed.
+ */
 export function publishAlertChange() {
+  wakePollingWorker("Alerts.deliver")
   publishRealtimeChange({
     audience: { kind: "authenticated" },
     topics: ["alerts"],
@@ -133,11 +143,12 @@ export const openAlertEffect = Effect.fn("alerts.open")(function* (
   const told = yield* database.transaction("alerts.open", (tx) =>
     Effect.gen(function* () {
       const opened = yield* tx.execute(
-        `INSERT INTO ${databaseTable("alert")}
+        // Hearth's connections count rows found, so an `ON DUPLICATE KEY`
+        // that changed nothing would look as if it had opened another.
+        `INSERT IGNORE INTO ${databaseTable("alert")}
            (id, alert_key, open_key, scope, kind, relay_id, resource_id,
             content, opened_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE id = id`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           alertId,
           key,
@@ -151,6 +162,7 @@ export const openAlertEffect = Effect.fn("alerts.open")(function* (
         ]
       )
       if (opened.affectedRows !== 1) return 0
+      yield* queueOpenedAlert(tx, content, toldBy ?? [])
       return yield* notifyUsersEffect(wanted, sourceKey(alertId), content, {
         actorUserId,
       })
@@ -162,16 +174,30 @@ export const openAlertEffect = Effect.fn("alerts.open")(function* (
 
 /** Keeps what an open alert says current, without making it news. */
 export const updateAlertEffect = Effect.fn("alerts.update")(function* (
-  alertId: string,
+  alert: AlertContent,
   subject: AlertSubject
 ) {
+  const { alertId, openedAt, resolvedAt } = alert
+  const scope = alertScope(subject)
   const { kind: _kind, ...data } = subject
   const database = yield* Database
-  yield* database.execute(
-    "alerts.update",
-    `UPDATE ${databaseTable("alert")} SET content = ?, scope = ?
-      WHERE id = ?`,
-    [JSON.stringify(data), alertScope(subject), alertId]
+  yield* database.transaction("alerts.update", (tx) =>
+    Effect.gen(function* () {
+      yield* tx.execute(
+        `UPDATE ${databaseTable("alert")} SET content = ?, scope = ?
+          WHERE id = ?`,
+        [JSON.stringify(data), scope, alertId]
+      )
+      // As a schedule that now runs elsewhere: what it says from here on isn't
+      // for channels that only get the other scope's.
+      if (scope !== alertScope(alert))
+        yield* queueEndedAlerts(tx, [alertId], scope)
+      yield* queueAlertChange(
+        tx,
+        { ...subject, alertId, openedAt, resolvedAt },
+        null
+      )
+    })
   )
   publishAlertChange()
 })
@@ -216,6 +242,11 @@ export const endAlertEffect = Effect.fn("alerts.end")(function* (
             SET open_key = NULL, resolved_at = ?
           WHERE id = ? AND open_key IS NOT NULL`,
         [resolvedAt, alert.alertId]
+      )
+      yield* queueAlertChange(
+        tx,
+        { ...alert, resolvedAt },
+        recovered ? "recovered" : "ended"
       )
       const replaced = yield* Effect.filter(hears, (userId) =>
         replaceNotificationEffect(
@@ -458,6 +489,10 @@ export const deleteAlertsEffect = Effect.fn("alerts.delete")(function* (
       >(`SELECT id, kind FROM ${table} WHERE ${where} FOR UPDATE`, values)
       if (!rows.length) return null
       yield* tx.execute(`DELETE FROM ${table} WHERE ${where}`, values)
+      yield* queueEndedAlerts(
+        tx,
+        rows.map(({ id }) => id)
+      )
       return yield* Effect.forEach(
         [...new Set(rows.map(({ kind }) => kind))],
         (kind) =>

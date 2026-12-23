@@ -252,7 +252,7 @@ export const NotificationRow = React.memo(function NotificationRow({
       <a
         href={`/notifications/${notification.id}`}
         aria-label={title}
-        title={title}
+        title={detail ? `${title}\n${detail}` : title}
         className="absolute inset-0 focus-visible:outline-none"
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey) return

@@ -249,7 +249,12 @@ export const automationDestinations = [
 
 export const monitoringDestinations = [
   { icon: Activity, label: "Uptime", to: "/monitoring/uptime" },
-  { icon: Siren, label: "Alerts", to: "/monitoring/alerts" },
+  {
+    icon: Siren,
+    keywords: ["channels", "discord", "webhook"],
+    label: "Alerts",
+    to: "/monitoring/alerts",
+  },
   {
     icon: SlidersHorizontal,
     label: "Settings",

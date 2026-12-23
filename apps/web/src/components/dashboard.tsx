@@ -352,8 +352,8 @@ const DashboardAlerts = React.memo(function DashboardAlerts() {
           ))}
         </dd>
       ) : (
-        <dd className="py-4 text-[0.8125rem] text-muted-foreground">
-          {alerts ? "Nothing is wrong." : <Skeleton className="h-5" />}
+        <dd className="flex h-13 items-center text-[0.8125rem] text-muted-foreground">
+          {alerts ? "Nothing is wrong." : <Skeleton className="h-8 w-full" />}
         </dd>
       )}
     </InfoRailCard>

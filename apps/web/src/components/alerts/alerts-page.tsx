@@ -7,6 +7,7 @@ import { Button } from "@workspace/ui/components/button"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { AlertChannelsCard } from "@/components/alerts/alert-channels-card"
 import { AlertRow } from "@/components/alerts/alert-row"
 import { InfoSection, InfoSectionLink } from "@/components/info-page"
 import { alertScope, openAlertLimit, type AlertScope } from "@/lib/alerts"
@@ -77,53 +78,68 @@ export function AlertsPage({ scope }: { scope: AlertScope | undefined }) {
         ) : null}
         <InfoSectionLink to="/settings/notifications" className="ml-auto">
           <Settings2 />
-          What you hear about
+          Notification settings
         </InfoSectionLink>
       </div>
-      <InfoSection
-        title="Open"
-        icon={<Siren />}
-        content="flush"
-        status={
-          shown?.length ? (
-            <span className="text-xs text-destructive tabular-nums">
-              {atMost(shown.length)}
-            </span>
-          ) : null
-        }
+      <div
+        className={cn(
+          "grid gap-4",
+          platformAdmin && "lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start"
+        )}
       >
-        <AlertList
-          alerts={shown}
-          empty={
-            <>
-              <CircleCheck className="size-4 text-emerald-400 light:text-emerald-700" />
-              Nothing is wrong.
-            </>
-          }
-          failed={open.isError}
-          platformAdmin={platformAdmin}
-        />
-      </InfoSection>
-      <InfoSection title="Resolved" icon={<History />} content="flush">
-        <AlertList
-          alerts={history}
-          empty="Alerts that are over stay here for 90 days."
-          failed={resolved.isError}
-          platformAdmin={platformAdmin}
-        />
-        {resolved.hasNextPage ? (
-          <div className="flex justify-center border-t p-3">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={resolved.isFetchingNextPage}
-              onClick={() => void resolved.fetchNextPage()}
-            >
-              Show older
-            </Button>
+        <div className="grid min-w-0 gap-4">
+          <InfoSection
+            title="Open"
+            icon={<Siren />}
+            content="flush"
+            status={
+              shown?.length ? (
+                <span className="text-xs text-destructive tabular-nums">
+                  {atMost(shown.length)}
+                </span>
+              ) : null
+            }
+          >
+            <AlertList
+              alerts={shown}
+              empty={
+                <>
+                  <CircleCheck className="size-4 text-emerald-400 light:text-emerald-700" />
+                  Nothing is wrong.
+                </>
+              }
+              failed={open.isError}
+              platformAdmin={platformAdmin}
+            />
+          </InfoSection>
+          <InfoSection title="Resolved" icon={<History />} content="flush">
+            <AlertList
+              alerts={history}
+              empty="Nothing in the last 90 days."
+              failed={resolved.isError}
+              platformAdmin={platformAdmin}
+            />
+            {resolved.hasNextPage ? (
+              <div className="flex justify-center border-t p-3">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={resolved.isFetchingNextPage}
+                  onClick={() => void resolved.fetchNextPage()}
+                >
+                  Show older
+                </Button>
+              </div>
+            ) : null}
+          </InfoSection>
+        </div>
+        {/* Where they're sent for everyone is up to those who run Kiln. */}
+        {platformAdmin ? (
+          <div className="min-w-0">
+            <AlertChannelsCard />
           </div>
         ) : null}
-      </InfoSection>
+      </div>
     </div>
   )
 }
@@ -141,15 +157,17 @@ function AlertList({
 }) {
   if (!alerts)
     return failed ? (
-      <p className="px-4 py-6 text-sm text-muted-foreground">
+      <p className="flex h-15 items-center px-4 text-sm text-muted-foreground">
         Could not load alerts.
       </p>
     ) : (
-      <Skeleton className="m-4 h-8" />
+      <div className="flex h-15 items-center px-4">
+        <Skeleton className="h-8 w-full" />
+      </div>
     )
   if (!alerts.length)
     return (
-      <p className="flex items-center gap-2 px-4 py-6 text-sm text-muted-foreground">
+      <p className="flex h-15 items-center gap-2 px-4 text-sm text-muted-foreground">
         {empty}
       </p>
     )

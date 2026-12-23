@@ -58,16 +58,13 @@ function withArticle(label: string) {
   return `${/^[AEIOU]/.test(label) ? "an" : "a"} ${label}`
 }
 
-// "Shop - Its health check fails: HTTP 500".
-function named({
-  detail,
-  resource,
-}: Extract<AlertContent, { resource: NotificationResource }>) {
-  return detail ? `${resource.name} - ${detail}` : resource.name
+// "Shop · HTTP 502", without what isn't there.
+function parts(...values: ReadonlyArray<string | null | undefined>) {
+  return values.filter(Boolean).join(" · ") || null
 }
 
-// Titles say what happened to whose thing, short enough for a phone's lock
-// screen; the detail names it.
+// Titles say what happened, short enough for a phone's lock screen; the detail
+// says to what, then why.
 export function notificationTitle(content: NotificationContent): string {
   switch (content.kind) {
     case "kiln.release":
@@ -75,67 +72,65 @@ export function notificationTitle(content: NotificationContent): string {
     case "kiln.updated":
       return "Kiln updated"
     case "kiln.backup-overdue":
-      return "Kiln isn't backed up off its machine"
+      return "Kiln backup overdue"
     case "access.invited": {
-      const type = resourceTypeLabels[content.resource.type]
+      const type = withArticle(resourceTypeLabels[content.resource.type])
       switch (content.outcome) {
         case undefined:
-          return `You've been invited to ${withArticle(type)}`
+          return `You're invited to ${type}`
         case "accepted":
-          return `You joined ${withArticle(type)}`
+          return `You joined ${type}`
         case "declined":
-          return "You declined an invite"
+          return "Invite declined"
         case "cancelled":
-          return "Your invite was cancelled"
+          return "Invite cancelled"
         case "expired":
-          return "Your invite expired"
+          return "Invite expired"
       }
     }
     case "access.removed":
-      return "Your access was removed"
+      return "Access removed"
     case "resource.disk-limit": {
       const type = resourceTypeLabels[content.resource.type]
       // Apps stop at their limit; databases keep running.
       return content.resource.type === "app"
-        ? `Your ${type} was stopped at its disk limit`
-        : `Your ${type} is over its disk limit`
+        ? `${type} stopped at its disk limit`
+        : `${type} over its disk limit`
     }
     case "instance.image-update":
       return "Image update available"
     case "instance.brick-update":
       return `${content.brickName} Brick update`
     case "app.deployed": {
-      if (content.status === "failed") return "Deployment failed"
+      if (content.status === "failed") return "App deployment failed"
       const times = (content.count ?? 1) > 1 ? ` ${content.count} times` : ""
       return content.update ? `App updated${times}` : `App deployed${times}`
     }
     case "security.report":
       return content.count === 1
-        ? "1 new vulnerability found"
-        : `${content.count} new vulnerabilities found`
+        ? "1 new vulnerability"
+        : `${content.count} new vulnerabilities`
     case "instance.unhealthy": {
       const type = resourceTypeLabels[content.resource.type]
-      if (content.resolvedAt !== null) return `Your ${type} recovered`
-      return content.state === "down"
-        ? `Your ${type} is down`
-        : `Your ${type} is unhealthy`
+      if (content.resolvedAt !== null) return `${type} recovered`
+      return content.state === "down" ? `${type} down` : `${type} unhealthy`
     }
-    case "instance.unreachable":
+    case "instance.unreachable": {
+      const type = resourceTypeLabels[content.resource.type]
       return content.resolvedAt === null
-        ? `Your ${resourceTypeLabels[content.resource.type]} can't be reached`
-        : `Your ${resourceTypeLabels[content.resource.type]} can be reached again`
+        ? `${type} unreachable`
+        : `${type} reachable again`
+    }
     case "relay.offline":
-      return content.resolvedAt === null
-        ? "Your Relay is offline"
-        : "Your Relay is back online"
+      return content.resolvedAt === null ? "Relay offline" : "Relay back online"
     case "relay.disk-low":
       return content.resolvedAt === null
-        ? "Your Relay is low on disk space"
-        : "Your Relay has enough disk space again"
+        ? "Relay low on disk space"
+        : "Relay disk space recovered"
     case "relay.memory-low":
       return content.resolvedAt === null
-        ? "Your Relay is low on memory"
-        : "Your Relay has enough memory again"
+        ? "Relay low on memory"
+        : "Relay memory recovered"
     case "kiln.unreachable":
       if (content.resolvedAt !== null) return "Kiln works again"
       return kilnOutageTitles[content.state]
@@ -148,23 +143,21 @@ export function notificationTitle(content: NotificationContent): string {
         ? "Kiln backup failed"
         : "Volume backup failed"
     case "kiln.backup-cleanup-failed":
-      return "Old backups can't be deleted"
+      return "Backup cleanup stuck"
     case "instance.deploy-failed":
       return `${resourceTypeLabels[content.resource.type]} deployment failed`
     case "instance.backup-failed":
       return `${resourceTypeLabels[content.resource.type]} backup failed`
     case "resource.migration": {
-      const action = content.mode === "migrate" ? "move" : "copy"
       const what = migratedTitles[content.source.type]
+      const moved = content.mode === "migrate"
       switch (content.outcome) {
         case "completed":
-          return content.mode === "migrate"
-            ? `Your ${what} was moved`
-            : `Your ${what} was duplicated`
+          return `${what} ${moved ? "moved" : "duplicated"}`
         case "failed":
-          return `Your ${what} couldn't ${action}`
+          return `${what} ${moved ? "move" : "copy"} failed`
         case "cancelled":
-          return `Your ${what} ${action} was cancelled`
+          return `${what} ${moved ? "move" : "copy"} cancelled`
       }
     }
   }
@@ -207,9 +200,9 @@ export function alertTitle(alert: AlertContent): {
       }
     case "kiln.update-failed":
       return {
-        detail,
+        detail: parts(kilnReleaseLabel(alert.version), detail),
         subject,
-        title: `Update to ${kilnReleaseLabel(alert.version)} failed`,
+        title: "Update failed",
       }
     case "kiln.backup-failed":
       return {
@@ -218,7 +211,43 @@ export function alertTitle(alert: AlertContent): {
         title: "Backup failed",
       }
     case "kiln.backup-cleanup-failed":
-      return { detail, subject, title: "Backup cleanup is stuck" }
+      return { detail, subject, title: "Backup cleanup stuck" }
+  }
+}
+
+/** An alert, or that it's fixed, as one sentence that stands on its own. */
+export function alertHeadline(alert: AlertContent, recovered: boolean): string {
+  const { subject } = alertTitle(alert)
+  switch (alert.kind) {
+    case "instance.unhealthy":
+      if (alert.state === "down")
+        return `${subject} is ${recovered ? "back up" : "down"}`
+      return `${subject} is ${recovered ? "healthy again" : "unhealthy"}`
+    case "instance.unreachable":
+      return `${subject} is ${recovered ? "reachable again" : "unreachable"}`
+    case "instance.deploy-failed":
+      return `${subject}'s deployment ${recovered ? "is fixed" : "failed"}`
+    case "instance.backup-failed":
+    case "kiln.backup-failed":
+      return `${subject}'s backup ${recovered ? "works again" : "failed"}`
+    case "relay.offline":
+      return `${subject} is ${recovered ? "back online" : "offline"}`
+    case "relay.disk-low":
+      return recovered
+        ? `${subject} has disk space again`
+        : `${subject} is low on disk space`
+    case "relay.memory-low":
+      return recovered
+        ? `${subject} has memory again`
+        : `${subject} is low on memory`
+    case "schedule.failed":
+      return `${subject} ${recovered ? "works again" : "failed"}`
+    case "kiln.unreachable":
+      return recovered ? "Kiln works again" : kilnOutageTitles[alert.state]
+    case "kiln.update-failed":
+      return `${subject}'s update ${recovered ? "is fixed" : "failed"}`
+    case "kiln.backup-cleanup-failed":
+      return `${subject}'s backup cleanup ${recovered ? "works again" : "is stuck"}`
   }
 }
 
@@ -229,70 +258,100 @@ export function notificationDetail(
     case "kiln.release":
       return releaseName(content.name, content.version)
     case "kiln.updated":
-      return `${releaseName(content.previousName, content.previousVersion)} to ${releaseName(content.name, content.version)} · ${updatedParts(content)}`
+      return parts(
+        releaseName(content.name, content.version),
+        updatedParts(content)
+      )
     case "kiln.backup-overdue":
       return content.lastAt === null
-        ? "No backup could restore it on a new machine"
-        : "Its last one is more than 3 days old"
+        ? "None is stored off its machine"
+        : "The last one is over 3 days old"
     case "access.invited":
-      return `${content.resource.name} - ${
-        content.outcome === undefined ? "by" : "from"
-      } ${content.actorName}`
+      return parts(
+        content.resource.name,
+        `${content.outcome === undefined ? "by" : "from"} ${content.actorName}`
+      )
     case "access.removed":
-      return `${content.resource.name} - by ${content.actorName}`
+      return parts(content.resource.name, `by ${content.actorName}`)
     case "resource.disk-limit":
-      return `${content.resource.name} - ${formatBytes(content.usedBytes)} of ${formatBytes(content.limitBytes)}`
+      return parts(
+        content.resource.name,
+        `${formatBytes(content.usedBytes)} of ${formatBytes(content.limitBytes)}`
+      )
     case "instance.image-update":
-      return `${content.resource.name} - ${content.image}`
+      return parts(content.resource.name, content.image)
     case "instance.brick-update":
-      return `${content.resource.name} · Revision ${content.revision}`
+      return parts(content.resource.name, `Revision ${content.revision}`)
     case "app.deployed": {
       const { count = 1, failures, resource } = content
-      if (failures && count > 1)
-        return `${resource.name} - ${failures} of ${count} failed`
-      return resource.name
+      return parts(
+        resource.name,
+        failures && count > 1 ? `${failures} of ${count} failed` : null
+      )
     }
     case "security.report": {
-      // "Up to critical in Survival and 2 more, 1 exploited".
+      // "Up to critical · Survival and 2 more · 1 exploited".
       const { count, knownExploited, resources, severity } = content
       const label = securitySeverityLabels[severity]
       const others = resources.length - 1
-      const where = `${resources[0]?.name ?? ""}${others ? ` and ${others} more` : ""}`
-      const exploited = !knownExploited
-        ? ""
-        : count === 1
-          ? ", exploited"
-          : `, ${knownExploited} exploited`
-      return `${count === 1 ? label : `Up to ${label.toLowerCase()}`} in ${where}${exploited}`
+      return parts(
+        count === 1 ? label : `Up to ${label.toLowerCase()}`,
+        `${resources[0]?.name ?? ""}${others ? ` and ${others} more` : ""}`,
+        !knownExploited
+          ? null
+          : count === 1
+            ? "exploited"
+            : `${knownExploited} exploited`
+      )
     }
     case "instance.unhealthy":
     case "instance.unreachable":
     case "relay.offline":
     case "relay.disk-low":
     case "relay.memory-low":
-      return content.resolvedAt === null
-        ? named(content)
-        : `${content.resource.name} - after ${formatElapsed(content.resolvedAt - content.openedAt)}`
+      return parts(
+        content.resource.name,
+        content.resolvedAt === null
+          ? content.detail
+          : `after ${formatElapsed(content.resolvedAt - content.openedAt)}`
+      )
     case "instance.deploy-failed":
     case "instance.backup-failed":
     case "kiln.backup-cleanup-failed":
-      return named(content)
+      return parts(content.resource.name, content.detail)
     case "kiln.unreachable":
       return content.resolvedAt === null
-        ? `${content.seenBy} - ${content.detail}`
-        : `After ${formatElapsed(content.resolvedAt - content.openedAt)} - ${content.detail}`
+        ? parts(content.seenBy, content.detail)
+        : parts(
+            `after ${formatElapsed(content.resolvedAt - content.openedAt)}`,
+            content.detail
+          )
     case "kiln.update-failed":
-      return `${content.resource?.name ?? "Hearth"} - ${kilnReleaseLabel(content.version)}${content.detail ? `: ${content.detail}` : ""}`
+      return parts(
+        content.resource?.name,
+        kilnReleaseLabel(content.version),
+        content.detail
+      )
     case "kiln.backup-failed":
+      return parts(
+        content.target === "kiln" ? null : content.name,
+        content.detail
+      )
     case "schedule.failed":
-      return content.detail
-        ? `${content.name} - ${content.detail}`
-        : content.name
-    case "resource.migration":
-      return content.outcome === "failed"
-        ? `${content.source.name} - ${content.error ?? "The copy stopped"}`
-        : content.sourceDeleting && !content.sourceDeleted
-          ? `${content.source.name} to ${content.destination.name} - the old one is deleted after its final backup`
-          : `${content.source.name} to ${content.destination.name}`
+      return parts(content.name, content.detail)
+    case "resource.migration": {
+      const { destination, error, outcome, source } = content
+      if (outcome === "failed")
+        return parts(source.name, error ?? "The copy stopped")
+      return parts(
+        // A move usually keeps its name.
+        source.name === destination.name
+          ? source.name
+          : `${source.name} to ${destination.name}`,
+        content.sourceDeleting && !content.sourceDeleted
+          ? "the old one is deleted after a backup"
+          : null
+      )
+    }
   }
 }

@@ -1,4 +1,4 @@
-import { get } from "node:https"
+import { get, request as httpsRequest } from "node:https"
 import type { IncomingHttpHeaders } from "node:http"
 import { isIP } from "node:net"
 
@@ -52,20 +52,8 @@ function request(
   },
   redirects: number
 ): Promise<PublicHttpsResponse> {
-  if (url.protocol !== "https:") {
-    return Promise.reject(new Error("Only HTTPS addresses can be fetched"))
-  }
-  if (url.username || url.password) {
-    return Promise.reject(
-      new Error("Addresses with credentials can't be fetched")
-    )
-  }
-  const literal = url.hostname.replace(/^\[|\]$/gu, "")
-  if (isIP(literal) !== 0 && !isPublicRemoteAddress(literal)) {
-    return Promise.reject(
-      new Error("That address is private or reserved, so Kiln won't fetch it")
-    )
-  }
+  const refused = refusedAddress(url)
+  if (refused) return Promise.reject(new Error(refused))
   const signal = AbortSignal.any([
     ...(options.signal ? [options.signal] : []),
     AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
@@ -124,7 +112,9 @@ function request(
               response.destroy(new Error(tooLarge(options.maxBytes)))
               return
             }
-            chunks.push(chunk.subarray(0, chunk.byteLength - (size - options.maxBytes)))
+            chunks.push(
+              chunk.subarray(0, chunk.byteLength - (size - options.maxBytes))
+            )
             response.destroy()
             resolve({
               body: Buffer.concat(chunks),
@@ -146,6 +136,88 @@ function request(
       }
     )
     call.once("error", reject)
+  })
+}
+
+// Why Hearth won't open an address, before a name in it is looked up.
+function refusedAddress(url: URL): string | null {
+  if (url.protocol !== "https:") return "Only HTTPS addresses can be opened"
+  if (url.username || url.password)
+    return "Addresses with credentials can't be opened"
+  const literal = url.hostname.replace(/^\[|\]$/gu, "")
+  return isIP(literal) !== 0 && !isPublicRemoteAddress(literal)
+    ? "That address is private or reserved, so Kiln won't open it"
+    : null
+}
+
+export interface PublicHttpsRequest {
+  /** JSON, unless the headers say otherwise. */
+  readonly body?: string | Uint8Array
+  readonly headers?: Readonly<Record<string, string>>
+  readonly method: "GET" | "PATCH" | "POST"
+  readonly url: URL
+}
+
+export interface PublicHttpsAnswer {
+  /** Its first 64 KiB. */
+  readonly body: string
+  readonly headers: IncomingHttpHeaders
+  readonly status: number
+}
+
+const MAX_ANSWER_BYTES = 64 * 1024
+
+/**
+ * Sends one request to a public HTTPS address someone gave Hearth, such as a
+ * webhook, answering whatever its status. As `fetchPublicHttps`, it never
+ * reaches a private or reserved address; it follows no redirects.
+ */
+export function sendPublicHttps(
+  { body, headers, method, url }: PublicHttpsRequest,
+  signal: AbortSignal
+): Promise<PublicHttpsAnswer> {
+  const refused = refusedAddress(url)
+  if (refused) return Promise.reject(new Error(refused))
+  return new Promise((resolve, reject) => {
+    const call = httpsRequest(
+      url,
+      {
+        headers: {
+          "User-Agent": "Kiln (+https://kiln.site)",
+          ...(body !== undefined && {
+            "Content-Length": String(Buffer.byteLength(body)),
+            "Content-Type": "application/json",
+          }),
+          ...headers,
+        },
+        lookup: secureRemoteLookup,
+        method,
+        signal,
+      },
+      (response) => {
+        const chunks: Array<Buffer> = []
+        let size = 0
+        const answer = () =>
+          resolve({
+            body: Buffer.concat(chunks)
+              .subarray(0, MAX_ANSWER_BYTES)
+              .toString("utf8"),
+            headers: response.headers,
+            status: response.statusCode ?? 0,
+          })
+        response.on("data", (chunk: Buffer) => {
+          chunks.push(chunk)
+          size += chunk.byteLength
+          if (size < MAX_ANSWER_BYTES) return
+          answer()
+          response.destroy()
+        })
+        response.once("end", answer)
+        response.once("error", reject)
+      }
+    )
+    call.once("error", reject)
+    call.end(body)
   })
 }
 

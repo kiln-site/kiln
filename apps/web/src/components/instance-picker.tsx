@@ -10,6 +10,7 @@ import { Link } from "@tanstack/react-router"
 import {
   UserRound,
   ArrowRight,
+  AtSign,
   Bolt,
   Check,
   Cloud,
@@ -165,6 +166,7 @@ const kindPresentation: Record<
   action: { Icon: Bolt, label: "Action", plural: "actions" },
   endpoint: { Icon: Cloud, label: "Endpoint", plural: "endpoints" },
   account: { Icon: UserRound, label: "Account", plural: "accounts" },
+  mention: { Icon: AtSign, label: "Mention", plural: "mentions" },
   tag: { Icon: Tag, label: "Tag", plural: "tags" },
   variable: { Icon: Variable, label: "Variable", plural: "variables" },
   volume: { Icon: VolumeKindIcon, label: "Volume", plural: "volumes" },

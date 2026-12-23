@@ -121,3 +121,79 @@ Hearth finds and sends all of these, so it can't say itself that it's down.
 
 **Monitoring → Alerts** lists the open and the ended ones, everything each
 person can see. Those who can see a Relay can look at the two scopes apart.
+
+## Channels
+
+A **channel** hears of alerts on behalf of whoever is there: a Discord channel,
+or any address that takes a webhook. Platform administrators add them beside
+the list, and each hears of every alert or only one scope's. Preferences are a
+person's own, so none of them apply. `toldBy` does: a channel told of an alert
+isn't told of another it explains. One still waiting to be sent explains
+nothing yet: better both than neither.
+
+A channel is added from one pasted address. Its service is known from the
+address, and Hearth says hello there before saving it, so a channel that's
+saved has been reached. The address is a secret: it is stored encrypted, never
+shown again, and never quoted in an error or a log.
+
+What a channel should hear is a row in `alert_delivery`, written in the same
+transaction that opens, changes, ends or deletes the alert, and holding what the
+alert said. One worker, `Alerts.deliver`, sends what's due:
+
+- A row that changes while it's being sent stays due (`revision`).
+- One that fails is tried again for about a day and a half, and holds up only
+  its own channel. One the service refuses for good isn't. The channel shows why
+  until something gets through.
+- A new alert is tried at once even so, unless the service asked for quiet
+  (`quiet_until`), at most a day.
+- An address that's gone (`deleted`) is sent nothing until a test gets through.
+- A channel hears only of its own scope. When that changes, or an alert's does,
+  as when its schedule is given other targets, what it was told and no longer
+  gets ends there, saying only what was last said (`told`).
+- Each channel gets a few of its rows sent in a pass, so a slow service with
+  many to hear doesn't keep others waiting.
+- An alert that's over before a channel heard of it is never sent.
+- A new channel isn't told of what was already open.
+- An outage of Kiln's own, recorded once it's back, isn't sent.
+
+It can send twice when Hearth stops between a service taking a message and the
+row saying so.
+
+A **connector** (`AlertConnector`, `apps/web/src/alerts/channels`) is all that's
+particular to a service. To add one: name its type in `alertChannelTypes` and
+recognize its address in `readChannelUrl` (`lib/alert-channels.ts`), then add its
+connector to `connectors.server.ts`. One that can change a message it sent gives
+`revise`; otherwise only an alert opening and ending are sent, each on its own.
+
+A Discord channel can **mention** roles and people, chosen for each severity
+(`alertSeverity`, `lib/alerts.ts`): `critical` for what doesn't work now,
+`warning` for the rest. Only a new message mentions them. A webhook can't look up
+names, so people paste an ID once and name it. Kiln keeps it (`alert_mention`)
+for every channel to choose from (`alert_channel_mention`), and deleting it
+removes it from them all. A test shows whom the IDs belong to without notifying
+them.
+
+A failure names its `problem`, one of `alertChannelProblems`, whose brief label is
+what a channel's row shows, so it always fits on one line. Its `message` says in
+full what happened and what to do, on hover and when the channel is opened.
+
+- **Discord** keeps one message per alert, laid out with
+  [its components](https://docs.discord.com/developers/components/reference),
+  and edits it as the alert changes and ends. An edit pings nobody. Discord's
+  notifications say nothing of what components do, only "Sent an image", so a
+  message is posted as words (`send`), which they show, and made a card at once
+  (`revise`). If that fails, only that is tried again. Names and
+  errors are escaped and can mention no one. A card shows the instance's own
+  icon, or its kind's when it has none or only an SVG or ICO, which Discord can't
+  show. Cards are as wide as their longest line, so each has a blank one, longer
+  than the rest is allowed to be, and all come out alike. Discord refuses a link button
+  to a host without a dot, such as `http://kiln:3000`, so then the same links
+  are sent as text.
+- **Webhook** posts signed JSON as
+  [Standard Webhooks](https://www.standardwebhooks.com) describes. People build
+  on what it sends, which the
+  [public guide](../apps/marketing/content/notifications.md) documents, so only
+  add to it. It reaches public HTTPS addresses only, like everything Hearth
+  opens for someone (`lib/public-https.server.ts`). One that checks signatures
+  refuses the hello, as it doesn't have the secret yet, so it's added anyway and
+  shows that failure until something gets through.

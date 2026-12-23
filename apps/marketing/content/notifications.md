@@ -58,6 +58,58 @@ Use this if all of Kiln is on one machine, or to hear by email, text or phone ca
 
 The page shows whether the heartbeat arrives. If you run the monitor yourself, keep it off Kiln's machine, or they go down together.
 
+## Send alerts to Discord
+
+Platform admins can post alerts to a Discord channel. Everyone there sees them, whatever their access in Kiln:
+
+1. In Discord, open **Edit Channel → Integrations → Webhooks**, select **New Webhook**, then **Copy Webhook URL**.
+2. In Kiln, open **Monitoring → Alerts**, select **Add channel** and paste it.
+
+Kiln posts a hello to show it works. Each alert is then one message, which Kiln edits when the alert is over, so the channel always shows what's still wrong. Discord doesn't notify anyone of an edit.
+
+To send only some alerts, choose **Instances** or **Kiln** under **Alerts**. **Send test** in a channel's menu posts another message. If Discord stops accepting them, the channel shows why.
+
+### Mention roles and people
+
+Open the channel in Kiln and choose whom to mention under **Mentions**:
+
+- **Critical**: an instance is down, unhealthy or unreachable, or a Relay is offline.
+- **Warning**: everything else, such as a failed deployment or backup, or a Relay low on disk space.
+
+Pick roles and people you saved before, or paste a new one's ID and name it. To get an ID, turn on **User Settings → Advanced → Developer Mode** in Discord, then right-click the role or person and copy it. **Edit** renames or deletes a saved one, in every channel. **Send test** names everyone you added without notifying them.
+
+## Send alerts to a webhook
+
+Paste any other HTTPS address in **Add channel** and Kiln posts alerts there as JSON. It has to be reachable from the internet: Kiln refuses private addresses.
+
+```json
+{
+  "type": "alert.opened",
+  "timestamp": "2026-12-23T09:21:00.000Z",
+  "data": {
+    "id": "5f0c6f0e-7b0b-4d57-9c39-0d5a3f1f2a11",
+    "kind": "instance.unhealthy",
+    "severity": "critical",
+    "subject": "Storefront",
+    "title": "Down",
+    "detail": "Exited with code 137",
+    "outcome": null,
+    "resource": { "id": "k3v9x2m7q1ab", "kind": "app", "name": "Storefront" },
+    "relay": { "id": "858b9c261d59", "name": "Frankfurt" },
+    "openedAt": "2026-12-23T09:21:00.000Z",
+    "resolvedAt": null,
+    "url": "https://kiln.example.com/app/k3v9x2m7q1ab"
+  }
+}
+```
+
+- `type` is `alert.opened`, then `alert.resolved` for the same `data.id` once it's over. `webhook.test` is sent when you add the channel or select **Send test**.
+- `severity` is `critical` or `warning`, as for Discord's mentions.
+- `outcome` is `recovered`, or `ended` when it no longer applies, such as after you stop or delete the instance.
+- `resource` and `relay` are `null` when the alert isn't about one.
+
+Requests are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can verify them with the signing secret Kiln shows once, when you add the channel. A service that already checks signatures refuses the first message: set the secret there, then select **Send test**. Answer with any `2xx` status within 15 seconds. Kiln tries again for about a day and a half, with the same `webhook-id`, and stops sending alerts there if you answer `410`, until a **Send test** gets through.
+
 ## Read the inbox
 
 Open the bell for recent events. Expand grouped updates to act on individual instances. A successful deployment can clear an earlier failure. Look in **Deployments** or **Activity** for the full history. Invitations and results of moves or copies always reach the inbox.

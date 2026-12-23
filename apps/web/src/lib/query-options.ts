@@ -162,6 +162,7 @@ import {
 } from "@/server/infra-directory"
 import { alertPageSize, type AlertScope } from "@/lib/alerts"
 import { getUptime, getUptimePreferences } from "@/server/uptime"
+import { getAlertChannels } from "@/server/alert-channels"
 import { getAlerts } from "@/server/alerts"
 import {
   getAppDeployments,
@@ -209,6 +210,7 @@ export const queryKeys = {
     list: ["uptime", "list"] as const,
     preferences: ["uptime", "preferences"] as const,
   },
+  alertChannels: ["alert-channels"] as const,
   alerts: {
     all: ["alerts"] as const,
     open: ["alerts", "open"] as const,
@@ -2052,6 +2054,15 @@ export function resolvedAlertsQueryOptions(scope: AlertScope | undefined) {
     initialPageParam: undefined as
       | { alertId: string; openedAt: number }
       | undefined,
+    staleTime: Infinity,
+  })
+}
+
+/** Where alerts are sent for everyone, for those who run Kiln. */
+export function alertChannelsQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.alertChannels,
+    queryFn: () => getAlertChannels(),
     staleTime: Infinity,
   })
 }
