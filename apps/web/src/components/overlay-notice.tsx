@@ -54,6 +54,8 @@ export function OverlayNotice({
             type="button"
             aria-label="Dismiss"
             className="pointer-events-auto relative -mr-1 ml-0.5 shrink-0 text-current/60 after:absolute after:-inset-2 hover:text-current"
+            // Keeps the keyboard in the terminal under it.
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               setDismissed(true)
               onDismiss?.()

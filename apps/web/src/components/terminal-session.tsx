@@ -123,7 +123,7 @@ interface TerminalSessionInfo {
 const CLAIM_DEBOUNCE_MS = 150
 const RECONNECT_MAX_DELAY_MS = 5_000
 
-// A session notice stays up this long unless dismissed sooner.
+// A session notice stays up this long unless closed sooner.
 const NOTICE_VISIBLE_MS = 10_000
 // How long a tab that took over from another says it's now the active one.
 const ACTIVATED_VISIBLE_MS = 2_500
@@ -216,11 +216,7 @@ export function TerminalSession({
     )
     return () => window.clearTimeout(timer)
   }, [activated])
-  React.useEffect(() => {
-    if (!notice) return
-    const timer = window.setTimeout(() => setNotice(null), NOTICE_VISIBLE_MS)
-    return () => window.clearTimeout(timer)
-  }, [notice])
+  const dismissNotice = React.useCallback(() => setNotice(null), [])
 
   return (
     <section
@@ -282,7 +278,7 @@ export function TerminalSession({
           noun={backend.noun}
           notice={notice}
           status={status}
-          onDismissNotice={() => setNotice(null)}
+          onDismissNotice={dismissNotice}
         />
         <TerminalOverlay
           noun={backend.noun}
@@ -477,8 +473,26 @@ function TerminalNotice({
   }
   if (!notice) return null
   return (
+    <NewSessionNotice noun={noun} notice={notice} onDismiss={onDismissNotice} />
+  )
+}
+
+// Its time runs only while it shows, not while another notice is up instead.
+function NewSessionNotice({
+  noun,
+  notice,
+  onDismiss,
+}: {
+  noun: string
+  notice: SessionNotice
+  onDismiss: () => void
+}) {
+  React.useEffect(() => {
+    const timer = window.setTimeout(onDismiss, NOTICE_VISIBLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [notice, onDismiss])
+  return (
     <OverlayNotice
-      key="session"
       // Another tab may be about to take control of the new session.
       delayMs={500}
       icon={noticeIcon}
@@ -488,7 +502,7 @@ function TerminalNotice({
           : endedLabel(notice.ended, noun)
       }`}
       tone="info"
-      onDismiss={onDismissNotice}
+      onDismiss={onDismiss}
     />
   )
 }
@@ -993,7 +1007,9 @@ class TerminalConnection {
 
   #showControl() {
     const control: TerminalControl =
-      this.#claim && this.#takingOver ? "claiming" : this.#reported
+      this.#claim && (this.#takingOver || this.#reported === "other")
+        ? "claiming"
+        : this.#reported
     if (control === this.#shownControl) return
     this.#shownControl = control
     this.#events.onControl(control)
