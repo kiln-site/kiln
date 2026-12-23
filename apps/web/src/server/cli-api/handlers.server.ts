@@ -260,7 +260,6 @@ import {
 import { relayCapacityFor } from "@/server/relay-capacity.server"
 import {
   appRegistryLoginsFor,
-  changeAppRegistryLogins,
   createRegistryLogin,
   deleteRegistryLogin,
   listRegistryLoginsFor,
@@ -1703,24 +1702,12 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
               }),
         })
         // A health check removed is named as one left undefined, which the
-        // save spreads over the one saved. Its logins are saved with the
-        // rest, so a refusal of either changes neither; alone, they leave
-        // the rest of its configuration out of it.
-        const { registryLogins } = payload
-        if (registryLogins === undefined) {
-          yield* operationFor(changeAppConfig, { ...app, config })
-        } else if (Object.keys(config).length === 0) {
-          yield* operationFor(changeAppRegistryLogins, {
-            ...app,
-            registryLogins,
-          })
-        } else {
-          yield* operationFor(changeAppConfig, {
-            ...app,
-            config,
-            registryLogins,
-          })
-        }
+        // save spreads over the one saved.
+        yield* operationFor(changeAppConfig, {
+          ...app,
+          config,
+          registryLogins: payload.registryLogins,
+        })
         return appConfigAnswer(yield* appConfigShown(app))
       }).pipe(refusals)
     )

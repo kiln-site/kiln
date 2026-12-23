@@ -837,8 +837,8 @@ a change of username takes a password with it. Changing and deleting answer
 
 Both App creation endpoints take `registryLogins`, the IDs of the logins the
 App pulls with. `PATCH /instances/:id/config` takes it too, replacing the ones
-it uses: alone as `app.registryLogins.update`, and beside other settings in
-the same save, so a refusal of either changes neither. The configuration answers `registryLogins` as null to a caller who
+it uses in the same save as the rest (`app.config.update`), so a refusal of
+either changes neither. The configuration answers `registryLogins` as null to a caller who
 can't configure the App. The CLI never picks a login by itself, as the form
 does for a typed image.
 

@@ -4,6 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
+import { Database } from "@/effect/database"
 import { InstanceDirectory } from "@/effect/instance-ids"
 import {
   createAppRecordEffect,
@@ -12,9 +13,9 @@ import {
 import {
   listAppRegistryLoginsEffect,
   openAppRegistryLoginsEffect,
-  saveAppRegistryLoginsEffect,
 } from "@/effect/registry-logins"
 import { disposeAppRuntime } from "@/effect/runtime"
+import { databaseTable } from "@/lib/database-config"
 import { askCliApi, insertCliCredential } from "@/test/cli-api"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
@@ -97,7 +98,11 @@ describeMysql("registry logins over the CLI API", () => {
           })
           assert.strictEqual(saved.status, 200, saved.text)
           const id = String(saved.body?.id)
-          yield* saveAppRegistryLoginsEffect(relayId, app, [id])
+          yield* askCliApi(`/instances/${app}/config`, {
+            body: { registryLogins: [id] },
+            method: "PATCH",
+            token,
+          })
           const renamed = yield* askCliApi(`/registry-logins/${id}`, {
             body: { name: "Packages" },
             method: "PATCH",
@@ -190,6 +195,17 @@ describeMysql("registry logins over the CLI API", () => {
             runs: { image: "ghcr.io/acme/site:1" },
           })
           assert.strictEqual(both.status, 200, both.text)
+          assert.deepStrictEqual(yield* used(app), [id])
+
+          // A paused Relay's Apps can't be shown after, so nothing is saved.
+          const database = yield* Database
+          yield* database.execute(
+            "pause",
+            `UPDATE ${databaseTable("relay")} SET enabled = 0 WHERE id = ?`,
+            [relayId]
+          )
+          const paused = yield* configure(app, { registryLogins: [] })
+          assert.notStrictEqual(paused.status, 200, paused.text)
           assert.deepStrictEqual(yield* used(app), [id])
         })
     )
