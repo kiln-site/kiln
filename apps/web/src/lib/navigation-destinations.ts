@@ -1,5 +1,6 @@
 import type { ComponentType } from "react"
 import {
+  Activity,
   Bell,
   CalendarDays,
   CircleUserRound,
@@ -230,7 +231,13 @@ export const automationDestinations = [
 >
 
 export const monitoringDestinations = [
+  { icon: Activity, label: "Uptime", to: "/monitoring/uptime" },
   { icon: Siren, label: "Alerts", to: "/monitoring/alerts" },
+  {
+    icon: SlidersHorizontal,
+    label: "Settings",
+    to: "/monitoring/settings",
+  },
 ] as const
 
 export const backupDestinations = [
@@ -1043,7 +1050,7 @@ export function firstAccessibleAppHref(
   if (infrastructure) return infrastructure.to
   if (canAccessAutomations(capabilities)) return "/automations/schedules"
   if (canAccessBackups(capabilities)) return "/backups/runs"
-  if (canAccessMonitoring(capabilities)) return "/monitoring/alerts"
+  if (canAccessMonitoring(capabilities)) return "/monitoring/uptime"
   if (canAccessActivity(capabilities)) return "/activity"
   if (canAccessAccessManagement(capabilities)) return "/access"
   return "/settings/account"

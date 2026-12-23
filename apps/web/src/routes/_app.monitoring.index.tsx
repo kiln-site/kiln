@@ -2,6 +2,6 @@ import { createFileRoute, redirect } from "@tanstack/react-router"
 
 export const Route = createFileRoute("/_app/monitoring/")({
   beforeLoad: () => {
-    throw redirect({ to: "/monitoring/alerts", replace: true })
+    throw redirect({ to: "/monitoring/uptime", replace: true })
   },
 })

@@ -198,6 +198,11 @@ const operationActivity: Readonly<
     label: () => "Changed an App’s configuration",
     type: "server",
   },
+  "app.uptime.update": {
+    configuration: true,
+    label: () => "Changed how an App’s uptime is checked",
+    type: "server",
+  },
   "app.mounts.change": {
     configuration: true,
     label: () => "Changed what an App mounts",

@@ -37,9 +37,9 @@ import {
   type PersistedRelay,
 } from "@/lib/relay-registry"
 import {
+  checkedUrl,
   uptimeDefaults,
   uptimeTiming,
-  type UptimeSettings,
   type UptimeVantage,
 } from "@/lib/uptime"
 import {
@@ -140,11 +140,6 @@ function routeUrl({
     `https://${hostname}${path ?? ""}`
   )
   return url.success && hostname.length <= 253 ? url.data : null
-}
-
-/** The address to ask for, with the path someone chose. */
-function checkedUrl(url: string, settings: UptimeSettings): string {
-  return settings.path === null ? url : new URL(settings.path, url).href
 }
 
 /**

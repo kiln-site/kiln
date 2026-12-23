@@ -24,6 +24,7 @@ import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { invalidateRelayRuntimeQueries } from "@/components/relay/relay-actions"
+import { RelayUptimeToggle } from "@/components/relay/relay-uptime-toggle"
 import { queryKeys } from "@/lib/query-options"
 import { pairingFeedbackFrom } from "@/lib/relay-pairing-errors"
 import type { PersistedRelay } from "@/lib/relay-registry"
@@ -124,6 +125,7 @@ function PairingLinkForm({ onDone }: { onDone: () => void }) {
     preview: Awaited<ReturnType<typeof previewRelayPairing>>
   } | null>(null)
   const [installation, setInstallation] = React.useState<"keep" | "use">("keep")
+  const [uptimeChecks, setUptimeChecks] = React.useState(true)
   const addMutation = useMutation({
     mutationFn: addRelay,
     onSuccess: async ({ relay }) => {
@@ -170,7 +172,11 @@ function PairingLinkForm({ onDone }: { onDone: () => void }) {
             return
           }
           const { installationWarning, relay } = await addMutation.mutateAsync({
-            data: { installation, pairingUri: reviewedPairing.pairingUri },
+            data: {
+              installation,
+              pairingUri: reviewedPairing.pairingUri,
+              uptimeChecks,
+            },
           })
           const repaired = reviewedPairing.preview.mode === "repair"
           showToast({
@@ -217,6 +223,13 @@ function PairingLinkForm({ onDone }: { onDone: () => void }) {
             preview={preview}
             onChange={setInstallation}
           />
+          {preview.mode === "add" ? (
+            <RelayUptimeToggle
+              checked={uptimeChecks}
+              disabled={pending}
+              onChange={setUptimeChecks}
+            />
+          ) : null}
         </>
       ) : (
         <Field label="Pairing link" htmlFor="relay-pairing-uri">

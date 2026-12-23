@@ -21,6 +21,7 @@ import {
   InstallationChoice,
 } from "@/components/relay/add-relay-dialog"
 import { invalidateRelayRuntimeQueries } from "@/components/relay/relay-actions"
+import { RelayUptimeToggle } from "@/components/relay/relay-uptime-toggle"
 import { useCopyFeedback } from "@/components/workspace-header"
 import { queryKeys } from "@/lib/query-options"
 import {
@@ -283,6 +284,9 @@ function JoinReview({
 }) {
   const announcement = view.announcement
   const [name, setName] = React.useState(view.intent?.name ?? "")
+  const [uptimeChecks, setUptimeChecks] = React.useState(
+    view.intent?.uptimeChecks ?? true
+  )
   const reviewed = view.observedInstallation ?? announcement?.installation
   const differs =
     reviewed?.id != null &&
@@ -305,6 +309,7 @@ function JoinReview({
           installation,
           joinId: view.id,
           name: name.trim() || null,
+          uptimeChecks,
         },
       }),
     onSuccess: onConfirmed,
@@ -368,6 +373,14 @@ function JoinReview({
           onChange={setInstallation}
         />
       ) : null}
+
+      {existing ? null : (
+        <RelayUptimeToggle
+          checked={uptimeChecks}
+          disabled={locked}
+          onChange={setUptimeChecks}
+        />
+      )}
 
       {holder ? (
         <div className="flex items-start gap-3 border border-amber-400/25 bg-amber-400/8 px-3 py-2.5">

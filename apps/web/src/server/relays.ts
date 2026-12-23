@@ -13,6 +13,7 @@ import { z } from "zod"
 import { promiseEffect } from "@/effect/promise"
 import {
   attachRelayOwnersEffect,
+  kilnOwnedEffect,
   type RelayOwnerFields,
 } from "@/effect/relay-owners"
 import { isPlatformAdmin, isRelayCreator } from "@/lib/access-control"
@@ -49,7 +50,11 @@ import {
 import { removeRelayThenCleanup } from "@/server/relay-removal"
 import { managedRelays } from "@/server/relay-snapshots.server"
 
-export type ManagedRelay = PersistedRelay & RelayOwnerFields
+export type ManagedRelay = PersistedRelay &
+  RelayOwnerFields & {
+    /** Whether the viewer may have it check other people's Apps. */
+    canPoolUptime: boolean
+  }
 
 const relayIdSchema = z.object({
   id: relayFingerprintSchema,
@@ -185,7 +190,16 @@ function attachRelayOwners(
 ): Promise<Array<ManagedRelay>> {
   return runAppEffect(
     "relays.owners.attach",
-    attachRelayOwnersEffect(relays, includeOwnerDetails)
+    Effect.gen(function* () {
+      const owned = yield* attachRelayOwnersEffect(relays, includeOwnerDetails)
+      const kilnOwned = includeOwnerDetails
+        ? yield* kilnOwnedEffect()
+        : () => false
+      return owned.map((relay) => ({
+        ...relay,
+        canPoolUptime: kilnOwned(relay),
+      }))
+    })
   )
 }
 

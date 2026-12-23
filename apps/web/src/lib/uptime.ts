@@ -90,6 +90,11 @@ export function uptimeTiming(
   }
 }
 
+/** The address to ask for, with the path someone chose. */
+export function checkedUrl(url: string, { path }: UptimeSettings): string {
+  return path === null ? url : new URL(path, url).href
+}
+
 /** What one Relay saw in the newest check. */
 export interface UptimeVantage {
   detail: string | null
@@ -170,4 +175,9 @@ export function uptimeShare(
 export function formatUptimeShare(share: number): string {
   if (share === 1) return "100%"
   return `${(Math.floor(share * 10_000) / 100).toFixed(2)}%`
+}
+
+/** A latency kept in whole milliseconds. */
+export function formatLatency(milliseconds: number): string {
+  return milliseconds < 1 ? "<1 ms" : `${milliseconds} ms`
 }

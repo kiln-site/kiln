@@ -47,6 +47,7 @@ import {
 } from "@/components/info-page"
 import { InstanceGroupRailCard } from "@/components/instance-groups/group-rail-card"
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
+import { AppUptimeCard } from "@/components/monitoring/app-uptime-card"
 import { OwnerCard } from "@/components/owner-card"
 import { RelativeTime } from "@/components/relative-time"
 import {
@@ -129,6 +130,7 @@ export function AppInfoRail({ app }: { app: App }) {
         instance={groupInstance}
       />
       <AppOwner appId={app.id} relayId={app.relayId} />
+      <AppUptimeCard appId={app.id} />
       <AppDeploymentCard app={app} />
       <ResourceNotificationsCard
         kinds={

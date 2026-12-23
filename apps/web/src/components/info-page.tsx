@@ -308,24 +308,69 @@ export function InfoDetails({
 
 // An info icon that opens an explanation, for labels rather than values.
 export function InfoHint({
+  align = "end",
   children,
   label,
+  openOnHover = false,
   title,
 }: {
+  align?: "end" | "start"
   children: React.ReactNode
   // What the icon explains, for screen readers: "About this proxy mode".
   label: string
+  // Also show it while a mouse is over the icon. A click keeps it open.
+  openOnHover?: boolean
   title: string
 }) {
+  const [open, setOpen] = React.useState<"hover" | "pinned" | null>(null)
+  // Whether focus may move, which hovering mustn't take from a field.
+  const pinned = React.useRef(false)
+  const closing = React.useRef<number | undefined>(undefined)
+  React.useEffect(() => () => window.clearTimeout(closing.current), [])
+  const show = (next: "hover" | "pinned" | null) => {
+    window.clearTimeout(closing.current)
+    if (next) pinned.current = next === "pinned"
+    setOpen(next)
+  }
+  const enter = (event: React.PointerEvent) => {
+    if (openOnHover && event.pointerType === "mouse") show(open ?? "hover")
+  }
+  // Late enough to cross the gap between the icon and the explanation.
+  const leave = (event: React.PointerEvent) => {
+    if (open === "hover" && event.pointerType === "mouse")
+      closing.current = window.setTimeout(() => show(null), 120)
+  }
+  const keepFocus = (event: Event) => {
+    if (!pinned.current) event.preventDefault()
+  }
   return (
-    <Popover>
+    <Popover
+      open={open !== null}
+      onOpenChange={(next) => show(next ? "pinned" : null)}
+    >
       <PopoverTrigger
         aria-label={label}
+        onPointerEnter={enter}
+        onPointerLeave={leave}
+        onClick={(event) => {
+          if (open !== "hover") return
+          event.preventDefault()
+          show("pinned")
+        }}
         className="grid size-5 shrink-0 place-items-center text-muted-foreground/70 transition-colors outline-none hover:text-primary-ink focus-visible:text-primary-ink data-[state=open]:text-primary-ink light:text-muted-foreground/85"
       >
         <Info className="size-3.5" />
       </PopoverTrigger>
-      <InfoDetailsContent title={title}>{children}</InfoDetailsContent>
+      <InfoDetailsContent
+        align={align}
+        title={title}
+        onPointerEnter={enter}
+        onPointerLeave={leave}
+        onOpenAutoFocus={keepFocus}
+        onCloseAutoFocus={keepFocus}
+      >
+        {children}
+      </InfoDetailsContent>
     </Popover>
   )
 }
@@ -333,12 +378,18 @@ export function InfoHint({
 export function InfoDetailsContent({
   children,
   title,
-}: {
-  children: React.ReactNode
+  ...props
+}: Omit<React.ComponentProps<typeof PopoverContent>, "className" | "title"> & {
   title: string
 }) {
   return (
-    <PopoverContent align="end" sideOffset={8} className="w-80 text-xs">
+    <PopoverContent
+      align="end"
+      collisionPadding={16}
+      sideOffset={8}
+      className="w-80 text-xs"
+      {...props}
+    >
       <p className="font-semibold text-foreground">{title}</p>
       <div className="mt-2 flex flex-col gap-2 leading-relaxed text-muted-foreground">
         {children}

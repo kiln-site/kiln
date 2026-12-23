@@ -147,7 +147,7 @@ import {
   getServerNavigation,
 } from "@/server/infra-directory"
 import { alertPageSize, type AlertScope } from "@/lib/alerts"
-import { getUptime } from "@/server/uptime"
+import { getUptime, getUptimePreferences } from "@/server/uptime"
 import { getAlerts } from "@/server/alerts"
 import {
   getAppDeployments,
@@ -193,6 +193,7 @@ export const queryKeys = {
     all: ["uptime"] as const,
     instance: (id: string) => ["uptime", "instance", id] as const,
     list: ["uptime", "list"] as const,
+    preferences: ["uptime", "preferences"] as const,
   },
   alerts: {
     all: ["alerts"] as const,
@@ -1903,6 +1904,15 @@ export function uptimeQueryOptions() {
     queryFn: () => getUptime({ data: {} }),
     refetchInterval: uptimeRefreshMs,
     staleTime: uptimeRefreshMs,
+  })
+}
+
+/** How the signed-in person wants the Apps they own checked. */
+export function uptimePreferencesQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.uptime.preferences,
+    queryFn: () => getUptimePreferences(),
+    staleTime: Infinity,
   })
 }
 

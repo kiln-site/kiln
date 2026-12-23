@@ -76,6 +76,10 @@ import {
   Field,
 } from "@/components/relay/add-relay-dialog"
 import {
+  RelayUptimePoolToggle,
+  RelayUptimeToggle,
+} from "@/components/relay/relay-uptime-toggle"
+import {
   RelayDeleteButton,
   RelayPauseButton,
   RelayPauseDialog,
@@ -192,6 +196,8 @@ interface RelayEditView {
   id: string
   name: string
   port: number
+  uptimeChecks: boolean
+  uptimePool: boolean
   useTls: boolean
 }
 
@@ -368,6 +374,8 @@ const RelayDialogHost = React.memo(function RelayDialogHost({
             id: relay.id,
             name: relay.name,
             port: relay.port,
+            uptimeChecks: relay.uptimeChecks,
+            uptimePool: relay.uptimePool,
             useTls: relay.useTls,
           }
         : null
@@ -948,6 +956,17 @@ export function EditRelayDialog({
   const queryClient = useQueryClient()
   const [pending, setPending] = React.useState(false)
   const [feedback, setFeedback] = React.useState<string | null>(null)
+  // Null until it's changed here: someone else can change it meanwhile, which
+  // saving the rest mustn't undo.
+  const [checksEdit, setChecksEdit] = React.useState<boolean | null>(null)
+  const [poolEdit, setPoolEdit] = React.useState<boolean | null>(null)
+  const uptimeChecks = checksEdit ?? relay.uptimeChecks
+  const uptimePool = poolEdit ?? relay.uptimePool
+  const { data: canPoolUptime = false } = useQuery({
+    ...relaysQueryOptions(),
+    select: (relays) =>
+      relays.find(({ id }) => id === relay.id)?.canPoolUptime ?? false,
+  })
   const updateConnection = useMutation({
     mutationFn: updateRelay,
     onSuccess: async (updatedRelay) => {
@@ -993,21 +1012,15 @@ export function EditRelayDialog({
       )
       return
     }
-    const proxy = relay.enabled
-      ? queryClient.getQueryData(relayProxyQueryOptions(relay.id).queryKey)
-      : undefined
-    if (relay.enabled && !proxy) {
-      setFeedback("Proxy configuration is still loading. Try again shortly.")
-      return
-    }
-    const parsedProxy =
-      relay.enabled && proxy
-        ? relayProxySettingsSchema.safeParse({
-            acmeEmail: String(form.get("acmeEmail") ?? "").trim() || null,
-            mode: relayProxyMode(form.get("mode")),
-            traefikImage: form.get("traefikImage"),
-          })
-        : null
+    // Not there while the Relay is paused or can't be asked, when the rest can
+    // still be changed.
+    const parsedProxy = form.has("traefikImage")
+      ? relayProxySettingsSchema.safeParse({
+          acmeEmail: String(form.get("acmeEmail") ?? "").trim() || null,
+          mode: relayProxyMode(form.get("mode")),
+          traefikImage: form.get("traefikImage"),
+        })
+      : null
     if (parsedProxy && !parsedProxy.success) {
       setFeedback(
         parsedProxy.error.issues[0]?.message ?? "Enter valid proxy settings"
@@ -1028,6 +1041,10 @@ export function EditRelayDialog({
             data: {
               id: relay.id,
               ...parsedConnection.data,
+              ...(uptimeChecks !== relay.uptimeChecks && { uptimeChecks }),
+              // Turning its checks off ends the sharing too.
+              ...(uptimeChecks &&
+                uptimePool !== relay.uptimePool && { uptimePool }),
             },
           })
           if (parsedProxy?.success) {
@@ -1118,6 +1135,21 @@ export function EditRelayDialog({
           <div className="border-t border-border/70 pt-4">
             <p className="type-technical-label mb-3 text-primary-ink">Proxy</p>
             <RelayProxyFields relayEnabled={relay.enabled} relayId={relay.id} />
+          </div>
+
+          <div className="space-y-2">
+            <RelayUptimeToggle
+              checked={uptimeChecks}
+              disabled={pending}
+              onChange={setChecksEdit}
+            />
+            {canPoolUptime ? (
+              <RelayUptimePoolToggle
+                checked={uptimeChecks && uptimePool}
+                disabled={pending || !uptimeChecks}
+                onChange={setPoolEdit}
+              />
+            ) : null}
           </div>
 
           {feedback ? <DialogFeedback message={feedback} /> : null}
@@ -1241,15 +1273,13 @@ const RelayEditSubmitButton = React.memo(function RelayEditSubmitButton({
   const proxy = useQuery({
     ...relayProxyQueryOptions(relayId),
     enabled: relayEnabled,
-    notifyOnChangeProps: ["data", "error", "isPending"],
+    notifyOnChangeProps: ["isPending"],
   })
 
   return (
     <Button
       type="submit"
-      disabled={
-        pending || (relayEnabled && (proxy.isPending || Boolean(proxy.error)))
-      }
+      disabled={pending || (relayEnabled && proxy.isPending)}
     >
       {pending ? <LoaderCircle className="animate-spin" /> : <Check />}
       Save changes
