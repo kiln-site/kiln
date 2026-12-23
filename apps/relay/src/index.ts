@@ -166,6 +166,7 @@ import {
   relayPlatformActionInputSchema,
   type RelayPlatformActionInput,
   RelayTunnelOpenSchema,
+  relayWorkWaitBeforeSchema,
   webRouteService,
   type ResourceType,
 } from "@workspace/contracts"
@@ -355,6 +356,7 @@ import {
 } from "./operation-plans.js"
 import { actionsForRole, relayActions } from "./permissions.js"
 import { ContainerCommands } from "./container-commands.js"
+import { RestartWait, type RestartReservation } from "./restart-wait.js"
 import { ResourcePower, type PowerAction } from "./resource-power.js"
 import type { RelayAction } from "./permissions.js"
 import { normalizeSourceCidrs } from "./source-policy.js"
@@ -637,7 +639,11 @@ const recordUpdate = operation<Effect.Effect<void, RelaySystemUpdateError>>()({
   carriesOnWhilePaused: true,
   run: ({ input }) => input,
 })
+const restartWait = new RestartWait(lanes, () => {
+  forkPromise(refreshAfterChange)
+})
 const systemUpdates = new SystemUpdateManager(config, {
+  restartWait,
   ownContainer: ownContainer(
     new DockerEngine(config.dockerSocket),
     config
@@ -665,6 +671,18 @@ const systemUpdates = new SystemUpdateManager(config, {
 // Set once a restart of the Relay or its host is under way, so a second
 // request in the moment before the Relay goes down doesn't start another.
 let restarting = false
+let restartReservation: RestartReservation | null = null
+
+// The restart didn't happen: another may begin, and work goes on.
+function restartFailed() {
+  restarting = false
+  restartReservation?.finished()
+  restartReservation = null
+}
+
+const aboutToRestart = "This Relay is about to restart. Try again after."
+const deployAfterRestart =
+  "Its Relay is about to restart. Deploy again once it has reconnected."
 
 // Reserves the restart before anything is awaited, so concurrent requests
 // can't both begin one, and releases it if the restart never begins.
@@ -680,9 +698,7 @@ const reserveRelayRestart = () =>
 // giving up, for a restart the Relay can't go without.
 function restartRelayContainer(
   container: { readonly Id: string },
-  onFailure: () => void = () => {
-    restarting = false
-  }
+  onFailure: () => void = restartFailed
 ) {
   forkRelayEffect(
     "relay.restart",
@@ -700,6 +716,57 @@ function restartRelayContainer(
     )
   )
 }
+
+// Answers Hearth at once and begins the restart after what it would cut off,
+// or for up to `waitMs`. False when there's nothing to wait for.
+function restartAfterWork(
+  what: "restart" | "hostRestart",
+  waitMs: number,
+  begin: Effect.Effect<unknown, unknown>
+): boolean {
+  if (!restartReservation || !restartWait.needed(waitMs)) return false
+  forkRelayEffect(
+    "relay.restart.wait",
+    restartReservation.wait(what, waitMs).pipe(
+      Effect.andThen(begin),
+      Effect.catch((cause) =>
+        Effect.sync(() => {
+          restartFailed()
+          reportRelayError(cause, { operation: "relay.restart.wait" })
+        })
+      )
+    )
+  )
+  return true
+}
+
+// The host is handed its reboot and never says that it failed, so a Relay
+// still running this long after takes it that it did, and carries on.
+const hostRestartLimit = "5 minutes"
+
+const rebootHost = promiseEffect(() => hostShell.restartHost()).pipe(
+  Effect.tap(() =>
+    Effect.sync(() =>
+      forkRelayEffect(
+        "relay.host.restart.watch",
+        Effect.sleep(hostRestartLimit).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              restartFailed()
+              reportRelayError(new Error("The host didn't restart"), {
+                operation: "relay.host.restart",
+              })
+            })
+          )
+        )
+      )
+    )
+  )
+)
+
+// How long a request lets work finish first; none unless it says.
+const requestedWaitMs = (payload: Record<string, unknown>) =>
+  typeof payload.waitMs === "number" && payload.waitMs > 0 ? payload.waitMs : 0
 
 // Longer than Hearth keeps a trial open, so this only ends one Hearth lost
 // track of, by restarting partway through.
@@ -752,12 +819,10 @@ async function runProxyTrialStep(
       const relayContainer = await reserveRelayRestart()
       const problem = await tapPromiseError(
         () => lifecycle.commitProxyTrial(input.id),
-        () => {
-          restarting = false
-        }
+        restartFailed
       )
       if (problem) {
-        restarting = false
+        restartFailed()
         return problem
       }
       // Its saved mode and running listener now differ, so it can't stay up.
@@ -781,16 +846,16 @@ function reserveRestart<A, E>(
   return runRelayEffect(
     name,
     systemUpdates.running().pipe(
-      Effect.flatMap((updating): Effect.Effect<A, unknown, RelayStateStore> =>
-        updating
-          ? Effect.fail(new Error("Wait for this Relay's update to finish."))
-          : begin
-      ),
-      Effect.onError(() =>
-        Effect.sync(() => {
-          restarting = false
-        })
-      )
+      Effect.flatMap((updating): Effect.Effect<A, unknown, RelayStateStore> => {
+        if (updating) {
+          return Effect.fail(
+            new Error("Wait for this Relay's update to finish.")
+          )
+        }
+        restartReservation = restartWait.reserve()
+        return begin
+      }),
+      Effect.onError(() => Effect.sync(restartFailed))
     )
   )
 }
@@ -1214,6 +1279,7 @@ const provisioningManager = await runRelayEffect(
     },
     capacity: hostProvisioningCapacity(),
     lanes,
+    restartWait,
   })
 )
 const logDrain = new LogDrain(config, relayEngine, {
@@ -1266,6 +1332,7 @@ const backupManager = await runRelayEffect(
     config,
     databases,
     fences: restoreFences,
+    restartWait,
     hostDataDirectory: () => lifecycle.hostDataDirectory(),
     lanes,
     repositoryAccess: (request) =>
@@ -1339,6 +1406,7 @@ const transferPulls = new TransferPulls({
   identity: relayIdentity,
   lanes,
   resolveRoot: transferRoot,
+  restartWait,
 })
 if (cliArguments.length === 0) {
   await runRelayEffect(
@@ -2561,7 +2629,7 @@ async function relaySnapshot() {
   const health = workloadHealth.current()
   return {
     ...(health && { health: [...health] }),
-    node: { ...node, updates },
+    node: { ...node, updates, work: restartWait.work() },
     instances: retainProvisioningInstances(
       [...instancesWithProvisioning, ...provisioningById.values()],
       retained
@@ -2783,10 +2851,10 @@ async function executeControlRequest(
       return { tls: activeTls !== null }
     }
     case "relay.snapshot": {
-      // Hearth reads updates and health from the pushed snapshots and keeps
-      // them from browsers; this read is passed on as is.
+      // Hearth reads updates, work and health from the pushed snapshots and
+      // keeps them from browsers; this read is passed on as is.
       const { health: _health, node, ...snapshot } = await snapshotHub.read()
-      const { updates: _updates, ...readable } = node
+      const { updates: _updates, work: _work, ...readable } = node
       return { ...snapshot, node: readable }
     }
     case "relay.system.inspect":
@@ -2799,6 +2867,7 @@ async function executeControlRequest(
         )
       )
     case "relay.update.apply": {
+      if (restarting) throw new Error("This Relay is restarting.")
       const targetValues = Array.isArray(payload.targets)
         ? payload.targets
         : null
@@ -2816,6 +2885,7 @@ async function executeControlRequest(
             targets: targetValues
               ? targetValues.map(systemUpdateTarget)
               : [systemUpdateTarget(payload)],
+            waitMs: requestedWaitMs(payload),
           },
           // An accepted update finishes even if Hearth disconnects, as it
           // does when the same update replaces Hearth: its outcome is in the
@@ -2842,15 +2912,38 @@ async function executeControlRequest(
         systemUpdates.status(requiredString(payload, "operationId"))
       )
     case "relay.restart": {
-      restartRelayContainer(await reserveRelayRestart())
+      const container = await reserveRelayRestart()
+      const begin = () => restartRelayContainer(container)
+      if (
+        !restartAfterWork(
+          "restart",
+          requestedWaitMs(payload),
+          Effect.sync(begin)
+        )
+      ) {
+        begin()
+      }
       return { restarting: true }
     }
-    case "relay.host.restart":
+    case "relay.restart.wait.end":
+      return {
+        ended: await runRelayEffect(
+          "relay.restart.wait.end",
+          restartWait.end(relayWorkWaitBeforeSchema.parse(payload.before))
+        ),
+      }
+    case "relay.host.restart": {
+      const begin = rebootHost
       await reserveRestart(
         "relay.host.restart",
-        promiseEffect(() => hostShell.restartHost())
+        Effect.suspend(() =>
+          restartAfterWork("hostRestart", requestedWaitMs(payload), begin)
+            ? Effect.void
+            : begin
+        )
       )
       return { restarting: true }
+    }
     case "relay.resources.read":
       return { history: docker.relayResourceHistory() }
     // Disk is measured where every disk limit is checked against it.
@@ -3946,6 +4039,9 @@ async function executeControlRequest(
     case "instance.startup.write": {
       const instanceId = requiredString(payload, "instanceId")
       const input = relayUpdateInstanceStartupSchema.parse(payload)
+      if (restartWait.reserved && input.deploymentId) {
+        throw new Error(deployAfterRestart)
+      }
       const existing =
         (await snapshotHub.read()).instances.find(
           (candidate) => candidate.id === instanceId
@@ -3965,6 +4061,11 @@ async function executeControlRequest(
     // the configuration Hearth keeps for it.
     case "instance.deploy": {
       const input = relayDeployInstanceSchema.parse(request.payload)
+      // Hearth may not know yet. An App's is taken all the same: Hearth makes
+      // it again once the Relay is back, and wouldn't one that was refused.
+      if (restartWait.reserved && input.kind !== "app") {
+        throw new Error(deployAfterRestart)
+      }
       switch (input.kind) {
         case "app": {
           const { id, kind: _kind, ...deploy } = input
@@ -4669,6 +4770,7 @@ async function executeControlRequest(
             "Only the Hearth that runs beside this Relay can restore Kiln"
           )
         }
+        if (restartWait.reserved) throw new Error(aboutToRestart)
         // Read first: once it has started, Hearth isn't told it failed.
         const status = await kilnStatus(record)
         await startKilnRestore(input.source, signal)
@@ -4888,44 +4990,54 @@ async function startKilnRestore(
       catch: (cause) => cause,
     }).pipe(Effect.tapError(() => discard))
   )
+  // A restart may have been asked for since, as while it was downloaded.
+  const release = restartWait.admit()
+  if (!release) {
+    await Effect.runPromise(discard)
+    throw new Error(aboutToRestart)
+  }
   const { createdAt } = manifest
   kilnRestoreFiber = forkRelayEffect(
     "relay.platform.restoreKiln",
-    Effect.sleep("1 second").pipe(
-      Effect.andThen(
-        lanes.run(
-          {
-            label: "platform.restore",
-            locks: [exclusive(laneKeys.platform)],
-          },
-          restoreForHearth(
-            {
-              config,
-              engine: relayEngine,
-              source: path,
-              state: startup.state,
-            },
-            createdAt
-          ).pipe(
-            Effect.andThen(
-              platformStartup.state
-                ? reconcilePlatform(platformContext).pipe(
-                    Effect.tap((result) =>
-                      Effect.sync(() => notePlatformPass(result))
-                    )
-                  )
-                : Effect.void
+    lanes
+      .run(
+        {
+          label: "platform.restore",
+          locks: [exclusive(laneKeys.platform)],
+        },
+        // Begun once Hearth has its answer.
+        Effect.sleep("1 second").pipe(
+          Effect.andThen(
+            restoreForHearth(
+              {
+                config,
+                engine: relayEngine,
+                source: path,
+                state: startup.state,
+              },
+              createdAt
             )
+          ),
+          Effect.andThen(
+            platformStartup.state
+              ? reconcilePlatform(platformContext).pipe(
+                  Effect.tap((result) =>
+                    Effect.sync(() => notePlatformPass(result))
+                  )
+                )
+              : Effect.void
           )
         )
-      ),
-      Effect.ensuring(discard),
-      Effect.catch((cause) =>
-        Effect.sync(() => {
-          reportRelayError(cause, { operation: "relay.platform.restoreKiln" })
-        })
       )
-    )
+      .pipe(
+        Effect.ensuring(Effect.sync(release)),
+        Effect.ensuring(discard),
+        Effect.catch((cause) =>
+          Effect.sync(() => {
+            reportRelayError(cause, { operation: "relay.platform.restoreKiln" })
+          })
+        )
+      )
   )
 }
 

@@ -44,6 +44,7 @@ export const relayControlOperations = [
   "relay.update.apply",
   "relay.update.status",
   "relay.restart",
+  "relay.restart.wait.end",
   "relay.resources.read",
   "relay.capacity.read",
   "relay.rename",
@@ -213,6 +214,7 @@ const auditedRelayControlOperations = new Set<RelayControlOperation>([
   "relay.rename",
   "relay.update.apply",
   "relay.restart",
+  "relay.restart.wait.end",
   "relay.host.restart",
   "relay.host.filesystem.expand",
   "relay.host.packages.update",
@@ -395,6 +397,7 @@ export function relayControlOperationChanges(
     case "relay.pause.write":
     case "relay.update.apply":
     case "relay.restart":
+    case "relay.restart.wait.end":
     case "relay.rename":
     case "relay.settings.write":
     case "relay.kiln-watch.write":

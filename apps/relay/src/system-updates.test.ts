@@ -2,9 +2,12 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { it as effectIt } from "@effect/vitest"
-import { Effect } from "effect"
+import { Deferred, Effect, Exit } from "effect"
+import { TestClock } from "effect/testing"
 import { afterEach, describe, expect } from "vite-plus/test"
 
+import { OperationLanes } from "./operation-lanes.js"
+import { RestartWait } from "./restart-wait.js"
 import { SystemUpdateManager } from "./system-updates.js"
 import { fakeDocker } from "./test/docker.js"
 import { KILN_IMAGE_SOURCE } from "./update-container.js"
@@ -73,6 +76,45 @@ describe("system updates", () => {
         expect(helper?.volumesFrom[0]).toBe(
           fakeDocker.container("kiln-relay")!.id
         )
+      })
+    )
+  )
+
+  // Its answer comes before the wait is over, so nothing would say that the
+  // Relay never updated.
+  effectIt.effect("updates once the deployments it waits for end", () =>
+    withTemporaryDataDirectory((dataDirectory) =>
+      Effect.gen(function* () {
+        const lanes = new OperationLanes()
+        const deployed = yield* Deferred.make<void>()
+        yield* lanes
+          .run({ label: "app.deployment", locks: [] }, Deferred.await(deployed))
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        // Told as the wait begins, and once its update started.
+        const started = yield* Deferred.make<void>()
+        const restartWait: RestartWait = new RestartWait(lanes, () => {
+          if (restartWait.work().wait === null) {
+            Deferred.doneUnsafe(started, Exit.void)
+          }
+        })
+        const manager = yield* Effect.promise(() =>
+          updates({ dataDirectory }, { restartWait })
+        )
+
+        const [operation] = yield* manager.startBatch({
+          helperImage: targetImage,
+          targets: [relayUpdate],
+          waitMs: 600_000,
+        })
+        const helper = () =>
+          fakeDocker.container(`kiln-updater-${operation!.batchId}`)
+        expect(operation).toMatchObject({ status: "running" })
+        expect(helper()).toBeUndefined()
+
+        yield* Deferred.succeed(deployed, undefined)
+        yield* TestClock.adjust("1 second")
+        yield* Deferred.await(started)
+        expect(helper()?.state.running).toBe(true)
       })
     )
   )

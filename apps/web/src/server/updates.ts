@@ -48,6 +48,7 @@ import {
 } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { authorizedRelay } from "@/server/relay-access"
+import { relayWorkWait } from "@/server/relay-work.server"
 
 const componentSchema = z.enum(["hearth", "relay"])
 const startUpdateTargetSchema = z.object({
@@ -185,7 +186,7 @@ export const getUpdateIndicator = createServerFn({ method: "GET" }).handler(
     ])
     if (
       (platformAdmin && connection.isHearthUpdating()) ||
-      relays.some((relay) => connection.isRelayUpdating(relay.id))
+      relays.some((relay) => connection.isRelayUpdateStarted(relay.id))
     ) {
       return "updating"
     }
@@ -1110,11 +1111,10 @@ export const startSystemUpdates = createServerFn({ method: "POST" })
                 {
                   components: group.targets.map(({ component }) => component),
                   relay: group.relay,
-                  request: systemUpdateRequest(
-                    manifest,
-                    group.targets,
-                    data.requestId
-                  ),
+                  request: systemUpdateRequest(manifest, group.targets, {
+                    requestId: data.requestId,
+                    waitMs: await relayWorkWait(group.relay.id),
+                  }),
                 },
                 { user }
               )

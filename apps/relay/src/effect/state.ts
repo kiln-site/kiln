@@ -775,7 +775,8 @@ export class RelayStateStore extends Context.Service<
       now: number
     ) => Effect.Effect<ReadonlyArray<RelayBackupTask>, RelayStateError>
     readonly claimNextBackupTask: (
-      now: number
+      now: number,
+      options?: { readonly holdRestores: boolean }
     ) => Effect.Effect<RelayBackupTask | null, RelayStateError>
     /**
      * Puts back a claimed task that never started, as when a pause withdrew
@@ -3788,7 +3789,7 @@ const makeRelayStateStore = Effect.gen(function* () {
           })
         )
       ),
-    claimNextBackupTask: (now) =>
+    claimNextBackupTask: (now, options) =>
       run(
         "claim_next_backup_task",
         sql.withTransaction(
@@ -3798,6 +3799,7 @@ const makeRelayStateStore = Effect.gen(function* () {
                 SELECT task_id AS taskId, input_json AS inputJson
                 FROM relay_backup_tasks
                 WHERE status = 'queued' AND input_refresh_required = 0
+                  AND (kind <> 'restore' OR ${options?.holdRestores ? 0 : 1})
                   -- A prune waits while deletes are queued, so a batch of
                   -- them shares one; other work keeps its place in line.
                   AND (

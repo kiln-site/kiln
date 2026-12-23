@@ -1779,6 +1779,11 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     // Updating already restarts the Relay.
     case "relay.restart":
       return "relay.update"
+    // Whatever asking for what waits takes.
+    case "relay.restart.wait.end":
+      return objectString(request.payload, "before") === "hostRestart"
+        ? "relay.terminal"
+        : "relay.update"
     case "relay.rename":
       return "relay.rename"
     // Holding the Relay paused freezes it for every Hearth.

@@ -25,6 +25,7 @@ import {
 
 import type { RelayIdentity } from "../../effect/identity.js"
 import type { OperationLanes } from "../../operation-lanes.js"
+import type { RestartWait } from "../../restart-wait.js"
 import { fetchArtifactRange, PeerFetchError, withCode } from "./client.js"
 import {
   ensureTransferDirectory,
@@ -59,6 +60,8 @@ export interface TransferPullsOptions {
   readonly identity: RelayIdentity
   readonly lanes: OperationLanes
   readonly resolveRoot: TransferRootResolver
+  /** Admits no install while the Relay is about to go down. */
+  readonly restartWait: RestartWait
   /** When to fetch again after a failure that may pass. */
   readonly retrySchedule?: Schedule.Schedule<unknown>
 }
@@ -258,13 +261,14 @@ export class TransferPulls {
           new Error("The transfer didn't match its digest; it was discarded")
         )
       }
-      yield* this.#update(transferId, { state: "installing" })
-      const target = yield* Effect.tryPromise(() =>
-        options.resolveRoot(record.pull.target.rootId)
-      )
-      yield* options.lanes.run(
-        { label: "transfer.pull.install", locks: target.installLocks },
-        target.install(record.pull.target.path, this.#partPath(transferId))
+      // Verified again after the restart, when one happens.
+      let release = options.restartWait.admit()
+      while (!release) {
+        yield* Effect.sleep("2 seconds")
+        release = options.restartWait.admit()
+      }
+      yield* this.#install(transferId, record).pipe(
+        Effect.ensuring(Effect.sync(release))
       )
       yield* this.#removePart(transferId)
       yield* this.#update(transferId, { error: null, state: "completed" })
@@ -280,6 +284,20 @@ export class TransferPulls {
         attributes: { "kiln.transfer.id": transferId },
       })
     )
+  }
+
+  #install(transferId: string, record: PullRecord) {
+    const options = this.#options
+    return Effect.gen({ self: this }, function* () {
+      yield* this.#update(transferId, { state: "installing" })
+      const target = yield* Effect.tryPromise(() =>
+        options.resolveRoot(record.pull.target.rootId)
+      )
+      yield* options.lanes.run(
+        { label: "transfer.pull.install", locks: target.installLocks },
+        target.install(record.pull.target.path, this.#partPath(transferId))
+      )
+    })
   }
 
   // One attempt: fetches what's missing through the first endpoint that

@@ -464,7 +464,8 @@ still waiting can be cancelled.
 
 The deployment holds the app's `#deploy` from its start until its Relay
 says the build ended, so the next waits its turn behind it. It starts only
-when its turn comes and its Relay is connected and not paused, with the
+when its turn comes and its Relay is connected, not paused and not
+[about to restart](versioning-and-updates.md#waiting-for-deployments), with the
 databases it keeps for the app handed over (an operation of its own,
 started then if it hasn't run). Until then it waits holding nothing, so
 what's asked meanwhile joins it, it can be cancelled, and a deletion of the
