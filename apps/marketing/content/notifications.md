@@ -76,7 +76,7 @@ Open the channel in Kiln and choose whom to mention under **Mentions**:
 - **Critical**: an instance is down, unhealthy or unreachable, or a Relay is offline.
 - **Warning**: everything else, such as a failed deployment or backup, or a Relay low on disk space.
 
-Add a role or person by ID. In Discord, turn on **User Settings → Advanced → Developer Mode**, then right-click the role or person and copy its ID. **Send test** names everyone you added without notifying them.
+Pick roles and people you saved before, or paste a new one's ID and name it. To get an ID, turn on **User Settings → Advanced → Developer Mode** in Discord, then right-click the role or person and copy it. **Edit** renames or deletes a saved one, in every channel. **Send test** names everyone you added without notifying them.
 
 ## Send alerts to a webhook
 

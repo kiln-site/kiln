@@ -5,13 +5,17 @@ import { listAlertChannelsEffect } from "@/effect/alert-channels"
 import { runAppEffect } from "@/effect/runtime"
 import {
   addAlertChannelSchema,
+  alertMentionSchema,
   changeAlertChannelSchema,
+  deleteAlertMentionSchema,
 } from "@/lib/alert-channels"
 import { runOperationPromise } from "@/operations/operation"
 import {
   addAlertChannel,
   changeAlertChannel,
   deleteAlertChannel,
+  deleteAlertMention,
+  saveAlertMention,
   testAlertChannel,
 } from "@/server/alert-channels.server"
 import { requireEligibleResourceUser } from "@/server/auth"
@@ -55,6 +59,22 @@ export const removeAlertChannel = createServerFn({ method: "POST" })
   .validator(channelInput)
   .handler(async ({ data }) =>
     runOperationPromise(deleteAlertChannel, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+export const keepAlertMention = createServerFn({ method: "POST" })
+  .validator(alertMentionSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(saveAlertMention, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+export const removeAlertMention = createServerFn({ method: "POST" })
+  .validator(deleteAlertMentionSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(deleteAlertMention, data, {
       user: await requireEligibleResourceUser(),
     })
   )

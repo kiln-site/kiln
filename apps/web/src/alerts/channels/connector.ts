@@ -6,10 +6,15 @@ import {
   type AlertChannelProblem,
   type AlertChannelType,
   type AlertMention,
-  type AlertMentions,
 } from "@/lib/alert-channels"
 import type { IconImage } from "@/effect/icons"
+import type { AlertSeverity } from "@/lib/alerts"
 import type { AlertContent } from "@/lib/notifications"
+
+/** Whom a channel mentions for each severity. */
+export type AlertMentions = Readonly<
+  Record<AlertSeverity, ReadonlyArray<AlertMention>>
+>
 
 /** What a channel is told: an alert, and how it ended once it has. */
 export interface AlertReport {

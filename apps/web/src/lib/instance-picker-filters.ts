@@ -37,12 +37,15 @@ export type PickerIdentity =
   | { kind: "variable"; id: string }
   | { kind: "account"; id: string }
   | { kind: "tag"; id: string }
+  /** Someone an alert channel mentions. */
+  | { kind: "mention"; id: string }
 
 export function isInstanceIdentity(identity: PickerIdentity) {
   return (
     identity.kind !== "volume" &&
     identity.kind !== "group" &&
     identity.kind !== "tag" &&
+    identity.kind !== "mention" &&
     identity.kind !== "action" &&
     identity.kind !== "account" &&
     identity.kind !== "variable" &&

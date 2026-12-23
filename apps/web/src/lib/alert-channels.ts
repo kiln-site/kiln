@@ -79,25 +79,28 @@ export function readChannelUrl(
 const discordId = /^\d{17,20}$/u
 const isDiscordId = (id: string) => discordId.test(id) && BigInt(id) < 2n ** 64n
 
-/** Whom a channel mentions: a role in its service, or one person there. */
-const alertMentionSchema = z.strictObject({
-  id: z.string().refine(isDiscordId, "That isn't a Discord ID"),
+const mentionId = z.string().refine(isDiscordId, "That isn't a Discord ID")
+
+/** A role or person channels can mention, saved once for all of them. */
+export const alertMentionSchema = z.strictObject({
+  id: mentionId,
   kind: z.enum(["role", "user"]),
-  /** What Kiln shows for it, which the service doesn't tell. */
+  /** What Kiln calls it, which Discord doesn't tell. */
   name: z.string().trim().max(50),
 })
 export type AlertMention = z.infer<typeof alertMentionSchema>
 
+export const deleteAlertMentionSchema = z.strictObject({ id: mentionId })
+
 export const maxAlertMentions = 10
 
-const mentionList = z.array(alertMentionSchema).max(maxAlertMentions)
-export const alertMentionsSchema = z.strictObject({
-  critical: mentionList,
-  warning: mentionList,
-} satisfies Record<AlertSeverity, typeof mentionList>)
-export type AlertMentions = z.infer<typeof alertMentionsSchema>
-
-export const noAlertMentions: AlertMentions = { critical: [], warning: [] }
+const mentionIds = z.array(mentionId).max(maxAlertMentions)
+const alertMentionIdsSchema = z.strictObject({
+  critical: mentionIds,
+  warning: mentionIds,
+} satisfies Record<AlertSeverity, typeof mentionIds>)
+/** Whom a channel mentions for each severity, by ID. */
+export type AlertMentionIds = z.infer<typeof alertMentionIdsSchema>
 
 /**
  * The ID in what someone pasted, as Discord copies it or as a message holds
@@ -136,7 +139,7 @@ export type AddAlertChannel = z.infer<typeof addAlertChannelSchema>
 
 export const changeAlertChannelSchema = z.strictObject({
   id: z.uuid(),
-  mentions: alertMentionsSchema,
+  mentions: alertMentionIdsSchema,
   name: name.min(1, "Enter a name"),
   scope,
 })
@@ -149,10 +152,16 @@ export interface AlertChannelView {
   failure: { at: number; message: string; problem: AlertChannelProblem } | null
   lastSentAt: number | null
   /** Whom each severity's alerts mention, where a service can. */
-  mentions: AlertMentions
+  mentions: AlertMentionIds
   name: string
   scope: AlertScope | null
   type: AlertChannelType
+}
+
+export interface AlertChannelList {
+  channels: Array<AlertChannelView>
+  /** Every saved role and person, by name. */
+  mentions: Array<AlertMention>
 }
 
 export interface AddedAlertChannel {

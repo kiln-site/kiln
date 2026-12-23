@@ -5,6 +5,7 @@ import { databaseTable } from "@/lib/database-config"
 
 // Where alerts are sent for everyone who's there, each address encrypted, and
 // what each channel was sent, or still has to be, of the alerts that are open.
+// A mention is a role or person in Discord, saved once for every channel.
 // `address_hash` keeps one address from being added twice. A delivery holds
 // what to say itself, so an alert deleted meanwhile can still be closed there.
 export const alertChannels: Migration = {
@@ -17,7 +18,6 @@ export const alertChannels: Migration = {
       type varchar(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       name varchar(100) NOT NULL,
       scope enum('instance','kiln') NULL,
-      mentions json NULL,
       address_ciphertext mediumtext NOT NULL,
       address_hash char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       last_sent_at bigint unsigned NULL,
@@ -43,6 +43,20 @@ export const alertChannels: Migration = {
       PRIMARY KEY (channel_id, alert_id),
       KEY kiln_alert_delivery_alert_idx (alert_id),
       KEY kiln_alert_delivery_due_idx (due_at)
+    )`)
+    yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${databaseTable("alert_mention")} (
+      id varchar(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      kind enum('role','user') NOT NULL,
+      name varchar(50) NOT NULL,
+      created_at bigint unsigned NOT NULL,
+      PRIMARY KEY (id)
+    )`)
+    yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${databaseTable("alert_channel_mention")} (
+      channel_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      severity enum('critical','warning') NOT NULL,
+      mention_id varchar(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      PRIMARY KEY (channel_id, severity, mention_id),
+      KEY kiln_alert_channel_mention_idx (mention_id)
     )`)
   }),
 }

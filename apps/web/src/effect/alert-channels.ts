@@ -4,7 +4,10 @@ import { instanceKind } from "@workspace/contracts/instance-kind"
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect, Metric, Option, Schema } from "effect"
 
-import { AlertChannelError } from "@/alerts/channels/connector"
+import {
+  AlertChannelError,
+  type AlertMentions,
+} from "@/alerts/channels/connector"
 import { alertConnector } from "@/alerts/channels/connectors.server"
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import {
@@ -16,15 +19,14 @@ import {
 import { getIconImageEffect } from "@/effect/icons"
 import { decodeNotificationContent } from "@/effect/notifications"
 import {
-  alertMentionsSchema,
-  noAlertMentions,
   readChannelUrl,
   type AddAlertChannel,
   type AddedAlertChannel,
+  type AlertChannelList,
   type AlertChannelProblem,
   type AlertChannelType,
   type AlertChannelView,
-  type AlertMentions,
+  type AlertMention,
   type ChangeAlertChannel,
 } from "@/lib/alert-channels"
 import {
@@ -32,6 +34,7 @@ import {
   alertScope,
   alertSeverity,
   type AlertScope,
+  type AlertSeverity,
 } from "@/lib/alerts"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
@@ -55,16 +58,40 @@ const seal = (id: string, address: string) =>
 interface ChannelRow extends RowDataPacket {
   address_ciphertext: string
   id: string
-  mentions: unknown
   type: AlertChannelType
 }
 
-function storedMentions({ mentions }: ChannelRow): AlertMentions {
-  const parsed = alertMentionsSchema.safeParse(
-    typeof mentions === "string" ? JSON.parse(mentions) : mentions
+type Mentions = Record<AlertSeverity, Array<AlertMention>>
+const noMentions: AlertMentions = { critical: [], warning: [] }
+
+const mentionTable = () => databaseTable("alert_mention")
+const channelMentions = () => databaseTable("alert_channel_mention")
+
+/** Whom each of these channels mentions. */
+const loadMentions = Effect.fnUntraced(function* (ids: ReadonlyArray<string>) {
+  const byChannel = new Map<string, Mentions>()
+  if (!ids.length) return byChannel
+  const database = yield* Database
+  const rows = yield* database.queryRows<
+    RowDataPacket &
+      AlertMention & { channel_id: string; severity: AlertSeverity }
+  >(
+    "alertChannels.mentions",
+    `SELECT chosen.channel_id, chosen.severity, mention.id, mention.kind,
+            mention.name
+       FROM ${channelMentions()} chosen
+       JOIN ${mentionTable()} mention ON mention.id = chosen.mention_id
+      WHERE chosen.channel_id IN (${ids.map(() => "?").join(", ")})
+      ORDER BY mention.name, mention.id`,
+    [...ids]
   )
-  return parsed.success ? parsed.data : noAlertMentions
-}
+  for (const { channel_id, id, kind, name, severity } of rows) {
+    const mentions = byChannel.get(channel_id) ?? { critical: [], warning: [] }
+    mentions[severity].push({ id, kind, name })
+    byChannel.set(channel_id, mentions)
+  }
+  return byChannel
+})
 
 export function publishAlertChannelChange() {
   publishRealtimeChange({
@@ -88,26 +115,43 @@ export const listAlertChannelsEffect = Effect.fn("alertChannels.list")(
       }
     >(
       "alertChannels.list",
-      `SELECT id, type, name, scope, mentions, last_sent_at, problem,
-              failure, failed_at
+      `SELECT id, type, name, scope, last_sent_at, problem, failure,
+              failed_at
          FROM ${channels()} ORDER BY created_at, id`
     )
-    return rows.map((row): AlertChannelView => ({
-      failure:
-        row.failure === null || row.problem === null
-          ? null
-          : {
-              at: Number(row.failed_at),
-              message: row.failure,
-              problem: row.problem,
-            },
-      id: row.id,
-      lastSentAt: row.last_sent_at === null ? null : Number(row.last_sent_at),
-      mentions: storedMentions(row),
-      name: row.name,
-      scope: row.scope,
-      type: row.type,
-    }))
+    const [chosen, mentions] = yield* Effect.all([
+      loadMentions(rows.map(({ id }) => id)),
+      database.queryRows<RowDataPacket & AlertMention>(
+        "alertChannels.savedMentions",
+        `SELECT id, kind, name FROM ${mentionTable()} ORDER BY name, id`
+      ),
+    ])
+    const channelView = (row: (typeof rows)[number]): AlertChannelView => {
+      const { critical, warning } = chosen.get(row.id) ?? noMentions
+      return {
+        failure:
+          row.failure === null || row.problem === null
+            ? null
+            : {
+                at: Number(row.failed_at),
+                message: row.failure,
+                problem: row.problem,
+              },
+        id: row.id,
+        lastSentAt: row.last_sent_at === null ? null : Number(row.last_sent_at),
+        mentions: {
+          critical: critical.map(({ id }) => id),
+          warning: warning.map(({ id }) => id),
+        },
+        name: row.name,
+        scope: row.scope,
+        type: row.type,
+      }
+    }
+    return {
+      channels: rows.map(channelView),
+      mentions: mentions.map(({ id, kind, name }) => ({ id, kind, name })),
+    } satisfies AlertChannelList
   }
 )
 
@@ -163,12 +207,60 @@ export const addAlertChannelEffect = Effect.fn("alertChannels.add")(function* (
 
 export const changeAlertChannelEffect = Effect.fn("alertChannels.change")(
   function* ({ id, mentions, name, scope }: ChangeAlertChannel) {
+    const chosen = (["critical", "warning"] as const).flatMap((severity) =>
+      [...new Set(mentions[severity])].map((mention) => [severity, mention])
+    )
+    const database = yield* Database
+    yield* database.transaction("alertChannels.change", (tx) =>
+      Effect.gen(function* () {
+        yield* tx.execute(
+          `UPDATE ${channels()} SET name = ?, scope = ? WHERE id = ?`,
+          [name, scope, id]
+        )
+        yield* tx.execute(
+          `DELETE FROM ${channelMentions()} WHERE channel_id = ?`,
+          [id]
+        )
+        // Only onto a channel, and from mentions, that are still there.
+        for (const [severity, mention] of chosen)
+          yield* tx.execute(
+            `INSERT INTO ${channelMentions()} (channel_id, severity, mention_id)
+             SELECT channel.id, ?, mention.id
+               FROM ${channels()} channel JOIN ${mentionTable()} mention
+              WHERE channel.id = ? AND mention.id = ?`,
+            [severity, id, mention]
+          )
+      })
+    )
+  }
+)
+
+/** Saves a role or person for every channel, or what it's called. */
+export const saveAlertMentionEffect = Effect.fn("alertMentions.save")(
+  function* ({ id, kind, name }: AlertMention) {
     const database = yield* Database
     yield* database.execute(
-      "alertChannels.change",
-      `UPDATE ${channels()} SET name = ?, scope = ?, mentions = ?
-        WHERE id = ?`,
-      [name, scope, JSON.stringify(mentions), id]
+      "alertMentions.save",
+      `INSERT INTO ${mentionTable()} (id, kind, name, created_at)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE kind = VALUES(kind), name = VALUES(name)`,
+      [id, kind, name, yield* Clock.currentTimeMillis]
+    )
+  }
+)
+
+/** Forgets a role or person, which no channel mentions from then on. */
+export const deleteAlertMentionEffect = Effect.fn("alertMentions.delete")(
+  function* (id: string) {
+    const database = yield* Database
+    yield* database.transaction("alertMentions.delete", (tx) =>
+      Effect.gen(function* () {
+        yield* tx.execute(`DELETE FROM ${mentionTable()} WHERE id = ?`, [id])
+        yield* tx.execute(
+          `DELETE FROM ${channelMentions()} WHERE mention_id = ?`,
+          [id]
+        )
+      })
     )
   }
 )
@@ -179,6 +271,10 @@ export const deleteAlertChannelEffect = Effect.fn("alertChannels.delete")(
     yield* database.transaction("alertChannels.delete", (tx) =>
       Effect.gen(function* () {
         yield* tx.execute(`DELETE FROM ${channels()} WHERE id = ?`, [id])
+        yield* tx.execute(
+          `DELETE FROM ${channelMentions()} WHERE channel_id = ?`,
+          [id]
+        )
         yield* tx.execute(`DELETE FROM ${deliveries()} WHERE channel_id = ?`, [
           id,
         ])
@@ -228,8 +324,7 @@ export const testAlertChannelEffect = Effect.fn("alertChannels.test")(
     const database = yield* Database
     const [row] = yield* database.queryRows<ChannelRow>(
       "alertChannels.load",
-      `SELECT id, type, mentions, address_ciphertext FROM ${channels()}
-        WHERE id = ?`,
+      `SELECT id, type, address_ciphertext FROM ${channels()} WHERE id = ?`,
       [id]
     )
     if (!row)
@@ -237,9 +332,10 @@ export const testAlertChannelEffect = Effect.fn("alertChannels.test")(
         message: "This channel no longer exists.",
         resource: "alert-channel",
       })
+    const mentions = (yield* loadMentions([id])).get(id) ?? noMentions
     yield* openAddress(row).pipe(
       Effect.flatMap((address) =>
-        alertConnector(row.type).test(address, storedMentions(row))
+        alertConnector(row.type).test(address, mentions)
       ),
       Effect.tapError((error) => recordFailure(id, error))
     )
@@ -373,10 +469,10 @@ export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
     )
     if (!rows.length) return
     const ids = [...new Set(rows.map((row) => row.channel_id))]
-    const [targets, relays] = yield* Effect.all([
+    const [targets, relays, mentions] = yield* Effect.all([
       database.queryRows<ChannelRow>(
         "alertChannels.targets",
-        `SELECT id, type, mentions, address_ciphertext FROM ${channels()}
+        `SELECT id, type, address_ciphertext FROM ${channels()}
           WHERE id IN (${ids.map(() => "?").join(", ")})`,
         ids
       ),
@@ -384,6 +480,7 @@ export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
         "alertChannels.relays",
         `SELECT id, name FROM ${databaseTable("relay")}`
       ),
+      loadMentions(ids),
     ])
     // One deleted just as an alert opened: what was queued for it would stay due.
     const gone = ids.filter((id) => !targets.some((target) => target.id === id))
@@ -401,7 +498,8 @@ export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
         deliverTo(
           target,
           rows.filter((row) => row.channel_id === target.id),
-          relayNames
+          relayNames,
+          mentions.get(target.id) ?? noMentions
         ),
       { concurrency: 4, discard: true }
     )
@@ -412,12 +510,13 @@ export const deliverAlertsEffect = Effect.fn("alertChannels.deliver")(
 const deliverTo = Effect.fnUntraced(function* (
   channel: ChannelRow,
   rows: ReadonlyArray<DeliveryRow>,
-  relayNames: ReadonlyMap<string, string>
+  relayNames: ReadonlyMap<string, string>,
+  mentions: AlertMentions
 ) {
   for (const row of rows) {
     const failure = yield* openAddress(channel).pipe(
       Effect.flatMap((address) =>
-        deliverOne(channel, address, row, relayNames)
+        deliverOne(channel, address, row, relayNames, mentions)
       ),
       Effect.as(null),
       Effect.catchTag("AlertChannelError", (error) => Effect.succeed(error))
@@ -450,7 +549,8 @@ const deliverOne = Effect.fn("alertChannels.send")(function* (
   channel: ChannelRow,
   address: unknown,
   row: DeliveryRow,
-  relayNames: ReadonlyMap<string, string>
+  relayNames: ReadonlyMap<string, string>,
+  mentions: AlertMentions
 ) {
   yield* Effect.annotateCurrentSpan({
     "kiln.alert.channel": channel.type,
@@ -474,7 +574,7 @@ const deliverOne = Effect.fn("alertChannels.send")(function* (
             relayId: resource.relayId,
           })
         : null,
-    mentions: storedMentions(channel)[alertSeverity(alert.kind)],
+    mentions: mentions[alertSeverity(alert.kind)],
     outcome: row.outcome,
     relayName: relayId ? (relayNames.get(relayId) ?? null) : null,
   }

@@ -190,7 +190,9 @@ describeMysql("alert channels", () => {
             condition("relay.offline", relayId, "Frankfurt")
           )
           yield* deliverAlertsEffect()
-          const [failing] = yield* listAlertChannelsEffect()
+          const {
+            channels: [failing],
+          } = yield* listAlertChannelsEffect()
           assert.isNotNull(failing?.failure)
           // Shown to people, so it can't carry the webhook's token.
           assert.notInclude(failing?.failure?.message, token)
@@ -202,7 +204,9 @@ describeMysql("alert channels", () => {
           yield* deliverAlertsEffect()
           assert.lengthOf(service.shown(), 1)
           assert.include(service.shown()[0], "Relay")
-          const [working] = yield* listAlertChannelsEffect()
+          const {
+            channels: [working],
+          } = yield* listAlertChannelsEffect()
           assert.isNull(working?.failure)
         }).pipe(service.provide)
       })
@@ -272,7 +276,7 @@ describeMysql("alert channels", () => {
               discordUrl.replace("discord.com/api", "ptb.discord.com/api/v10")
             )
           )
-          assert.lengthOf(yield* listAlertChannelsEffect(), 1)
+          assert.lengthOf((yield* listAlertChannelsEffect()).channels, 1)
           // Nor does it say hello there again.
           assert.strictEqual(service.messages.size, 1)
         }).pipe(service.provide)
@@ -288,7 +292,9 @@ describeMysql("alert channels", () => {
           yield* openAlertEffect(shop)
           yield* deliverAlertsEffect()
           assert.isNull(yield* nextAlertDeliveryEffect())
-          const [channel] = yield* listAlertChannelsEffect()
+          const {
+            channels: [channel],
+          } = yield* listAlertChannelsEffect()
           assert.isNotNull(channel?.failure)
         }).pipe(service.provide)
       })

@@ -6,10 +6,16 @@ import {
   addAlertChannelEffect,
   changeAlertChannelEffect,
   deleteAlertChannelEffect,
+  deleteAlertMentionEffect,
   publishAlertChannelChange,
+  saveAlertMentionEffect,
   testAlertChannelEffect,
 } from "@/effect/alert-channels"
-import type { AddAlertChannel, ChangeAlertChannel } from "@/lib/alert-channels"
+import type {
+  AddAlertChannel,
+  AlertMention,
+  ChangeAlertChannel,
+} from "@/lib/alert-channels"
 import { exclusive, partKey } from "@/operations/lanes"
 import { operation, platformAdministrator } from "@/operations/operation"
 
@@ -67,5 +73,33 @@ export const deleteAlertChannel = operation<{ id: string }>()({
   locks: ({ input }) => [exclusive(channelKey(input.id))],
   run: ({ input }) => deleteAlertChannelEffect(input.id),
   audit: audited,
+  publish: publishAlertChannelChange,
+})
+
+const mentionLock = ({ input }: { input: { id: string } }) => [
+  exclusive(`alert-mention:${input.id}`),
+]
+const auditedMention = ({ input }: { input: { id: string } }) => ({
+  id: input.id,
+  kind: "alert-mention",
+})
+
+export const saveAlertMention = operation<AlertMention>()({
+  name: "alertMention.save",
+  doing: "Saving this mention",
+  authorize: ({ user }) => platformAdministrator(user),
+  locks: mentionLock,
+  run: ({ input }) => saveAlertMentionEffect(input),
+  audit: auditedMention,
+  publish: publishAlertChannelChange,
+})
+
+export const deleteAlertMention = operation<{ id: string }>()({
+  name: "alertMention.delete",
+  doing: "Deleting this mention",
+  authorize: ({ user }) => platformAdministrator(user),
+  locks: mentionLock,
+  run: ({ input }) => deleteAlertMentionEffect(input.id),
+  audit: auditedMention,
   publish: publishAlertChannelChange,
 })

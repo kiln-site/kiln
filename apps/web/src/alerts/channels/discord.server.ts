@@ -3,6 +3,7 @@ import { Effect, Option, Schema } from "effect"
 import {
   AlertChannelError,
   type AlertConnector,
+  type AlertMentions,
   type AlertReport,
 } from "@/alerts/channels/connector"
 import {
@@ -16,11 +17,7 @@ import relayIcon from "@/assets/alerts/relay.png?inline"
 import scheduleIcon from "@/assets/alerts/schedule.png?inline"
 import serverIcon from "@/assets/alerts/server.png?inline"
 import kilnIcon from "@/assets/branding/app-icon-192.png?inline"
-import {
-  discordWebhook,
-  type AlertMention,
-  type AlertMentions,
-} from "@/lib/alert-channels"
+import { discordWebhook, type AlertMention } from "@/lib/alert-channels"
 import { alertResource, alertSeverity } from "@/lib/alerts"
 import { kilnPublicUrl } from "@/lib/environment"
 import { formatElapsed } from "@/lib/format-elapsed"
@@ -116,11 +113,10 @@ const mentioned = (mentions: ReadonlyArray<AlertMention>) =>
     .map(({ id, kind }) => (kind === "role" ? `<@&${id}>` : `<@${id}>`))
     .join(" ")
 
-// Discord refuses an ID given twice.
 const idsOf = (
   mentions: ReadonlyArray<AlertMention>,
   kind: AlertMention["kind"]
-) => [...new Set(mentions.filter((it) => it.kind === kind).map(({ id }) => id))]
+) => mentions.filter((it) => it.kind === kind).map(({ id }) => id)
 
 // A card is as wide as its longest line. This one is blank, and longer than what
 // they say, so they're all as wide. There's room for it beside the icon, and

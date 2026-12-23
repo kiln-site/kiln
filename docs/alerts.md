@@ -159,7 +159,9 @@ connector to `connectors.server.ts`. One that can change a message it sent gives
 A Discord channel can **mention** roles and people, chosen for each severity
 (`alertSeverity`, `lib/alerts.ts`): `critical` for what doesn't work now,
 `warning` for the rest. Only a new message mentions them. A webhook can't look up
-names, so people give IDs, and a test shows whom they belong to without notifying
+names, so people paste an ID once and name it. Kiln keeps it (`alert_mention`)
+for every channel to choose from (`alert_channel_mention`), and deleting it
+removes it from them all. A test shows whom the IDs belong to without notifying
 them.
 
 A failure names its `problem`, one of `alertChannelProblems`, whose brief label is

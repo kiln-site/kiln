@@ -79,7 +79,8 @@ const placeholderClassName =
 
 /** Where alerts are sent for everyone who's there, such as a Discord channel. */
 export const AlertChannelsCard = React.memo(function AlertChannelsCard() {
-  const { data: channels, isError } = useQuery(alertChannelsQueryOptions())
+  const { data, isError } = useQuery(alertChannelsQueryOptions())
+  const channels = data?.channels
   const [dialog, setDialog] = React.useState<OpenDialog | null>(null)
   const close = React.useCallback(() => setDialog(null), [])
   const add = (
