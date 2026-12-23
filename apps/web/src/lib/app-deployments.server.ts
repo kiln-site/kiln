@@ -80,6 +80,7 @@ import { RelayCommandError, relayCommand } from "@/operations/relay-command"
 import { appDeploymentLocks } from "@/lib/app-lanes"
 import { appDatabaseConnectionsHandedOverEffect } from "@/lib/app-database-connections.server"
 import { databasesProvisioningEffect } from "@/lib/provisioning.server"
+import { githubReachesHearth } from "@/lib/github-webhooks.server"
 import type { NotificationContent } from "@/lib/notifications"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { relayConnected, relayRpc } from "@/lib/relay-connection"
@@ -1897,7 +1898,7 @@ export function startAppDeploymentPolling(): void {
       // A game server's deployment a Hearth restart cut off.
       yield* settleStaleServerDeploymentsEffect().pipe(Effect.ignore)
       const sources = yield* loadAutoDeployGitHubSourcesEffect({
-        polled: true,
+        polled: githubReachesHearth() ? "unhooked" : "every",
       })
       for (const source of sources) yield* pollApp(source)
     }).pipe(

@@ -49,6 +49,19 @@ push, verifying each delivery with that app's secret. Otherwise (localhost,
 `.local`, private addresses, Tailscale) the app is created without webhooks
 and Hearth checks each automatic sync's branch for a new commit every minute.
 
+An app is created with the address Kiln has then. Each time Hearth starts,
+which is when it takes up a new [address](kiln-settings.md#kilns-address), it
+asks GitHub where each app sends its webhooks and moves those that go
+elsewhere (`apps/web/src/lib/github-webhooks.server.ts`). While Kiln's address
+is one GitHub can't reach, Hearth polls for every source instead. GitHub has no
+API for the rest of an app's settings: after a move, change the **Callback
+URL** and **Setup URL** to the new address in the app's settings on GitHub, or
+installing it on another account returns to the old one.
+
+An app has one webhook address, so two Kilns can't share a source. A copy of
+Kiln started at a public address of its own takes over the webhooks of the
+sources in its database.
+
 ## Syncs
 
 A sync copies one folder of one branch into a folder of an instance: a game

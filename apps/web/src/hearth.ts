@@ -38,6 +38,7 @@ import {
   startAppDeploymentPolling,
   stopAppDeploymentPolling,
 } from "./lib/app-deployments.server"
+import { startGitHubWebhooks } from "./lib/github-webhooks.server"
 import { resumeTunnelDeletion } from "./lib/tunnel-deletion.server"
 import { reconcileResourceDeletions } from "./lib/resource-deletion.server"
 import {
@@ -250,6 +251,7 @@ startBackupMaintenance()
 startDnsWorker()
 await runAppEffect("schedules.startup", interruptHearthSchedules())
 startOperationsEngine()
+startGitHubWebhooks()
 startHearthSchedules()
 startSystemSchedules()
 // After the lanes close for startup, so what it queues waits behind the
