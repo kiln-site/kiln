@@ -21,18 +21,22 @@ import {
   uptimeLimits,
   uptimeSettingsSchema,
   type AppUptime,
+  type UptimeSettings,
 } from "@/lib/uptime"
 import { saveUptimeSettings } from "@/server/uptime"
 
 /** How an App is checked from outside, or that it isn't. */
 export function UptimeSettingsDialog({
   onOpenChange,
-  uptime: { app, preferred, settings: saved, url },
+  uptime: { app, preferred, settings, url },
 }: {
   onOpenChange: (open: boolean) => void
   uptime: Pick<AppUptime, "app" | "preferred" | "settings" | "url">
 }) {
   const queryClient = useQueryClient()
+  // As it opened: someone else can change them meanwhile, and only what's
+  // changed here is saved.
+  const [saved] = React.useState(settings)
   const [draft, setDraft] = React.useState(() => ({
     enabled: saved.enabled,
     expectedStatus: saved.expectedStatus?.toString() ?? "",
@@ -62,8 +66,10 @@ export function UptimeSettingsDialog({
   const save = useMutation({
     mutationFn: async () => {
       if (!read.success) return
+      const change = changedSettings(saved, read.data)
+      if (Object.keys(change).length === 0) return
       await saveUptimeSettings({
-        data: { appId: app.id, relayId: app.relayId, settings: read.data },
+        data: { appId: app.id, relayId: app.relayId, settings: change },
       })
     },
     onError: (error) => {
@@ -169,6 +175,17 @@ export function UptimeSettingsDialog({
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function changedSettings(
+  before: UptimeSettings,
+  after: UptimeSettings
+): Partial<UptimeSettings> {
+  return Object.fromEntries(
+    Object.entries(after).filter(
+      ([name, value]) => before[name as keyof UptimeSettings] !== value
+    )
   )
 }
 

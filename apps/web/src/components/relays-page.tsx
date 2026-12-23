@@ -956,8 +956,12 @@ export function EditRelayDialog({
   const queryClient = useQueryClient()
   const [pending, setPending] = React.useState(false)
   const [feedback, setFeedback] = React.useState<string | null>(null)
-  const [uptimeChecks, setUptimeChecks] = React.useState(relay.uptimeChecks)
-  const [uptimePool, setUptimePool] = React.useState(relay.uptimePool)
+  // Null until it's changed here: someone else can change it meanwhile, which
+  // saving the rest mustn't undo.
+  const [checksEdit, setChecksEdit] = React.useState<boolean | null>(null)
+  const [poolEdit, setPoolEdit] = React.useState<boolean | null>(null)
+  const uptimeChecks = checksEdit ?? relay.uptimeChecks
+  const uptimePool = poolEdit ?? relay.uptimePool
   const { data: canPoolUptime = false } = useQuery({
     ...relaysQueryOptions(),
     select: (relays) =>
@@ -1135,13 +1139,13 @@ export function EditRelayDialog({
             <RelayUptimeToggle
               checked={uptimeChecks}
               disabled={pending}
-              onChange={setUptimeChecks}
+              onChange={setChecksEdit}
             />
             {canPoolUptime ? (
               <RelayUptimePoolToggle
                 checked={uptimeChecks && uptimePool}
                 disabled={pending || !uptimeChecks}
-                onChange={setUptimePool}
+                onChange={setPoolEdit}
               />
             ) : null}
           </div>
