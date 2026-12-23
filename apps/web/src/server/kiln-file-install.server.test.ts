@@ -117,6 +117,7 @@ vi.mock("@/lib/relay-connection", () => ({
       case "instance.network.routes.read": {
         const route = relay.routes.get(String(payload.id))
         return {
+          compresses: true,
           edgeConnected: true,
           message: "Ready",
           proxyConnected: true,

@@ -16,10 +16,11 @@ function recoverFromLabels(labels: Record<string, string>) {
 }
 
 describe("Relay web route recovery labels", () => {
-  it("recovers a route's www, HTTP, redirect and Kiln file options", () => {
+  it("recovers a route's www, HTTP, compression, redirect and Kiln file options", () => {
     const routes = [
       {
         hostname: "donutsmp.com",
+        compress: false,
         httpsRedirect: false,
         id: "b00d4423",
         kilnFile: true as const,
@@ -32,6 +33,7 @@ describe("Relay web route recovery labels", () => {
       },
       {
         hostname: "donut-smp.net",
+        compress: true,
         httpsRedirect: true,
         id: "decafbad",
         name: "Old name",
@@ -70,6 +72,7 @@ describe("Relay web route recovery labels", () => {
         name: "Live Map",
         path: "/map",
         stripPrefix: true,
+        compress: true,
         httpsRedirect: true,
         redirect: null,
         www: "none" as const,
@@ -81,6 +84,7 @@ describe("Relay web route recovery labels", () => {
         name: "Admin Panel",
         path: "/admin",
         stripPrefix: false,
+        compress: true,
         httpsRedirect: true,
         redirect: null,
         www: "none" as const,
@@ -98,6 +102,7 @@ describe("Relay web route recovery labels", () => {
         name: "New Route",
         path: null,
         stripPrefix: true,
+        compress: true,
         httpsRedirect: true,
         redirect: null,
         www: "none" as const,

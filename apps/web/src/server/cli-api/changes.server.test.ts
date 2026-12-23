@@ -654,6 +654,7 @@ const seed = Effect.gen(function* () {
 
 // An App's web routes as its Relay answers.
 const routeState = () => ({
+  compresses: true,
   edgeConnected: true,
   message: "Ready",
   proxyConnected: true,
@@ -2126,6 +2127,7 @@ describeMysql("what the CLI API lets a caller change", () => {
           relay.routes = [
             {
               hostname: "site.example.test",
+              compress: true,
               httpsRedirect: true,
               id: "00000000",
               kilnFile: true,

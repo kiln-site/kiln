@@ -307,7 +307,7 @@ which runs the operation that kind's Network page runs:
   are the operations', and this API only translates. One added names its hostname and
   its port or a redirect; an App's reaches its one service unless the
   request names one, and a Compose App's must. What else the route dialog
-  sets (its label, `www`, `httpsRedirect`, `stripPrefix`, a redirect and
+  sets (its label, `www`, `httpsRedirect`, `compress`, `stripPrefix`, a redirect and
   Cloudflare's proxy) is taken too; what's left out is what the route's
   schema gives a new route, and its name's proxy stays as it is.
 - A change (`PATCH .../domains/:hostname`) names what changes, and Hearth
@@ -374,7 +374,7 @@ A web route's fields are named as a Kiln file's `routes` name them, so one
 read can be written into the file: `targetPort` (null for a redirect),
 `service` (null for a redirect, whatever its Relay kept from before it was
 one), `path`, its label as `name` (empty when it has none), `www`,
-`httpsRedirect`, `stripPrefix` and `redirect`. Each is null for anything
+`httpsRedirect`, `compress`, `stripPrefix` and `redirect`. Each is null for anything
 else. A database's public port is `port`, null for anything else. Requests
 still say `port`, as the CLI's `--port` does, for either.
 

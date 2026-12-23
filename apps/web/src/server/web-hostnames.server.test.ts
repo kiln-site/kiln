@@ -107,6 +107,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       return { public: null }
     }
     const state = (routes: Array<object>) => ({
+      compresses: true,
       edgeConnected: true,
       message: "Ready",
       proxyConnected: true,
@@ -905,6 +906,7 @@ describeMysql("web route hostnames", () => {
                   {
                     routes: domains.map((hostname) => ({
                       hostname,
+                      compress: true,
                       httpsRedirect: true,
                       name: "",
                       path: null,
@@ -941,6 +943,7 @@ describeMysql("web route hostnames", () => {
                 ...app,
                 route: {
                   hostname: "mine.owner.example",
+                  compress: true,
                   httpsRedirect: true,
                   kilnFile: true,
                   name: "",
@@ -1184,6 +1187,7 @@ describeMysql("web route hostnames", () => {
                   proxied: true,
                   route: {
                     hostname: "shop.owner.example",
+                    compress: true,
                     httpsRedirect: true,
                     name: "",
                     path: null,
@@ -1247,6 +1251,7 @@ describeMysql("web route hostnames", () => {
                   ...(switched === undefined ? {} : { proxied: switched }),
                   route: {
                     hostname,
+                    compress: true,
                     httpsRedirect: true,
                     name: "",
                     path: null,
@@ -1336,6 +1341,7 @@ describeMysql("web route hostnames", () => {
                   wasProxied: true,
                   route: {
                     hostname: "shop.elsewhere.example",
+                    compress: true,
                     httpsRedirect: true,
                     name: "Moved",
                     path: null,
@@ -1377,6 +1383,7 @@ describeMysql("web route hostnames", () => {
           const user = { id: owner.id, role: "user" } as AuthenticatedUser
           const route = {
             hostname: "shop.owner.example",
+            compress: true,
             httpsRedirect: true,
             name: "",
             path: null,

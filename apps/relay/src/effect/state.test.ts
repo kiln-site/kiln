@@ -710,6 +710,7 @@ describe("Relay state", () => {
             use.pipe(Effect.provide(makeRelayStateLayer(filename)))
           const route = (id: string, hostname: string) => ({
             hostname,
+            compress: true,
             httpsRedirect: true,
             id,
             name: "",
@@ -725,7 +726,7 @@ describe("Relay state", () => {
               yield* store.replaceInstanceRoutes("a".repeat(12), [
                 // Set by its App's Kiln file, which the route itself says.
                 { ...route("aaaaaaaa", "one.example.com"), kilnFile: true },
-                route("bbbbbbbb", "two.example.com"),
+                { ...route("bbbbbbbb", "two.example.com"), compress: false },
               ])
             })
           )
@@ -753,10 +754,11 @@ describe("Relay state", () => {
                 (yield* store.listWebRoutes()).map((kept) => [
                   kept.id,
                   kept.kilnFile,
+                  kept.compress,
                 ]),
                 [
-                  ["aaaaaaaa", true],
-                  ["bbbbbbbb", undefined],
+                  ["aaaaaaaa", true, true],
+                  ["bbbbbbbb", undefined, false],
                 ]
               )
               yield* store.forgetCarriedPrimaryRoutes(["bbbbbbbb"])

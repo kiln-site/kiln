@@ -17,6 +17,7 @@ const route: RelayStoredWebRoute = {
   name: "Live Map",
   path: "/map",
   stripPrefix: true,
+  compress: true,
   httpsRedirect: true,
   redirect: null,
   www: "none" as const,
@@ -94,6 +95,70 @@ describe("the Traefik in front of Hearth", () => {
       expect(platformHostnameClaim(config, route)).toBeUndefined()
       expect(isPlatformHostname(config, "KILN.example.com")).toBe(true)
       expect(isPlatformHostname(config, "db.kiln.example.com")).toBe(false)
+    }
+  )
+
+  function served(
+    traefikImage: string,
+    routes: ReadonlyArray<RelayStoredWebRoute>
+  ) {
+    const config = testRelayConfig("/data", { KILN_RELAY_PROXY: "hearth" })
+    config.platformEdge = {
+      host: "kiln.example.com",
+      network: "kiln-platform",
+      upstream: "http://kiln-hearth:3000",
+    }
+    const { http } = Result.getOrThrow(
+      parseYaml(
+        traefikDynamicConfiguration(
+          config,
+          routes,
+          { acmeEmail: null, mode: "hearth", traefikImage },
+          gate
+        )
+      )
+    ) as {
+      http: {
+        middlewares: Record<string, object> | null
+        routers: Record<string, { middlewares?: Array<string>; rule: string }>
+      }
+    }
+    // The names of what a compressing router runs, by the hostname it serves.
+    const compressing = Object.entries(http.middlewares ?? {})
+      .filter(([, middleware]) => "compress" in middleware)
+      .map(([name]) => name)
+    return {
+      compressing,
+      compresses: (hostname: string) =>
+        Object.values(http.routers).some(
+          (router) =>
+            router.rule.includes(hostname) &&
+            router.middlewares?.some((name) => compressing.includes(name))
+        ),
+    }
+  }
+
+  it("compresses Hearth and each route that asks for it", () => {
+    const { compresses } = served("traefik:v3.7.13", [
+      route,
+      {
+        ...route,
+        compress: false,
+        hostname: "raw.example.com",
+        id: "decafbad",
+      },
+    ])
+    expect(compresses("kiln.example.com")).toBe(true)
+    expect(compresses(route.hostname)).toBe(true)
+    expect(compresses("raw.example.com")).toBe(false)
+  })
+
+  // A Traefik refuses its whole file over one setting it doesn't know, which
+  // would take every site on the machine down.
+  it.each(["traefik:v3.1", "traefik:v2.11", "traefik:latest", "traefik:v3"])(
+    "leaves compression out for %s, which may not know it",
+    (image) => {
+      expect(served(image, [route]).compressing).toEqual([])
     }
   )
 

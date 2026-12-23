@@ -165,6 +165,7 @@ const database = relayManagedDatabaseSchema.parse({
 
 // The game server's web routes, as its Relay answers them.
 const serverRoutes = relayInstanceWebRouteStateSchema.parse({
+  compresses: true,
   edgeConnected: true,
   message: "Ready",
   proxyConnected: true,

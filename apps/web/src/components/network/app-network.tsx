@@ -69,6 +69,7 @@ import {
   type TunnelRoutes,
 } from "@/components/network/tunnel-routes"
 import {
+  CompressionFact,
   DomainPane,
   isHeldRow,
   isWebRouteRow,
@@ -580,6 +581,7 @@ function AppNetwork({ app }: { app: App }) {
             <InfoFact label="Relay">
               <RelayLink name={app.relayName} relayId={app.relayId} />
             </InfoFact>
+            <CompressionFact heldBy={held?.by} web={web} />
           </InfoRailCard>
           <ConnectedDatabasesCard
             canWrite={canManage}

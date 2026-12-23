@@ -233,6 +233,7 @@ Each is a web route as the Add Route dialog saves one, by the same fields:
 | `path`          | A path under the domain                         | None             |
 | `www`           | `none`, `redirect` or `serve`, for its www twin | `none`           |
 | `httpsRedirect` | Whether plain HTTP redirects to HTTPS           | `true`           |
+| `compress`      | Whether Kiln's Traefik compresses it            | `true`           |
 | `stripPrefix`   | Whether its path is stripped                    | `true`           |
 | `name`          | A label                                         | None             |
 | `redirect`      | `{ to, permanent?, preservePath? }`, see below  | None             |

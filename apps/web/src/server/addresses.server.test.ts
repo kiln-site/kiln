@@ -158,6 +158,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       }
     }
     const routesState = (routes: Array<object>) => ({
+      compresses: true,
       edgeConnected: true,
       message: "Ready",
       proxyConnected: true,
@@ -428,6 +429,7 @@ const addressId = (name: string) =>
   )
 
 const route = {
+  compress: true,
   httpsRedirect: true,
   name: "",
   path: null,

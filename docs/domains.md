@@ -93,6 +93,10 @@ both callers get them. Only an App's Kiln file saves the whole list
 `instance.network.write` of whoever changes them, whatever kind of
 instance they belong to.
 
+`webRoutes.compress` is the exception to one at a time: the Network card's
+switch sets every route an instance serves alike (see
+[Compression](#compression)).
+
 Removing a route on the page offers Undo, which adds it back with its ID:
 an App's primary address that named it names it again, and it goes back
 where it was among the routes the instance has by then. Its record is
@@ -244,6 +248,29 @@ HTTP, restrict origin access to that proxy, enforce HTTPS there for visitors,
 and turn off **Redirect HTTP to HTTPS** only on the affected web route
 (`httpsRedirect: false` in a [Kiln file](kiln-file.md)). Keep the certificate
 challenge reachable. Check both HTTP and HTTPS through the proxy afterwards.
+
+## Compression
+
+A Relay's own Traefik compresses what web routes and Hearth serve, with
+Zstandard or gzip, whichever the browser takes. Each route says whether it
+wants that (`compress`, on unless turned off), and Traefik takes a change
+without a restart. The Network card's switch has no setting of its own: it
+turns every route the instance serves on or off, except a redirect and one
+its Kiln file sets.
+
+- Only types that shrink are compressed: pages, styles, scripts, JSON, XML,
+  SVG and uncompressed fonts. Images, video, archives, event streams and
+  WebSockets pass through as they are, and so does anything the App already
+  compressed.
+- It takes Traefik v3.6 or later, named in the image's tag. An older Traefik
+  refuses its whole file over a setting it doesn't know, so Kiln writes none
+  for one, or for a tag such as `latest`, and hides the switches.
+- Behind Coolify or another proxy, that proxy decides, and Kiln hides the
+  switches too.
+- Turning it off doesn't stop Cloudflare compressing what goes through its
+  own proxy.
+- Turn it off for a route whose responses mix a secret with text a visitor
+  chooses: their compressed size can give the secret away.
 
 ## Certificates
 

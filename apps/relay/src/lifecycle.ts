@@ -143,6 +143,7 @@ import {
   discoverExternalTraefikContainer,
   recoveryRouteLabels,
   routeLabelsRequireRestart,
+  traefikCompresses,
   traefikDynamicConfiguration,
   traefikRouteLabels,
   traefikServesRelay,
@@ -1741,6 +1742,7 @@ export class LifecycleDriver {
     const settings = await this.proxySettings()
     if (traefikServesWebRoutes({ ...this.#config, proxyMode: settings.mode })) {
       return {
+        compresses: traefikCompresses(settings.traefikImage),
         edgeConnected: false,
         message:
           "Bundled Traefik routes to this app as soon as routes are saved.",
@@ -1751,6 +1753,7 @@ export class LifecycleDriver {
     }
     if (settings.mode === "hearth") {
       return {
+        compresses: false,
         edgeConnected: false,
         message:
           "Hearth proxy mode does not publish websites. Choose an existing or bundled Traefik edge.",
@@ -1779,6 +1782,7 @@ export class LifecycleDriver {
     )
     if (routes.length > 0 && containers.length === 0) {
       return {
+        compresses: false,
         edgeConnected,
         message: "Deploy this app to publish its routes.",
         proxyConnected,
@@ -1788,6 +1792,7 @@ export class LifecycleDriver {
     }
     if (requiresDeploy) {
       return {
+        compresses: false,
         edgeConnected,
         message:
           routes.length > 0
@@ -1800,6 +1805,7 @@ export class LifecycleDriver {
     }
     if (routes.length > 0 && (!edgeConnected || !proxyConnected)) {
       return {
+        compresses: false,
         edgeConnected,
         message: proxy
           ? `Relay found ${proxy}, but the ${edge} attachment is not ready yet.`
@@ -1812,6 +1818,7 @@ export class LifecycleDriver {
       }
     }
     return {
+      compresses: false,
       edgeConnected,
       message:
         routes.length > 0
@@ -1841,6 +1848,7 @@ export class LifecycleDriver {
     const settings = await this.proxySettings()
     if (traefikServesWebRoutes({ ...this.#config, proxyMode: settings.mode })) {
       return {
+        compresses: traefikCompresses(settings.traefikImage),
         edgeConnected: false,
         message:
           routes.length > 0
@@ -1854,6 +1862,7 @@ export class LifecycleDriver {
     }
     if (settings.mode === "hearth") {
       return {
+        compresses: false,
         edgeConnected: false,
         message:
           "Hearth proxy mode does not publish Ember websites. Choose an existing or bundled Traefik edge.",
@@ -1895,6 +1904,7 @@ export class LifecycleDriver {
 
     if (requiresRestart) {
       return {
+        compresses: false,
         edgeConnected,
         message:
           routes.length > 0
@@ -1908,6 +1918,7 @@ export class LifecycleDriver {
     }
     if (routes.length > 0 && (!edgeConnected || !proxyConnected)) {
       return {
+        compresses: false,
         edgeConnected,
         message: proxy
           ? `Relay found ${proxy}, but the ${this.#resources.edgeNetwork} attachment is not ready yet.`
@@ -1921,6 +1932,7 @@ export class LifecycleDriver {
       }
     }
     return {
+      compresses: false,
       edgeConnected,
       message:
         routes.length > 0

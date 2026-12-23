@@ -82,7 +82,7 @@ kiln domains primary <app-id> shop.example.com
   unnecessary. For several paths, specify `--path` when updating, setting
   primary or removing with `kiln domains remove <id> <hostname>`.
 - Check `kiln domains add --help` for redirects, www, HTTPS, labels,
-  path stripping and Cloudflare proxy options. Only toggle `--proxy` or
+  compression, path stripping and Cloudflare proxy options. Only toggle `--proxy` or
   `--no-proxy` for records Kiln manages. Review the entire hostname first.
   Change file-owned routes in the repository.
 - After an address change, `kiln domains sync <id>` writes managed DNS for

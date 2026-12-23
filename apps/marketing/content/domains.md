@@ -20,6 +20,10 @@ kiln domains list '<app-id>'
 
 Check DNS, proxy mode and certificate separately. Visit the HTTPS URL. For a second service on `/api`, add a route with `--path /api --service api --port 8080`. Review prefix stripping and www redirects.
 
+## Compression
+
+Kiln’s Traefik compresses pages, scripts and data for faster loading. Turn it off for one route in its settings, or for every route with **Compression** on the **Network** page. On the command line, use `kiln domains update <app-id> scores.example.com --no-compress`. This needs Kiln’s own Traefik, v3.6 or later.
+
 ## Move a live site
 
 With bundled Traefik, use `--defer-certificate` to stage the hostname. Switch DNS, check readiness, then run `kiln domains retry <app-id> scores.example.com` to request the certificate.

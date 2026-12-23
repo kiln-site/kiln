@@ -564,6 +564,7 @@ async function relayBesideCoolify(configured = false) {
     state.replaceInstanceRoutes("a".repeat(12), [
       {
         hostname: "shop.example.test",
+        compress: true,
         httpsRedirect: true,
         id: "aaaaaaaa",
         name: "",

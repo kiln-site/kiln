@@ -11,16 +11,17 @@ import { runOperationPromise } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
 
-import { addWebRoute } from "./web-routes.server"
+import { addWebRoute, setWebRoutesCompression } from "./web-routes.server"
 
 const relayId = "1".repeat(12)
 const serverId = "a".repeat(12)
 const siblingId = "b".repeat(12)
 const appId = "c".repeat(12)
 
-// The Relay is the boundary: it has no routes to read, keeps none, and
+// The Relay is the boundary: it reads the routes it's given, keeps none, and
 // says whose it was sent.
 const relay = vi.hoisted(() => ({
+  routes: [] as Array<Record<string, unknown>>,
   saved: [] as Array<{ id: string; kind: string }>,
 }))
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
@@ -31,6 +32,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
     payload: { id: string; kind: string; routes?: ReadonlyArray<object> }
   ) => {
     const state = (routes: ReadonlyArray<object>) => ({
+      compresses: true,
       edgeConnected: true,
       message: "Ready",
       proxyConnected: true,
@@ -41,7 +43,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       })),
       status: "ready",
     })
-    if (operation === "instance.network.routes.read") return state([])
+    if (operation === "instance.network.routes.read") return state(relay.routes)
     if (operation !== "instance.network.routes.write")
       throw new Error(`Unexpected Relay request ${operation}`)
     relay.saved.push({ id: payload.id, kind: payload.kind })
@@ -88,6 +90,7 @@ const grant = (
 
 const route = {
   hostname: "site.example.test",
+  compress: true,
   httpsRedirect: true,
   name: "",
   path: null,
@@ -166,6 +169,57 @@ describeMysql("Changing an instance's web routes", () => {
             { id: appId, kind: "app" },
             { id: siblingId, kind: "instance" },
           ])
+        })
+    )
+
+    it.effect(
+      "turns compression off for every route that serves, and changes nothing else",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(relayId)
+          yield* insertUser("networker")
+          yield* grant("networker", "relay", relayId, [
+            "instance.network.write",
+          ])
+          const redirect = {
+            ...route,
+            hostname: "old.example.test",
+            redirect: {
+              permanent: true,
+              preservePath: true,
+              to: "https://site.example.test/",
+            },
+            targetPort: null,
+          }
+          relay.routes = [
+            route,
+            { ...route, compress: false, path: "/raw" },
+            { ...route, name: "Map", path: "/map" },
+            redirect,
+          ]
+          const { routes } = yield* Effect.promise(() =>
+            runOperationPromise(
+              setWebRoutesCompression,
+              {
+                compress: false,
+                relayId,
+                resourceId: serverId,
+                resourceType: "instance",
+              },
+              { user: member("networker") }
+            )
+          )
+          relay.routes = []
+          assert.deepStrictEqual(
+            routes.map(({ id: _id, ...saved }) => saved),
+            [
+              { ...route, compress: false },
+              { ...route, compress: false, path: "/raw" },
+              { ...route, compress: false, name: "Map", path: "/map" },
+              redirect,
+            ]
+          )
         })
     )
   })

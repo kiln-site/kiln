@@ -120,6 +120,9 @@ function optionsOf(domain: Domain): Array<string> {
     domain.httpsRedirect !== newRoute.httpsRedirect
       ? [domain.httpsRedirect ? "https-redirect" : "no-https-redirect"]
       : []),
+    ...(domain.compress !== null && domain.compress !== newRoute.compress
+      ? [domain.compress ? "compress" : "no-compress"]
+      : []),
     ...(domain.path !== null &&
     domain.stripPrefix !== null &&
     domain.stripPrefix !== newRoute.stripPrefix
@@ -223,6 +226,14 @@ const routeFlags = {
     "no-https-redirect",
     "Serve plain HTTP as well as HTTPS"
   ),
+  compress: switchFlag(
+    "compress",
+    "Compress what a web route serves, as a new one does"
+  ),
+  noCompress: switchFlag(
+    "no-compress",
+    "Send what a web route serves uncompressed"
+  ),
   stripPrefix: switchFlag(
     "strip-prefix",
     "Take a web route's path off before the request reaches the port, as a new one does"
@@ -289,6 +300,10 @@ const routeOptions = Effect.fnUntraced(function* (input: RouteFlags) {
     input.noHttpsRedirect,
     ["--https-redirect", "--no-https-redirect"]
   )
+  const compress = yield* choice(input.compress, input.noCompress, [
+    "--compress",
+    "--no-compress",
+  ])
   const stripPrefix = yield* choice(input.stripPrefix, input.noStripPrefix, [
     "--strip-prefix",
     "--no-strip-prefix",
@@ -310,6 +325,7 @@ const routeOptions = Effect.fnUntraced(function* (input: RouteFlags) {
       ...field("name", input.label),
       ...field("www", input.www),
       ...field("httpsRedirect", httpsRedirect),
+      ...field("compress", compress),
       ...field("stripPrefix", stripPrefix),
       ...field("proxied", proxied),
     },

@@ -21,6 +21,7 @@ export interface WebOptionValues {
   path: string
   stripPrefix: boolean
   httpsRedirect: boolean
+  compress: boolean
   www: WebRouteWww
   proxied: boolean
   permanent: boolean
@@ -28,6 +29,7 @@ export interface WebOptionValues {
 }
 
 export const WebOptions = React.memo(function WebOptions({
+  compresses,
   counterpart,
   hostname,
   proxyBlocked = null,
@@ -35,6 +37,8 @@ export const WebOptions = React.memo(function WebOptions({
   values,
   onChange,
 }: {
+  // Whether the proxy serving it compresses at all.
+  compresses: boolean
   // Why its record can't go through Cloudflare; null when it can.
   proxyBlocked?: string | null
   // The hostname's `www` name, or the name without it; null until there's
@@ -153,6 +157,13 @@ export const WebOptions = React.memo(function WebOptions({
         onCheckedChange={(checked) => onChange({ httpsRedirect: checked })}
       />
       {cloudflare}
+      {compresses ? (
+        <Toggle
+          checked={values.compress}
+          label="Compression"
+          onCheckedChange={(checked) => onChange({ compress: checked })}
+        />
+      ) : null}
     </div>
   )
 })

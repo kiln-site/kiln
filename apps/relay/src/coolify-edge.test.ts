@@ -16,6 +16,7 @@ const route: RelayStoredWebRoute = {
   name: "Live Map",
   path: null,
   stripPrefix: false,
+  compress: true,
   httpsRedirect: true,
   redirect: null,
   www: "none",

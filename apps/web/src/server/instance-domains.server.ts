@@ -131,6 +131,7 @@ export const cliDomain = (domain: InstanceDomain): CliDomain => ({
   name: domain.route?.name ?? null,
   www: domain.route?.www ?? null,
   httpsRedirect: domain.route?.httpsRedirect ?? null,
+  compress: domain.route?.compress ?? null,
   stripPrefix: domain.route?.stripPrefix ?? null,
   redirect: domain.route?.redirect
     ? {
@@ -147,6 +148,7 @@ export interface WebRouteOptions {
   readonly name: string
   readonly www: WebRouteWww
   readonly httpsRedirect: boolean
+  readonly compress: boolean
   readonly stripPrefix: boolean
   readonly redirect: {
     readonly to: string
@@ -179,6 +181,7 @@ export interface AddDomainInput {
   readonly name?: string | undefined
   readonly www?: WebRouteWww | undefined
   readonly httpsRedirect?: boolean | undefined
+  readonly compress?: boolean | undefined
   readonly stripPrefix?: boolean | undefined
   /** Makes a web route a redirect there, with no port. */
   readonly redirect?:
@@ -204,6 +207,7 @@ export interface DomainChange {
   readonly name?: string | undefined
   readonly www?: WebRouteWww | undefined
   readonly httpsRedirect?: boolean | undefined
+  readonly compress?: boolean | undefined
   readonly stripPrefix?: boolean | undefined
   /** Merged into its redirect; null makes it serve a port again. */
   readonly redirect?:
@@ -360,6 +364,7 @@ const webDomain = (
       name: route.name,
       www: route.www,
       httpsRedirect: route.httpsRedirect,
+      compress: route.compress,
       stripPrefix: route.stripPrefix,
       redirect: route.redirect && {
         to: route.redirect.to,
@@ -413,6 +418,7 @@ const webRoute = Effect.fnUntraced(function* (input: AddDomainInput) {
   return yield* parse(relayInstanceWebRouteInputSchema, {
     hostname: input.hostname,
     httpsRedirect: input.httpsRedirect,
+    compress: input.compress,
     name: input.name,
     path: input.path ?? null,
     redirect: input.redirect,
@@ -430,6 +436,7 @@ const routeOnlyFields = [
   "name",
   "www",
   "httpsRedirect",
+  "compress",
   "stripPrefix",
   "redirect",
 ] as const

@@ -47,6 +47,7 @@ const saved = (route: RelayInstanceWebRouteInput) =>
     route.path ?? null,
     route.name ?? "",
     route.httpsRedirect ?? true,
+    route.compress ?? true,
     route.stripPrefix ?? true,
     route.redirect
       ? [

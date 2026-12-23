@@ -104,6 +104,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       if (sent && relay.refusesRoutes) throw new Error("Relay is away")
       if (sent) relay.routes.set(payload.id!, sent)
       return {
+        compresses: true,
         edgeConnected: true,
         message: "Ready",
         proxyConnected: true,
@@ -925,6 +926,7 @@ describeMysql("App deployments", () => {
             )
           const own = (hostname: string) => ({
             hostname,
+            compress: true,
             httpsRedirect: true,
             name: "",
             path: null,
