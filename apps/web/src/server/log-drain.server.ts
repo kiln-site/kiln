@@ -77,7 +77,7 @@ export interface LogDrainState {
 export interface LogDrainRelay extends Omit<RelayLogDrainStatus, "state"> {
   readonly id: string
   readonly name: string
-  readonly state: RelayLogDrainStatus["state"] | "away" | "paused"
+  readonly state: RelayLogDrainStatus["state"] | "apart" | "away" | "paused"
 }
 
 /** An App the drain could be. */
@@ -108,9 +108,22 @@ const listRelays = () =>
 
 const connections = () => promiseEffect(() => import("@/lib/relay-connection"))
 
+// Why a Relay's log drain isn't this Hearth's to set, or null when it is.
+const setElsewhere = ({ id, role }: PersistedRelay) =>
+  role !== "full_access"
+    ? "Hearth doesn’t have full access to it, so it can’t set its log drain."
+    : foreign.has(id)
+      ? "It belongs to another Kiln installation, which sets its log drain."
+      : null
+
+const ourRelays = () =>
+  listRelays().pipe(
+    Effect.map((relays) => relays.filter((relay) => !setElsewhere(relay)))
+  )
+
 const connectedRelays = Effect.fnUntraced(function* () {
   const { relayConnected } = yield* connections()
-  return (yield* listRelays()).filter(
+  return (yield* ourRelays()).filter(
     (relay) => relay.enabled && relayConnected(relay.id)
   )
 })
@@ -283,16 +296,20 @@ interface RelayPlan {
 // What each Relay last took, so one is told again only when it changes.
 // Process-wide, so a reloaded module doesn't tell them all again.
 const state = globalThis as typeof globalThis & {
+  __kilnLogDrainForeign?: Set<string>
   __kilnLogDrainSent?: Map<string, string>
   __kilnLogDrainStarted?: boolean
 }
 const sent = (state.__kilnLogDrainSent ??= new Map<string, string>())
+// Those of another installation, as they said since they last connected,
+// which one does again once it changes hands.
+const foreign = (state.__kilnLogDrainForeign ??= new Set<string>())
 
 const digest = (write: RelayLogDrainWrite) =>
   createHash("sha256").update(JSON.stringify(write)).digest("base64")
 
-// False for a Relay of another installation, which is told nothing: the
-// drain holds credentials.
+// A Relay of another installation is told nothing: the drain holds
+// credentials.
 const sendTo = Effect.fn("LogDrain.send")(function* (
   relay: PersistedRelay,
   write: RelayLogDrainWrite,
@@ -310,7 +327,10 @@ const sendTo = Effect.fn("LogDrain.send")(function* (
       )
     )
   )
-  if (theirs.installationId !== write.installationId) return
+  if (theirs.installationId !== write.installationId) {
+    foreign.add(relay.id)
+    return
+  }
   // It may take this and its answer be lost, so until it has answered there's
   // no saying what it has.
   sent.delete(relay.id)
@@ -364,7 +384,7 @@ const sendChange = Effect.fnUntraced(function* (subject: string | undefined) {
       outdated(yield* planFor(connected), connected),
       subject
     ),
-    waiting: (yield* listRelays())
+    waiting: (yield* ourRelays())
       .filter(({ id }) => !reached.has(id))
       .map(({ enabled, name }) =>
         enabled ? `${name} once it connects` : `${name} once it’s resumed`
@@ -475,6 +495,7 @@ const refresh = operation<ReadonlyArray<string> | null>()({
  */
 export function offerLogDrain(relayId: string): void {
   sent.delete(relayId)
+  foreign.delete(relayId)
   outsideOperation(() =>
     forkAppEffect(
       "logDrain.offer",
@@ -580,6 +601,8 @@ export async function logDrainRelays(): Promise<Array<LogDrainRelay>> {
             problem: string | null = null
           ): Effect.Effect<LogDrainRelay> =>
             Effect.succeed({ ...base, problem, state })
+          const elsewhere = setElsewhere(relay)
+          if (elsewhere) return answer("apart", elsewhere)
           if (!relay.enabled) return answer("paused")
           if (!relayConnected(relay.id)) return answer("away")
           const problem = plans.get(relay.id)?.problem

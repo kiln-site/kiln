@@ -88,6 +88,9 @@ printf 'GET /metrics HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3
 cat <&3`,
 ]
 
+// It's asked every minute or more often.
+const SILENT_AFTER_MS = 2.5 * 60_000
+
 const SYSTEM_LOGS_RETRY_MS = 60 * 60_000
 
 // journald keeps its journal in the first folder, or in memory in the second
@@ -254,7 +257,15 @@ export class LogDrain {
         return answer({ problem: this.#problem, state: "failing" })
       }
       yield* this.#measure()
-      return answer(this.#status)
+      const now = yield* Clock.currentTimeMillis
+      return answer(
+        this.#delivery && now - this.#delivery.at > SILENT_AFTER_MS
+          ? {
+              problem: "The collector on this Relay isn’t answering.",
+              state: "failing",
+            }
+          : this.#status
+      )
     }
   )
 
@@ -420,13 +431,12 @@ export class LogDrain {
       const current = existing?.Config.Labels ?? {}
       const auth = JSON.stringify(drain.auth)
       const reauthorized = this.#auth !== null && this.#auth !== auth
-      if (reauthorized) yield* this.#measure({ now: true })
       // What's sent with refused credentials is dropped, so with others it
-      // starts over. Loki keeps one of a line it's sent twice.
+      // starts over, as it does when it can't say whether any was. Loki keeps
+      // one of a line it's sent twice.
+      const measured = reauthorized ? yield* this.#measure({ now: true }) : null
       const refused =
-        reauthorized &&
-        this.#delivery !== null &&
-        credentialsRefused(this.#delivery)
+        reauthorized && (measured === null || credentialsRefused(measured))
       const replaced =
         existing === null ||
         refused ||
@@ -640,20 +650,23 @@ export class LogDrain {
     )
   }
 
-  /** Reads how the collector is getting on, or was a few seconds ago. */
+  /**
+   * Reads how the collector is getting on, or was a few seconds ago; null
+   * when it doesn't say.
+   */
   #measure({
     now: fresh = false,
-  }: { readonly now?: boolean } = {}): Effect.Effect<void> {
+  }: { readonly now?: boolean } = {}): Effect.Effect<Deliveries | null> {
     return Effect.gen({ self: this }, function* () {
       const now = yield* Clock.currentTimeMillis
       const previous = this.#delivery
-      if (!fresh && previous && now - previous.at < 3_000) return
+      if (!fresh && previous && now - previous.at < 3_000) return previous
       const output = yield* this.#engine
         .exec(this.#name, METRICS_COMMAND, { timeout: 10_000 })
         .pipe(Effect.orElseSucceed(() => null))
       // Not up yet, or restarting: the next look says more.
       const measured = output && deliveries(output.stdout, now)
-      if (!measured) return
+      if (!measured) return null
       const status = judgeDelivery(previous, measured, this.#status)
       if (status.problem !== null && status.problem !== this.#status.problem) {
         yield* Effect.logWarning(
@@ -662,6 +675,7 @@ export class LogDrain {
       }
       this.#delivery = measured
       this.#status = status
+      return measured
     })
   }
 }

@@ -170,6 +170,7 @@ const LogDrainRelays = React.memo(function LogDrainRelays({
 })
 
 const states = {
+  apart: { label: "Not included", tone: "neutral" },
   away: { label: "Not connected", tone: "neutral" },
   failing: { label: "Not arriving", tone: "danger" },
   off: { label: "Waiting", tone: "neutral" },

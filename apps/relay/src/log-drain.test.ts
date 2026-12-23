@@ -30,9 +30,14 @@ const drain = (change: Partial<RelayLogDrain> = {}): RelayLogDrain => ({
   ...change,
 })
 
+/** What the collector says of itself. */
+const metrics = (...lines: Array<string>) =>
+  fakeDocker.programOutputs.set("bash", lines.join("\n"))
+
 async function fixture() {
   const harness = await relayHarness()
   const { lanes } = harness
+  metrics("alloy_build_info 1")
   const config = { ...harness.config, installationId: INSTALLATION }
   fakeDocker.addContainer({
     image: "kiln/relay:test",
@@ -196,13 +201,10 @@ it("goes on while Hearth can't tell its App's address, unless it's another drain
 
 it("sends again what was refused once its credentials are right", async () => {
   const { collector, position, status, write } = await fixture()
-  fakeDocker.programOutputs.set(
-    "bash",
-    [
-      "alloy_build_info 1",
-      'loki_write_dropped_entries_total{reason="ingester_error"} 22',
-      'loki_write_request_duration_seconds_count{status_code="401"} 1',
-    ].join("\n")
+  metrics(
+    "alloy_build_info 1",
+    'loki_write_dropped_entries_total{reason="ingester_error"} 22',
+    'loki_write_request_duration_seconds_count{status_code="401"} 1'
   )
   await write(drain())
   await vi.waitFor(async () =>
@@ -221,19 +223,22 @@ it("sends again what was refused once its credentials are right", async () => {
   expect(await missing(position)).toBe(true)
 })
 
-it("sends it again though nobody looked before the credentials were corrected", async () => {
+it.each([
+  {
+    output: [
+      "alloy_build_info 1",
+      'loki_write_request_duration_seconds_count{status_code="401"} 1',
+    ],
+    when: "nobody had looked",
+  },
+  { output: [""], when: "the collector couldn't say" },
+])("sends it again though $when", async ({ output }) => {
   const { collector, position, write } = await fixture()
   await write(drain())
   await vi.waitFor(() => expect(collector()?.state.running).toBe(true))
   const first = collector()?.id
   await writeFile(position, "past what was refused")
-  fakeDocker.programOutputs.set(
-    "bash",
-    [
-      "alloy_build_info 1",
-      'loki_write_request_duration_seconds_count{status_code="401"} 1',
-    ].join("\n")
-  )
+  metrics(...output)
 
   await write(
     drain({ auth: { kind: "basic", password: "right", username: "kiln" } })
