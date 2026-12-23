@@ -62,6 +62,8 @@ export const relayWebRouteRedirectSchema = z
 
 const relayInstanceWebRouteConfigurationSchema = z
   .object({
+    // Whether the Relay's Traefik compresses what it serves.
+    compress: z.boolean().default(true),
     hostname: webRouteHostnameSchema,
     // Whether plain HTTP requests redirect to HTTPS, or are served as well.
     httpsRedirect: z.boolean().default(true),

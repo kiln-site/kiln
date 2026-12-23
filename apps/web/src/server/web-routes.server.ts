@@ -522,6 +522,7 @@ export interface WebRouteChange {
   name?: string | undefined
   www?: WebRouteWww | undefined
   httpsRedirect?: boolean | undefined
+  compress?: boolean | undefined
   stripPrefix?: boolean | undefined
   /**
    * Merged into the redirect it has, so one it hasn't needs `to`, and it
@@ -679,6 +680,51 @@ export const updateWebRoute = operation<
           routes: changedRoutes(
             resource,
             routes.map((other) => (other.id === route.id ? next : other))
+          ),
+        },
+        subject
+      )
+    }),
+})
+
+/**
+ * Turns compression on or off for every web route an instance serves, as
+ * its Network page's one switch does. Each route keeps its own setting, so
+ * this only saves them all alike: a redirect, which serves nothing, stays as
+ * it is, and so does a route its App's Kiln file sets.
+ */
+export const setWebRoutesCompression = operation<
+  WebRoutesResource & { compress: boolean }
+>()({
+  ...changingRoutes,
+  name: "webRoutes.compress",
+  run: ({ context: user, input: { compress, ...resource }, subject }) =>
+    promiseEffect(async () => {
+      const relay = await activeRelay(resource.relayId)
+      const [state, file] = await Promise.all([
+        routesOn(relay, resource, subject),
+        // The mark on a route means something only while a file is followed.
+        resource.resourceType === "app"
+          ? runAppEffect(
+              "kilnFile.load",
+              loadAppKilnFileEffect(resource.relayId, resource.resourceId)
+            )
+          : null,
+      ])
+      const switches = (route: (typeof state.routes)[number]) =>
+        route.redirect === null &&
+        route.compress !== compress &&
+        !(file && route.kilnFile)
+      if (!state.routes.some(switches)) return withPrimaryRoute(resource, state)
+      return saveWebRoutesHandler(
+        user,
+        {
+          ...resource,
+          routes: changedRoutes(
+            resource,
+            state.routes.map((route) =>
+              switches(route) ? { ...route, compress } : route
+            )
           ),
         },
         subject

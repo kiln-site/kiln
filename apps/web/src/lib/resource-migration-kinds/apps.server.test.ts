@@ -71,6 +71,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       throw new Error("The Relay is away")
     }
     return {
+      compresses: true,
       edgeConnected: true,
       message: "Ready",
       proxyConnected: true,
@@ -117,6 +118,7 @@ const route = (
   path: string | null = null
 ): Route => ({
   hostname,
+  compress: true,
   httpsRedirect: true,
   id,
   name: "",

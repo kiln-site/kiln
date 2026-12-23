@@ -372,6 +372,8 @@ export const CliDomain = Schema.Struct({
   www: Schema.NullOr(CliDomainWww),
   // Whether plain HTTP redirects to HTTPS, rather than being served too.
   httpsRedirect: Schema.NullOr(Schema.Boolean),
+  // Whether its Relay's Traefik compresses what it serves.
+  compress: Schema.NullOr(Schema.Boolean),
   // Whether its path is taken off before the request reaches the port.
   stripPrefix: Schema.NullOr(Schema.Boolean),
   // Where it sends its visitors instead of a port.
@@ -2022,6 +2024,7 @@ const routeOptions = {
   name: Schema.optionalKey(CliDomainLabel),
   www: Schema.optionalKey(CliDomainWww),
   httpsRedirect: Schema.optionalKey(Schema.Boolean),
+  compress: Schema.optionalKey(Schema.Boolean),
   stripPrefix: Schema.optionalKey(Schema.Boolean),
   proxied: Schema.optionalKey(Schema.Boolean),
 }

@@ -945,9 +945,10 @@ const backupArchiveServerConfigurationSchema = z
           .array(
             z
               .object({
-                hostname: z.string().trim().toLowerCase().min(1).max(253),
                 // Written only when they differ from the defaults, so
                 // Relays that predate them can still read the manifest.
+                compress: z.literal(false).optional(),
+                hostname: z.string().trim().toLowerCase().min(1).max(253),
                 httpsRedirect: z.literal(false).optional(),
                 id: z.union([z.string().regex(/^[a-f0-9]{8}$/u), z.uuid()]),
                 name: z.string().trim().min(1).max(32),

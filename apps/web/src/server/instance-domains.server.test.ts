@@ -27,7 +27,7 @@ import {
   removeInstanceDomainFor,
   updateInstanceDomainFor,
 } from "./instance-domains.server"
-import { updateWebRoute } from "./web-routes.server"
+import { setWebRoutesCompression, updateWebRoute } from "./web-routes.server"
 
 // An App's config is kept encrypted with it.
 vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
@@ -57,6 +57,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       await new Promise<void>((resolve) => held.push(resolve))
     }
     const state = (routes: Array<Record<string, unknown>>) => ({
+      compresses: true,
       edgeConnected: true,
       message: "Ready",
       proxyConnected: true,
@@ -126,6 +127,7 @@ const app = { id: appId, kind: "app", relayId } as const
 
 const route = (hostname: string, path: string | null, id: string) => ({
   hostname,
+  compress: true,
   httpsRedirect: true,
   id,
   name: "",
@@ -288,6 +290,7 @@ describeMysql("one of an instance's domains, added or removed", () => {
             "shop.example.test": {
               ...before["shop.example.test"],
               name: "Shop",
+              compress: true,
               httpsRedirect: false,
             },
             "api.example.test": {
@@ -398,6 +401,29 @@ describeMysql("one of an instance's domains, added or removed", () => {
           ...before,
           "mine.example.test": {
             ...before["mine.example.test"],
+            www: "redirect",
+          },
+        })
+
+        // Turning compression off for them all passes the file's over,
+        // rather than being refused for it.
+        yield* run(
+          runOperation(
+            setWebRoutesCompression,
+            {
+              compress: false,
+              relayId,
+              resourceId: appId,
+              resourceType: "app",
+            },
+            caller
+          )
+        )
+        assert.deepStrictEqual(saved(appId), {
+          ...before,
+          "mine.example.test": {
+            ...before["mine.example.test"],
+            compress: false,
             www: "redirect",
           },
         })

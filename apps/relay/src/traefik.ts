@@ -279,6 +279,46 @@ export function traefikRouteUpstream(
 // request, such as a redirect.
 const NOOP_SERVICE = "noop@internal"
 
+// The one middleware every compressed route shares.
+const COMPRESS_MIDDLEWARE = "kiln-compress"
+
+// Traefik compresses part of a file with Brotli or Zstandard but leaves its
+// byte range as it was, which breaks a resumed download; with gzip it leaves
+// ranges alone. Brotli also takes two or three times the CPU, on a host that
+// runs game servers too.
+const COMPRESS_ENCODINGS = ["gzip"]
+
+// What shrinks. Anything else is sent as it is: images, video and archives
+// are compressed already, and a stream of events or JSON lines has to arrive
+// as it's written.
+const COMPRESSED_CONTENT_TYPES = [
+  "application/atom+xml",
+  "application/geo+json",
+  "application/graphql-response+json",
+  "application/javascript",
+  "application/json",
+  "application/ld+json",
+  "application/manifest+json",
+  "application/problem+json",
+  "application/rss+xml",
+  "application/vnd.api+json",
+  "application/wasm",
+  "application/x-javascript",
+  "application/xhtml+xml",
+  "application/xml",
+  "font/otf",
+  "font/ttf",
+  "image/svg+xml",
+  "text/css",
+  "text/csv",
+  "text/html",
+  "text/javascript",
+  "text/markdown",
+  "text/plain",
+  "text/x-component",
+  "text/xml",
+]
+
 interface TraefikRedirect {
   readonly permanent: boolean
   readonly regex: string
@@ -380,6 +420,7 @@ export function traefikDynamicConfiguration(
       ...relayTls
     )
   }
+  const compresses = traefikCompresses(settings.traefikImage)
   const edge = config.platformEdge
   const ipEdge = edge !== null && ipHost === edge.host
   if (edge) {
@@ -389,6 +430,9 @@ export function traefikDynamicConfiguration(
       "      entryPoints:",
       "        - websecure",
       "      service: kiln-hearth",
+      ...(compresses
+        ? ["      middlewares:", `        - ${COMPRESS_MIDDLEWARE}`]
+        : []),
       "      tls:",
       `        certResolver: ${ipEdge ? "kiln-ip" : "kiln"}`,
       ...(ipEdge
@@ -396,7 +440,12 @@ export function traefikDynamicConfiguration(
         : [])
     )
   }
-  const routeConfiguration = traefikFileRoutes(resources, served, certificates)
+  const routeConfiguration = traefikFileRoutes(
+    resources,
+    served,
+    certificates,
+    compresses
+  )
   lines.push(...routeConfiguration.routers)
   // A router of its own is how Traefik asks for a database's names'
   // certificates, one for each, as for a route's; its gate serves them. A
@@ -441,6 +490,16 @@ export function traefikDynamicConfiguration(
   lines.push(...routeConfiguration.services)
 
   lines.push("  middlewares:")
+  if (compresses) {
+    lines.push(
+      `    ${COMPRESS_MIDDLEWARE}:`,
+      "      compress:",
+      "        encodings:",
+      ...COMPRESS_ENCODINGS.map((encoding) => `          - ${encoding}`),
+      "        includedContentTypes:",
+      ...COMPRESSED_CONTENT_TYPES.map((type) => `          - ${type}`)
+    )
+  }
   if (relayRouted) {
     lines.push(
       "    kiln-relay-browser-admission:",
@@ -617,7 +676,8 @@ export function traefikTrialConfiguration(
 function traefikFileRoutes(
   resources: ReturnType<typeof relayResourceNames>,
   routes: ReadonlyArray<RelayStoredWebRoute>,
-  certificates: TraefikCertificateGate
+  certificates: TraefikCertificateGate,
+  compresses: boolean
 ): {
   readonly middlewares: ReadonlyArray<string>
   readonly routers: ReadonlyArray<string>
@@ -689,7 +749,11 @@ function traefikFileRoutes(
     }
 
     const strip = route.path && route.stripPrefix ? [`${name}-strip`] : []
-    router(name, served, "websecure", name, strip)
+    const serving = [
+      ...(compresses && route.compress ? [COMPRESS_MIDDLEWARE] : []),
+      ...strip,
+    ]
+    router(name, served, "websecure", name, serving)
     // Its own HTTP router, so plain HTTP can't fall through to a shorter
     // path's route that serves HTTP.
     router(
@@ -697,7 +761,7 @@ function traefikFileRoutes(
       served,
       "web",
       name,
-      route.httpsRedirect ? [`${name}-redirect`] : strip
+      route.httpsRedirect ? [`${name}-redirect`] : serving
     )
     if (route.httpsRedirect) {
       middlewares.push(
@@ -768,6 +832,20 @@ function traefikLoadsIpResolver(image: string): boolean {
   const tag = colon === -1 ? null : reference.slice(colon + 1)
   if (tag === null) return digest === undefined
   if (tag === "latest") return true
+  return tagIsV36(tag)
+}
+
+/**
+ * Whether a Traefik compresses the routes that ask it to. One too old to
+ * know a setting refuses its whole file, and with it every route, so only an
+ * image whose tag names v3.6 or later is given these: `latest` may have been
+ * pulled long ago.
+ */
+export function traefikCompresses(image: string): boolean {
+  return tagIsV36(/:([^:@/]+)$/u.exec(image)?.[1] ?? "")
+}
+
+function tagIsV36(tag: string): boolean {
   const version = /^v?(\d+)\.(\d+)(?:\.|-|$)/u.exec(tag)
   if (!version) return false
   const major = Number(version[1])

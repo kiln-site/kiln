@@ -394,6 +394,7 @@ function answer(
         )
       }
       return {
+        compresses: true,
         edgeConnected: true,
         message: "Ready",
         proxyConnected: true,
@@ -668,6 +669,7 @@ const seedApp = Effect.gen(function* () {
   relay.routes.set(serverKey(oldRelay, website), [
     {
       hostname: "example.test",
+      compress: true,
       httpsRedirect: true,
       id: "aaaaaaaa",
       name: "",

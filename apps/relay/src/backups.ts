@@ -2856,6 +2856,7 @@ function backupWebRoute(route: RelayInstanceWebRoute) {
     path: route.path,
     stripPrefix: route.stripPrefix,
     targetPort: route.targetPort,
+    ...(route.compress ? {} : { compress: false as const }),
     ...(route.httpsRedirect ? {} : { httpsRedirect: false as const }),
     ...(route.redirect ? { redirect: route.redirect } : {}),
     ...(route.www === "none" ? {} : { www: route.www }),

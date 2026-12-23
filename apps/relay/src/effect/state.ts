@@ -423,6 +423,7 @@ const RelayAuditRowSchema = Schema.Struct({
 })
 
 const RelayWebRouteRowSchema = Schema.Struct({
+  compress: Schema.Number,
   hostname: Schema.String,
   httpsRedirect: Schema.Number,
   id: Schema.String,
@@ -2229,6 +2230,19 @@ const migrations = SqliteMigrator.fromRecord({
     yield* sql`ALTER TABLE relay_app_deployment_images
       ADD COLUMN failed INTEGER NOT NULL DEFAULT 0 CHECK (failed IN (0, 1))`
   }),
+  // Routes saved before Traefik compressed any are compressed like new ones.
+  "58_web_route_compress": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const columns = yield* sql<{ name: string }>`
+      SELECT name FROM pragma_table_info('relay_web_routes')
+    `
+    if (columns.some((column) => column.name === "compress")) return
+    yield* sql`
+      ALTER TABLE relay_web_routes
+      ADD COLUMN compress INTEGER NOT NULL DEFAULT 1
+        CHECK (compress IN (0, 1))
+    `
+  }),
 })
 
 // A public database's names, as saved; none when unreadable, which no
@@ -3139,6 +3153,7 @@ const makeRelayStateStore = Effect.gen(function* () {
             target_port AS targetPort,
             www,
             https_redirect AS httpsRedirect,
+            compress,
             kiln_file AS kilnFile,
             redirect_to AS redirectTo,
             redirect_permanent AS redirectPermanent,
@@ -3159,6 +3174,7 @@ const makeRelayStateStore = Effect.gen(function* () {
             target_port AS targetPort,
             www,
             https_redirect AS httpsRedirect,
+            compress,
             kiln_file AS kilnFile,
             redirect_to AS redirectTo,
             redirect_permanent AS redirectPermanent,
@@ -3168,6 +3184,7 @@ const makeRelayStateStore = Effect.gen(function* () {
         `
     const decoded = yield* decodeWebRouteRows(rows)
     return decoded.map((row) => ({
+      compress: row.compress === 1,
       hostname: row.hostname,
       httpsRedirect: row.httpsRedirect === 1,
       id: row.id,
@@ -5561,6 +5578,7 @@ const makeRelayStateStore = Effect.gen(function* () {
                   target_port,
                   www,
                   https_redirect,
+                  compress,
                   kiln_file,
                   redirect_to,
                   redirect_permanent,
@@ -5578,6 +5596,7 @@ const makeRelayStateStore = Effect.gen(function* () {
                   ${route.targetPort},
                   ${route.www},
                   ${route.httpsRedirect ? 1 : 0},
+                  ${route.compress ? 1 : 0},
                   ${route.kilnFile ? 1 : 0},
                   ${route.redirect?.to ?? null},
                   ${route.redirect?.permanent === false ? 0 : 1},

@@ -710,6 +710,7 @@ describe("Relay state", () => {
             use.pipe(Effect.provide(makeRelayStateLayer(filename)))
           const route = (id: string, hostname: string) => ({
             hostname,
+            compress: true,
             httpsRedirect: true,
             id,
             name: "",
@@ -725,7 +726,7 @@ describe("Relay state", () => {
               yield* store.replaceInstanceRoutes("a".repeat(12), [
                 // Set by its App's Kiln file, which the route itself says.
                 { ...route("aaaaaaaa", "one.example.com"), kilnFile: true },
-                route("bbbbbbbb", "two.example.com"),
+                { ...route("bbbbbbbb", "two.example.com"), compress: false },
               ])
             })
           )
@@ -753,10 +754,11 @@ describe("Relay state", () => {
                 (yield* store.listWebRoutes()).map((kept) => [
                   kept.id,
                   kept.kilnFile,
+                  kept.compress,
                 ]),
                 [
-                  ["aaaaaaaa", true],
-                  ["bbbbbbbb", undefined],
+                  ["aaaaaaaa", true, true],
+                  ["bbbbbbbb", undefined, false],
                 ]
               )
               yield* store.forgetCarriedPrimaryRoutes(["bbbbbbbb"])
@@ -766,6 +768,58 @@ describe("Relay state", () => {
               )
             })
           )
+        })
+      )
+  )
+
+  it.effect(
+    "compresses the routes saved before Traefik could, and keeps one that's switched off",
+    () =>
+      withTemporaryDirectory((directory) =>
+        Effect.gen(function* () {
+          const filename = join(directory, "relay.sqlite")
+          const instanceId = "a".repeat(12)
+          const open = <A, E>(
+            use: Effect.Effect<A, E, RelayStateStore>
+          ): Effect.Effect<A, unknown> =>
+            use.pipe(Effect.provide(makeRelayStateLayer(filename)))
+          const route = {
+            compress: false,
+            hostname: "one.example.com",
+            httpsRedirect: false,
+            id: "aaaaaaaa",
+            name: "Site",
+            path: "/docs",
+            redirect: null,
+            stripPrefix: false,
+            targetPort: 8_080,
+            www: "serve" as const,
+          }
+          const save = open(
+            Effect.gen(function* () {
+              const store = yield* RelayStateStore
+              yield* store.replaceInstanceRoutes(instanceId, [route])
+            })
+          )
+          const saved = open(
+            Effect.gen(function* () {
+              const store = yield* RelayStateStore
+              return yield* store.listWebRoutes()
+            })
+          )
+          yield* save
+          // As a Relay left it before a route had the setting.
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient
+            yield* sql`ALTER TABLE relay_web_routes DROP COLUMN compress`
+            yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 58`
+          }).pipe(Effect.provide(SqliteClient.layer({ filename })))
+          assert.deepStrictEqual(yield* saved, [
+            { ...route, compress: true, instanceId },
+          ])
+
+          yield* save
+          assert.deepStrictEqual(yield* saved, [{ ...route, instanceId }])
         })
       )
   )

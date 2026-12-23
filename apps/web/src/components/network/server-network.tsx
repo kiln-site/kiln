@@ -66,6 +66,7 @@ import {
 } from "@/components/network/tunnel-routes"
 import { usePortLease } from "@/components/network/use-port-lease"
 import {
+  CompressionFact,
   DomainPane,
   isHeldRow,
   isWebRouteRow,
@@ -694,6 +695,7 @@ function ServerNetwork({
                 />
               </InfoFact>
             ) : null}
+            <CompressionFact web={web} />
           </InfoRailCard>
           <ConnectedDatabasesCard
             canWrite={canWrite}

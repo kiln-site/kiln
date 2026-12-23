@@ -29,6 +29,7 @@ const settings: RelayProxySettings = {
 
 const route: RelayStoredWebRoute = {
   hostname: "shop.example.com",
+  compress: true,
   httpsRedirect: true,
   id: "b00d4423",
   instanceId: "a".repeat(12),

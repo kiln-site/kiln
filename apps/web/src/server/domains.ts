@@ -51,6 +51,7 @@ import {
   getWebRoutesHandler,
   removeWebRoute,
   setPrimaryWebRoute,
+  setWebRoutesCompression,
   updateWebRoute,
 } from "@/server/web-routes.server"
 
@@ -154,6 +155,7 @@ const saveWebRouteInputSchema = webRoutesResourceSchema.extend({
     .object({
       hostname: routeShape.hostname.optional(),
       httpsRedirect: z.boolean().optional(),
+      compress: z.boolean().optional(),
       name: relayInstanceWebRouteNameSchema.optional(),
       path: routeShape.path.optional(),
       proxied: z.boolean().optional(),
@@ -173,6 +175,10 @@ const saveWebRouteInputSchema = webRoutesResourceSchema.extend({
     })
     .strict(),
   id: relayInstanceWebRouteIdSchema,
+})
+
+const compressWebRoutesInputSchema = webRoutesResourceSchema.extend({
+  compress: z.boolean(),
 })
 
 const deleteWebRouteInputSchema = webRoutesResourceSchema.extend({
@@ -499,6 +505,15 @@ export const saveWebRoute = createServerFn({ method: "POST" })
       { ...change, route: { id } },
       { user: await requireEligibleResourceUser() }
     )
+  )
+
+/** Turns compression on or off for every web route an instance serves. */
+export const compressWebRoutes = createServerFn({ method: "POST" })
+  .validator(compressWebRoutesInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(setWebRoutesCompression, data, {
+      user: await requireEligibleResourceUser(),
+    })
   )
 
 /** Removes one web route, by its ID. */

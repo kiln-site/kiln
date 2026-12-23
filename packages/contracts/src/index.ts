@@ -1644,6 +1644,9 @@ export const relayForgetCarriedPrimaryRoutesSchema = z
 
 export const relayInstanceWebRouteStateSchema = z
   .object({
+    // Whether the proxy serving the routes compresses those that ask it to:
+    // the Relay's own Traefik does, from v3.6.
+    compresses: z.boolean(),
     edgeConnected: z.boolean(),
     message: z.string().min(1),
     proxyConnected: z.boolean(),

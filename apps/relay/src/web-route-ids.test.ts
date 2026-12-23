@@ -9,6 +9,7 @@ const route = {
   name: "Live Map",
   path: "/map",
   stripPrefix: true,
+  compress: true,
   httpsRedirect: true,
   redirect: null,
   www: "none" as const,

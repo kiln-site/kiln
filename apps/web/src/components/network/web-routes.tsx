@@ -14,8 +14,10 @@ import type {
 
 import { Input } from "@workspace/ui/components/input"
 import { dismissToast, showToast } from "@workspace/ui/components/sonner"
+import { Switch } from "@workspace/ui/components/switch"
 
 import type { IdentityStatusPresentation } from "@/components/identity-name"
+import { InfoFact, InfoHint } from "@/components/info-page"
 import {
   completeDomain,
   DomainField,
@@ -51,7 +53,12 @@ import {
   resourceWebHostnamesQueryOptions,
   webRoutesQueryOptions,
 } from "@/lib/query-options"
-import { createWebRoute, deleteWebRoute, saveWebRoute } from "@/server/domains"
+import {
+  compressWebRoutes,
+  createWebRoute,
+  deleteWebRoute,
+  saveWebRoute,
+} from "@/server/domains"
 import type {
   ResourceWebHostname,
   ResourceWebHostnames,
@@ -98,6 +105,12 @@ type RouteChange =
       route: RelayInstanceWebRouteInput
     }
   | { id: string; kind: "remove" }
+  | {
+      /** Every route it serves, but one its App's Kiln file holds. */
+      compress: boolean
+      held: boolean
+      kind: "compress"
+    }
 
 export function isWebRouteRow(id: string): boolean {
   return id.startsWith(routePrefix)
@@ -264,6 +277,10 @@ export function useWebRoutes(
           })
         case "remove":
           return deleteWebRoute({ data: { ...of, id: change.id } })
+        case "compress":
+          return compressWebRoutes({
+            data: { ...of, compress: change.compress },
+          })
       }
     },
     onSuccess: (next) => {
@@ -302,6 +319,12 @@ export function useWebRoutes(
         )
       case "remove":
         return saved.filter((route) => route.id !== asked.id)
+      case "compress":
+        return saved.map((route) =>
+          switchesCompression(route, asked.held)
+            ? { ...route, compress: asked.compress }
+            : route
+        )
     }
   }, [asked, saved])
   const busyId =
@@ -536,6 +559,21 @@ export function useWebRoutes(
     },
     [changeRoutes, findRoute, names.data, saved]
   )
+  const switchCompression = React.useCallback(
+    (change: { compress: boolean; held: boolean }) =>
+      changeRoutes(
+        { ...change, kind: "compress" },
+        {
+          onError: (cause) =>
+            showToast({
+              description: errorText(cause, ""),
+              message: "Could not change compression",
+              type: "error",
+            }),
+        }
+      ),
+    [changeRoutes]
+  )
   return {
     canChange: names.data?.canChange ?? false,
     checkCertificate,
@@ -551,12 +589,74 @@ export function useWebRoutes(
     remove,
     rows,
     change: save.mutateAsync,
+    compresses: state.data?.compresses ?? false,
+    idle,
+    routes: shown,
     saved,
     saving: save.isPending,
+    switchCompression,
   }
 }
 
 export type WebRoutes = ReturnType<typeof useWebRoutes>
+
+// A redirect serves nothing to compress, and a route its App's Kiln file
+// set changes only there.
+const switchesCompression = (
+  route: Pick<RelayInstanceWebRoute, "kilnFile" | "redirect">,
+  held: boolean
+) => route.redirect === null && !(held && route.kilnFile)
+
+/**
+ * The Network card's one switch for whether its web routes are compressed.
+ * Each route has its own setting, so this only turns them all alike.
+ */
+export function CompressionFact({
+  heldBy,
+  web: { compresses, idle, routes, switchCompression },
+}: {
+  /** The Kiln file its App follows, when it follows one. */
+  heldBy?: string | undefined
+  web: WebRoutes
+}) {
+  const serving = routes?.filter((route) => route.redirect === null) ?? []
+  if (!compresses || serving.length === 0) return null
+  const held = heldBy !== undefined
+  const switched = serving.filter((route) => switchesCompression(route, held))
+  const count = serving.filter((route) => route.compress).length
+  const checked = (switched.length > 0 ? switched : serving).every(
+    (route) => route.compress
+  )
+  return (
+    <InfoFact label="Compression">
+      {count > 0 && count < serving.length ? (
+        <span className="truncate text-muted-foreground">Some routes</span>
+      ) : null}
+      <InfoHint label="About compression" title="Compression">
+        <p>
+          Kiln compresses pages, scripts and data on their way out, so they load
+          faster. Images, video and archives are sent as they are.
+        </p>
+        <p>
+          This switches every web route here. Edit a route to switch it alone.
+        </p>
+        {held && switched.length < serving.length ? (
+          <p>Routes set by {heldBy} are changed there.</p>
+        ) : null}
+        <p>
+          Cloudflare can still compress what goes through its proxy when this is
+          off.
+        </p>
+      </InfoHint>
+      <Switch
+        aria-label="Compress every web route"
+        checked={checked}
+        disabled={!idle || switched.length === 0}
+        onCheckedChange={(compress) => switchCompression({ compress, held })}
+      />
+    </InfoFact>
+  )
+}
 
 /** A game server's join addresses, which the Domain form can also add. */
 export interface JoinAddresses {
@@ -573,6 +673,8 @@ export interface JoinAddresses {
 }
 
 interface Draft extends WebOptionValues {
+  /** Whether compression was switched by hand. */
+  compressChosen: boolean
   domain: string
   name: string
   /** Whether Cloudflare's proxy was switched by hand. */
@@ -657,6 +759,8 @@ export function DomainPane({
       null
     const to = editing?.redirect?.to
     return {
+      compress: editing?.compress ?? true,
+      compressChosen: editing !== null,
       domain: join?.editing
         ? `${join.editing.label}.${join.editing.domain}`
         : (editing?.hostname ?? start),
@@ -692,7 +796,11 @@ export function DomainPane({
   }, [])
   const changeOptions = React.useCallback(
     (values: Partial<WebOptionValues>) =>
-      change("proxied" in values ? { ...values, proxyChosen: true } : values),
+      change({
+        ...values,
+        ...("compress" in values ? { compressChosen: true } : {}),
+        ...("proxied" in values ? { proxyChosen: true } : {}),
+      }),
     [change]
   )
 
@@ -716,7 +824,16 @@ export function DomainPane({
   const unmanaged =
     editing !== null && editing.hostname === hostname && knownProxied === null
   const proxied = draft.proxyChosen ? draft.proxied : (knownProxied ?? false)
-  const options = React.useMemo(() => ({ ...draft, proxied }), [draft, proxied])
+  // Until it's switched, a new one starts off only while the rest are all
+  // off, as they are now: they can load or be switched with the form open.
+  const serving = web.routes?.filter((route) => route.redirect === null) ?? []
+  const compress = draft.compressChosen
+    ? draft.compress
+    : serving.length === 0 || serving.some((route) => route.compress)
+  const options = React.useMemo(
+    () => ({ ...draft, compress, proxied }),
+    [compress, draft, proxied]
+  )
   const suggestions = React.useMemo(
     () =>
       completeDomain(
@@ -789,6 +906,7 @@ export function DomainPane({
     if (kind === "app" && typedService && !redirect && !draft.service?.trim())
       return "Enter the service this domain reaches."
     const route = {
+      compress,
       hostname,
       httpsRedirect: redirect ? true : draft.httpsRedirect,
       name: draft.name.trim(),
@@ -963,6 +1081,7 @@ export function DomainPane({
       </div>
       {joining ? null : (
         <WebOptions
+          compresses={web.compresses}
           counterpart={hostname ? wwwCounterpart(hostname) : null}
           hostname={hostname || null}
           proxyBlocked={
@@ -1025,6 +1144,7 @@ function routeEdit(
     ...changed("name", after.name, before.name),
     ...changed("www", after.www, before.www),
     ...changed("httpsRedirect", after.httpsRedirect, before.httpsRedirect),
+    ...changed("compress", after.compress, before.compress),
     ...changed("stripPrefix", after.stripPrefix, before.stripPrefix),
     ...changed("service", after.service, before.service),
     ...changed("targetPort", after.targetPort ?? undefined, before.targetPort),

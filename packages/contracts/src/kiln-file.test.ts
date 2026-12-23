@@ -149,6 +149,7 @@ describe("readKilnFile", () => {
       routes: [
         {
           hostname: "acme.com",
+          compress: true,
           httpsRedirect: true,
           name: "",
           path: null,
@@ -165,6 +166,7 @@ describe("readKilnFile", () => {
         // Both are off unless the file says.
         {
           hostname: "api.acme.com",
+          compress: true,
           httpsRedirect: true,
           name: "",
           path: null,
