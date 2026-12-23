@@ -21,6 +21,9 @@ export class LogDrainUnreadableError extends Schema.TaggedError<LogDrainUnreadab
   { message: Schema.String }
 ) {}
 
+const encrypted = (drain: LogDrain) =>
+  encryptWithKeyring(JSON.stringify(drain), betterAuthSecrets(), PURPOSE)
+
 export const saveLogDrainEffect = Effect.fn("logDrain.save")(function* (
   drain: LogDrain
 ) {
@@ -32,11 +35,7 @@ export const saveLogDrainEffect = Effect.fn("logDrain.save")(function* (
      VALUES (?, ?, ?)
      ON DUPLICATE KEY UPDATE config_ciphertext = VALUES(config_ciphertext),
                              updated_at = VALUES(updated_at)`,
-    [
-      ID,
-      encryptWithKeyring(JSON.stringify(drain), betterAuthSecrets(), PURPOSE),
-      yield* Clock.currentTimeMillis,
-    ]
+    [ID, encrypted(drain), yield* Clock.currentTimeMillis]
   )
 })
 
@@ -80,7 +79,15 @@ export const loadLogDrainEffect = Effect.fn("logDrain.load")(function* () {
           "Hearth can't read the saved log drain. Set it up again to replace it.",
       }),
   })
-  // Under the keyring's newest secret, once an older one opened it.
-  if (reencrypt) yield* saveLogDrainEffect(drain)
+  // Under the keyring's newest secret, once an older one opened it, unless
+  // it was changed or removed meanwhile.
+  if (reencrypt) {
+    yield* database.execute(
+      "logDrain.reencrypt",
+      `UPDATE ${databaseTable("log_drain")} SET config_ciphertext = ?
+        WHERE id = ? AND config_ciphertext = ?`,
+      [encrypted(drain), ID, row.config_ciphertext]
+    )
+  }
   return drain
 })

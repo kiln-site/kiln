@@ -2363,7 +2363,11 @@ export class AppDriver {
             serviceHealthchecks: input.config.serviceHealthchecks,
             serviceLimits: input.config.serviceLimits,
             logging: containerLogOptions(
-              await docker(this.#engine.loggingDriver())
+              await docker(
+                this.#engine
+                  .loggingDriver()
+                  .pipe(Effect.orElseSucceed(() => undefined))
+              )
             ),
             startInterval: await this.#takesStartInterval(),
             tailscale,

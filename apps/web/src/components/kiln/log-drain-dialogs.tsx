@@ -143,7 +143,8 @@ export function LogDrainDialog({
               ? null
               : {
                   port: Number(draft.port),
-                  service: draft.service.trim() || APP_SERVICE,
+                  service:
+                    (app?.compose && draft.service.trim()) || APP_SERVICE,
                 },
           }
         : {
@@ -402,7 +403,14 @@ const AppField = React.memo(function AppField({
           items={items}
           selectedKeys={selectedKeys}
           onSelect={(item) => {
-            onChange({ appId: item.key })
+            // The service and port were the other App's.
+            if (item.key !== app?.id) {
+              onChange({
+                appId: item.key,
+                port: String(LOKI_PORT),
+                service: "",
+              })
+            }
             close()
           }}
         />

@@ -132,6 +132,9 @@ function containerRules(input: LogDrainConfigInput): Array<Rule> {
         "kiln.relay.infrastructure",
         "kiln.relay.storage-gateway",
         "kiln.tunnel.id",
+        // The images of Kiln itself, as the installer's own Relay has no
+        // other label.
+        "io.kiln.component",
         "io.kiln.platform.role",
         "io.kiln.installation",
         "io.kiln.update-helper",

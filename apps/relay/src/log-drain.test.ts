@@ -21,6 +21,7 @@ const INSTALLATION = "test-installation"
 const drain = (change: Partial<RelayLogDrain> = {}): RelayLogDrain => ({
   address: { kind: "url", url: "https://loki.example.com" },
   auth: { kind: "basic", password: "first-secret", username: "kiln" },
+  configuration: "first",
   instances: [],
   protocol: "loki",
   otherContainers: true,
@@ -55,7 +56,10 @@ async function fixture() {
     // Where the collector remembers how far it read each container.
     position: join(folder, "data", "positions"),
     status: () => Effect.runPromise(logDrain.status()),
-    write: (value: RelayLogDrain | null, installationId = INSTALLATION) =>
+    write: (
+      value: RelayLogDrain | null,
+      { installationId = INSTALLATION, keep = null as string | null } = {}
+    ) =>
       Effect.runPromise(
         runOperation(
           lanes,
@@ -63,7 +67,7 @@ async function fixture() {
           operation<void>()({
             locks: () => [exclusive(laneKeys.logDrain)],
             name: "test.log-drain.write",
-            run: () => logDrain.write({ drain: value, installationId }),
+            run: () => logDrain.write({ drain: value, installationId, keep }),
           }),
           undefined,
           { kind: "worker" }
@@ -97,9 +101,9 @@ it("keeps credentials in a file only root reads, and takes them away with the co
 
 it("won't be pointed somewhere by another installation's Hearth", async () => {
   const { collector, folder, write } = await fixture()
-  await expect(write(drain(), "another-installation")).rejects.toThrow(
-    "installation"
-  )
+  await expect(
+    write(drain(), { installationId: "another-installation" })
+  ).rejects.toThrow("installation")
   expect(collector()).toBeUndefined()
   expect(await missing(folder)).toBe(true)
 })
@@ -147,6 +151,47 @@ it("goes on where it was with new credentials, and starts over somewhere new", a
     expect(collector()?.state.running).toBe(true)
   })
   expect(await missing(position)).toBe(true)
+})
+
+it("sends nothing more to a destination that was replaced, while the new one isn't ready", async () => {
+  const { collector, configFile, status, write } = await fixture()
+  await write(drain())
+  await vi.waitFor(() => expect(collector()?.state.running).toBe(true))
+
+  await write(
+    drain({
+      address: {
+        appId: "a".repeat(12),
+        kind: "app",
+        port: 4318,
+        service: "collector",
+      },
+      auth: { kind: "bearer", token: "app-token" },
+      configuration: "second",
+      protocol: "otlp",
+    })
+  )
+  await vi.waitFor(async () => {
+    expect(collector()).toBeUndefined()
+    expect(await status()).toMatchObject({ state: "failing" })
+  })
+  expect(await missing(configFile)).toBe(true)
+})
+
+it("goes on while Hearth can't tell its App's address, unless it's another drain's", async () => {
+  const { collector, write } = await fixture()
+  await write(drain())
+  await vi.waitFor(() => expect(collector()?.state.running).toBe(true))
+  const first = collector()?.id
+
+  await write(null, { keep: "first" })
+  // Acted on after the write above, had that changed anything.
+  await write(drain({ auth: { kind: "none" } }))
+  await vi.waitFor(() => expect(collector()?.reloads).toBe(1))
+  expect(collector()?.id).toBe(first)
+
+  await write(null, { keep: "second" })
+  await vi.waitFor(() => expect(collector()).toBeUndefined())
 })
 
 it("sends again what was refused once its credentials are right", async () => {

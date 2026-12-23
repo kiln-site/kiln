@@ -131,6 +131,8 @@ export const relayLogDrainSchema = z
       }),
       z.object({ kind: z.literal("bearer"), token: secret }),
     ]),
+    /** Which saved drain it comes from, for `keep` to name. */
+    configuration: line(100),
     /**
      * What the Relay's instances are called, so their logs are found by the
      * names people know them by.
@@ -154,6 +156,12 @@ export type RelayLogDrain = z.infer<typeof relayLogDrainSchema>
 /** What Hearth sends a Relay (`relay.log-drain.write`); null for no drain. */
 export const relayLogDrainWriteSchema = z.object({
   drain: relayLogDrainSchema.nullable(),
+  /**
+   * While Hearth can't tell an App's address, there's no drain to send. A
+   * Relay that has one of this configuration goes on with it, and any other
+   * it has is turned off.
+   */
+  keep: line(100).nullable(),
   /** The installation it belongs to; a Relay of another refuses it. */
   installationId: z.string().min(1).max(120),
 })

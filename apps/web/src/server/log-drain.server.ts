@@ -219,7 +219,7 @@ const planFor = Effect.fn("LogDrain.plan")(function* (
     return new Map(
       relays.map(({ id }) => [
         id,
-        { problem: null, write: { drain: null, installationId } },
+        { problem: null, write: { drain: null, installationId, keep: null } },
       ])
     ) as ReadonlyMap<string, RelayPlan>
   }
@@ -229,6 +229,9 @@ const planFor = Effect.fn("LogDrain.plan")(function* (
       : Effect.succeed(null),
     instanceNames(),
   ])
+  const configuration = createHash("sha256")
+    .update(JSON.stringify(withoutSecrets(drain)))
+    .digest("base64")
   return new Map(
     relays.map(({ id }): [string, RelayPlan] => {
       const reached = relayTarget(drain, app, id)
@@ -237,10 +240,11 @@ const planFor = Effect.fn("LogDrain.plan")(function* (
           id,
           {
             problem: reached.problem,
-            write:
-              reached.kind === "unknown"
-                ? null
-                : { drain: null, installationId },
+            write: {
+              drain: null,
+              installationId,
+              keep: reached.kind === "unknown" ? configuration : null,
+            },
           },
         ]
       }
@@ -251,11 +255,13 @@ const planFor = Effect.fn("LogDrain.plan")(function* (
           write: {
             drain: {
               ...reached.target,
+              configuration,
               instances: names.get(id) ?? [],
               otherContainers: drain.otherContainers,
               systemLogs: drain.systemLogs,
             },
             installationId,
+            keep: null,
           },
         },
       ]
@@ -266,8 +272,8 @@ const planFor = Effect.fn("LogDrain.plan")(function* (
 interface RelayPlan {
   /** Why it isn't sending, when that's not the Relay's own to say. */
   readonly problem: string | null
-  /** What it's to be told, or null to leave it as it is. */
-  readonly write: RelayLogDrainWrite | null
+  /** What it's to be told. */
+  readonly write: RelayLogDrainWrite
 }
 
 // What each Relay last took, so one is told again only when it changes.
@@ -301,6 +307,9 @@ const sendTo = Effect.fn("LogDrain.send")(function* (
     )
   )
   if (theirs.installationId !== write.installationId) return
+  // It may take this and its answer be lost, so until it has answered there's
+  // no saying what it has.
+  sent.delete(relay.id)
   yield* promiseEffect(() =>
     relayRpc(
       relay,

@@ -57,6 +57,7 @@ import {
   exclusive,
   laneKeys,
   LaneRejectedError,
+  shared,
   type OperationLanes,
 } from "./operation-lanes.js"
 import { operation, runOperation } from "./operations/operation.js"
@@ -151,10 +152,19 @@ export class LogDrain {
     state: "waiting",
   }
 
-  readonly #reconcile = operation<void>()({
+  // Holding the App it joins the network of, which its deletion takes away.
+  readonly #reconcile = operation<{ readonly appId: string | null }>()({
     name: "relay.log-drain.reconcile",
+    locks: ({ input: { appId } }) => [
+      exclusive(laneKeys.logDrain),
+      ...(appId === null ? [] : [shared(laneKeys.app(appId))]),
+    ],
+    run: ({ input }) => this.#apply(input.appId),
+  })
+  readonly #retire = operation<void>()({
+    name: "relay.log-drain.retire",
     locks: () => [exclusive(laneKeys.logDrain)],
-    run: () => this.#apply(),
+    run: () => this.#retireMoved(),
   })
 
   constructor(config: Config, engine: DockerEngine, options: LogDrainOptions) {
@@ -182,6 +192,8 @@ export class LogDrain {
       }
       const saved = yield* this.#read()
       if (JSON.stringify(saved) === JSON.stringify(input)) return
+      const wanted = yield* this.#wanted()
+      if (input.keep !== null && wanted?.configuration === input.keep) return
       yield* Effect.tryPromise(() =>
         mkdir(this.#directory, { mode: 0o700, recursive: true })
       )
@@ -246,14 +258,23 @@ export class LogDrain {
   /** One pass: whatever fails is said in the status and tried again. */
   #pass(): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
-      const saved = yield* this.#read()
+      const { lanes } = this.#options
+      const drain = yield* this.#wanted()
+      // First, so nothing more goes where it went before while the new
+      // destination waits for an image, or for its App to be deployed.
+      if (drain && hasMoved(yield* this.#inspect(), drain)) {
+        yield* runOperation(lanes, this.#retire, undefined, { kind: "worker" })
+      }
       // Outside the lane, so a change isn't kept waiting on a download.
-      if (saved?.drain) yield* ensureImage(this.#engine, LOG_DRAIN_IMAGE)
-      yield* runOperation(this.#options.lanes, this.#reconcile, undefined, {
-        kind: "worker",
-      })
+      if (drain) yield* ensureImage(this.#engine, LOG_DRAIN_IMAGE)
+      yield* runOperation(
+        lanes,
+        this.#reconcile,
+        { appId: drain && appOf(drain) },
+        { kind: "worker" }
+      )
       this.#problem = null
-      if (saved?.drain) yield* this.#measure()
+      if (drain) yield* this.#measure()
     }).pipe(
       Effect.catch((cause) =>
         Effect.gen({ self: this }, function* () {
@@ -296,6 +317,17 @@ export class LogDrain {
     })
   }
 
+  // One left from another installation isn't this one's to go on with.
+  #wanted() {
+    return this.#read().pipe(
+      Effect.map((saved) =>
+        saved?.installationId === this.#config.installationId
+          ? saved.drain
+          : null
+      )
+    )
+  }
+
   #inspect() {
     return this.#engine.inspectContainer(this.#name).pipe(
       Effect.catchIf(isDockerNotFound, () => Effect.succeed(null)),
@@ -314,27 +346,51 @@ export class LogDrain {
     )
   }
 
-  #remove(container: DockerContainerInspect) {
-    // Stopped first, so it sends what it holds and saves its place.
-    return this.#engine
-      .stopContainer(container.Id, { seconds: 10, timeout: 20_000 })
-      .pipe(
-        Effect.ignore,
-        Effect.andThen(
-          this.#engine.removeContainer(container.Id, { force: true })
-        )
-      )
+  /**
+   * Removes the collector. Starting over also takes its credentials and how
+   * far it read, so the next one sends everything Docker still has.
+   */
+  #remove(
+    container: DockerContainerInspect,
+    { startOver = false }: { readonly startOver?: boolean } = {}
+  ) {
+    return Effect.gen({ self: this }, function* () {
+      // Stopped first, so it sends what it holds and saves its place.
+      yield* this.#engine
+        .stopContainer(container.Id, { seconds: 10, timeout: 20_000 })
+        .pipe(Effect.ignore)
+      // While it's still there to say so, in case this is cut short.
+      if (startOver) {
+        yield* Effect.tryPromise(async () => {
+          for (const folder of ["config", "data"]) {
+            await rm(join(this.#directory, folder), {
+              force: true,
+              recursive: true,
+            })
+          }
+        })
+      }
+      yield* this.#engine.removeContainer(container.Id, { force: true })
+    })
   }
 
-  #apply(): Effect.Effect<void, unknown> {
+  #retireMoved(): Effect.Effect<void, unknown> {
     return Effect.gen({ self: this }, function* () {
-      const saved = yield* this.#read()
-      // One left from another installation isn't this one's to go on with.
-      const drain =
-        saved?.installationId === this.#config.installationId
-          ? saved.drain
-          : null
+      const drain = yield* this.#wanted()
       const existing = yield* this.#inspect()
+      if (!drain || !existing || !hasMoved(existing, drain)) return
+      yield* this.#remove(existing, { startOver: true })
+      this.#forget()
+      yield* Effect.logInfo("Removed the last log drain's collector")
+    })
+  }
+
+  #apply(appId: string | null): Effect.Effect<void, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const drain = yield* this.#wanted()
+      const existing = yield* this.#inspect()
+      // Changed since this pass began, so another is due.
+      if (drain && (appOf(drain) !== appId || hasMoved(existing, drain))) return
       if (!drain) {
         if (existing) {
           yield* this.#remove(existing)
@@ -372,18 +428,7 @@ export class LogDrain {
         current[SPEC_LABEL] !== spec.labels?.[SPEC_LABEL]
 
       if (replaced) {
-        if (existing) yield* this.#remove(existing)
-        // Somewhere new gets everything Docker still has, rather than only
-        // what's printed from now on.
-        if (
-          refused ||
-          (existing &&
-            current[DESTINATION_LABEL] !== spec.labels?.[DESTINATION_LABEL])
-        ) {
-          yield* Effect.tryPromise(() =>
-            rm(data, { force: true, recursive: true })
-          )
-        }
+        if (existing) yield* this.#remove(existing, { startOver: refused })
         this.#forget()
       }
       yield* Effect.tryPromise(async () => {
@@ -614,6 +659,16 @@ export class LogDrain {
 // still has. A new credential isn't.
 const destinationOf = ({ address, protocol, tenantId }: RelayLogDrain) =>
   hash([address, protocol, tenantId])
+
+const appOf = ({ address }: RelayLogDrain) =>
+  address.kind === "app" ? address.appId : null
+
+const hasMoved = (
+  collector: DockerContainerInspect | null,
+  drain: RelayLogDrain
+) =>
+  collector !== null &&
+  collector.Config.Labels?.[DESTINATION_LABEL] !== destinationOf(drain)
 
 function parseSystemLogs(output: string): SystemLogs | null {
   const found = output.trim().split("\n")

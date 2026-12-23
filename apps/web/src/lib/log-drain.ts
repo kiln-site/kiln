@@ -75,7 +75,7 @@ export type RelayTarget =
     }
   /** Nothing to send there yet, and why. The Relay is told of no drain. */
   | { readonly kind: "unreachable"; readonly problem: string }
-  /** Not known now, so the Relay goes on with what it was last told. */
+  /** Not known now, so the Relay goes on with this drain if it has it. */
   | { readonly kind: "unknown"; readonly problem: string }
 
 export const APP_GONE = "The App it sent logs to was deleted. Choose another."
