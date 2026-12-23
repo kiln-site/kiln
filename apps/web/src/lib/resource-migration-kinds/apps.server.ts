@@ -443,11 +443,12 @@ export const apps: MigratedKind = {
           )
         )
       ),
-    // Whether it has domains or not: one without may get them back.
+    // Of one that leaves its domains, which the copy may get later. They
+    // take it along otherwise.
     uptime: ({ destination, source }) =>
       Effect.andThen(
         copyUptimeSettingsEffect(source.id, destination.id),
-        moveUptimeEffect(source.id, destination)
+        moveUptimeEffect(source.id, destination, false)
       ),
     // Deploying on a push becomes the copy's, as the old one had it, and
     // stops for the old one, which would otherwise start again by itself.

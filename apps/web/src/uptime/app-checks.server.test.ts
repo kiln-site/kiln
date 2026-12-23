@@ -29,18 +29,29 @@ const newRelay = "relay0000002"
 const others = ["relay0000003", "relay0000004"]
 
 // The Relays are the only fake: which are connected, the domains each serves,
-// and whether what they're asked about answers.
+// which Apps someone stopped, which Relays another Hearth paused, and whether
+// what they're asked about answers.
 const fake = vi.hoisted(() => ({
   answers: true,
   asked: new Set<string>(),
   askedOf: new Set<string>(),
   away: new Set<string>(),
   domains: new Map<string, { appId: string; hostname: string }>(),
+  paused: new Set<string>(),
+  stopped: new Set<string>(),
 }))
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   relayConnected: (id: string) => !fake.away.has(id),
-  relayInstanceHealth: (id: string) => (fake.away.has(id) ? null : []),
+  relayInstanceHealth: (id: string) =>
+    fake.away.has(id)
+      ? null
+      : [...fake.stopped].map((appId) => ({
+          id: appId,
+          state: "stopped",
+          type: "app",
+        })),
+  relayReportsPaused: (id: string) => fake.paused.has(id),
   relayRpc: async (
     { id }: { id: string },
     operation: string,
@@ -107,6 +118,8 @@ const watched = Effect.gen(function* () {
   fake.answers = true
   fake.away.clear()
   fake.domains.clear()
+  fake.paused.clear()
+  fake.stopped.clear()
   yield* insertUser("owner")
   for (const id of [oldRelay, newRelay, ...others]) yield* insertRelay(id)
   yield* createApp(app, oldRelay)
@@ -185,7 +198,7 @@ describeMysql("checking Apps", () => {
             assert.deepStrictEqual([...fake.asked], [app])
             fake.domains.delete(oldRelay)
             if (interrupted) yield* aWhile
-            yield* moveUptimeEffect(app, { id: copy, relayId: newRelay })
+            yield* moveUptimeEffect(app, { id: copy, relayId: newRelay }, true)
             if (interrupted) yield* aWhile
             yield* finishMove
             fake.answers = false
@@ -207,7 +220,7 @@ describeMysql("checking Apps", () => {
         yield* startMove
         yield* aWhile
         fake.domains.delete(oldRelay)
-        yield* moveUptimeEffect(app, { id: copy, relayId: newRelay })
+        yield* moveUptimeEffect(app, { id: copy, relayId: newRelay }, true)
         yield* finishMove
         yield* aWhile
         assert.strictEqual(fake.asked.size, 0)
@@ -284,13 +297,67 @@ describeMysql("checking Apps", () => {
         const { aWhile } = yield* watched
         yield* startMove
         fake.domains.delete(oldRelay)
-        yield* moveUptimeEffect(app, { id: copy, relayId: newRelay })
+        yield* moveUptimeEffect(app, { id: copy, relayId: newRelay }, true)
         yield* aWhile
         fake.away.add(newRelay)
         yield* finishMove
         fake.answers = false
         yield* aWhile
         assert.strictEqual(yield* stateOf(copy), "down")
+      })
+    )
+
+    it.effect("checks a stopped App's copy whose Relay goes at once", () =>
+      Effect.gen(function* () {
+        const { aWhile } = yield* watched
+        yield* startMove
+        fake.stopped.add(app)
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(app), "paused")
+        fake.domains.delete(oldRelay)
+        yield* aWhile
+        yield* moveUptimeEffect(app, { id: copy, relayId: newRelay }, true)
+        yield* finishMove
+        fake.away.add(newRelay)
+        fake.answers = false
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(copy), "down")
+      })
+    )
+
+    it.effect(
+      "rests a moved App that left its domains, until it has them",
+      () =>
+        Effect.gen(function* () {
+          const { aWhile } = yield* watched
+          yield* startMove
+          fake.domains.clear()
+          yield* moveUptimeEffect(app, { id: copy, relayId: newRelay }, false)
+          yield* finishMove
+          fake.away.add(newRelay)
+          fake.answers = false
+          yield* aWhile
+          assert.strictEqual(yield* stateOf(copy), "paused")
+          assert.strictEqual(fake.asked.size, 0)
+          fake.away.clear()
+          fake.domains.set(newRelay, shop(copy))
+          yield* aWhile
+          assert.strictEqual(yield* stateOf(copy), "down")
+        })
+    )
+
+    it.effect("neither checks nor asks a Relay another Hearth paused", () =>
+      Effect.gen(function* () {
+        const { aWhile } = yield* watched
+        const [other = ""] = others
+        fake.paused.add(other)
+        yield* aWhile
+        assert.isAbove(fake.askedOf.size, 0)
+        assert.isFalse(fake.askedOf.has(other))
+        fake.paused.add(oldRelay)
+        yield* aWhile
+        assert.strictEqual(yield* stateOf(app), "paused")
+        assert.strictEqual(fake.asked.size, 0)
       })
     )
 

@@ -29,6 +29,9 @@ const bucketTable = databaseTable("uptime_bucket")
 const settingTable = databaseTable("setting")
 const preferencesKey = "uptime"
 
+/** Why an App without a web route isn't checked. */
+export const noDomain = "It has no domain"
+
 // Hours are for the last day's chart, and days for a year's uptime.
 const keepHoursMs = 8 * dayMs
 const keepDaysMs = 400 * dayMs
@@ -79,6 +82,19 @@ export interface UptimeMonitor {
   readonly settings: UptimeSettings
 }
 
+function readSettings(row: MonitorRow): UptimeSettings {
+  const read = uptimeSettingsSchema.safeParse({
+    enabled: Boolean(row.enabled),
+    expectedStatus: row.expected_status,
+    failures: row.failures,
+    intervalSeconds: row.interval_seconds,
+    path: row.path,
+  })
+  return read.success
+    ? read.data
+    : { ...uptimeDefaults, enabled: Boolean(row.enabled) }
+}
+
 /** How the Apps whose checks someone changed are checked, by App. */
 export const uptimeMonitorsEffect = Effect.fnUntraced(function* () {
   const database = yield* Database
@@ -89,24 +105,10 @@ export const uptimeMonitorsEffect = Effect.fnUntraced(function* () {
        FROM ${monitorTable}`
   )
   return new Map(
-    rows.map((row): [string, UptimeMonitor] => {
-      const read = uptimeSettingsSchema.safeParse({
-        enabled: Boolean(row.enabled),
-        expectedStatus: row.expected_status,
-        failures: row.failures,
-        intervalSeconds: row.interval_seconds,
-        path: row.path,
-      })
-      return [
-        row.instance_id,
-        {
-          revision: row.revision,
-          settings: read.success
-            ? read.data
-            : { ...uptimeDefaults, enabled: Boolean(row.enabled) },
-        },
-      ]
-    })
+    rows.map((row): [string, UptimeMonitor] => [
+      row.instance_id,
+      { revision: row.revision, settings: readSettings(row) },
+    ])
   )
 })
 
@@ -204,14 +206,15 @@ export const uptimeOwnersEffect = Effect.fnUntraced(function* () {
 })
 
 /**
- * Saves how an App is checked. Turned off, it stands nowhere. Turned on, it
+ * Changes these of how an App is checked and leaves the others as they are,
+ * so one person's change never undoes another's opting out. Turned off, it stands nowhere. Turned on, it
  * waits, without an address, for the worker to check or forget it. Asked for
  * something else, it waits too: what one path answered says nothing of another.
  */
 export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
   function* (
     { appId, relayId }: { readonly appId: string; readonly relayId: string },
-    settings: UptimeSettings
+    change: Partial<UptimeSettings>
   ) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
@@ -228,13 +231,14 @@ export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
             message: "App not found",
             resource: "app",
           })
-        const [saved] = yield* tx.queryRows<
-          Pick<MonitorRow, "expected_status" | "path"> & RowDataPacket
-        >(
-          `SELECT path, expected_status FROM ${monitorTable}
-            WHERE instance_id = ?`,
+        const [row] = yield* tx.queryRows<MonitorRow>(
+          `SELECT instance_id, enabled, path, expected_status,
+                  interval_seconds, failures, revision
+             FROM ${monitorTable} WHERE instance_id = ? FOR UPDATE`,
           [appId]
         )
+        const saved = row ? readSettings(row) : uptimeDefaults
+        const settings = { ...saved, ...change }
         yield* tx.execute(
           `INSERT INTO ${monitorTable}
              (instance_id, enabled, path, expected_status, interval_seconds,
@@ -257,8 +261,8 @@ export const saveUptimeSettingsEffect = Effect.fn("uptime.saveSettings")(
         )
         // After the settings, which `recordUptimeEffect` locks first too.
         if (
-          (saved?.path ?? null) !== settings.path ||
-          (saved?.expected_status ?? null) !== settings.expectedStatus
+          saved.path !== settings.path ||
+          saved.expectedStatus !== settings.expectedStatus
         )
           yield* tx.execute(
             `UPDATE ${stateTable}
@@ -618,10 +622,14 @@ export const copyUptimeSettingsEffect = Effect.fn("uptime.copySettings")(
 /**
  * Gives a moved App's copy the uptime history of the App it replaces, and how
  * its address stood: one that stops answering as it moves did answer before.
+ * That the old one was stopped says nothing of the copy. With the old one's
+ * domains it's checked at their address from the start, even if its Relay goes
+ * away before saying so; without, it rests until it has one.
  */
 export const moveUptimeEffect = Effect.fn("uptime.move")(function* (
   fromId: string,
-  { id: toId, relayId }: { readonly id: string; readonly relayId: string }
+  { id: toId, relayId }: { readonly id: string; readonly relayId: string },
+  routed: boolean
 ) {
   const database = yield* Database
   yield* database.execute(
@@ -631,9 +639,19 @@ export const moveUptimeEffect = Effect.fn("uptime.move")(function* (
   )
   yield* database.execute(
     "uptime.move",
-    `UPDATE IGNORE ${stateTable} SET instance_id = ?, relay_id = ?
+    // The state last, which the others go by.
+    `UPDATE IGNORE ${stateTable}
+        SET instance_id = ?, relay_id = ?, ${
+          routed
+            ? `routed = 1, detail = IF(state = 'paused', NULL, detail),
+               since = IF(state = 'paused', ?, since),
+               state = IF(state = 'paused', 'unknown', state)`
+            : `routed = 0, detail = '${noDomain}', failures = 0,
+               failing_since = NULL, latency_ms = NULL, vantages = '[]',
+               since = IF(state = 'paused', since, ?), state = 'paused'`
+        }
       WHERE instance_id = ?`,
-    [toId, relayId, fromId]
+    [toId, relayId, yield* Clock.currentTimeMillis, fromId]
   )
   yield* database.execute(
     "uptime.move",

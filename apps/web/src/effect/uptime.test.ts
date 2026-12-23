@@ -196,6 +196,19 @@ describeMysql("uptime", () => {
       })
     )
 
+    it.effect("keeps an App opted out as someone else changes the rest", () =>
+      Effect.gen(function* () {
+        yield* reset
+        yield* saveUptimeSettingsEffect(on(app), { enabled: false })
+        yield* saveUptimeSettingsEffect(on(app), { failures: 5 })
+        assert.deepStrictEqual(
+          (yield* uptimeMonitorsEffect()).get(app)?.settings,
+          { ...uptimeDefaults, enabled: false, failures: 5 }
+        )
+        assert.strictEqual((yield* uptimeRecordsEffect("apps")).size, 0)
+      })
+    )
+
     it.effect("forgets a check kept after its App was deleted", () =>
       Effect.gen(function* () {
         yield* reset
@@ -230,7 +243,11 @@ describeMysql("uptime", () => {
           yield* recordUptimeEffect([
             { ...checked(start, up(40)), revision: 2 },
           ])
-          yield* moveUptimeEffect(app, { id: copy, relayId: "relay0000003" })
+          yield* moveUptimeEffect(
+            app,
+            { id: copy, relayId: "relay0000003" },
+            true
+          )
           // It answered before, so failing from now on is being down.
           const moved = yield* uptimeRecordsEffect("apps")
           assert.deepStrictEqual([...moved.keys()], [copy])

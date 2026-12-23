@@ -17,6 +17,7 @@ import {
   copiesBeingMadeEffect,
   forgetUptimeRecordsEffect,
   nobodysUptime,
+  noDomain,
   publishUptimeChange,
   recordUptimeEffect,
   uptimeMonitorsEffect,
@@ -26,6 +27,7 @@ import {
 import {
   relayConnected,
   relayInstanceHealth,
+  relayReportsPaused,
   relayRpc,
 } from "@/lib/relay-connection"
 import {
@@ -60,6 +62,10 @@ interface UptimeTarget {
   readonly url: string
 }
 
+/** Whether this Hearth paused it, or another it's paired with. */
+const isRelayPaused = ({ enabled, id }: PersistedRelay) =>
+  !enabled || relayReportsPaused(id)
+
 /**
  * The Apps with a web route, and the primary one's address. A Relay that's
  * away or paused keeps those it had: whether its Apps can still be reached is
@@ -88,7 +94,7 @@ const readTargetsEffect = Effect.fnUntraced(function* (
           ? [{ appId, relayId: relay.id, url: record.url }]
           : []
       })
-      if (!relay.enabled || !relayConnected(relay.id))
+      if (isRelayPaused(relay) || !relayConnected(relay.id))
         return Effect.succeed(known)
       return promiseEffect(async () =>
         relayProxyConfigurationSchema.parse(
@@ -192,7 +198,7 @@ const checkDueEffect = Effect.fnUntraced(function* (
 ) {
   const startedAt = yield* Clock.currentTimeMillis
   const persisted = yield* listPersistedRelaysEffect()
-  const relays = persisted.filter(({ enabled }) => enabled)
+  const relays = persisted.filter((relay) => !isRelayPaused(relay))
   if (
     startedAt - hearthStartedAt < relaysConnectWithinMs &&
     !relays.every(({ id }) => relayConnected(id))
@@ -273,9 +279,9 @@ const checkDueEffect = Effect.fnUntraced(function* (
       ),
     ])
   )
-  const enabledIds = new Set(relays.map(({ id }) => id))
+  const runningIds = new Set(relays.map(({ id }) => id))
   const relayPaused = ({ target }: (typeof due)[number]) =>
-    !enabledIds.has(target.relayId)
+    !runningIds.has(target.relayId)
   // While its Relay is away, one that was stopped still is.
   const isPaused = (app: (typeof due)[number]) => {
     const { previous, target } = app
@@ -333,7 +339,7 @@ const checkDueEffect = Effect.fnUntraced(function* (
   const found: Array<Parameters<typeof recordUptimeEffect>[0][number]> =
     unrouted.map((record) => ({
       ...record,
-      ...pausedStanding(record, startedAt, "It has no domain"),
+      ...pausedStanding(record, startedAt, noDomain),
       checkedAt: startedAt,
       counts: { down: 0, latencyMs: null, up: 0 },
       revision: revisionOf(record.instanceId),

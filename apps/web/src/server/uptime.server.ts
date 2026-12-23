@@ -162,8 +162,11 @@ export async function listUptimeHandler(
 
 export const changeUptimeSettings = resourceOperation({
   kind: "app",
-  id: (input: { appId: string; relayId: string; settings: UptimeSettings }) =>
-    input.appId,
+  id: (input: {
+    appId: string
+    relayId: string
+    settings: Partial<UptimeSettings>
+  }) => input.appId,
   name: "app.uptime.update",
   lock: { part: "uptime" },
   doing: "Changing how this App's uptime is checked",

@@ -14,6 +14,7 @@ import {
   isRelayUpdating,
   relayConnected,
   relayConnectionState,
+  relayReportsPaused,
 } from "@/lib/relay-connection"
 import {
   listPersistedRelaysEffect,
@@ -37,7 +38,9 @@ const tickEvery = "5 seconds"
  * replaces itself is expected to go away.
  */
 function readRelay({ enabled, id }: PersistedRelay): RelayReading | null {
-  if (!enabled) return { detail: null, state: "paused" }
+  // By this Hearth, or another it's paired with.
+  if (!enabled || relayReportsPaused(id))
+    return { detail: null, state: "paused" }
   if (relayConnected(id)) {
     const latencyMs = activeRelayRoute(id)?.latencyMs ?? null
     return {

@@ -24,7 +24,7 @@ import {
   setPrimaryAddressEffect,
 } from "@/effect/primary-addresses"
 import { promiseEffect } from "@/effect/promise"
-import { copyUptimeSettingsEffect } from "@/effect/uptime"
+import { copyUptimeSettingsEffect, moveUptimeEffect } from "@/effect/uptime"
 import {
   copyResourceAccessEffect,
   publishResourceAccessChange,
@@ -713,6 +713,14 @@ export function moveWebRoutes(
     }
     // A name in a tunnel stays the old one's: it isn't handed over.
     if (primary?.kind === "route") yield* forgetPrimaryAddressEffect(from)
+    // With them rather than after: a move cancelled in between leaves the
+    // copy with the domains, and one that never answered can't go down.
+    if (kind === "app")
+      yield* moveUptimeEffect(
+        from.id,
+        { id: to.id, relayId: destination.id },
+        copy.length > 0
+      )
     // Its hostnames belong to the copy now, and their DNS records point at
     // its Relay.
     yield* moveResourceWebHostnamesEffect(

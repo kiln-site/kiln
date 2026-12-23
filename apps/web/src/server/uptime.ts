@@ -15,13 +15,13 @@ export const getUptime = createServerFn({ method: "GET" })
     return listUptimeHandler(user, data.instanceId)
   })
 
-/** Changes how one App's uptime is checked, or stops checking it. */
+/** Changes some of how one App's uptime is checked, or stops checking it. */
 export const saveUptimeSettings = createServerFn({ method: "POST" })
   .validator(
     z.strictObject({
       appId: instanceIdSchema,
       relayId: z.string().min(1).max(120),
-      settings: uptimeSettingsSchema,
+      settings: uptimeSettingsSchema.partial(),
     })
   )
   .handler(async ({ data }) => {
