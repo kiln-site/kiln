@@ -12,24 +12,26 @@ const LOADING_DELAY_MS = 2_000
  * terminal), so it never shifts the content below it. A warning says the view
  * isn't working right now, so it stays until that ends. Info can be closed,
  * which hides it for as long as it stays mounted: give each kind of notice its
- * own `key`, and use `onDismiss` to remember it longer. A `loading` one only
- * shows once the wait is long enough to be worth saying.
+ * own `key`, and use `onDismiss` to remember it longer. `delayMs` holds back
+ * one that what comes next may replace right away, so it doesn't flash.
  */
 export function OverlayNotice({
   icon,
   loading = false,
+  delayMs = loading ? LOADING_DELAY_MS : 0,
   message,
   onDismiss,
   tone = "warning",
 }: {
   icon?: React.ReactNode
   loading?: boolean
+  delayMs?: number
   message: string
   onDismiss?: () => void
   tone?: "info" | "warning"
 }) {
   const [dismissed, setDismissed] = React.useState(false)
-  const due = useElapsed(loading ? LOADING_DELAY_MS : 0)
+  const due = useElapsed(delayMs)
   if (dismissed || !due) return null
   return (
     <div className="pointer-events-none absolute top-3 left-1/2 z-20 max-w-[calc(100%-2rem)] -translate-x-1/2">

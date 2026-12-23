@@ -176,7 +176,10 @@ export function TerminalSession({
   const events = React.useMemo<TerminalSurfaceEvents>(
     () => ({
       onActivated: () => setActivated(true),
-      onControl: setControl,
+      onControl: (next) => {
+        setControl(next)
+        if (next !== "self") setActivated(false)
+      },
       onFind: () => {
         searchInput.current?.focus()
         searchInput.current?.select()
@@ -476,6 +479,8 @@ function TerminalNotice({
   return (
     <OverlayNotice
       key="session"
+      // Another tab may be about to take control of the new session.
+      delayMs={500}
       icon={noticeIcon}
       message={`New session · ${
         notice.kind === "relay-restarted"
