@@ -41,6 +41,9 @@ const OverviewDemo = React.lazy(
 )
 
 export const Route = createFileRoute("/")({
+  // The console demo's first frame is in the HTML; its clock starts here so
+  // the browser draws the same one.
+  loader: () => ({ now: Date.now() }),
   head: ({ matches }) => ({
     ...pageHead({
       matches,
@@ -85,6 +88,7 @@ const heroWords = [
 
 function Hero() {
   const { hearthUrl } = useSiteConfig()
+  const { now } = Route.useLoaderData()
   return (
     <section className="relative overflow-hidden">
       <div
@@ -129,7 +133,7 @@ function Hero() {
         </div>
 
         <figure className="-mx-3 mt-12 sm:mx-0 sm:mt-16">
-          <ClientDemo
+          <React.Suspense
             fallback={
               <div className="flex flex-col gap-3">
                 <DemoFrame
@@ -140,8 +144,8 @@ function Hero() {
               </div>
             }
           >
-            <HearthDemo view="console" />
-          </ClientDemo>
+            <HearthDemo view="console" now={now} />
+          </React.Suspense>
         </figure>
       </div>
     </section>
@@ -204,6 +208,7 @@ const editorFeatures: Array<{
 ]
 
 function Editor() {
+  const { now } = Route.useLoaderData()
   return (
     <section className="border-t border-border py-20 sm:py-28">
       <div id="editor" className="site-container">
@@ -239,9 +244,8 @@ function Editor() {
                 className="h-[40rem] sm:h-[44rem]"
               />
             }
-            whenVisible
           >
-            <HearthDemo view="files" />
+            <HearthDemo view="files" now={now} />
           </ClientDemo>
         </div>
       </div>

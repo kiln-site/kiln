@@ -6,7 +6,6 @@ import { WorkspaceFrame } from "@/components/workspace-frame"
 
 import {
   createStatsStore,
-  historyLines,
   type StatsStore,
 } from "~/components/demos/console-stats"
 import ConsoleView from "~/components/demos/console-view"
@@ -17,9 +16,16 @@ const FilesView = React.lazy(() => import("~/components/demos/files-view"))
 
 // One of Hearth's pages for a game server, running in the page: the
 // server's header and its Console or Files, for a simulated server. Each
-// window runs its own.
-export default function HearthDemo({ view }: { view: DemoView }) {
-  const [server] = React.useState(() => createDemoServer(view))
+// window runs its own. The console is in the page's HTML, so the server and
+// the browser draw the same first frame from the same `now`.
+export default function HearthDemo({
+  now,
+  view,
+}: {
+  now: number
+  view: DemoView
+}) {
+  const [server] = React.useState(() => createDemoServer(view, now))
   const state = React.useSyncExternalStore(
     server.subscribe,
     server.getState,
@@ -45,6 +51,7 @@ export default function HearthDemo({ view }: { view: DemoView }) {
           >
             {view === "console" ? (
               <ConsoleView
+                now={now}
                 running={state.observedState === "running"}
                 server={server}
                 statsStore={statsStore}
@@ -69,32 +76,28 @@ function ConsoleStatus({ statsStore }: { statsStore: StatsStore }) {
     statsStore.get,
     statsStore.get
   )
-  const ready = stats.lines >= historyLines && stats.loadedIn !== null
   return (
-    <p
-      aria-live="polite"
-      className="type-meta flex min-h-4 flex-wrap gap-x-4 gap-y-1 font-mono text-muted-foreground tabular-nums"
-    >
-      {!ready ? (
-        <span>Writing {stats.lines.toLocaleString("en-US")} lines…</span>
-      ) : (
-        <>
-          <span>
-            <span className="text-foreground">
-              {stats.lines.toLocaleString("en-US")}
-            </span>{" "}
-            lines, ready in {formatMs(stats.loadedIn ?? 0)}
-          </span>
-          {stats.searchedIn !== null ? (
-            <span>
-              {stats.matches.toLocaleString("en-US")} matches in{" "}
-              <span className="text-primary-ink">
-                {formatMs(stats.searchedIn)}
-              </span>
+    <p className="type-meta flex min-h-4 flex-wrap gap-x-4 gap-y-1 font-mono text-muted-foreground tabular-nums">
+      <span>
+        <span className="text-foreground">
+          {stats.lines.toLocaleString("en-US")}
+        </span>{" "}
+        lines
+        {stats.loadedIn === null
+          ? null
+          : `, ready in ${formatMs(stats.loadedIn)}`}
+      </span>
+      <span role="status">
+        {stats.searching ? "Searching…" : null}
+        {stats.searchedIn !== null ? (
+          <>
+            {stats.matches.toLocaleString("en-US")} matches in{" "}
+            <span className="text-primary-ink">
+              {formatMs(stats.searchedIn)}
             </span>
-          ) : null}
-        </>
-      )}
+          </>
+        ) : null}
+      </span>
     </p>
   )
 }

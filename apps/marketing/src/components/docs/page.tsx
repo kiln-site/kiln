@@ -2,7 +2,7 @@ import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import { ArrowLeft, ArrowRight, Check, Copy, PencilLine } from "lucide-react"
 
-import { DEFAULT_KILN_GIT_REPO } from "@workspace/contracts"
+import { DEFAULT_KILN_GIT_REPO } from "@workspace/contracts/git-repository"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { Article } from "./article"

@@ -72,7 +72,8 @@ export const ConsoleLogRow = React.memo(function ConsoleLogRow({
   line: ConsoleDisplayLine
   measureElement: (element: Element | null) => void
   query: string
-  start: number
+  // Its offset in a virtualized list, or null to follow the row before it.
+  start: number | null
   timeMode: ConsoleTimeMode
   uiStore: ConsoleUiStore
   wrapLines: boolean
@@ -119,9 +120,9 @@ export const ConsoleLogRow = React.memo(function ConsoleLogRow({
       tabIndex={0}
       ref={measureElement}
       data-index={index}
-      className={`absolute top-0 left-0 flex border-l-2 transition-colors ${logs ? "min-h-[22px]" : "min-h-[30px]"} ${stateLine ? "border-transparent pr-0 text-center" : "pr-5 text-left"} ${wrapLines ? `w-full items-start whitespace-pre-wrap ${logs ? "py-0.5" : "py-1.5"}` : `min-w-full items-center whitespace-nowrap ${logs ? "h-[22px]" : "h-[30px]"}`} ${lineTone(line.level, selected, stateLine)}`}
+      className={`${start === null ? "relative" : "absolute top-0 left-0"} flex border-l-2 transition-colors ${logs ? "min-h-[22px]" : "min-h-[30px]"} ${stateLine ? "border-transparent pr-0 text-center" : "pr-5 text-left"} ${wrapLines ? `w-full items-start whitespace-pre-wrap ${logs ? "py-0.5" : "py-1.5"}` : `min-w-full items-center whitespace-nowrap ${logs ? "h-[22px]" : "h-[30px]"}`} ${lineTone(line.level, selected, stateLine)}`}
       style={{
-        top: start,
+        top: start ?? undefined,
         width: wrapLines ? "100%" : "max(100%, max-content)",
       }}
       onClick={(event) => toggle(event.shiftKey)}

@@ -401,6 +401,28 @@ The site serves its own guides at `/docs`. `KILN_SITE_URL` (default
 Both settings are read at request time. Static files in `apps/marketing/public`
 use `https://kiln.site`.
 
+### First load
+
+Pages paint from their own HTML. Keep it that way:
+
+- `vp run marketing#build` renders every page in the sitemaps and works out the
+  styles each part of the site needs for its first paint
+  (`scripts/critical-css.mjs`). `scripts/serve.mjs` puts them in the page and
+  loads the full stylesheet without blocking. The dev server serves the
+  stylesheet as usual, so measure a build:
+  `PORT=3101 node scripts/serve.mjs` in `apps/marketing`.
+- The home page's console is rendered on the server. Its history is a million
+  lines, each worked out from its position when it's drawn or searched, so none
+  are stored, and what it draws has to come out the same on the server and in
+  the browser.
+- Effect and zod can't be in what a page loads as it opens, and
+  `@workspace/contracts` can't be imported from its root. The build fails and
+  names the file that did it (`light-first-load.ts`, and
+  `apps/web/scripts/browser-contracts-by-module.ts`, which Hearth's build uses
+  too). Hearth's components can bring either in.
+- Load what opens on a click, like menus and search, on demand
+  (`src/components/on-demand.tsx`).
+
 ### Writing guides
 
 When a user-facing feature changes, update its guide and any walkthrough
@@ -438,9 +460,11 @@ Use the full tracker script URL from Umami's website settings, including any
 custom `TRACKER_SCRIPT_NAME`, and that website's ID. Both values are public.
 The script loads with `defer` and Umami tracks client-side page navigations
 automatically. It also reports each page's web vitals (`data-performance`),
-which Umami shows under the website's **Performance**. Leaving either variable
-unset disables tracking; invalid or
-non-HTTP(S) URLs also disable it. No rebuild is needed when changing these
+which Umami shows under the website's **Performance**, and tags everything with
+the commit the site was built from (`data-tag`), so two releases can be
+compared. A visit that opens on the home page sends a `Console demo ready` event
+with how long the console took to work, as a range like `1-2s`. Leaving either
+variable unset disables tracking; invalid or non-HTTP(S) URLs also disable it. No rebuild is needed when changing these
 variables; restart the marketing app. Umami's database URL and authentication
 secrets belong on the Umami app, not the marketing app.
 

@@ -22,6 +22,13 @@ export interface ConsoleFilterSnapshot {
   redactSensitive: boolean
 }
 
+// What the viewport shows, read by position: an array, or a list that makes
+// its lines when they're read.
+export interface ConsoleLineList {
+  at: (index: number) => RelayConsoleLine | undefined
+  readonly length: number
+}
+
 export interface ConsoleUiStore {
   clearSelection: () => void
   getFilterSnapshot: () => ConsoleFilterSnapshot
@@ -33,7 +40,7 @@ export interface ConsoleUiStore {
   getSelectedText: () => string
   getTimeModeSnapshot: () => ConsoleTimeMode
   getWrapLinesSnapshot: () => boolean
-  setFilteredLines: (lines: Array<RelayConsoleLine>) => void
+  setFilteredLines: (lines: ConsoleLineList) => void
   setQuery: (query: string) => void
   setTimeMode: (mode: ConsoleTimeMode) => void
   subscribe: (listener: () => void) => () => void
@@ -118,7 +125,7 @@ export function createConsoleUiStore({
   let timeMode = initialTimeMode
   let wrapLines = true
   let selected = new Set<string>()
-  let filteredLines: Array<RelayConsoleLine> = []
+  let filteredLines: ConsoleLineList = []
   let lastSelected: number | null = null
   let filterSnapshot: ConsoleFilterSnapshot = {
     levels,
@@ -148,11 +155,28 @@ export function createConsoleUiStore({
     getRedactSensitiveSnapshot: () => redactSensitive,
     getSelectedSnapshot: () => selected,
     getSelectedText: () => {
-      const lines: Array<string> = []
-      for (const line of filteredLines) {
-        if (selected.has(line.id)) lines.push(line.text)
+      // The log can be very long, so look outward from the last line clicked,
+      // or back from the newest, until every selected line has turned up.
+      const from = lastSelected ?? filteredLines.length - 1
+      const found: Array<{ index: number; text: string }> = []
+      for (
+        let distance = 0;
+        distance < filteredLines.length && found.length < selected.size;
+        distance += 1
+      ) {
+        for (const index of distance === 0
+          ? [from]
+          : [from - distance, from + distance]) {
+          if (index < 0 || index >= filteredLines.length) continue
+          const line = filteredLines.at(index)
+          if (line && selected.has(line.id))
+            found.push({ index, text: line.text })
+        }
       }
-      return lines.join("\n")
+      return found
+        .sort((left, right) => left.index - right.index)
+        .map(({ text }) => text)
+        .join("\n")
     },
     getTimeModeSnapshot: () => timeMode,
     getWrapLinesSnapshot: () => wrapLines,

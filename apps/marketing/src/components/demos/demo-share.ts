@@ -1,4 +1,4 @@
-import { copyToClipboard } from "@/components/console/console-toolbar-actions"
+import { copyToClipboard } from "@/lib/copy-to-clipboard"
 import { useMclogsShareAction } from "@/components/use-mclogs-share-action"
 
 // What the demos' mclo.gs buttons upload in place of a log or a file, which

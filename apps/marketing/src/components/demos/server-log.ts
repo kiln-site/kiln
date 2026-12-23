@@ -130,58 +130,67 @@ const levelLabels: Record<RelayConsoleLevel, string> = {
   warn: "WARN",
 }
 
+const pad = (value: number) => (value < 10 ? `0${value}` : String(value))
+
+// Paper prints its host's time, which here runs on UTC like most servers, so
+// the page's HTML and the browser agree on every line.
 function clockTime(at: number) {
-  const date = new Date(at)
-  const pad = (value: number) => String(value).padStart(2, "0")
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  const seconds = Math.floor(at / 1_000) % 86_400
+  return `${pad(Math.floor(seconds / 3_600))}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`
 }
 
-const lineSpacing = 1_700
+function printed(level: RelayConsoleLevel, text: string, at: number) {
+  return `[${clockTime(at)} ${levelLabels[level]}]: ${text}`
+}
 
-// `historyLines` sets how far back the history starts, so its last line
-// lands at about the current time.
-export function createServerLog({
-  historyLines,
-  seed = 7,
-}: {
-  historyLines: number
-  seed?: number
-}) {
-  const random = createRandom(seed)
-  let nextId = 0
-  const historyStart = Date.now() - historyLines * lineSpacing
+// The history's lines, evenly spaced over about the server's uptime.
+const lineSpacing = 270
 
-  // Paper prints its own time and level on each line, as Hearth shows it.
-  // Leaving Hearth's timestamps off keeps a long history light.
-  function line(
-    level: RelayConsoleLevel,
-    text: string,
-    at = Date.now()
-  ): RelayConsoleLine {
+export interface LogHistory {
+  // How many lines came before `now`.
+  length: number
+  now: number
+}
+
+// Each line of the history comes from its position alone, so a million of
+// them take no memory: whatever shows or searches a line writes it then.
+export function historyEntry(
+  history: LogHistory,
+  index: number
+): { level: RelayConsoleLevel; text: string } {
+  const [level, text] = nextEntry(
+    createRandom(Math.imul(index + 1, 0x9e3779b1))
+  )
+  const at = history.now - (history.length - index) * lineSpacing
+  return { level, text: printed(level, text, at) }
+}
+
+export function createServerLog(history: LogHistory) {
+  const random = createRandom(7)
+  let nextId = history.length
+
+  // Paper prints its own time and level on each line, as Hearth shows it, so
+  // Hearth's timestamps stay off.
+  function line(level: RelayConsoleLevel, text: string): RelayConsoleLine {
     nextId += 1
     return {
       id: String(nextId),
       level,
-      text: `[${clockTime(at)} ${levelLabels[level]}]: ${text}`,
+      text: printed(level, text, Date.now()),
       timestamp: null,
     }
   }
 
   return {
-    // Generates lines in place so a large history allocates once.
-    fill(lines: Array<RelayConsoleLine>, count: number) {
-      for (let index = 0; index < count; index += 1) {
-        const [level, text] = nextEntry(random)
-        // Timed by position, so a history written again starts over.
-        lines.push(
-          line(level, text, historyStart + (lines.length + 1) * lineSpacing)
-        )
-      }
-    },
-    next(): RelayConsoleLine {
-      const [level, text] = nextEntry(random)
-      return line(level, text)
-    },
+    history,
+    at: (index: number): RelayConsoleLine => ({
+      ...historyEntry(history, index),
+      id: String(index + 1),
+      timestamp: null,
+    }),
+    next: () => line(...nextEntry(random)),
     line,
   }
 }
+
+export type ServerLog = ReturnType<typeof createServerLog>

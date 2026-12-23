@@ -19,7 +19,7 @@ import type {
   ConsoleTimeMode,
   ConsoleUiStore,
 } from "@/components/console/console-stores"
-import { copyToClipboard } from "@/components/console/console-toolbar-actions"
+import { copyToClipboard } from "@/lib/copy-to-clipboard"
 import { ConsoleTooltip } from "@/components/console/console-tooltip"
 import {
   consoleLogFilename,

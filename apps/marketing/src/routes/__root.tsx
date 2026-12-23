@@ -70,6 +70,10 @@ function RootDocument({ children }: { children: ReactNode }) {
             data-website-id={analytics.websiteId}
             // Umami reports each page's web vitals only when asked to.
             data-performance="true"
+            // The commit, to compare one release's timings with another's.
+            data-tag={
+              import.meta.env.VITE_KILN_SOURCE_SHA?.slice(0, 12) || undefined
+            }
           />
         )}
       </head>

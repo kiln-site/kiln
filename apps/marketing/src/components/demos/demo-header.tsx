@@ -133,7 +133,7 @@ function DemoResourceMeter({
   const resources = React.useSyncExternalStore(
     server.history.subscribe,
     server.history.getCurrentSnapshot,
-    () => null
+    () => server.firstSample
   )
   const resource = resourceItem(resources, id, {
     unavailable: running ? "Sampling" : "Stopped",

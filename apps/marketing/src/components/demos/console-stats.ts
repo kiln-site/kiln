@@ -1,20 +1,22 @@
-export const historyLines = 100_000
+export const historyLines = 1_000_000
 
 export interface ConsoleStats {
   lines: number
   loadedIn: number | null
   matches: number
   searchedIn: number | null
+  searching: boolean
 }
 
 // The demo's numbers live outside React state so updating them repaints only
 // the line under the window, never Hearth's viewport.
 export function createStatsStore() {
   let stats: ConsoleStats = {
-    lines: 0,
+    lines: historyLines,
     loadedIn: null,
-    matches: 0,
+    matches: historyLines,
     searchedIn: null,
+    searching: false,
   }
   const listeners = new Set<() => void>()
   return {

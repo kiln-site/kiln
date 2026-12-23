@@ -1,5 +1,6 @@
 import * as React from "react"
-import { Effect } from "effect"
+
+import { attemptPromise } from "@/lib/attempt"
 
 export type MclogsShareState = "idle" | "uploading" | "copied" | "error"
 
@@ -46,31 +47,20 @@ export function useMclogsShareAction(action: () => Promise<string>) {
     mouseLeft.current = false
     uploading.current = true
     setState("uploading")
-    await Effect.runPromise(
-      Effect.tryPromise({
-        try: action,
-        catch: (cause) => cause,
-      }).pipe(
-        Effect.match({
-          onFailure: () => {
-            if (mounted.current) setState("error")
-          },
-          onSuccess: (url) => {
-            if (!mounted.current) return
-            const protocol = URL.canParse(url) ? new URL(url).protocol : null
-            if (protocol !== "https:" && protocol !== "http:") {
-              setState("error")
-              return
-            }
-            if (!mouseLeft.current) {
-              sharedUrl.current = url
-              setCanOpen(true)
-            }
-            setState("copied")
-          },
-        })
-      )
-    )
+    const url = await attemptPromise<string | null>(action, () => null)
+    if (mounted.current) {
+      const protocol =
+        url !== null && URL.canParse(url) ? new URL(url).protocol : null
+      if (protocol === "https:" || protocol === "http:") {
+        if (!mouseLeft.current) {
+          sharedUrl.current = url
+          setCanOpen(true)
+        }
+        setState("copied")
+      } else {
+        setState("error")
+      }
+    }
     uploading.current = false
     if (mounted.current) resetTimer.current = window.setTimeout(reset, 4_000)
   }
