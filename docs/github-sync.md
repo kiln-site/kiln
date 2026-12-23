@@ -62,6 +62,12 @@ An app has one webhook address, so two Kilns can't share a source. A copy of
 Kiln started at a public address of its own takes over the webhooks of the
 sources in its database.
 
+GitHub sends each push once, so one made while Hearth was being replaced, as
+an update does, or while its webhooks went to an old address, never arrives.
+For five minutes after it starts, and after it moves an app's webhooks, Hearth
+checks every automatic source's branch each minute, as it does where there are
+no webhooks.
+
 ## Syncs
 
 A sync copies one folder of one branch into a folder of an instance: a game

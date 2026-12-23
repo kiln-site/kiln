@@ -75,12 +75,12 @@ import {
 } from "@/operations/durable"
 import { currentActingUser } from "@/operations/acting-user"
 import { developmentBypassUserId } from "@/lib/development-bypass"
-import { loadOperation } from "@/operations/records"
+import { loadOperation, waitingOperation } from "@/operations/records"
 import { RelayCommandError, relayCommand } from "@/operations/relay-command"
 import { appDeploymentLocks } from "@/lib/app-lanes"
 import { appDatabaseConnectionsHandedOverEffect } from "@/lib/app-database-connections.server"
 import { databasesProvisioningEffect } from "@/lib/provisioning.server"
-import { githubReachesHearth } from "@/lib/github-webhooks.server"
+import { polledGitHubSources } from "@/lib/github-webhooks.server"
 import type { NotificationContent } from "@/lib/notifications"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { relayConnected, relayRpc } from "@/lib/relay-connection"
@@ -1035,7 +1035,8 @@ const requester = (
  * from then until its Relay says the deployment ended, so the next waits
  * its turn behind it. Every ask, whatever made it, queues one under the
  * app, and what's asked while one waits joins it: the newest ask's trigger
- * and target win, a poll changing nothing, and a person's ask stays theirs.
+ * and target win, a poll only keeping an older push from being what deploys,
+ * and a person's ask stays theirs.
  * The token that checks out a GitHub app's commit is made as it's sent,
  * and a reply lost to a restart is read back rather than sent again: the
  * Relay's current deployment of the app is this one, since only this
@@ -1043,10 +1044,21 @@ const requester = (
  */
 export const deployAppKind = "app.deploy"
 
+// A poll that finds another commit than the push or poll waiting can't tell
+// which is newer, so what waits deploys its branch's newest when its turn
+// comes: keeping its own would leave a push GitHub never delivered missed.
+const joinedByPoll = (waiting: DeployInput, asked: DeployInput) => {
+  const { commit, ...rest } = waiting
+  return (waiting.trigger === "push" || waiting.trigger === "poll") &&
+    commit?.value !== asked.commit?.value
+    ? rest
+    : waiting
+}
+
 export const deployAppOperation = durableOperation({
   join: (waiting, asked): DeployInput =>
     asked.trigger === "poll"
-      ? waiting
+      ? joinedByPoll(waiting, asked)
       : {
           appId: asked.appId,
           relayId: asked.relayId,
@@ -1881,8 +1893,9 @@ export const appDeployKey = (relayId: string, appId: string) =>
  * Every minute: settles a deployment recorded as running that nothing
  * follows, as one from before deployments ran in lanes or a game server's
  * that a Hearth restart cut off, and checks the
- * branches of apps whose source GitHub can't push to, asking those whose
- * branch moved past what they last deployed.
+ * branches of apps whose source GitHub can't push to, and of every app as
+ * Hearth starts, asking those whose branch moved past what they last
+ * deployed.
  */
 export function startAppDeploymentPolling(): void {
   globalThis.kilnAppDeploymentPoller ??= forkAppWorker(
@@ -1898,7 +1911,7 @@ export function startAppDeploymentPolling(): void {
       // A game server's deployment a Hearth restart cut off.
       yield* settleStaleServerDeploymentsEffect().pipe(Effect.ignore)
       const sources = yield* loadAutoDeployGitHubSourcesEffect({
-        polled: githubReachesHearth() ? "unhooked" : "every",
+        polled: polledGitHubSources(),
       })
       for (const source of sources) yield* pollApp(source)
     }).pipe(
@@ -1933,7 +1946,15 @@ const pollApp = (source: AppGitHubSource) =>
     // Before a first deployment, the commit already present at creation
     // isn't a push. A new commit, even before the first poll, still is.
     if (last === null && source.baselineCommit === head) return
-    if (last?.commitSha === head) return
+    // What's live is the newest, unless a push the branch has since moved back
+    // from still waits, which this has deploy nothing.
+    if (last?.commitSha === head) {
+      const waiting = yield* waitingOperation(
+        deployAppKind,
+        appDeployKey(source.relayId, source.appId)
+      )
+      if (waiting === null) return
+    }
     yield* askAppDeploymentEffect({
       appId: source.appId,
       commit: {

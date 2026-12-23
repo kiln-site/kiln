@@ -56,6 +56,24 @@ function privateAddress(address: string): boolean {
 /** Whether GitHub can deliver webhooks to Hearth at the address it has. */
 export const githubReachesHearth = () => githubCanReach(kilnPublicUrl())
 
+// GitHub sends a push once, so one made while Hearth was being replaced, or
+// while its webhooks went elsewhere, never arrives. Long enough that GitHub
+// failing to answer once doesn't leave one missed.
+const catchUpSeconds = 5 * 60
+// By this process's uptime: as Hearth starts, and again once it has moved an
+// app's webhooks, which may be long after.
+let catchUpUntil = catchUpSeconds
+
+/**
+ * Which auto-deploying sources Hearth asks for new commits each minute:
+ * those that get no webhooks, or every one, as it starts, after it moves an
+ * app's webhooks, and while GitHub can't reach it.
+ */
+export const polledGitHubSources = (): "every" | "unhooked" =>
+  process.uptime() < catchUpUntil || !githubReachesHearth()
+    ? "every"
+    : "unhooked"
+
 /**
  * Has GitHub send one connection's webhooks to Kiln's address, when it
  * sends them elsewhere.
@@ -69,6 +87,7 @@ export const pointGitHubWebhookEffect = Effect.fn("github.webhook.point")(
     })
     if ((yield* getGitHubWebhookUrlEffect(connection)) === url) return
     yield* setGitHubWebhookUrlEffect(connection, url)
+    catchUpUntil = process.uptime() + catchUpSeconds
     yield* Effect.logInfo("Moved a GitHub App's webhooks to Kiln's address", {
       connectionId,
     })
