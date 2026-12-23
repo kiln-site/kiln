@@ -40,6 +40,7 @@ import {
   carriedBy,
   type App,
 } from "@/components/app/app-presentation"
+import { AppRegistryLoginsButton } from "@/components/app/app-registry-logins"
 import { useAppRunsCompose } from "@/components/app/app-settings"
 import { GitHubMark } from "@/components/github-mark"
 import { EditableIcon } from "@/components/icon-editor-dialog"
@@ -98,7 +99,10 @@ export function AppProfile({
               <AppBrickConfigureButton app={app} />
             ) : (
               // What it deploys is its Brick's to say while it follows one.
-              <AppBrickDetachButton app={app} brick={follows} />
+              <>
+                <AppRegistryLoginsButton app={app} />
+                <AppBrickDetachButton app={app} brick={follows} />
+              </>
             )}
           </div>
         )

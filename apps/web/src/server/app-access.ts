@@ -34,6 +34,10 @@ import { InvalidRequestError, ResourceNotFoundError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import { ownerDisplayName } from "@/effect/relay-owners"
 import { loadPrimaryTunnelNamesEffect } from "@/effect/primary-addresses"
+import {
+  changesAppRegistryLoginsEffect,
+  registryLoginKey,
+} from "@/effect/registry-logins"
 import { runAppEffect } from "@/effect/runtime"
 import {
   isPlatformAdmin,
@@ -325,6 +329,8 @@ export async function updateAppConfigHandler(
     relayId: string
     variables?: AppVariablesChange
     environmentEdits?: EnvironmentEdits | undefined
+    /** The registry logins it's to use, saved with the rest or not at all. */
+    registryLogins?: ReadonlyArray<string> | undefined
   },
   /** How its Relay is told who asked, as their operation has it. */
   subject?: string
@@ -372,10 +378,18 @@ export async function updateAppConfigHandler(
     const { environment: _text, ...named } = change
     return named
   }
+  const { registryLogins } = data
+  const loginsChanged =
+    registryLogins !== undefined &&
+    (await runAppEffect(
+      "apps.registryLogins.changes",
+      changesAppRegistryLoginsEffect(data.relayId, data.appId, registryLogins)
+    ))
   if (
     Object.keys(patch).length === 0 &&
     !serviceHealthchecks &&
-    (variables || ports || mounts)
+    !loginsChanged &&
+    (variables || ports || mounts || registryLogins)
   ) {
     const change = variables
       ? changedAppEnvironment(app.config.environment, variables)
@@ -531,12 +545,15 @@ export async function updateAppConfigHandler(
             yield* promiseEffect(() => makeKilnVolumes(subject, relay, absent))
           }
         }),
-      environmentEdits
+      environmentEdits,
+      loginsChanged ? registryLogins : undefined
     )
   )
+  const summary = configSummary(saved.before, config)
+  if (loginsChanged) summary.fields.push("registryLogins")
   return {
     changed: true,
-    summary: configSummary(saved.before, config),
+    summary,
     config,
     ports: saved.ports,
     variables: saved.change && what(saved.change),
@@ -766,12 +783,17 @@ export const changeAppConfig = resourceOperation({
     relayId: string
     variables?: AppVariablesChange
     environmentEdits?: EnvironmentEdits | undefined
+    registryLogins?: ReadonlyArray<string> | undefined
   }) => input.appId,
   name: "app.config.update",
-  alsoLocks: (input) =>
-    input.environmentEdits?.approve.map((g) =>
+  alsoLocks: (input) => [
+    ...(input.environmentEdits?.approve ?? []).map((g) =>
       shared("variable:" + g.source.id)
-    ) ?? [],
+    ),
+    ...[...new Set(input.registryLogins)].map((id) =>
+      shared(registryLoginKey(id))
+    ),
+  ],
   lock: { part: "config" },
   doing: "Changing this App's configuration",
   permission: () => "app.manage",

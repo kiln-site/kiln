@@ -29,6 +29,7 @@ export const configurationSummary = z.strictObject({
       "rebuild",
       "mounts",
       "ports",
+      "registryLogins",
     ])
   ),
   variables: z.number().int().nonnegative(),
@@ -46,6 +47,7 @@ const fieldNames = {
   rebuild: "container rebuilt",
   mounts: "mounts",
   ports: "ports",
+  registryLogins: "registry logins",
 }
 export function describeConfiguration(summary: ConfigurationSummary) {
   const labels: string[] = summary.fields.map((field) => fieldNames[field])

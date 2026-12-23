@@ -35,6 +35,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { appFileRootId } from "@workspace/contracts/app-keys"
 import type { AppSourceType } from "@workspace/contracts/app-sources"
 import type { AppConfig } from "@workspace/contracts"
+import { imageRegistry } from "@workspace/contracts/registry-logins"
 import type { HealthCheck } from "@workspace/contracts/health-check"
 import { LoaderCircle, Rocket } from "lucide-react"
 
@@ -68,8 +69,13 @@ import {
   type GitHubSourceDraft,
 } from "@/components/app/app-github-source-fields"
 import {
+  RegistryLoginField,
+  useRegistryLoginPicks,
+} from "@/components/registries/registry-login-field"
+import {
   appConfigQueryOptions,
   appDeploymentSummaryQueryOptions,
+  appRegistryLoginsQueryOptions,
   queryKeys,
 } from "@/lib/query-options"
 import { saveAppGitHubSource } from "@/server/app-deployments"
@@ -91,6 +97,9 @@ type AppConfigChange = Omit<
 }
 export type SaveNext = "deploy" | "stay"
 
+/** Saving the repository failed after the rest of the change was saved. */
+class RepositoryNotSavedError extends Error {}
+
 export function useAppConfigSave(
   app: Pick<App, "id" | "permissions" | "relayId">
 ) {
@@ -101,26 +110,43 @@ export function useAppConfigSave(
       environmentEdits,
       github,
       next,
+      registryLogins,
     }: {
       config: AppConfigChange
       environmentEdits?: EnvironmentEdits | undefined
       /** Makes this repository the app's source, deploying it if asked. */
-      github?: GitHubSourceDraft
+      github?: GitHubSourceDraft | undefined
       next: SaveNext
+      /** The registry logins it's to use, saved with `config`. */
+      registryLogins?: string[] | undefined
     }) => {
       const result = await updateAppConfig({
-        data: { appId: app.id, config, relayId: app.relayId, environmentEdits },
+        data: {
+          appId: app.id,
+          config,
+          relayId: app.relayId,
+          environmentEdits,
+          registryLogins,
+        },
       })
       if (github) {
-        const saved = await saveAppGitHubSource({
-          data: {
-            ...github,
-            appId: app.id,
-            deploy: next === "deploy",
-            path: github.path.trim(),
-            relayId: app.relayId,
-          },
-        })
+        const saved = await recoverPromise(
+          () =>
+            saveAppGitHubSource({
+              data: {
+                ...github,
+                appId: app.id,
+                deploy: next === "deploy",
+                path: github.path.trim(),
+                relayId: app.relayId,
+              },
+            }),
+          (cause) => {
+            throw new RepositoryNotSavedError(
+              cause instanceof Error ? cause.message : String(cause)
+            )
+          }
+        )
         return { config: saved.config, next }
       }
       if (next === "deploy") await deployAgain(app)
@@ -141,7 +167,29 @@ export function useAppConfigSave(
         })
       }
     },
-    onError: (error) => showAppOperationError("Could not save", error),
+    onError: (error) => {
+      if (!(error instanceof RepositoryNotSavedError)) {
+        showAppOperationError("Could not save", error)
+        return
+      }
+      showAppOperationError(
+        "Your other changes were saved, but the repository may not be",
+        error
+      )
+      for (const queryKey of [
+        queryKeys.apps.config(app.relayId, app.id),
+        queryKeys.appDeployments.summary(app.relayId, app.id),
+      ]) {
+        void saved.queryClient.invalidateQueries({ queryKey })
+      }
+    },
+    onSettled: (_saved, _error, { registryLogins }) => {
+      if (registryLogins) {
+        void saved.queryClient.invalidateQueries({
+          queryKey: queryKeys.registryLogins.all,
+        })
+      }
+    },
   })
 }
 
@@ -652,12 +700,30 @@ export function AppSourceDialog({
     (draft.sourceType === "github" && github !== null)
   const update = <K extends keyof SourceDraft>(key: K, value: SourceDraft[K]) =>
     setDraft((current) => ({ ...current, [key]: value }))
+  const deploysImage = draft.sourceType === "image" ? draft.image : ""
+  const { data: savedLogins } = useQuery(
+    appRegistryLoginsQueryOptions(app.relayId, app.id)
+  )
+  const logins = useRegistryLoginPicks({
+    relayId: app.relayId,
+    saved: savedLogins,
+    // Another tag of the same image asks for no login it hasn't been given.
+    typedImage:
+      initial.sourceType === "image" &&
+      imageRegistry(deploysImage) === imageRegistry(initial.image)
+        ? ""
+        : deploysImage,
+  })
   const aliasChanged = canRename && alias.changed
   const validAlias = !aliasChanged || alias.valid
   const sourceReady =
     draft.sourceType !== "github" || githubSourceDraftReady(githubDraft)
-  const ready = pending === null && validAlias
-  const canSave = ready && (sourceChanged ? sourceReady : aliasChanged)
+  // What's picked is saved only once those it uses are known, so until then
+  // it's never deployed without a login shown here.
+  const loginsKnown = savedLogins !== undefined || logins.ids.length === 0
+  const ready = pending === null && validAlias && loginsKnown
+  const canSave =
+    ready && (sourceChanged ? sourceReady : aliasChanged || logins.changed)
   const canDeploy = ready && sourceReady && !deploying
   const submit = async (next: SaveNext) => {
     if (!(next === "stay" ? canSave : canDeploy)) return
@@ -671,6 +737,7 @@ export function AppSourceDialog({
     // The alias belongs to Hearth. An alias-only edit never writes the
     // Relay's source config or requires a GitHub connection.
     const writeSource = sourceChanged || next === "deploy"
+    const write = writeSource || logins.changed
     let renamed = false
     const done = await recoverPromise(
       async () => {
@@ -678,19 +745,21 @@ export function AppSourceDialog({
           await alias.save.mutateAsync()
           renamed = true
         }
-        if (writeSource) {
-          await save.mutateAsync(
-            saveRepository
-              ? { config: rest, github: githubDraft, next }
-              : { config: draft, next }
-          )
+        if (write) {
+          const repository = writeSource && saveRepository
+          await save.mutateAsync({
+            config: !writeSource ? {} : repository ? rest : draft,
+            github: repository ? githubDraft : undefined,
+            next,
+            registryLogins: logins.changed ? logins.ids : undefined,
+          })
         }
         return true
       },
       () => false
     )
     // A source error leaves the dialog open with the alias already saved.
-    if (renamed && (!writeSource || !done))
+    if (renamed && (!write || !done))
       showToast({ type: "success", message: "Alias updated" })
     if (done) onOpenChange(false)
     else setPending(null)
@@ -776,6 +845,13 @@ export function AppSourceDialog({
               {document.hint} Edit the {document.noun} from the Source section.
             </p>
           ) : null}
+          <RegistryLoginField
+            disabled={pending !== null || savedLogins === undefined}
+            image={deploysImage}
+            labelClassName="type-technical-label mb-2 block text-muted-foreground"
+            picks={logins}
+            relayId={app.relayId}
+          />
           {singleContainer ? (
             <SourceField label="Start command">
               <Input

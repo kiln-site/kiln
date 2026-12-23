@@ -10,6 +10,7 @@ import {
   relayIdSchema,
 } from "@workspace/contracts"
 
+import { appRegistryLoginIdsSchema } from "@/lib/registry-logins"
 import { sourceSelections, variableName } from "@/lib/shared-values"
 import { tagIds } from "@/lib/tags"
 
@@ -45,6 +46,8 @@ export const createKilnFileAppInputSchema = z.strictObject({
   idempotencyKey: z.uuid(),
   mode: z.enum(["follow", "init"]),
   name: appNameSchema,
+  /** The saved registry logins it pulls its images with, by ID. */
+  registryLogins: appRegistryLoginIdsSchema.optional(),
   relayId: relayIdSchema,
   repository: githubRepositoryNameSchema,
 })

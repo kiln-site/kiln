@@ -1,6 +1,7 @@
 import type { RowDataPacket } from "mysql2/promise"
 import {
   relayInstanceImageCheckResultsSchema,
+  type RegistryLogin,
   type RelayInstanceImageCheckResult,
   scopeType,
 } from "@workspace/contracts"
@@ -229,6 +230,10 @@ const askImagesEffect = Effect.fnUntraced(function* <E, R>(
   )
   for (let start = 0; start < due.length; start += batchSize) {
     const batch = due.slice(start, start + batchSize)
+    const logins = yield* (
+      adapter.registryLogins?.(relay.id, batch) ??
+      Effect.succeed(new Map<string, RegistryLogin>())
+    )
     const askedAt = yield* Clock.currentTimeMillis
     const results = yield* Effect.tryPromise({
       try: (signal) =>
@@ -236,10 +241,14 @@ const askImagesEffect = Effect.fnUntraced(function* <E, R>(
           relay,
           "instance.image.check",
           {
-            instances: batch.map((subject) => ({
-              id: subject.id,
-              ...(subject.image !== null && { image: subject.image }),
-            })),
+            instances: batch.map((subject) => {
+              const login = logins.get(subject.id)
+              return {
+                id: subject.id,
+                ...(subject.image !== null && { image: subject.image }),
+                ...(login && { registryLogins: [login] }),
+              }
+            }),
             kind: scopeType(adapter.kind),
           },
           checkTimeoutMs,

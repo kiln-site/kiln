@@ -32,6 +32,10 @@ import {
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { promiseEffect } from "@/effect/promise"
+import {
+  listAppRegistryLoginsEffect,
+  registryLoginsForCopyEffect,
+} from "@/effect/registry-logins"
 import { runAppEffect } from "@/effect/runtime"
 import { copyUptimeSettingsEffect, moveUptimeEffect } from "@/effect/uptime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -190,6 +194,11 @@ export const apps: MigratedKind = {
       ],
       { concurrency: 2 }
     )
+    // Those its new Relay's Apps may use too; the others stay behind.
+    const registryLogins = yield* registryLoginsForCopyEffect(
+      migration.source.id,
+      destination.id
+    )
     const storage = record.storageGateway
       ? yield* storageForCopy(
           actor.id,
@@ -246,6 +255,7 @@ export const apps: MigratedKind = {
                 : mount
             ),
             name: migration.destination.name,
+            registryLogins,
             // One for each volume its configuration mounts, the old one
             // there or not: the copy mounts none of the old one's.
             volumes: mountedVolumeIds(record.config).map((volumeId) => ({
@@ -468,7 +478,7 @@ export const apps: MigratedKind = {
       : [],
   }),
   warnings: async (source, id, subject) => {
-    const [app, record, github] = await Promise.all([
+    const [app, record, github, logins] = await Promise.all([
       relayApp(source, id, subject),
       runAppEffect(
         "resourceMigrations.app.config",
@@ -477,6 +487,10 @@ export const apps: MigratedKind = {
       runAppEffect(
         "resourceMigrations.app.source",
         loadAppGitHubSourceEffect(id)
+      ),
+      runAppEffect(
+        "resourceMigrations.app.registryLogins",
+        listAppRegistryLoginsEffect(source.id, id)
       ),
     ])
     if (!app || !record) return { duplicate: [], migrate: [] }
@@ -518,6 +532,11 @@ export const apps: MigratedKind = {
             warns(
               `It's connected to ${count(databases, "a database", "databases")}. The copy isn't: its environment still names ${databases === 1 ? "it" : "them"}, and connecting is yours to do.`
             ),
+          ]
+        : []),
+      ...(logins.length > 0
+        ? [
+            `It pulls images with ${count(logins.length, "a saved registry login", "saved registry logins")}. The copy uses ${logins.length === 1 ? "it" : "each"} where its Relay's Apps may.`,
           ]
         : []),
     ]

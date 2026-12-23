@@ -136,6 +136,7 @@ import { relayRoutes } from "./0138_relay_routes"
 import { backupSchedule } from "./0139_backup_schedule"
 import { alerts } from "./0140_alerts"
 import { uptime } from "./0141_uptime"
+import { registryLogins } from "./0142_registry_logins"
 import { relayControlFallback } from "./0137_relay_control_fallback"
 import { policyDailyBackups } from "./0136_policy_daily_backups"
 import { tunnelHttps } from "@/migrations/0125_tunnel_https"
@@ -282,4 +283,5 @@ export const migrations: ReadonlyArray<Migration> = [
   backupSchedule,
   alerts,
   uptime,
+  registryLogins,
 ]

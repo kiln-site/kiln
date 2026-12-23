@@ -33,6 +33,7 @@ import {
   StateConflictError,
 } from "@/effect/errors"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
+import { requireUsableLoginsEffect } from "@/effect/registry-logins"
 import { runAppEffect, traceAppPromise } from "@/effect/runtime"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -275,6 +276,8 @@ export interface CreateKilnAppInput {
   idempotencyKey: string
   mode: KilnFileMode
   name: string
+  /** The saved registry logins it pulls its images with, by ID. */
+  registryLogins?: ReadonlyArray<string> | undefined
   relayId: string
   repository: string
 }
@@ -303,6 +306,7 @@ interface PreparedKilnApp {
   name: string
   /** Where its file is in its repository. */
   path: string
+  registryLogins: ReadonlyArray<string>
   relayId: string
   /** The routes its file says, saved as it is made. */
   routes: KilnFile["routes"]
@@ -414,6 +418,10 @@ const createKilnApp = operation<PreparedKilnApp>()({
           message: `An app named "${input.name}" already exists on ${relay.name}`,
         })
       }
+      await runAppEffect(
+        "registryLogins.usable",
+        requireUsableLoginsEffect(relay.id, input.registryLogins)
+      )
       const grants: InstalledLink[] = []
       if (input.variables.length || input.references.length) {
         await runAppEffect(
@@ -498,6 +506,7 @@ const createKilnApp = operation<PreparedKilnApp>()({
         }),
         mounts,
         name: input.name,
+        registryLogins: input.registryLogins,
         volumes: input.made.volumes,
       })
       // Its routes, while the App is held whole and before it has a
@@ -789,6 +798,7 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
       made,
       name: data.name,
       path,
+      registryLogins: data.registryLogins ?? [],
       relayId: data.relayId,
       routes: file.routes,
     },

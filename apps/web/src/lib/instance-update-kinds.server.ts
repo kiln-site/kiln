@@ -2,8 +2,10 @@ import { createHash } from "node:crypto"
 
 import {
   brickSourceLineage,
+  imageRegistry,
   relaySnapshotSchema,
   type BrickRecipe,
+  type RegistryLogin,
   type ResourceKind,
 } from "@workspace/contracts"
 import { Clock, Effect, Schema } from "effect"
@@ -29,6 +31,7 @@ import {
 } from "@/effect/managed-apps"
 import { listManagedDatabaseRecordsEffect } from "@/effect/managed-databases"
 import { promiseEffect } from "@/effect/promise"
+import { openAppRegistryLoginsEffect } from "@/effect/registry-logins"
 import { runAppEffect } from "@/effect/runtime"
 import { newestBrickRevision } from "@/lib/brick-revisions.server"
 import {
@@ -91,6 +94,14 @@ export interface UpdatedKind {
     relayId: string,
     instanceId: string
   ) => Effect.Effect<boolean, unknown, Database>
+  /**
+   * The login each of these instances' images is pulled with, by instance,
+   * for those that have one. Left out for a kind pulled with its Relay's.
+   */
+  registryLogins?: (
+    relayId: string,
+    subjects: ReadonlyArray<UpdateSubject>
+  ) => Effect.Effect<ReadonlyMap<string, RegistryLogin>, unknown, Database>
   /** When its newest deployment started, which may have changed what runs. */
   latestDeploymentStartedAt: (
     instanceId: string
@@ -211,6 +222,28 @@ const apps: UpdatedKind = {
     loadAppConfigEffect(relayId, appId).pipe(
       Effect.map((app) => (app?.brick ?? null) !== null)
     ),
+  // Only the one for the registry its image is on: the rest aren't asked. One
+  // that can't be read leaves its App to be checked without it.
+  registryLogins: Effect.fnUntraced(function* (relayId, subjects) {
+    const opened = yield* openAppRegistryLoginsEffect(
+      relayId,
+      subjects.map(({ id }) => id)
+    )
+    const logins = new Map<string, RegistryLogin>()
+    for (const { id, image } of subjects) {
+      const registry = image === null ? null : imageRegistry(image)
+      const saved = opened.get(id)?.find((one) => one.registry === registry)
+      if (!saved) continue
+      const login = yield* saved.login.pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning(cause.message, { "app.id": id })
+        ),
+        Effect.orElseSucceed(() => null)
+      )
+      if (login) logins.set(id, login)
+    }
+    return logins
+  }),
   latestDeploymentStartedAt: (appId) =>
     latestAppDeploymentsEffect(appId).pipe(
       Effect.map(({ latest }) => latest?.startedAt ?? null)

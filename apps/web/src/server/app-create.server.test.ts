@@ -307,7 +307,12 @@ const createApp = (
   input: Partial<
     Pick<
       CreateAppInput,
-      "alias" | "references" | "brick" | "database" | "variables"
+      | "alias"
+      | "references"
+      | "brick"
+      | "database"
+      | "registryLogins"
+      | "variables"
     >
   > & {
     name?: string
@@ -420,6 +425,22 @@ describeMysql("Creating an App with a database", () => {
 
     // Any image an App runs can come from a private registry, and its owner
     // reads its logs, so even the plainest App takes configuring Apps.
+    it.effect("makes no database for an App whose login it can't use", () =>
+      Effect.gen(function* () {
+        yield* seed(["app.create", "app.manage", "database.create"])
+        const refused = yield* createApp({
+          database: {
+            brick: "https://bricks.test/postgres.yml",
+            kind: "new",
+          },
+          registryLogins: [randomUUID()],
+        }).pipe(Effect.flip)
+        assert.include(String(refused), "registry logins available")
+        assert.deepStrictEqual(relay.jobs, [])
+        assert.lengthOf(yield* selectRows("database"), 1)
+      })
+    )
+
     it.effect("won't make an App for someone who may only create Apps", () =>
       Effect.gen(function* () {
         yield* seed(["app.create"])

@@ -39,6 +39,7 @@ import {
   claimImageUpdateEffect,
   loadInstanceUpdateEffect,
 } from "@/effect/instance-updates"
+import { Database } from "@/effect/database"
 import { DatabaseError, ExternalServiceError } from "@/effect/errors"
 import {
   findGitHubBranchActorEffect,
@@ -60,6 +61,7 @@ import {
   settleNotificationsEffect,
 } from "@/effect/notifications"
 import { promiseEffect } from "@/effect/promise"
+import { openAppRegistryLoginsEffect } from "@/effect/registry-logins"
 import {
   findResourceDeletionEffect,
   unfinishedDeletionStatuses,
@@ -1636,14 +1638,28 @@ const deployRequest = ({ appId, ...deploy }: DeployPlan["payload"]) => ({
   kind: "app" as const,
 })
 
-// The payload as it's sent: the app's saved configuration, read now, and a
-// token made now to check out its commit.
+// The app's configuration and the registry logins it pulls its images with,
+// as one save left them, so an old image is never sent with a new login. The
+// logins are read as it's sent and kept nowhere else.
+const configWithLogins = Effect.fnUntraced(
+  function* ({ appId, relayId }: { appId: string; relayId: string }) {
+    const database = yield* Database
+    return yield* database.transaction("app_deploy_config", () =>
+      Effect.gen(function* () {
+        const app = yield* loadAppConfigEffect(relayId, appId)
+        const opened = yield* openAppRegistryLoginsEffect(relayId, [appId])
+        return { app, logins: opened.get(appId) ?? [] }
+      })
+    )
+  },
+  Effect.mapError((cause) => sendError("app_config")(cause))
+)
+
+// The payload as it's sent: the app's saved configuration, read now, a
+// token made now to check out its commit, and its registry logins.
 const asSent = (plan: DeployPlan) =>
   Effect.gen(function* () {
-    const app = yield* loadAppConfigEffect(
-      plan.record.relayId,
-      plan.record.appId
-    ).pipe(Effect.mapError(sendError("app_config")))
+    const { app, logins } = yield* configWithLogins(plan.record)
     if (!app) {
       return yield* sendError("app_config")(new Error("App not found"))
     }
@@ -1705,8 +1721,14 @@ const asSent = (plan: DeployPlan) =>
     const { deploymentValues } = yield* Effect.promise(
       () => import("@/server/shared-values.server")
     )
+    // One that can't be read says which: without it the app's image would
+    // only be reported as missing.
+    const registryLogins = yield* Effect.all(
+      logins.map(({ login }) => login)
+    ).pipe(Effect.mapError(sendError("registry_login")))
     const payload = {
       ...plan.payload,
+      ...(registryLogins.length > 0 ? { registryLogins } : {}),
       ...(app.storageGateway ? { storageGateway: true as const } : {}),
       // The Brick its configuration was made from, which the Relay keeps
       // on what it deploys, to say which revision runs.
