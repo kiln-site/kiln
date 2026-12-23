@@ -120,6 +120,16 @@ export function notificationTitle(content: NotificationContent): string {
       return content.resolvedAt === null
         ? "Your Relay is offline"
         : "Your Relay is back online"
+    case "relay.disk-low":
+      return content.resolvedAt === null
+        ? "Your Relay is low on disk space"
+        : "Your Relay has enough disk space again"
+    case "relay.memory-low":
+      return content.resolvedAt === null
+        ? "Your Relay is low on memory"
+        : "Your Relay has enough memory again"
+    case "schedule.failed":
+      return "Schedule failed"
     case "kiln.update-failed":
       return content.resource ? "Relay update failed" : "Hearth update failed"
     case "kiln.backup-failed":
@@ -172,6 +182,12 @@ export function alertTitle(alert: AlertContent): {
       return { detail, subject, title: "Unreachable" }
     case "relay.offline":
       return { detail, subject, title: "Offline" }
+    case "relay.disk-low":
+      return { detail, subject, title: "Low on disk space" }
+    case "relay.memory-low":
+      return { detail, subject, title: "Low on memory" }
+    case "schedule.failed":
+      return { detail, subject: alert.name, title: "Schedule failed" }
     case "kiln.update-failed":
       return {
         detail,
@@ -235,6 +251,8 @@ export function notificationDetail(
     case "instance.unhealthy":
     case "instance.unreachable":
     case "relay.offline":
+    case "relay.disk-low":
+    case "relay.memory-low":
       return content.resolvedAt === null
         ? named(content)
         : `${content.resource.name} - after ${formatElapsed(content.resolvedAt - content.openedAt)}`
@@ -245,6 +263,7 @@ export function notificationDetail(
     case "kiln.update-failed":
       return `${content.resource?.name ?? "Hearth"} - ${kilnReleaseLabel(content.version)}${content.detail ? `: ${content.detail}` : ""}`
     case "kiln.backup-failed":
+    case "schedule.failed":
       return content.detail
         ? `${content.name} - ${content.detail}`
         : content.name

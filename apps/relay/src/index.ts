@@ -3813,6 +3813,8 @@ async function executeControlRequest(
         history: payload.history !== false,
       })
     }
+    case "schedule.outcomes":
+      return scheduleManager.outcomes()
     case "instance.create": {
       if (!config.canProvisionInstances) {
         throw RelayRefusalError.make({

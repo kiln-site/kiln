@@ -2009,6 +2009,7 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     case "schedule.remove":
       return "schedule.write"
     case "schedule.overview":
+    case "schedule.outcomes":
       return "schedule.read"
     case "instance.create":
     case "instance.provision.prepare":

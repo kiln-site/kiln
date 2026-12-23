@@ -9,7 +9,7 @@ import { cn } from "@workspace/ui/lib/utils"
 
 import { AlertRow } from "@/components/alerts/alert-row"
 import { InfoSection, InfoSectionLink } from "@/components/info-page"
-import { alertScopes, openAlertLimit, type AlertScope } from "@/lib/alerts"
+import { alertScope, openAlertLimit, type AlertScope } from "@/lib/alerts"
 import { canAccessKilnAlerts } from "@/lib/navigation-destinations"
 import type { AlertContent } from "@/lib/notifications"
 import {
@@ -38,7 +38,7 @@ export function AlertsPage({ scope }: { scope: AlertScope | undefined }) {
   const resolved = useInfiniteQuery(resolvedAlertsQueryOptions(scope))
   const platformAdmin = access?.isPlatformAdmin ?? false
   const shown = open.data?.filter(
-    ({ kind }) => !scope || alertScopes[kind] === scope
+    (alert) => !scope || alertScope(alert) === scope
   )
   const history = resolved.data?.pages.flat()
   return (
@@ -51,7 +51,7 @@ export function AlertsPage({ scope }: { scope: AlertScope | undefined }) {
           >
             {scopes.map(({ label, scope: value }) => {
               const count = open.data?.filter(
-                ({ kind }) => !value || alertScopes[kind] === value
+                (alert) => !value || alertScope(alert) === value
               ).length
               return (
                 <Link

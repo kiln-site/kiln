@@ -34,7 +34,7 @@ const day = 86_400_000
 // alert, so a Hearth that starts watching doesn't tell of old ones.
 const failureWindow = 30 * day
 export const backupFailureWindow = failureWindow
-const failureIsNews = 3 * day
+export const failureIsNews = 3 * day
 
 type NamedInstance = Pick<NotificationResource, "id" | "relayId"> & {
   readonly type: ResourceType

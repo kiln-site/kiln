@@ -9,8 +9,8 @@ table while it lasts and for 90 days after, and a
 There are two scopes, and a kind of alert belongs to one of them
 (`apps/web/src/lib/alerts.ts`):
 
-- **`instance`**: about one game server, App or database, for whoever can see
-  it.
+- **`instance`**: about a game server, App or database, or a schedule of them,
+  for whoever can see it.
 - **`kiln`**: about Kiln itself, for those who run it.
 
 | Kind                         | Opens when                                                    | Resolves when                          |
@@ -19,6 +19,9 @@ There are two scopes, and a kind of alert belongs to one of them
 | `instance.unreachable`       | An App is [down](uptime.md) for its visitors                  | It can be reached again                |
 | `instance.deploy-failed`     | Its newest deployment failed                                  | A newer one succeeds                   |
 | `instance.backup-failed`     | Its newest backup, or one of its copies, failed               | A newer one is complete                |
+| `schedule.failed`            | A schedule's newest run failed, wholly or in part             | A newer one succeeds                   |
+| `relay.disk-low`             | A Relay's host stays low on disk space for five minutes       | It has clearly more for five minutes   |
+| `relay.memory-low`           | A Relay's host stays low on memory for five minutes           | It has clearly more for five minutes   |
 | `relay.offline`              | Hearth can't reach an enabled Relay for two minutes           | It's connected again                   |
 | `kiln.update-failed`         | The newest update of Hearth or a Relay failed                 | It runs that version                   |
 | `kiln.backup-failed`         | The newest backup of Kiln, or of a shared volume, failed      | A newer one is complete                |
@@ -53,6 +56,22 @@ alerts. It holds the rules every source shares:
 - A condition that isn't news keeps its alert open without opening one, so a
   Hearth that starts watching doesn't tell of failures from weeks ago.
 
+Low is less than a tenth of what the host has, but never more than 20 GiB of
+disk space or 2 GiB of memory, since a tenth of a large disk is still plenty. A
+quarter more than that is clearly more. The disk is the one that holds the
+Relay's instances, and memory counts what programs could still get. What such an
+alert says is rounded, so it isn't saved again with every reading.
+
+A schedule has one alert, however many targets and Relays it failed on, which
+names the first target and why. Each Relay runs its part by itself, so any one
+failing there counts. A run that was missed, or had nothing to do, says nothing
+either way. Turning a schedule off ends its alert, and a failure from before it
+was last saved isn't news. Kiln's own automations run often and try again by
+themselves, so one has to fail twice in a row. Each look asks every Relay how
+its schedules do now, by the runs it keeps itself, rather than going by the
+history Hearth has, which can be behind. While a Relay can't say, nothing
+changes.
+
 Each source runs in a fiber of its own, so a slow or failing one holds up no
 other. Looking exports no traces; opening and ending an alert does, and
 `hearth.alerts` counts both.
@@ -75,16 +94,23 @@ says which Apps use a volume, so nothing changes while it can't.
 One failure can open several alerts: an App whose Relay went away can't be
 reached either. A condition names the alerts that explain it (`toldBy`), and
 whoever was told of one of those isn't told again. The alert itself still
-opens, for the record.
+opens, for the record. A schedule's names none: a backup or deployment it made
+that failed has an alert of its own too, but that one can be older, of one of
+many targets, or turned off, so having it doesn't mean knowing of the schedule.
+Both are usually in one email.
+
+A schedule's alert is for whoever can see the schedule: with `schedule.read` on
+every target, or only platform administrators when it follows a tag. One of
+Kiln's own, or that targets no instance, is a `kiln` alert.
 
 A `kiln` alert about a Relay names it as its `resource`: those who can read
-the Relay see and hear that it's offline, and those who can update it the rest,
-since why an update failed is for them alone. One
-that names no Relay is about Hearth or all of Kiln, and only platform
+the Relay see and hear that it's offline, or its host low on disk space or
+memory, and those who can update it the rest, since why an update failed is for
+them alone. One that names no Relay is about Hearth or all of Kiln, and only platform
 administrators see it or hear of it. A Relay that is updating isn't offline.
 
 When an instance or a Relay recovers, those who were told hear that too, in place of what
-they were told. A deployment or backup that works again only clears it.
+they were told. A deployment, backup or schedule that works again only clears it.
 
 Deleting an instance or a Relay removes its alerts.
 

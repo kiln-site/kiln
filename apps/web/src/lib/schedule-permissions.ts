@@ -14,6 +14,11 @@ import type { AccessPermission } from "@/lib/permissions"
 import { appBackupPermission } from "@/lib/backup-target-permissions"
 import { grantHasPermission } from "@/lib/permissions"
 
+type ScheduleViewer = Pick<
+  AuthenticatedUser,
+  "adminView" | "isDevelopmentBypass" | "role"
+>
+
 type SchedulePowerAction = Extract<ScheduleAction, { type: "power" }>
 
 /** Power actions carry their own sub-permission, so enforcement never guesses one. */
@@ -92,7 +97,7 @@ export function hasScheduleTargetPermission(input: {
   grants: ReadonlyArray<AccessGrant>
   permission: AccessPermission
   target: ScheduleTarget
-  user: AuthenticatedUser
+  user: ScheduleViewer
 }): boolean {
   if (isPlatformAdmin(input.user)) return true
   return input.grants.some((grant) => {
@@ -110,12 +115,41 @@ export function hasScheduleTargetPermission(input: {
   })
 }
 
+/**
+ * Whether someone sees a schedule and how it went: with `schedule.read` on
+ * all it targets. What follows a tag is platform administrators' alone.
+ */
+export function canReadSchedule({
+  grants,
+  tagged,
+  targets,
+  user,
+}: {
+  grants: ReadonlyArray<AccessGrant>
+  tagged: boolean
+  targets: ReadonlyArray<ScheduleTarget>
+  user: ScheduleViewer
+}): boolean {
+  if (isPlatformAdmin(user)) return true
+  return (
+    !tagged &&
+    targets.length > 0 &&
+    scheduleAuthorizationFailure({
+      actions: [],
+      grants,
+      schedulePermission: "schedule.read",
+      targets,
+      user,
+    }) === null
+  )
+}
+
 export function scheduleAuthorizationFailure(input: {
   actions: ReadonlyArray<ScheduleAction>
   grants: ReadonlyArray<AccessGrant>
   schedulePermission: AccessPermission
   targets: ReadonlyArray<ScheduleTarget>
-  user: AuthenticatedUser
+  user: ScheduleViewer
 }): string | null {
   if (
     !isPlatformAdmin(input.user) &&

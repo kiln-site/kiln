@@ -313,6 +313,10 @@ export class ScheduleManager {
     )
   }
 
+  outcomes() {
+    return Effect.runPromise(this.#options.state.outcomes())
+  }
+
   // Storage failures affect every schedule, so one backoff covers them all.
   #claimFailed(cause: unknown) {
     if (this.#claimFailures++ === 0) {

@@ -16,6 +16,7 @@ Kiln opens an alert when an instance needs you, and closes it when it's over:
 - **Uptime**: an App's public address stopped answering [other Relays](/uptime).
 - **Failed deployments**: its newest deployment failed.
 - **Failed backups**: its newest backup, or one of its copies, failed.
+- **Failed schedules**: a [schedule](/schedules)'s newest run, or any action in it, failed.
 
 Open alerts are on your **Dashboard**, and **Monitoring → Alerts** also keeps the ones that are over for 90 days. When an instance recovers, Kiln tells you that too, and for how long it was down. Stopping an instance yourself never alerts anyone.
 
@@ -26,6 +27,7 @@ Without a health check, Kiln only knows whether an App or database is running. S
 Kiln watches itself too. These alerts go to whoever runs it, and **Monitoring → Alerts → Kiln** shows them apart from the ones about your instances:
 
 - **Relay offline**: Hearth can't reach a Relay for two minutes. Everyone who can see the Relay hears this, and again when it's back.
+- **Low disk space** and **Low memory**: a Relay's host has had less than a tenth of its disk space or memory left for five minutes. On large hosts, that's under 20 GiB of disk space or 2 GiB of memory.
 - **Failed updates**: Hearth or a Relay couldn't be updated.
 - **Failed Kiln backups**: a backup of Kiln itself, or of a volume no App owns, failed.
 - **Stuck backup cleanup**: a Relay keeps failing to delete old backups, so they keep using storage.

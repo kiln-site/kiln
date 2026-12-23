@@ -95,10 +95,11 @@ one person about something they did or need to answer, so they always arrive.
 Once [email is set up](kiln-settings.md#email), a notification can also be
 emailed to its person's account address. By default that's only what is broken
 or could lose data and waits for them: something down, unhealthy, unreachable or
-over its disk limit, a Relay offline, a failed deployment or update of Kiln, and
-failed or overdue backups (`emailedByDefault` in `notification-preferences.ts`). The rest,
-such as an update on offer, is a choice in settings. Invitations always send an
-email of their own, so settings shows it on and fixed.
+over its disk limit, a Relay offline or its host low on disk space or memory, a
+failed deployment, schedule or update of Kiln, and failed or overdue backups
+(`emailedByDefault` in `notification-preferences.ts`). The rest, such as an
+update on offer, is a choice in settings. Invitations always send an email of
+their own, so settings shows it on and fixed.
 
 An email waits one to two minutes, so an outage is one email, and holds what
 its person can still see in their inbox and hasn't read. What

@@ -36,6 +36,7 @@ import {
 } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
+  canReadSchedule,
   hasScheduleTargetPermission,
   scheduleActionOptionPermissions,
   scheduleAuthorizationFailure,
@@ -321,16 +322,13 @@ export const getSchedules = createServerFn({ method: "GET" }).handler(
     const user = await requireEligibleResourceUser()
     const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
     const schedules = await loadSchedules()
-    const visible = schedules.filter(
-      (schedule) =>
-        (!schedule.tagIds.length || isPlatformAdmin(user)) &&
-        scheduleAuthorizationFailure({
-          actions: [],
-          grants,
-          schedulePermission: "schedule.read",
-          targets: schedule.targets,
-          user,
-        }) === null
+    const visible = schedules.filter((schedule) =>
+      canReadSchedule({
+        grants,
+        tagged: schedule.tagIds.length > 0,
+        targets: schedule.targets,
+        user,
+      })
     )
     requestScheduleReconciliation(schedules)
     return visible

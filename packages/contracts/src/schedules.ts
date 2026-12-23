@@ -701,6 +701,59 @@ export const relayScheduleOverviewSchema = z
   })
   .strict()
 
+/**
+ * How a schedule fails, from its newest run that says: enough to tell someone,
+ * and small however much its commands printed.
+ */
+export const scheduleFailureSchema = z.strictObject({
+  error: z.string().max(280).nullable(),
+  finishedAt: z.number().int().nonnegative(),
+  revision: z.number().int().positive(),
+  /** The first target it failed on, if it was on any, and how many it was. */
+  target: z.string().max(120).nullable(),
+  targets: z.number().int().nonnegative(),
+})
+
+export type ScheduleFailure = z.infer<typeof scheduleFailureSchema>
+
+/** How each schedule a Relay runs does, of those with a run that says. */
+export const relayScheduleOutcomesSchema = z.strictObject({
+  outcomes: z.array(
+    z.strictObject({
+      failure: scheduleFailureSchema.nullable(),
+      scheduleId: z.uuid(),
+    })
+  ),
+})
+
+const attemptFailed = ({ status }: ScheduleActionAttempt) =>
+  status === "failed" ||
+  status === "interrupted" ||
+  status === "skipped_missing" ||
+  status === "unknown"
+
+/** What there is to tell of a run that failed, wholly or in part. */
+export function scheduleFailure(run: ScheduleRun): ScheduleFailure {
+  const targets = run.targetRuns.filter(
+    ({ status }) => status === "failed" || status === "interrupted"
+  )
+  const [first] = targets
+  const error =
+    first?.error ??
+    first?.attempts.find(attemptFailed)?.error ??
+    run.sequenceAttempts.find(attemptFailed)?.error ??
+    (run.status === "interrupted"
+      ? "It was interrupted before it finished"
+      : null)
+  return {
+    error: error?.split("\n")[0]?.trim().slice(0, 280) || null,
+    finishedAt: run.finishedAt,
+    revision: run.revision,
+    target: first?.target.name ?? null,
+    targets: targets.length,
+  }
+}
+
 export function scheduleStableId(...parts: ReadonlyArray<string | number>) {
   const value = parts.map(String).join("\u001f")
   return [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35]

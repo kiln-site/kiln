@@ -1,10 +1,12 @@
 import type { RowDataPacket } from "mysql2/promise"
 import type { AccessPermission } from "@workspace/contracts"
+import { resourceTypeSchema } from "@workspace/contracts/instance-kind"
 import { Effect } from "effect"
 
 import { Database } from "@/effect/database"
 import { loadNotificationPreferencesEffect } from "@/effect/notification-preferences"
 import { platformAdminIdsEffect } from "@/effect/notifications"
+import { scheduleReadersEffect } from "@/effect/schedule-readers"
 import { databaseTable } from "@/lib/database-config"
 import {
   notificationResourceKey,
@@ -16,6 +18,8 @@ import {
   type ResourceScope,
 } from "@/lib/resource-permissions"
 import { resourceOwnerQuery } from "@/lib/resource-owners"
+import { canReadSchedule } from "@/lib/schedule-permissions"
+import { systemOwner } from "@/lib/system-schedules"
 
 /**
  * Everyone enabled who holds `permission` in `scope`: admins, and anyone
@@ -135,6 +139,57 @@ export const notificationAudiencesEffect = Effect.fn(
   })
   return { audience, wanted }
 })
+
+const noPlatformRole = { isDevelopmentBypass: false, role: "user" } as const
+
+/**
+ * Everyone who may see a schedule and wants to hear of it. Whoever made it owns
+ * it, and it's shared with those who may see it by their grants, rather than
+ * their role.
+ */
+export const scheduleAudienceEffect = Effect.fn("resources.scheduleAudience")(
+  function* (scheduleId: string) {
+    const schedule = (yield* scheduleReadersEffect([scheduleId])).get(
+      scheduleId
+    )
+    const [target] = schedule?.targets ?? []
+    if (!schedule || !target) return []
+    // Kiln's own are for those who run it, whosever instances they follow.
+    if (schedule.createdBy === systemOwner)
+      return yield* platformAdminIdsEffect()
+    const { id, kind, relayId } = target
+    const instance = resourceTypeSchema.safeParse(kind)
+    // Seeing it takes all of its targets, so nobody is missing from one's.
+    const [admins, candidates] = yield* Effect.all([
+      platformAdminIdsEffect(),
+      resourceAudienceEffect(
+        instance.success
+          ? { relayId, resourceId: id, resourceType: instance.data }
+          : { relayId, resourceId: relayId, resourceType: "relay" },
+        "schedule.read"
+      ),
+    ])
+    const preferences = yield* loadNotificationPreferencesEffect(candidates)
+    const wanted = yield* Effect.forEach(
+      candidates,
+      (userId) =>
+        Effect.gen(function* () {
+          const { createdBy } = schedule
+          const isAdmin = admins.includes(userId)
+          const scope = preferences.get(userId)?.scope ?? "all"
+          if (isAdmin && (scope === "all" || createdBy === userId))
+            return [userId]
+          if (scope === "own" && createdBy !== userId) return []
+          const grants = yield* loadResourceGrantsEffect(userId)
+          return canReadSchedule({ ...schedule, grants, user: noPlatformRole })
+            ? [userId]
+            : []
+        }),
+      { concurrency: 4 }
+    )
+    return wanted.flat()
+  }
+)
 
 // Who owns the resource, and who it reaches through a grant or their Relay,
 // which is everyone with a claim to it besides a platform role.

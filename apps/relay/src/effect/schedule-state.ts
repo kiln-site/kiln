@@ -6,10 +6,12 @@ import { z } from "zod"
 import {
   nextScheduleOccurrence,
   relayScheduleProjectionSchema,
+  scheduleFailure,
   scheduleRunSchema,
   scheduleStableId,
   type RelayScheduleDeployment,
   type RelayScheduleProjection,
+  type ScheduleFailure,
   type ScheduleRun,
 } from "@workspace/contracts/schedules"
 
@@ -534,6 +536,53 @@ export function makeRelayScheduleState(sql: SqlClient) {
           Effect.gen(function* () {
             yield* writeRun(record)
             yield* pruneRuns()
+          })
+        )
+      ),
+    /**
+     * How each schedule does, by its newest run that says so: one missed, still
+     * going or with nothing to do says neither that it works nor that it
+     * doesn't.
+     */
+    outcomes: () =>
+      run(
+        "outcomes",
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const settled = sql`('succeeded', 'failed', 'partial', 'interrupted')`
+            const newest = yield* sql<
+              Pick<RunRow, "run_id" | "schedule_id" | "status">
+            >`SELECT runs.run_id, runs.schedule_id, runs.status
+        FROM relay_schedules AS schedules
+        JOIN relay_schedule_runs AS runs ON runs.run_id = (
+          SELECT run_id FROM relay_schedule_runs
+          WHERE schedule_id = schedules.schedule_id AND status IN ${settled}
+          ORDER BY scheduled_at DESC LIMIT 1)`
+            const outcomes: Array<{
+              failure: ScheduleFailure | null
+              scheduleId: string
+            }> = []
+            for (const { run_id, schedule_id: scheduleId, status } of newest) {
+              if (status === "succeeded") {
+                outcomes.push({ failure: null, scheduleId })
+                continue
+              }
+              // One at a time, as each can hold much of what its commands printed.
+              const [row] = yield* sql<RunRow>`SELECT * FROM relay_schedule_runs
+          WHERE run_id = ${run_id}`
+              const failed = Result.try(() => readRun(row!))
+              if (Result.isSuccess(failed))
+                outcomes.push({
+                  failure: scheduleFailure(failed.success),
+                  scheduleId,
+                })
+              else
+                yield* Effect.logWarning(
+                  "Unreadable schedule history row skipped",
+                  { runId: run_id, scheduleId }
+                )
+            }
+            return { outcomes }
           })
         )
       ),
