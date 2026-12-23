@@ -19,6 +19,7 @@ import {
   failedBackupsSource,
   failedDeploymentsSource,
   instanceHealthSource,
+  unreachableAppsSource,
 } from "@/alerts/instance-sources.server"
 import {
   failedKilnBackupsSource,
@@ -27,7 +28,11 @@ import {
   stuckBackupDeletesSource,
 } from "@/alerts/kiln-sources.server"
 import { watchSourceEffect, type AlertSource } from "@/alerts/worker.server"
-import { deleteAlertsEffect, listAlertsEffect } from "@/effect/alerts"
+import {
+  deleteAlertsEffect,
+  listAlertsEffect,
+  openAlertEffect,
+} from "@/effect/alerts"
 import { Database } from "@/effect/database"
 import { saveNotificationPreferencesEffect } from "@/effect/notification-preferences"
 import {
@@ -35,6 +40,7 @@ import {
   notifyUsersEffect,
 } from "@/effect/notifications"
 import { alertPageSize } from "@/lib/alerts"
+import { recordUptimeEffect } from "@/effect/uptime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -552,6 +558,90 @@ describeMysql("alerts", () => {
         yield* watch
         assert.lengthOf(yield* openNames(admin), 0)
         assert.deepStrictEqual(yield* inbox(admin), [])
+      })
+    )
+
+    it.effect("doesn't tell those who know why an App can't be reached", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const sees = yield* watched
+        yield* sees([down(lobby, "Lobby")])
+        const unreachable: AlertCondition = {
+          key: `instance.unreachable:${lobby}`,
+          news: true,
+          subject: {
+            detail: "HTTP 502",
+            kind: "instance.unreachable",
+            resource: { id: lobby, name: "Lobby", relayId, type: "instance" },
+            url: "https://lobby.example.com",
+          },
+          toldBy: [`instance.unhealthy:${relayId}:${lobby}`],
+        }
+        yield* insertUser("newcomer", { role: "admin" })
+        // They have it, but never heard of it.
+        const database = yield* Database
+        yield* database.execute(
+          "test.mute",
+          `UPDATE ${databaseTable("notification")}
+              SET dismissed_at = created_at WHERE user_id = 'admin'`
+        )
+        yield* openAlertEffect(unreachable)
+        const kinds = (user: AuthenticatedUser) =>
+          Effect.map(inbox(user), (all) => all.map(({ kind }) => kind))
+        assert.deepStrictEqual(yield* kinds(owner), ["instance.unhealthy"])
+        assert.deepStrictEqual(yield* kinds(person("newcomer", "admin")), [
+          "instance.unreachable",
+        ])
+        assert.deepStrictEqual(yield* kinds(admin), ["instance.unreachable"])
+        assert.lengthOf(yield* openNames(owner), 2)
+      })
+    )
+
+    it.effect("says an App is down only from a check that isn't old", () =>
+      Effect.gen(function* () {
+        yield* kiln
+        const appId = "app000000001"
+        yield* insertRows("app", {
+          app_id: appId,
+          config_ciphertext: "config",
+          created_at: 0,
+          created_by: "admin",
+          name: "Shop",
+          owner_id: "admin",
+          relay_id: relayId,
+          updated_at: 0,
+        })
+        const minutes = 60_000
+        const downAt = (checkedAt: number) =>
+          recordUptimeEffect([
+            {
+              checkedAt,
+              counts: { down: 1, latencyMs: null, up: 0 },
+              detail: "HTTP 502",
+              failingSince: start,
+              failures: 2,
+              instanceId: appId,
+              latencyMs: null,
+              relayId,
+              routed: true,
+              since: start,
+              state: "down",
+              upAt: start - minutes,
+              url: "https://shop.example.com",
+              vantages: [],
+            },
+          ])
+        yield* downAt(start)
+        yield* TestClock.setTime(start + 20 * minutes)
+        yield* look(unreachableAppsSource)
+        assert.deepStrictEqual(yield* openNames(admin), [])
+        yield* downAt(start + 20 * minutes)
+        yield* look(unreachableAppsSource)
+        assert.deepStrictEqual(yield* openNames(admin), ["Shop"])
+        // Nothing says it's back, either.
+        yield* TestClock.setTime(start + 40 * minutes)
+        yield* look(unreachableAppsSource)
+        assert.deepStrictEqual(yield* openNames(admin), ["Shop"])
       })
     )
 

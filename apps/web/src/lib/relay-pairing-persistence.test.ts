@@ -8,7 +8,7 @@ import {
 } from "@/lib/relay-registry"
 import type { ControlRoute } from "@/lib/relay-routes"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRelay, selectRows } from "@/test/seed"
+import { insertRelay, insertUser, selectRows } from "@/test/seed"
 
 const pairedRelay = {
   browserOrigin: "https://relay.example.com",
@@ -146,6 +146,54 @@ describeMysql("Relay pairing persistence", () => {
           assert.strictEqual(row?.control_dial, "hearth")
           assert.isFalse(Boolean(row?.control_fallback))
         })
+    )
+
+    it.effect("keeps a Relay out of uptime checks when it's paired again", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* persistPairedRelayEffect({ ...pairedRelay, uptimeChecks: false })
+        const checks = () =>
+          Effect.promise(async () => {
+            const relay = await loadPersistedRelay(pairedRelay.id)
+            return relay?.uptimeChecks
+          })
+        assert.isFalse(yield* checks())
+        yield* persistPairedRelayEffect({
+          ...pairedRelay,
+          expectedExisting: true,
+          uptimeChecks: true,
+        })
+        assert.isFalse(yield* checks())
+      })
+    )
+
+    it.effect("shares only an administrator's Relay, and only for one", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* insertUser("admin", { role: "admin", status: "enabled" })
+        yield* insertUser("customer")
+        yield* insertRelay("relay-kiln", { created_by: "admin" })
+        yield* insertRelay("relay-theirs", { created_by: "customer" })
+        const share = (id: string, canRestrict: boolean) =>
+          Effect.tryPromise(() =>
+            updatePersistedRelay({ id, canRestrict, uptimePool: true })
+          )
+        yield* Effect.flip(share("relay-kiln", false))
+        yield* Effect.flip(share("relay-theirs", false))
+        yield* Effect.flip(share("relay-theirs", true))
+        assert.isTrue((yield* share("relay-kiln", true)).uptimePool)
+        // Turning its checks off ends it, and turning them on isn't sharing.
+        const check = (uptimeChecks: boolean) =>
+          Effect.promise(() =>
+            updatePersistedRelay({
+              canRestrict: false,
+              id: "relay-kiln",
+              uptimeChecks,
+            })
+          )
+        yield* check(false)
+        assert.isFalse((yield* check(true)).uptimePool)
+      })
     )
 
     it.effect("repairs a creator's Relay in place and rotates its issuer", () =>

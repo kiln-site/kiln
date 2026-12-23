@@ -7,6 +7,7 @@ import {
   publishPolicyChange,
 } from "@/effect/security-policies"
 import { deleteAlertsEffect } from "@/effect/alerts"
+import { deleteUptimeEffect } from "@/effect/uptime"
 import { deleteInstanceDeploymentsEffect } from "@/effect/app-deployments"
 import {
   instanceGroupOfEffect,
@@ -117,6 +118,8 @@ export const cleanUpDeletedResourceEffect = Effect.fn(
     : kind === "app"
       ? deleteAppRecordEffect(relayId, id)
       : deleteManagedDatabaseRecordEffect(relayId, id)
+  // After its record: until then an App that opted out has to stay so.
+  if (kind === "app") yield* deleteUptimeEffect(id)
 })
 
 // The one step only worth reporting: a stale cache refreshes on its own.

@@ -13,12 +13,13 @@ import {
   setPrimaryAddressEffect,
 } from "@/effect/primary-addresses"
 import { disposeAppRuntime } from "@/effect/runtime"
+import { uptimeHistoryEffect, uptimeMonitorsEffect } from "@/effect/uptime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { activeRelay } from "@/lib/relay-registry"
 import { apps } from "@/lib/resource-migration-kinds/apps.server"
 import type { Migration } from "@/lib/resource-migration-kinds/kind.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRelay, insertUser } from "@/test/seed"
+import { insertRelay, insertRows, insertUser } from "@/test/seed"
 
 type Route = RelayInstanceWebRouteInput & { id: string }
 
@@ -170,6 +171,19 @@ const primaryOfCopy = Effect.gen(function* () {
   return found ? `${found.hostname}${found.path ?? ""}` : null
 })
 
+const checkedSevenTimes = (startsAt: number) =>
+  insertRows("uptime_bucket", [
+    {
+      down_checks: 0,
+      instance_id: oldApp,
+      latency_checks: 0,
+      latency_ms_sum: 0,
+      span: "hour",
+      starts_at: startsAt,
+      up_checks: 7,
+    },
+  ])
+
 const handedOver = Effect.gen(function* () {
   assert.deepEqual(routesOf(newRelay, newApp), everyRoute)
   assert.deepEqual(routesOf(oldRelay, oldApp), [])
@@ -217,8 +231,22 @@ describeMysql("handing an App's domains to the one it moved to", () => {
     it.effect("finishes what was cut short between the two Relays", () =>
       Effect.gen(function* () {
         yield* seed
+        yield* insertRows("uptime_monitor", [
+          {
+            enabled: 0,
+            failures: 2,
+            instance_id: oldApp,
+            interval_seconds: 60,
+            revision: 1,
+            updated_at: 1,
+          },
+        ])
         fake.refuses.set(oldRelay, "Connection lost")
         assert.match(String(yield* Effect.flip(handOver)), /Connection lost/u)
+        // The copy has domains to check now, and stays opted out if it's kept.
+        assert.isFalse(
+          (yield* uptimeMonitorsEffect()).get(newApp)?.settings.enabled
+        )
         assert.deepEqual(routesOf(oldRelay, oldApp), everyRoute)
         assert.sameMembers(
           [...(fake.held.get(`${newRelay}/${newApp}`) ?? [])],
@@ -227,6 +255,38 @@ describeMysql("handing an App's domains to the one it moved to", () => {
         assert.strictEqual(fake.released.size, 0)
         yield* handOver
         yield* handedOver
+      })
+    )
+
+    // Nothing after the domains has to run: a move can be cancelled there.
+    it.effect("hands over an App's uptime along with its domains", () =>
+      Effect.gen(function* () {
+        yield* seed
+        yield* checkedSevenTimes(Date.now())
+        yield* handOver
+        const history = yield* uptimeHistoryEffect([oldApp, newApp])
+        assert.deepEqual([...history.keys()], [newApp])
+      })
+    )
+
+    it.effect("hands over an App's uptime without its domains", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const now = Date.now()
+        yield* insertRows("uptime_monitor", [
+          {
+            enabled: 0,
+            instance_id: oldApp,
+            revision: 1,
+            updated_at: 1,
+          },
+        ])
+        yield* checkedSevenTimes(now)
+        yield* apps.handOver.uptime!(migration, mover)
+        const copy = (yield* uptimeMonitorsEffect()).get(newApp)
+        assert.isFalse(copy?.settings.enabled)
+        const history = yield* uptimeHistoryEffect([newApp])
+        assert.strictEqual(history.get(newApp)?.hours[0]?.up, 7)
       })
     )
   })

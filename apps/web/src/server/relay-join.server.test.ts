@@ -219,6 +219,7 @@ describeMysql("Relay joins", () => {
             installation: "use",
             joinId: join.id,
             name: null,
+            uptimeChecks: true,
             userId: "stranger",
           })
         )

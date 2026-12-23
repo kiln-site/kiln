@@ -105,6 +105,7 @@ export function notificationHref(
       return `/backups/runs?relay=${encodeURIComponent(content.resource.id)}`
     case "relay.offline":
     case "instance.unhealthy":
+    case "instance.unreachable":
       return notificationResourceHref(content.resource)
     case "instance.deploy-failed":
       return `${notificationResourceHref(content.resource)}/logs${content.resource.type === "instance" ? "" : "?stream=deployment"}`

@@ -179,6 +179,8 @@ interface RelayJoinIntent {
   readonly previousClientId: string | null
   readonly replacesRelayId: string | null
   readonly targetInstallationId: string | null
+  // Missing from a join confirmed before Kiln asked, which means on.
+  readonly uptimeChecks?: boolean
 }
 
 interface ObservedInstallation {
@@ -252,6 +254,7 @@ export interface RelayJoinView {
   readonly intent: {
     readonly installation: "keep" | "use"
     readonly name: string | null
+    readonly uptimeChecks: boolean
   } | null
   // The installation the Relay reported after it paired, when it isn't
   // what was reviewed.
@@ -357,7 +360,11 @@ const joinView = Effect.fn("relayJoin.view")(function* (row: RelayJoinRow) {
     hearthInstallationId: loadedKilnInstallationId(),
     id: row.id,
     intent: intent
-      ? { installation: intent.installation, name: intent.name }
+      ? {
+          installation: intent.installation,
+          name: intent.name,
+          uptimeChecks: intent.uptimeChecks ?? true,
+        }
       : null,
     observedInstallation:
       row.state === "needs_review" ? json(row.observed_installation) : null,
@@ -858,6 +865,7 @@ export const confirmRelayJoinEffect = Effect.fn("relayJoin.confirm")(
     readonly installation: "keep" | "use"
     readonly joinId: string
     readonly name: string | null
+    readonly uptimeChecks: boolean
     readonly userId: string
   }) {
     const database = yield* Database
@@ -905,7 +913,8 @@ export const confirmRelayJoinEffect = Effect.fn("relayJoin.confirm")(
             const intent = json(row.intent)
             if (
               intent?.installation !== input.installation ||
-              intent.name !== name
+              intent.name !== name ||
+              (intent.uptimeChecks ?? true) !== input.uptimeChecks
             ) {
               return yield* Effect.fail(
                 new RelayJoinFailure(
@@ -977,6 +986,7 @@ export const confirmRelayJoinEffect = Effect.fn("relayJoin.confirm")(
             replacesRelayId: existing?.id ?? null,
             targetInstallationId:
               input.installation === "use" ? hearthInstallationId : null,
+            uptimeChecks: input.uptimeChecks,
           }
           yield* transaction
             .execute(
@@ -1303,6 +1313,7 @@ const pairJoinedRelay = Effect.fn("relayJoin.pair")(function* (
     relayPublicKey: envelope.relayPublicKeyPem,
     // Until the installation choice is applied over the session.
     sendInstallationId: false,
+    uptimeChecks: intent.uptimeChecks,
     useTls: true,
   })
   if (existing) {

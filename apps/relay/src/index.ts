@@ -62,6 +62,8 @@ import {
   instanceTailscaleMemberId,
   relayInstanceWebRouteStateSchema,
   relayInstanceWebRoutesCheckSchema,
+  relayUptimeCheckInputSchema,
+  relayUptimeCheckResultSchema,
   relayWebReachInputSchema,
   relayWebReachResultSchema,
   relayInstanceWebRoutesReadSchema,
@@ -239,6 +241,7 @@ import {
   WebCertificates,
   webCertificateStorePath,
 } from "./web-certificates.js"
+import { checkUptime } from "./uptime-check.js"
 import { webReachable } from "./web-reach.js"
 import {
   forkPromise,
@@ -2944,6 +2947,12 @@ async function executeControlRequest(
       return relayWebReachResultSchema.parse({
         reached: await webReachable(
           relayWebReachInputSchema.parse(request.payload).host
+        ),
+      })
+    case "relay.uptime.check":
+      return relayUptimeCheckResultSchema.parse({
+        results: await Effect.runPromise(
+          checkUptime(relayUptimeCheckInputSchema.parse(request.payload).checks)
         ),
       })
     case "relay.proxy.read": {

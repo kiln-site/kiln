@@ -1820,6 +1820,7 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     case "relay.host.read":
     case "relay.proxy.read":
     case "relay.web.reach":
+    case "relay.uptime.check":
     case "relay.security.targets":
     case "relay.security.inventory":
       return "relay.read"

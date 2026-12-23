@@ -620,6 +620,7 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
           installation: joinInstallation(view),
           joinId: view.id,
           name: payload.name?.trim() || (view.intent?.name ?? null),
+          uptimeChecks: view.intent?.uptimeChecks,
         })
         return cliJoin(confirmed)
       }).pipe(joinRefusals, refusals)

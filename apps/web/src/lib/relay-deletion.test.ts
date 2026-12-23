@@ -130,9 +130,31 @@ describeMysql("Relay deletion", () => {
             deployment("shared", "relay-two"),
           ])
 
+          const day = (instance_id: string) => ({
+            instance_id,
+            span: "day",
+            starts_at: 0,
+            up_checks: 1,
+            down_checks: 0,
+            latency_ms_sum: 0,
+            latency_checks: 0,
+          })
+          yield* insertRows("uptime_bucket", [
+            day("relay-one"),
+            day("instance-one"),
+            day("relay-two"),
+          ])
+
           yield* TestClock.setTime(1_000)
           yield* deletePersistedRelayEffect("relay-one")
 
+          const uptime = yield* selectRows<{ instance_id: string }>(
+            "uptime_bucket"
+          )
+          assert.deepEqual(
+            uptime.map((row) => row.instance_id),
+            ["relay-two"]
+          )
           const relays = yield* selectRows<{ id: string }>("relay")
           assert.deepEqual(
             relays.map((row) => row.id),

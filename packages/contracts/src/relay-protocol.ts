@@ -71,6 +71,7 @@ export const relayControlOperations = [
   "relay.desktop.detach",
   "relay.proxy.read",
   "relay.web.reach",
+  "relay.uptime.check",
   "relay.proxy.config.read",
   "relay.proxy.write",
   "relay.proxy.trial",
@@ -316,6 +317,7 @@ export function relayControlOperationChanges(
     case "relay.host.filesystem.inspect":
     case "relay.proxy.read":
     case "relay.web.reach":
+    case "relay.uptime.check":
     case "relay.proxy.config.read":
     case "relay.volumes.read":
     case "relay.docker.policy.read":
@@ -530,6 +532,8 @@ export function relayControlDeadlineMs(
   // Restarts Traefik for an account Let's Encrypt refused.
   if (operation === "relay.certificates.check") return 90_000
   if (operation === "relay.host.files.mount") return 60_000
+  // Every address it's asked about may take its whole wait.
+  if (operation === "relay.uptime.check") return 30_000
   // Docker counts every image's layers to answer.
   if (operation === "relay.docker.storage") return 90_000
   // A repair can wait for MySQL to become healthy.

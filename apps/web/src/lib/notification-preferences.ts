@@ -42,6 +42,7 @@ export const notificationScopeLabels = {
 export const resourceNotificationKinds = {
   app: [
     "instance.unhealthy",
+    "instance.unreachable",
     "app.deployed",
     "instance.backup-failed",
     "instance.image-update",
@@ -121,6 +122,11 @@ export const notificationPreferenceGroups = [
         description: "An instance is down or fails its health check.",
         kind: "instance.unhealthy",
         label: "Health",
+      },
+      {
+        description: "An App's visitors can't reach it.",
+        kind: "instance.unreachable",
+        label: "Uptime",
       },
       {
         description: "Someone else or Kiln deployed an App.",
@@ -274,6 +280,7 @@ const allKinds: ReadonlyArray<NotificationKind> = [
   "security.report",
   "resource.migration",
   "instance.unhealthy",
+  "instance.unreachable",
   "instance.deploy-failed",
   "instance.backup-failed",
   "relay.offline",

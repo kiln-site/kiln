@@ -510,6 +510,7 @@ export function controlRequestLocks(
     case "relay.host.filesystem.inspect":
     case "relay.proxy.read":
     case "relay.web.reach":
+    case "relay.uptime.check":
     case "relay.proxy.config.read":
     case "relay.pairing.create":
     case "relay.pairing.list":
