@@ -142,7 +142,7 @@ Updating a Brick leaves installed instances’ tags alone.
 | `author`    | required |                                                                     |
 | `icon`      |          | A path beside the recipe, or an `https://` link.                    |
 | `color`     |          | `#rrggbb`. Kiln derives one from the ID without it.                 |
-| `keywords`  |          | For catalog search and categories.                                                         |
+| `keywords`  |          | For catalog search and categories.                                  |
 | `links`     |          | `homepage`, `source`, `docs`, `support`.                            |
 | `platforms` |          | `amd64`, `arm64`. Any, without it.                                  |
 
@@ -187,6 +187,17 @@ templates as `{{ key }}`. A recipe may have as many as it needs.
 | `sensitive` |          | Keeps what it holds out of what Kiln shows of a recipe. A secret always is. |
 | `generate`  | `secret` | Kiln makes a strong random value when none is given.                        |
 | `suggest`   |          | Defaults that follow another answer.                                        |
+
+### Changing an answer after install
+
+An App keeps its answers. The ones its owner can change without detaching it,
+with **Configure** on its Info page, are `number` inputs used only in that
+App's `deploy.env`, such as a retention period or a size limit. An input
+isn't offered there when it is `sensitive`, when another input's `suggest`
+rule follows it, or when anything else in the recipe uses it: an image, a
+port, another member or a connection. The change deploys the App again with
+the new variable, so use a number input only for a value the App reads each
+time it starts. Give it a `min` and `max` it can run with.
 
 ### App storage
 
@@ -281,7 +292,7 @@ section, and a group member's `connect` can use `{{ name }}`:
 | `{{ <input key> }}`                             | An answer                              |
 | `{{ brick.id }}`, `{{ brick.name }}`            | The Brick's own                        |
 | `{{ self.database }}`, `.username`, `.password` | A database Brick: the login Kiln makes |
-| `{{ self.host }}`, `{{ self.port }}`    | A database Brick: where it is reached  |
+| `{{ self.host }}`, `{{ self.port }}`            | A database Brick: where it is reached  |
 | `{{ connection }}`, `host`, `port`, `name`, …   | In `connect`: the member connected to  |
 
 Templates are literal replacement: no expressions, escaping or shell. A

@@ -49,6 +49,24 @@ outage affects both ingestion and queries. Monitor the node separately.
    cold image pulls exceed its startup window, deploy the collector again
    once all three are ready.
 
+## Change retention
+
+Open the group's Prometheus App, or a standalone one, and choose **Configure**
+on its **Info** page. Set **Metric retention in days** and **Metric storage
+limit in GB**, then **Save and redeploy**. For example, 180 days and 48 GB.
+Prometheus drops its oldest data once it reaches either limit, and counts a
+GB as 1024³ bytes, so 48 is 48 GiB. The App keeps following its Brick, and
+redeploys and Brick updates keep your values.
+
+Check the Relay's free disk space first. The size limit doesn't reserve
+any, and the WAL and compaction need more on top of it. Raising a limit keeps
+data from then on and can't bring back what was already deleted. Lowering one
+permanently deletes the data past it. Prometheus restarts, so expect a short
+gap in metrics.
+
+Loki's log retention and Tempo's trace retention change the same way, on
+their own Apps. A bucket's lifecycle rules still apply to them.
+
 ## Connect and verify
 
 - Use HTTPS for both web routes. Check the proxy limits on body size and

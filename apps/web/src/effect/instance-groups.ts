@@ -129,6 +129,24 @@ const decryptGroupBrick = (ciphertext: string) =>
       }),
   })
 
+/** What a group keeps of the Brick that made it; null when none did. */
+export const loadInstanceGroupBrickEffect = Effect.fn(
+  "instanceGroups.loadBrick"
+)(function* (groupId: string) {
+  const database = yield* Database
+  const [row] = yield* database.queryRows<
+    RowDataPacket & { brick_ciphertext: string | null }
+  >(
+    "instance_group_brick",
+    `SELECT brick_ciphertext FROM ${databaseTable("instance_group")}
+      WHERE id = ?`,
+    [groupId]
+  )
+  return row?.brick_ciphertext
+    ? yield* decryptGroupBrick(row.brick_ciphertext)
+    : null
+})
+
 /**
  * Changes what a group keeps of the Brick that made it, against what is
  * kept now, as a newer revision leaves it: the group is held from reading

@@ -709,8 +709,8 @@ takes both:
   `changed: false` and runs nothing, unless another stopped it meanwhile.
 - Not offered from the CLI: installing a group Brick, an App's mounts,
   replacing an App's published ports as a whole list (they change one at a
-  time, through its ports), detaching an App from its Brick, and creating
-  a tunnel.
+  time, through its ports), changing an App's Brick settings or detaching
+  it from its Brick, and creating a tunnel.
 - Saving a file creates it when nothing is at its path yet, and the
   folders above it that aren't there (`files.save`, as the editor saves).
 - Deleting a backup takes its ID typed again; deleting an instance takes its

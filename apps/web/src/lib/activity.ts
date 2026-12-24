@@ -215,6 +215,11 @@ const operationActivity: Readonly<
     label: () => "Changed an App’s source",
     type: "server",
   },
+  "app.brick.configure": {
+    configuration: true,
+    label: () => "Changed an App’s Brick settings",
+    type: "server",
+  },
   "app.brick.detach": {
     configuration: true,
     label: () => "Detached an App from its Brick",

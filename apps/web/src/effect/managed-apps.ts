@@ -557,7 +557,7 @@ export const updateAppConfigEffect = <E = never, R = never>(
       if (held !== null) {
         return Effect.fail(
           new StateConflictError({
-            message: `${held} is set by its Brick, ${brick?.name}. Detach it from the Brick to change it.`,
+            message: `${held} is set by its Brick, ${brick?.name}. Change it with Configure on the App's Info page if the Brick offers it there, or detach the App from the Brick.`,
           })
         )
       }

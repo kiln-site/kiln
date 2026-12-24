@@ -220,7 +220,17 @@ part of it is its owner's, and it is offered only its image.
 While an App follows a Brick, what the Brick set is the Brick's: what it
 deploys, its image, its start command, and the variables the Brick wrote.
 A change to one of those is refused, since the next revision would put it
-back. **Detach** on its Info page stops it following: it stays as it is,
+back. The exception is **Configure** on its Info page, which changes the
+answers that only set limits on a running App: number inputs that reach that
+App's variables and nothing else, such as how long Prometheus, Loki and Tempo
+keep data and how large Prometheus may grow (`appBrickSettings` in the
+contracts). The new answer is saved where the App's others are, its group's
+for one of a group, together with the variables it fills
+(`app-brick-settings.server.ts`), so redeploys use it and the next revision is
+made from it. The App stays at the revision it has. Older installs can use
+this too, as long as the Brick's newest recipe fills those variables the way
+the installed one did.
+**Detach** on its Info page stops it following: it stays as it is,
 all of it becomes its owner's to change, it is offered no more revisions,
 and it can't be attached again.
 
