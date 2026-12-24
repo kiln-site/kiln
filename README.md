@@ -89,7 +89,7 @@ in your project or `kiln skill show apps` to read the deployment guide offline.
 
 ## Contributing
 
-[Development setup](docs/development.md) · [Contributing and CLA](CONTRIBUTING.md) · [Publishing a fork](docs/forking.md)
+[Development setup](docs/development.md) · [Contributing and CLA](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [Publishing a fork](docs/forking.md)
 
 [AGPL-3.0](LICENSE) · [Commercial license](COMMERCIAL_LICENSE.md)
 

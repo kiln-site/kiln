@@ -39,6 +39,11 @@ and point it at this repository’s `CLA.md`.
 See the [development guide](docs/development.md) for setup, running the Docker
 stack, and worktree cleanup.
 
+## Security
+
+Report vulnerabilities privately, as the [security policy](SECURITY.md) describes,
+never in a public issue or pull request.
+
 ## Pull requests
 
 1. Sign the CLA when CLA Assistant prompts you on the pull request.
