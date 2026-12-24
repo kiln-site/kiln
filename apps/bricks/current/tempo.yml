@@ -12,7 +12,7 @@ metadata:
   keywords: [monitoring, observability]
 inputs:
   - { key: trace_store, label: Trace storage, type: text, destination: s3, requiresWrite: true }
-  - { key: trace_hours, label: Trace retention in hours, type: number, min: 1, max: 87600, default: 336 }
+  - { key: trace_hours, label: Trace retention in hours, type: number, min: 1, max: 87600, default: 336, applies: redeploy, warning: "Lowering it permanently deletes the data past the new limit." }
 deploy:
   type: compose
   file: ./tempo.kiln.compose.yaml

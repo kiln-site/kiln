@@ -22,15 +22,18 @@ inputs:
     help: Where your Beszel hub is opened, like https://beszel.example.com.
     type: text
     pattern: '^https?://\S+$'
+    applies: redeploy
   - key: key
     label: Public key
     help: The hub shows it under Add System.
     type: text
     pattern: '^ssh-ed25519 \S+$'
+    applies: redeploy
   - key: token
     label: Token
     help: The hub shows it under Add System, beside the key.
     type: secret
+    applies: redeploy
 deploy:
   type: compose
   file: ./beszel-agent.kiln.compose.yaml

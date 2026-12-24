@@ -10,7 +10,8 @@ metadata:
   color: "#a78bfa"
   keywords: [monitoring, observability]
 # Inputs and carried files come from the App recipes in this snapshot.
-# Bump this group's revision whenever a referenced recipe changes.
+# Bump this group's revision when a referenced recipe changes what is deployed,
+# not when it only changes which answers can change after install.
 group:
   members:
     database:

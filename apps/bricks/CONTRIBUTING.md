@@ -14,15 +14,23 @@
 ## Choosing a minimum version
 
 For a Brick using existing features, put `<id>.yml` in `current/` and
-omit `metadata.minKilnVersion`. Both catalogs will include it. Keep these
-recipes readable by older Kilns, which reject unknown fields. On the
-official repository CI checks changed recipes against the schema of the
-first nightly that reads `current.yml`, or the published tag you specify
-for a versioned recipe.
+omit `metadata.minKilnVersion`. Both catalogs will include it. These
+recipes are for the newest Kiln: an installation that is behind updates
+before it can read one with a newer field. On the official repository CI
+checks changed recipes against the schema of the newest published release,
+or the published tag you specify for a versioned recipe.
 
-For a new feature, ship Kiln support first. Set `metadata.minKilnVersion`
-to the first build that supports it, for example
-`"0.1.0-nightly.20261216.034036"`. Use the complete UTC timestamp, including
+That holds while Kiln has only nightlies. Once it has a stable release, these
+recipes and that check have to follow the newest stable one, or a recipe only
+a nightly can read would stop everyone on stable loading the catalog.
+
+For a new field, ship Kiln support first, in a pull request of its own. A
+recipe is live once merged, and one that a Kiln can't read stops it loading
+the whole catalog. CI passes once a release supports the field.
+
+To keep offering older Kilns the previous revision, set
+`metadata.minKilnVersion` to the first build that supports the new one, for
+example `"0.1.0-nightly.20261216.034036"`. Use the complete UTC timestamp, including
 leading zeroes. Stable promotion reuses the nightly images, so the first
 supporting nightly is also the right minimum for those images.
 
