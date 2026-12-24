@@ -5,10 +5,22 @@ import {
   defaultUrl,
   dist,
   gitRepository,
+  platform,
+  platforms,
   root,
   repositoryRoot,
   version,
 } from "./distribution.mjs"
+
+// `build <platform>` compiles for another architecture of this machine's OS.
+// Another OS would need its own executable name, and only macOS can sign for
+// macOS.
+const requested = process.argv[2]
+const target = requested
+  ? platforms.find((entry) => entry.name === requested)
+  : platform
+if (requested && target?.os !== process.platform)
+  throw new Error(`Can't build ${requested} on ${process.platform}`)
 
 await rm(dist, { force: true, recursive: true })
 await mkdir(dist, { recursive: true })
@@ -18,7 +30,8 @@ const result = Bun.spawnSync([
   "build",
   join(root, "src", "main.ts"),
   "--target",
-  "bun",
+  // Bun downloads its own runtime of the same version for another platform.
+  target === platform ? "bun" : `bun-${target.name}`,
   "--outfile",
   outfile,
   "--external",
