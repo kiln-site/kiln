@@ -187,17 +187,55 @@ templates as `{{ key }}`. A recipe may have as many as it needs.
 | `sensitive` |          | Keeps what it holds out of what Kiln shows of a recipe. A secret always is. |
 | `generate`  | `secret` | Kiln makes a strong random value when none is given.                        |
 | `suggest`   |          | Defaults that follow another answer.                                        |
+| `applies`   | Apps     | When a changed answer takes effect: `init` or `redeploy`.                   |
+| `warning`   | Apps     | What to know before changing its answer after install.                      |
 
 ### Changing an answer after install
 
-An App keeps its answers. The ones its owner can change without detaching it,
-with **Configure** on its Info page, are `number` inputs used only in that
-App's `deploy.env`, such as a retention period or a size limit. An input
-isn't offered there when it is `sensitive`, when another input's `suggest`
-rule follows it, or when anything else in the recipe uses it: an image, a
-port, another member or a connection. The change deploys the App again with
-the new variable, so use a number input only for a value the App reads each
-time it starts. Give it a `min` and `max` it can run with.
+An App keeps its answers. **Configure** on its Info page shows the questions
+it was installed with, and its owner can answer them again without detaching
+it. `applies` says when a new answer takes effect:
+
+| `applies`  |                                                                                              |
+| ---------- | -------------------------------------------------------------------------------------------- |
+| `init`     | Only the first time the App starts, so the answer is locked once it is installed.            |
+| `redeploy` | On the App's next deployment. An answer the App reads each time it starts, like a log level. |
+
+Without it, a `secret` or `sensitive` input is `init` and any other is
+`redeploy`. So mark an input `init` when its App ignores a new value, such as
+the name of the account it makes on its first start. Mark a secret `redeploy`
+when replacing it is safe, such as an access token. Leave out one that would
+make saved data unreadable or that the App keeps in its own database.
+
+```yaml
+inputs:
+  - key: admin_name
+    label: First account name
+    type: text
+    applies: init
+  - key: access_token
+    label: Access token
+    type: secret
+    generate: true
+    applies: redeploy
+  - key: keep_days
+    label: Days to keep
+    type: number
+    min: 1
+    default: 30
+    warning: Lowering it permanently deletes the data past the new limit.
+```
+
+`warning` is shown once someone changes the answer there. A saved secret is
+never shown; it can only be replaced.
+
+Some answers are locked whatever `applies` says: a `destination`, since the
+App's data is there; one a port uses; and in a group, one that a database,
+another App or a connection uses.
+
+Only an App or a group's inputs take these two fields. A game server's answers
+are all changed on its Startup page. Kiln builds from before these fields
+refuse a recipe that has one, so it needs `metadata.minKilnVersion`.
 
 ### App storage
 

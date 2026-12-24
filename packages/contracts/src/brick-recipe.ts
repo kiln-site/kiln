@@ -126,6 +126,15 @@ export const brickInputSchema = z.strictObject({
   /** `secret` only: Kiln makes a strong random value when none is given. */
   generate: z.boolean().optional(),
   suggest: z.array(brickSuggestRuleSchema).min(1).max(16).optional(),
+  /**
+   * When an App uses its answer: `init`, only the first time it starts, so
+   * it is locked once installed; or `redeploy`, each time it deploys, so its
+   * owner can change it. Without it, a sensitive input is `init` and any
+   * other `redeploy`.
+   */
+  applies: z.enum(["init", "redeploy"]).optional(),
+  /** What to know before changing its answer on an installed App. */
+  warning: z.string().min(1).max(280).optional(),
 })
 export type BrickInput = z.infer<typeof brickInputSchema>
 
@@ -626,6 +635,7 @@ function inputValueType(input: BrickInput): "string" | "number" | "boolean" {
 }
 
 function checkInputs(
+  kind: BrickKind,
   inputs: ReadonlyArray<BrickInput>,
   path: ReadonlyArray<PropertyKey>,
   issue: Issue
@@ -633,6 +643,17 @@ function checkInputs(
   const keys = new Set<string>()
   inputs.forEach((input, index) => {
     const at = [...path, index]
+    // Only an App's answers are changed by these rules once it is
+    // installed. Refused elsewhere, rather than silently ignored.
+    if (kind !== "app" && kind !== "group") {
+      for (const field of ["applies", "warning"] as const) {
+        if (input[field] !== undefined)
+          issue([...at, field], "Only an App or a group's input has this")
+      }
+    }
+    if (input.destination && input.applies === "redeploy") {
+      issue([...at, "applies"], "A destination is chosen when it is installed")
+    }
     if (keys.has(input.key))
       issue([...at, "key"], `Duplicate input ${input.key}`)
     keys.add(input.key)
@@ -845,7 +866,7 @@ function checkInstance(
     )
   }
   const inputs = recipe.inputs ?? []
-  checkInputs(inputs, [...path, "inputs"], issue)
+  checkInputs(kind, inputs, [...path, "inputs"], issue)
   if (!recipe.deploy) {
     issue([...path, "deploy"], "Say how it runs")
   } else {
@@ -927,7 +948,7 @@ function checkRecipe(
     }
   }
   const inputs = recipe.inputs ?? []
-  checkInputs(inputs, ["inputs"], issue)
+  checkInputs("group", inputs, ["inputs"], issue)
   if (!recipe.group) {
     issue(["group"], "A group lists its members")
     return

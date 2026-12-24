@@ -134,3 +134,11 @@ export function GatewayFields({
     </fieldset>
   )
 }
+
+/** The name of the App destination a saved answer picked. */
+export function GatewayName({ value }: { value: string }) {
+  const { data, isPending } = useQuery(appDestinationsQuery)
+  const id = gatewaySelection(value)?.id
+  if (isPending) return "…"
+  return data?.find((one) => one.id === id)?.name ?? "An App destination"
+}

@@ -65,7 +65,9 @@ permanently deletes the data past it. Prometheus restarts, so expect a short
 gap in metrics.
 
 Loki's log retention and Tempo's trace retention change the same way, on
-their own Apps. A bucket's lifecycle rules still apply to them.
+their own Apps. A bucket's lifecycle rules still apply to them. **Configure**
+also changes the backend hosts of a standalone collector. A group's collector
+gets them from the group.
 
 ## Connect and verify
 

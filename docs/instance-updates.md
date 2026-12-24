@@ -220,16 +220,18 @@ part of it is its owner's, and it is offered only its image.
 While an App follows a Brick, what the Brick set is the Brick's: what it
 deploys, its image, its start command, and the variables the Brick wrote.
 A change to one of those is refused, since the next revision would put it
-back. The exception is **Configure** on its Info page, which changes the
-answers that only set limits on a running App: number inputs that reach that
-App's variables and nothing else, such as how long Prometheus, Loki and Tempo
-keep data and how large Prometheus may grow (`appBrickSettings` in the
-contracts). The new answer is saved where the App's others are, its group's
-for one of a group, together with the variables it fills
+back. The exception is **Configure** on its Info page, which asks again the
+questions the App was installed with. An answer can change when it only fills
+the App's own variables or image and the recipe doesn't say it is used once,
+at the first start (`applies: init`); the rest are shown locked, with why
+(`appBrickSettings` in the contracts). A new answer is saved where the App's
+others are, its group's for one of a group, together with what it fills
 (`app-brick-settings.server.ts`), so redeploys use it and the next revision is
-made from it. The App stays at the revision it has. Older installs can use
-this too, as long as the Brick's newest recipe fills those variables the way
-the installed one did.
+made from it. The App stays at the revision it has. The questions are the
+newest recipe's, so older installs have them too. One whose variable or image
+that recipe fills another way than the App has it now is locked until the App
+takes the revision.
+
 **Detach** on its Info page stops it following: it stays as it is,
 all of it becomes its owner's to change, it is offered no more revisions,
 and it can't be attached again.

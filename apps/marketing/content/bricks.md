@@ -4,14 +4,14 @@ A Brick is an installation recipe with inputs, defaults and versions.
 
 ## Official catalog
 
-| Kind               | Bricks                                                                                                |
-| ------------------ | ----------------------------------------------------------------------------------------------------- |
-| Minecraft          | Paper, Folia, Forge, Fabric, Velocity                                                                 |
+| Kind | Bricks |
+| --- | --- |
+| Minecraft | Paper, Folia, Forge, Fabric, Velocity |
 | Other game servers | Palworld, Rust, Valheim, ARK: Survival Evolved, Terraria, Hytale, Factorio, Satisfactory, Core Keeper |
-| Apps               | Docker image, Dockerfile, Docker Compose, Umami, WordPress, Beszel, Beszel Agent                      |
-| Monitoring         | [Observability](/observability), Grafana, Loki, Tempo, Prometheus, OpenTelemetry Collector            |
-| Databases          | PostgreSQL, MySQL, MariaDB, Redis, Valkey                                                             |
-| Tunnels            | [Tailscale](/tunnels)                                                                                 |
+| Apps | Docker image, Dockerfile, Docker Compose, Umami, WordPress, Beszel, Beszel Agent |
+| Monitoring | [Observability](/observability), Grafana, Loki, Tempo, Prometheus, OpenTelemetry Collector |
+| Databases | PostgreSQL, MySQL, MariaDB, Redis, Valkey |
+| Tunnels | [Tailscale](/tunnels) |
 
 ## Pick a recipe
 
@@ -45,4 +45,4 @@ Kiln applies default [tags](/tags) when a platform administrator installs a Bric
 
 Inspect **Info → Updates** for followed Brick changes. Compare inputs and back up persistent files before choosing **Update Brick**. For one repository's deploy settings, use a [Kiln file](/kiln-file).
 
-Some Apps have limits you can change after installing, such as how long Prometheus keeps metrics. Choose **Configure** on the App's **Info** page, edit the values, then **Save and redeploy**. The App keeps following its Brick, and updates keep your values. Lowering a retention or storage limit permanently deletes the data past it.
+To change what you answered when you installed an App, such as how long Prometheus keeps metrics, choose **Configure** on its **Info** page, edit the answers, then **Save and redeploy**. The App keeps following its Brick, and updates keep your answers. Answers that only count at install are shown locked. Lowering a retention or storage limit permanently deletes the data past it.

@@ -1,6 +1,8 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { LoaderCircle, Rocket, Settings2 } from "lucide-react"
+import { LoaderCircle, Lock, Rocket, Settings2, Undo2 } from "lucide-react"
+import { brickInputSensitive } from "@workspace/contracts/brick-recipe"
+import type { BrickVariableValue } from "@workspace/contracts/relay-instance"
 
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -17,15 +19,19 @@ import {
   type SaveNext,
 } from "@/components/app/app-config-dialogs"
 import { appRelayAvailable, type App } from "@/components/app/app-presentation"
+import { GatewayName } from "@/components/app/destinations"
 import { BrickVariableField } from "@/components/brick-variable-fields"
 import { appBrickSettingsQueryOptions } from "@/lib/query-options"
-import type { getAppBrickSettings } from "@/server/apps"
+import type {
+  AppBrickSettingLock,
+  AppBrickSettingView,
+} from "@/server/app-brick-settings.server"
 
-type Settings = Awaited<ReturnType<typeof getAppBrickSettings>>
+type Draft = Record<string, BrickVariableValue | undefined>
 
 /**
- * Changes the answers of its Brick an App can change while it follows it,
- * such as how long it keeps data. Nothing for a Brick that has none.
+ * The questions an App's Brick asked when it was installed, to answer again
+ * while it follows the Brick. Nothing for a Brick with none to change.
  */
 export function AppBrickSettingsButton({
   app,
@@ -38,7 +44,14 @@ export function AppBrickSettingsButton({
     appBrickSettingsQueryOptions(app.relayId, app.id)
   )
   const [open, setOpen] = React.useState(false)
-  if (!settings?.length) return null
+  // One it could change after an update still shows, to say so.
+  if (
+    !settings?.some(
+      ({ lock }) => lock === null || lock === "revision" || lock === "kiln-file"
+    )
+  ) {
+    return null
+  }
   return (
     <>
       <Button
@@ -62,6 +75,129 @@ export function AppBrickSettingsButton({
   )
 }
 
+const lockReasons: Record<AppBrickSettingLock, string> = {
+  group: "Set at install for the whole group.",
+  init: "Set at install.",
+  "kiln-file": "Set by this App's Kiln file.",
+  port: "Set at install. Change where it's served on the Network page.",
+  revision: "Update the App's Brick to change this.",
+  storage: "Set at install. Changing it would mean moving the data.",
+}
+
+function shownValue({ input, value }: AppBrickSettingView) {
+  if (brickInputSensitive(input)) return "••••••••"
+  if (value === undefined || value === "") return "Not set"
+  if (typeof value === "boolean") return value ? "On" : "Off"
+  return input.destination ? (
+    <GatewayName value={String(value)} />
+  ) : (
+    String(value)
+  )
+}
+
+// A question that shows its answer rather than a field to change it with.
+function SettingRow({
+  action,
+  note,
+  setting,
+}: {
+  action?: React.ReactNode
+  note: React.ReactNode
+  setting: AppBrickSettingView
+}) {
+  return (
+    <div className="type-label space-y-1.5 text-muted-foreground">
+      <p>{setting.input.label}</p>
+      <div className="flex min-h-8 items-center gap-2 rounded-lg border border-dashed border-border/60 px-2.5 py-1 text-xs">
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+          {shownValue(setting)}
+        </span>
+        {action ?? <Lock aria-hidden className="size-3.5 shrink-0" />}
+      </div>
+      <p className="type-meta font-normal">{note}</p>
+    </div>
+  )
+}
+
+// Passed just its own answer, so typing in one doesn't render the others.
+const Setting = React.memo(function Setting({
+  changed,
+  disabled,
+  setDraft,
+  setting,
+  value,
+}: {
+  /** Whether it is answered again here, a secret's once it is replaced. */
+  changed: boolean
+  disabled: boolean
+  setDraft: React.Dispatch<React.SetStateAction<Draft>>
+  setting: AppBrickSettingView
+  value: BrickVariableValue | undefined
+}) {
+  const { input, lock } = setting
+  const { key } = input
+  if (lock !== null) {
+    return <SettingRow note={lockReasons[lock]} setting={setting} />
+  }
+  const secret = brickInputSensitive(input)
+  if (secret && !changed) {
+    return (
+      <SettingRow
+        action={
+          <Button
+            disabled={disabled}
+            size="xs"
+            type="button"
+            variant="outline"
+            onClick={() =>
+              setDraft((current) => ({ ...current, [key]: undefined }))
+            }
+          >
+            Replace
+          </Button>
+        }
+        note={input.help}
+        setting={setting}
+      />
+    )
+  }
+  return (
+    <div className="space-y-1.5">
+      <BrickVariableField
+        definition={input}
+        disabled={disabled}
+        name={key}
+        value={value}
+        onChange={(next) =>
+          setDraft((current) => ({ ...current, [key]: next }))
+        }
+      />
+      {secret ? (
+        <Button
+          disabled={disabled}
+          size="xs"
+          type="button"
+          variant="ghost"
+          onClick={() =>
+            setDraft(({ [key]: _replaced, ...current }) => current)
+          }
+        >
+          <Undo2 />
+          Keep the current one
+        </Button>
+      ) : null}
+      {changed && input.warning ? (
+        <p
+          className="text-xs text-amber-300 light:text-amber-700"
+          role="status"
+        >
+          {input.warning}
+        </p>
+      ) : null}
+    </div>
+  )
+})
+
 function AppBrickSettingsDialog({
   app,
   brick,
@@ -71,31 +207,23 @@ function AppBrickSettingsDialog({
   app: App
   brick: string
   onClose: () => void
-  settings: Settings
+  settings: ReadonlyArray<AppBrickSettingView>
 }) {
-  // Only what was changed here, so a value saved elsewhere meanwhile stays.
-  const [draft, setDraft] = React.useState<Record<string, number | undefined>>(
-    {}
-  )
+  // Only what was answered here, so an answer saved elsewhere meanwhile
+  // stays.
+  const [draft, setDraft] = React.useState<Draft>({})
   const save = useAppBrickSettingsSave(app)
   const pending = save.isPending ? save.variables.next : null
   const deploying =
     appRelayAvailable(app) && app.deployment?.state === "running"
-  const valueOf = ({ input, value }: Settings[number]) =>
-    Object.hasOwn(draft, input.key) ? draft[input.key] : value
-  const changed = settings.flatMap((setting) => {
-    const value = valueOf(setting)
-    return value === undefined || value === setting.value
-      ? []
-      : [[setting.input.key, value] as const]
-  })
-  const lowered = settings.some((setting) => {
-    const value = valueOf(setting)
-    return value !== undefined && value < setting.value
-  })
+  // A field left empty and an answer never given are the same.
+  const differs = ({ input, value }: AppBrickSettingView) =>
+    Object.hasOwn(draft, input.key) &&
+    (brickInputSensitive(input) || (draft[input.key] ?? "") !== (value ?? ""))
+  const changed = settings.filter(differs)
   return (
     <Dialog open onOpenChange={(open) => !open && !save.isPending && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="flex flex-col overflow-hidden sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Configure {app.name}</DialogTitle>
           <DialogDescription>
@@ -103,7 +231,7 @@ function AppBrickSettingsDialog({
           </DialogDescription>
         </DialogHeader>
         <form
-          className="flex flex-col gap-4"
+          className="flex min-h-0 min-w-0 flex-col gap-4"
           onSubmit={(event) => {
             event.preventDefault()
             // The button pressed; Enter in a field saves.
@@ -111,33 +239,35 @@ function AppBrickSettingsDialog({
             const next: SaveNext =
               submitter?.getAttribute("value") === "deploy" ? "deploy" : "stay"
             save.mutate(
-              { next, settings: Object.fromEntries(changed) },
+              {
+                next,
+                settings: Object.fromEntries(
+                  changed.map(({ input }) => [
+                    input.key,
+                    draft[input.key] ?? null,
+                  ])
+                ),
+              },
               { onSuccess: onClose }
             )
           }}
         >
-          {settings.map((setting) => (
-            <BrickVariableField
-              key={setting.input.key}
-              definition={setting.input}
-              disabled={save.isPending}
-              name={setting.input.key}
-              value={valueOf(setting)}
-              onChange={(value) =>
-                setDraft((current) => ({
-                  ...current,
-                  [setting.input.key]:
-                    typeof value === "number" ? value : undefined,
-                }))
-              }
-            />
-          ))}
-          {lowered ? (
-            <p className="text-xs text-destructive" role="status">
-              Lowering a retention or storage limit permanently deletes the data
-              past it once this deploys.
-            </p>
-          ) : null}
+          {/* Only the questions scroll, so Save stays in reach. */}
+          <div className="-mx-5 flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-1">
+            {settings.map((setting) => {
+              const { key } = setting.input
+              return (
+                <Setting
+                  key={key}
+                  changed={differs(setting)}
+                  disabled={save.isPending}
+                  setDraft={setDraft}
+                  setting={setting}
+                  value={Object.hasOwn(draft, key) ? draft[key] : setting.value}
+                />
+              )
+            })}
+          </div>
           <DialogFooter>
             <Button
               disabled={save.isPending}

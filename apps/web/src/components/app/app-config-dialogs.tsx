@@ -81,6 +81,7 @@ import {
 import { saveAppGitHubSource } from "@/server/app-deployments"
 import { deployInstanceAgain } from "@/lib/instance-actions"
 import type { AppMountChange } from "@/lib/app-mount-changes"
+import type { AppBrickSettingValues } from "@/server/app-brick-settings.server"
 import {
   updateAppBrickSettings,
   updateAppConfig,
@@ -252,7 +253,7 @@ export function useAppBrickSettingsSave(
       settings,
     }: {
       next: SaveNext
-      settings: Record<string, number>
+      settings: AppBrickSettingValues
     }) => {
       const { config } = await updateAppBrickSettings({
         data: { appId: app.id, relayId: app.relayId, settings },

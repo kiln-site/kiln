@@ -2,6 +2,7 @@ import { environmentEditsSchema } from "@/lib/shared-values"
 import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
+  brickInputValueSchema,
   databaseIdSchema,
   relayIdSchema,
 } from "@workspace/contracts"
@@ -149,11 +150,13 @@ export const updateAppMounts = createServerFn({ method: "POST" })
   )
 
 const appBrickSettingsInputSchema = appInputSchema.extend({
-  settings: z.record(z.string().max(64), z.number().int()),
+  // Null takes an answer away.
+  settings: z.record(z.string().max(64), brickInputValueSchema.nullable()),
 })
 
-// The answers of its Brick the App can change while it follows it. They
-// are part of its environment, so only people who can change it see them.
+// The questions its Brick asked when the App was installed, and which can be
+// answered again. The answers are part of its environment, so only people
+// who can change it see them, and a secret's never leaves the server.
 export const getAppBrickSettings = createServerFn({ method: "GET" })
   .validator(appInputSchema)
   .handler(async ({ data }) => {
@@ -182,8 +185,11 @@ const configureBrick = resourceOperation({
     publishAppChange(relay.id, false)
     return saved
   },
-  changed: ({ variables }) => variables > 0,
-  summary: ({ variables }) => ({ fields: [], variables }),
+  changed: ({ image, variables }) => image || variables > 0,
+  summary: ({ image, variables }) => ({
+    fields: image ? ["image"] : [],
+    variables,
+  }),
 })
 
 // Changes apply on its next deploy.
