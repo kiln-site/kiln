@@ -35,7 +35,7 @@ The bootstrap and updater download raw executables and verify their size and
 SHA-256 digest supplied by GitHub's release API, then check the executable's version.
 
 **Publish CLI release assets** (`publish-cli.yml`) supports retries with an
-existing release tag, replacing matching GitHub assets. It builds with the tag's
+existing release tag, replacing GitHub assets that differ. It builds with the tag's
 own source, so it can't add `darwin-arm64` to a release from before
 cross-compiling; re-run that release's failed jobs instead. `NPM_PACKAGE` is not
 required for binary publication. Nightly and stable runs continue to share the

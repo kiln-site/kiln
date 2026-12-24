@@ -105,7 +105,8 @@ jobs:
           name: cli-native-darwin-arm64
           path: apps/cli/dist/kiln
           if-no-files-found: error
-          retention-days: 1
+          # Long enough to re-run the job below, which may not get a runner.
+          retention-days: 7
           compression-level: 0
 
   apple_silicon:

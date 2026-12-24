@@ -79,7 +79,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release.outputs.tag }}
-        run: gh release upload "$RELEASE_TAG" apps/cli/dist/assets/* --clobber
+        # Replacing an asset deletes it first, so a re-run that adds a platform
+        # leaves the ones already there alone.
+        run: |
+          published="$(gh release view "$RELEASE_TAG" --json assets \
+            --jq '.assets[] | select(.state == "uploaded") | "\(.digest) \(.name)"')"
+          assets=()
+          for file in apps/cli/dist/assets/*; do
+            digest="$(sha256sum "$file" | cut -d ' ' -f 1)"
+            if ! grep -qxF "sha256:$digest ${file##*/}" <<< "$published"; then
+              assets+=("$file")
+            fi
+          done
+          if [ "${#assets[@]}" -gt 0 ]; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          fi
 
   binaries:
     if: inputs.prepared_sha == ''

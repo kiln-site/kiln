@@ -94,7 +94,8 @@ jobs:
             plutil -convert xml1 -o "$RUNNER_TEMP/signed.plist" -
           plutil -convert xml1 -o "$RUNNER_TEMP/expected.plist" apps/cli/entitlements.plist
           diff "$RUNNER_TEMP/expected.plist" "$RUNNER_TEMP/signed.plist"
-          grep --text --quiet --fixed-strings "\"$KILN_VERSION\"" "$binary"
+          # As apps/cli/src/distribution.ts reads it: Bun has versions of its own.
+          grep --text --quiet --fixed-strings "\"$KILN_VERSION\"?.trim()" "$binary"
 
       - name: Verify CLI binary
         if: matrix.platform != 'darwin-arm64'
