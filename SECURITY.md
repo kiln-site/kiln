@@ -30,9 +30,9 @@ Kiln doesn't have a bug bounty.
 
 ## Supported versions
 
-Kiln is in early development and has no stable release yet. Security fixes go
-into the newest nightly only, so [update Kiln](docs/versioning-and-updates.md)
-to get them. Hearth and every Relay should run the same version.
+Only the latest release is supported. Fixes ship in a new release and are never
+backported, so [update Kiln](docs/versioning-and-updates.md) to get them. Until
+the first stable release, the latest release is the newest nightly.
 
 ## Scope
 
