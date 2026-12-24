@@ -7,7 +7,7 @@ Please report it privately, not in a public issue, pull request, or Discord.
 **[Report a vulnerability on GitHub](https://github.com/kiln-site/kiln/security/advisories/new)**
 
 Only you and Kiln's maintainers can see the report. If you can't use GitHub,
-email **contact@kiln.site** with "Security" in the subject.
+email **security@kiln.site**.
 
 Include what you can of:
 
