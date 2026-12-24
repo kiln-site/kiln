@@ -1,9 +1,11 @@
 import {
+  type CliAppBrickSetting,
   type CliAppConfig,
   CliAppVariableName,
   type CliConflict,
   CliGitHubRepository,
   CliSourceId,
+  CliVariableName,
   MAXIMUM_APP_DOCKERFILE_LENGTH,
   MAXIMUM_APP_FILE_LENGTH,
   appEnvironmentHolds,
@@ -18,7 +20,7 @@ import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { commandError, usageError } from "../errors.js"
-import { readText, registryLoginFlag } from "../inputs.js"
+import { readText, registryLoginFlag, variableFlag } from "../inputs.js"
 import { answer, line, lines, tableOr } from "../output.js"
 import { instanceId } from "../params.js"
 import { deployedLines, sourceLines } from "./instances.js"
@@ -334,6 +336,143 @@ export const env = Command.make("env").pipe(
     "An App's environment, by variable: names are listed, values are set and never shown"
   ),
   Command.withSubcommands([envList, envSet, envUnset])
+)
+
+// Its Brick's questions.
+
+const isBrickKey = Schema.is(CliVariableName)
+const keyRule =
+  "an input's key, as `kiln app brick <id>` lists it, such as metric_days"
+
+const lockReasons: Record<NonNullable<CliAppBrickSetting["lock"]>, string> = {
+  group: "set at install for the whole group",
+  init: "set at install",
+  "kiln-file": "set by its Kiln file",
+  port: "set at install",
+  revision: "update the App's Brick in Hearth first",
+  storage: "set at install, its data is there",
+}
+
+const settingRow = (setting: CliAppBrickSetting) => [
+  setting.key,
+  setting.label,
+  setting.sensitive ? "(hidden)" : String(setting.value ?? "-"),
+  setting.lock === null ? "yes" : `no: ${lockReasons[setting.lock]}`,
+  setting.options?.join(", ") ?? setting.type,
+]
+
+/** `kiln app brick <id> [--variable key=value]`: shown, or changed. */
+export const appBrick = Command.make(
+  "brick",
+  {
+    id: instanceId,
+    variable: variableFlag,
+    file: Flag.String("file").pipe(
+      Flag.withDescription(
+        "Read key=value lines from a file, or - for standard input, to keep secrets out of shell history"
+      ),
+      Flag.optional
+    ),
+    unset: Flag.String("unset").pipe(
+      Flag.withDescription(
+        "Take this answer away, back to the Brick's default; repeat it for several"
+      ),
+      Flag.filter(isBrickKey, () => keyRule),
+      Flag.atLeast(0)
+    ),
+  },
+  asking((input) =>
+    Effect.gen(function* () {
+      const read = Option.isSome(input.file)
+        ? yield* fileVariables(input.file.value)
+        : []
+      // Named by where it is, not quoted: it may be a secret misplaced.
+      const wrong = read.findIndex(({ name }) => !isBrickKey(name))
+      if (wrong !== -1) {
+        return yield* usageError(
+          `The ${ordinal(wrong + 1)} answer in the file isn't named by ${keyRule}.`
+        )
+      }
+      // The command line's over the file's.
+      const set = new Map([
+        ...read.map(({ name, value }) => [name, value] as const),
+        ...Object.entries(input.variable),
+      ])
+      const both = input.unset.find((key) => set.has(key))
+      if (both !== undefined) {
+        return yield* usageError(`Set ${both} or unset it, not both.`)
+      }
+      const { api } = yield* Hearth
+      if (set.size === 0 && input.unset.length === 0) {
+        if (Option.isSome(input.file)) {
+          return yield* usageError("The file has no answers in it.")
+        }
+        const shown = yield* api.apps.brick({ params: { id: input.id } })
+        return answer(shown, ({ brick, settings }) =>
+          brick === null
+            ? line("It follows no Brick.")
+            : lines([`Brick: ${brick.name}`]) +
+              tableOr(
+                "It has no answers that can be changed.",
+                ["KEY", "LABEL", "ANSWER", "CHANGEABLE", "TAKES"],
+                settings.map(settingRow)
+              )
+        )
+      }
+      const changed = yield* api.apps.configureBrick({
+        params: { id: input.id },
+        payload: {
+          set: [...set].map(([key, value]) => ({ key, value })),
+          unset: input.unset,
+        },
+      })
+      const asked = changed.settings.filter(
+        ({ key }) => set.has(key) || input.unset.includes(key)
+      )
+      return answer(
+        changed,
+        () =>
+          changed.changed
+            ? lines([
+                `Saved ${joined(asked.map(({ key }) => key))}.`,
+                deployHint(input.id),
+              ])
+            : line("Nothing changed."),
+        undefined,
+        // Said before the deployment that does it.
+        () =>
+          changed.changed
+            ? lines(
+                asked.flatMap(({ key, warning }) =>
+                  warning === undefined ? [] : [`Warning: ${key}: ${warning}`]
+                )
+              )
+            : ""
+      )
+    })
+  )
+).pipe(
+  Command.withShortDescription(
+    "Show or change the answers an App was installed with"
+  ),
+  Command.withDescription(
+    "Show the questions the App's Brick asked when it was installed and their answers, or answer them again, such as how long Prometheus keeps its metrics. The App keeps following its Brick, and updates keep the answers. A secret can be replaced where its Brick allows it, and is never shown. An answer that only counts at install is refused. Only someone who can configure the App sees them. It takes effect when the App next deploys."
+  ),
+  Command.withExamples([
+    {
+      command: "kiln app brick <id>",
+      description: "Show its answers and which can change",
+    },
+    {
+      command:
+        "kiln app brick <id> --variable metric_days=180 --variable metric_size=48",
+      description: "Change two of them",
+    },
+    {
+      command: "kiln app brick <id> --file - < answers.env",
+      description: "Replace a secret, read from standard input",
+    },
+  ])
 )
 
 // Configuration.

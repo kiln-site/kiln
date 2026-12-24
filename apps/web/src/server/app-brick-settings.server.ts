@@ -246,10 +246,11 @@ export async function saveAppBrickSettings(
       }
       next[key] = value
     }
-    // One taken away is worked out as an install does: what follows from
-    // the others, or its default.
+    // Each is read as an install reads it, a number the CLI sent as text
+    // included. One taken away is worked out as an install does too: what
+    // follows from the others, or its default.
     const worked = brickAnswers(brickInputs(definition), next, cleared)
-    for (const key of cleared) {
+    for (const key of Object.keys(values)) {
       const value = worked[key]
       if (value !== undefined) next[key] = value
     }

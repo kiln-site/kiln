@@ -12,6 +12,9 @@ import {
   CliActivity,
   CliAppConfig,
   CliAppConfigRequest,
+  CliAppBrick,
+  CliAppBrickChanged,
+  CliAppBrickRequest,
   CliAppEnvironment,
   CliAppEnvironmentChanged,
   CliAppEnvironmentRequest,
@@ -407,6 +410,16 @@ export class CliAppsApi extends HttpApiGroup.make("apps").add(
     params: instance,
     payload: CliAppEnvironmentRequest,
     success: CliAppEnvironmentChanged,
+  }).middleware(CliChanges),
+  // The questions the Brick it follows asked at install, answered again.
+  HttpApiEndpoint.get("brick", "/instances/:id/brick", {
+    params: instance,
+    success: CliAppBrick,
+  }),
+  HttpApiEndpoint.patch("configureBrick", "/instances/:id/brick", {
+    params: instance,
+    payload: CliAppBrickRequest,
+    success: CliAppBrickChanged,
   }).middleware(CliChanges),
   // Following the Kiln file in the repository it deploys from, and not.
   HttpApiEndpoint.post("followKilnFile", "/instances/:id/kiln-file", {

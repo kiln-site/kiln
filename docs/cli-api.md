@@ -687,6 +687,16 @@ takes both:
   file, saved or from its repository; they stay saved, as on the page.
   What its Brick or its Kiln file holds is refused as the page refuses it
   (`CliConflict`). Mounts are not offered.
+- The answers an App gave its Brick (`GET` and `PATCH` on
+  `/instances/{id}/brick`) are what **Configure** on its page shows and
+  saves (`app.brick.configure`), each by its input's key: `set` with its
+  value as text, and `unset` to go back to the Brick's default. They are
+  told only to someone who may configure the App. An answer whose input is a
+  secret or sensitive is said to be so and never answered with its value.
+  `lock` says why one can't change, and changing it is refused
+  (`CliInvalid`), as is one the App's input doesn't take, naming the input
+  and never quoting the value. `warning` is the recipe's, for a change that
+  can't be undone. `changed` is false when every answer already stood.
 - Making a repository an App's source (`PUT /instances/{id}/source`) runs
   the Source dialog's `app.source.save`. What the dialog always sends and
   the CLI may leave out is decided there, from the source saved when it
@@ -709,8 +719,8 @@ takes both:
   `changed: false` and runs nothing, unless another stopped it meanwhile.
 - Not offered from the CLI: installing a group Brick, an App's mounts,
   replacing an App's published ports as a whole list (they change one at a
-  time, through its ports), changing an App's answers to its Brick or
-  detaching it from its Brick, and creating a tunnel.
+  time, through its ports), detaching an App from its Brick or updating it
+  to its Brick's next revision, and creating a tunnel.
 - Saving a file creates it when nothing is at its path yet, and the
   folders above it that aren't there (`files.save`, as the editor saves).
 - Deleting a backup takes its ID typed again; deleting an instance takes its

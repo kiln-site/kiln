@@ -274,6 +274,7 @@ kiln app env set <app-id> --file - < secrets.env
 kiln app env unset <app-id> OLD_FLAG
 kiln app config <app-id> --image nginx:1.27-alpine
 kiln app config <app-id> --registry-login <login-id>
+kiln app brick <app-id> --variable metric_days=180
 kiln app source <app-id> --repo owner/site --branch main --deploy
 kiln app kiln-file follow <app-id>
 kiln databases create <relay-id> postgres --name app-db --variable version=16
@@ -397,7 +398,10 @@ nothing saves nothing. `kiln app config` shows what an App runs, its start
 command, health check and published ports, and changes what it runs
 (`--image`, `--compose`, `--dockerfile`), its start command and health check,
 saying when an App that runs a Compose file doesn't use its start command,
-health check and ports; its ports change with `kiln ports`. `kiln app source` makes a GitHub repository its
+health check and ports; its ports change with `kiln ports`. `kiln app brick`
+shows what an App installed from a Brick was asked, and answers it again with
+`--variable key=value`, `--unset key` or `--file -` for a secret; a secret's
+value is never shown. `kiln app source` makes a GitHub repository its
 source, and `kiln app kiln-file follow|unfollow` has it follow the Kiln
 file there or stop. Each waits for the App's next deployment (`kiln deploy
 <id>`), except following a Kiln file, which deploys.

@@ -58,6 +58,13 @@ Prometheus drops its oldest data once it reaches either limit, and counts a
 GB as 1024³ bytes, so 48 is 48 GiB. The App keeps following its Brick, and
 redeploys and Brick updates keep your values.
 
+From the CLI, `kiln app brick <app-id>` lists the answers:
+
+```sh
+kiln app brick <app-id> --variable metric_days=180 --variable metric_size=48
+kiln deploy <app-id>
+```
+
 Check the Relay's free disk space first. The size limit doesn't reserve
 any, and the WAL and compaction need more on top of it. Raising a limit keeps
 data from then on and can't bring back what was already deleted. Lowering one

@@ -4,7 +4,14 @@ import { CliConfig, CliError, CliOutput, Command, GlobalFlag } from "effect/cli"
 import { accountCommands } from "./commands/account.js"
 import { profile } from "./commands/profile.js"
 import { activity } from "./commands/activity.js"
-import { autoDeploy, config, env, kilnFile, source } from "./commands/apps.js"
+import {
+  appBrick,
+  autoDeploy,
+  config,
+  env,
+  kilnFile,
+  source,
+} from "./commands/apps.js"
 import { backup, backups } from "./commands/backups.js"
 import { bricks, sources } from "./commands/bricks.js"
 import { createApp, createDatabase } from "./commands/create.js"
@@ -73,7 +80,16 @@ const verbs = (kind: InstanceKind) => [
     ? [consoleCommand(kind), brick, startup, ports(kind)]
     : []),
   ...(kind === "app"
-    ? [ports(kind), mounts(true), env, config, source, autoDeploy, kilnFile]
+    ? [
+        ports(kind),
+        mounts(true),
+        env,
+        config,
+        appBrick,
+        source,
+        autoDeploy,
+        kilnFile,
+      ]
     : []),
   ...(kind === "database"
     ? [connections, connect, disconnect, importDump, query]

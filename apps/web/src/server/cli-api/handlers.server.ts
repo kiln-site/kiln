@@ -30,6 +30,8 @@ import {
   relayFileRootId,
   relaySubject,
   aNoun,
+  brickInputRequired,
+  brickInputSensitive,
   instanceNouns,
   describeHealthCheck,
   relaySaveFileInputSchema,
@@ -99,10 +101,13 @@ import {
   setAutoDeploy,
 } from "@/server/app-deployments.server"
 import {
+  appBrickSettingValuesSchema,
   appConfigPatchSchema,
+  changeAppBrickSettings,
   changeAppConfig,
   changeAppMounts,
   changedAppEnvironment,
+  getAppBrickSettingsHandler,
   getAppConfigHandler,
 } from "@/server/app-access"
 import { createAppInputSchema } from "@/server/app-inputs.server"
@@ -1467,6 +1472,37 @@ const appEnvironmentAnswer = ({
         ),
       })
 
+const noBrick = (subject: string) =>
+  `${subject} has no install answers of an App's; only an App has them`
+
+// The questions of its Brick, as its page's Configure shows them: a
+// sensitive answer isn't among what it reads.
+const appBrickShown = (app: { appId: string; relayId: string }) =>
+  Effect.flatMap(person, (user) =>
+    promiseEffect(() => getAppBrickSettingsHandler(user, app))
+  ).pipe(
+    Effect.map(({ brick, settings }) => ({
+      brick,
+      settings: settings.map(({ input, lock, value }) => {
+        const sensitive = brickInputSensitive(input)
+        return {
+          key: input.key,
+          label: input.label,
+          type: input.type,
+          required: brickInputRequired(input),
+          sensitive,
+          lock,
+          ...(input.help === undefined ? {} : { help: input.help }),
+          ...(input.warning === undefined ? {} : { warning: input.warning }),
+          ...(input.options === undefined || sensitive
+            ? {}
+            : { options: input.options.map(String) }),
+          ...(value === undefined || sensitive ? {} : { value }),
+        }
+      }),
+    }))
+  )
+
 const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
   handlers
     .handle("create", ({ payload }) =>
@@ -1754,6 +1790,30 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
           unchanged: changed?.unchanged ?? [],
           removed: changed?.removed ?? [],
           notSet: changed?.notSet ?? [],
+        }
+      }).pipe(refusals)
+    )
+    .handle("brick", ({ params }) =>
+      anApp(params.id, noBrick).pipe(Effect.flatMap(appBrickShown), refusals)
+    )
+    // What its page's Configure saves. A value is text here, read as its
+    // input holds it when it is saved.
+    .handle("configureBrick", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const app = yield* anApp(params.id, noBrick)
+        const settings = yield* validated(appBrickSettingValuesSchema, {
+          ...Object.fromEntries(
+            payload.set.map(({ key, value }) => [key, value])
+          ),
+          ...Object.fromEntries(payload.unset.map((key) => [key, null])),
+        })
+        const { image, variables } = yield* operationFor(
+          changeAppBrickSettings,
+          { ...app, settings }
+        )
+        return {
+          ...(yield* appBrickShown(app)),
+          changed: image || variables > 0,
         }
       }).pipe(refusals)
     )

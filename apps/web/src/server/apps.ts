@@ -2,7 +2,6 @@ import { environmentEditsSchema } from "@/lib/shared-values"
 import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
-  brickInputValueSchema,
   databaseIdSchema,
   relayIdSchema,
 } from "@workspace/contracts"
@@ -16,10 +15,13 @@ import { appMountChangesSchema } from "@/lib/app-mount-changes"
 import type { AccessPermission } from "@/lib/permissions"
 import { appRegistryLoginIdsSchema } from "@/lib/registry-logins"
 import {
+  appBrickSettingValuesSchema,
   appConfigPatchSchema,
   authorizedAppFor,
+  changeAppBrickSettings,
   changeAppConfig,
   changeAppMounts,
+  getAppBrickSettingsHandler,
   getAppConfigHandler,
   getAppDirectoryHandler,
   getAppOwnerHandler,
@@ -150,8 +152,7 @@ export const updateAppMounts = createServerFn({ method: "POST" })
   )
 
 const appBrickSettingsInputSchema = appInputSchema.extend({
-  // Null takes an answer away.
-  settings: z.record(z.string().max(64), brickInputValueSchema.nullable()),
+  settings: appBrickSettingValuesSchema,
 })
 
 // The questions its Brick asked when the App was installed, and which can be
@@ -160,43 +161,18 @@ const appBrickSettingsInputSchema = appInputSchema.extend({
 export const getAppBrickSettings = createServerFn({ method: "GET" })
   .validator(appInputSchema)
   .handler(async ({ data }) => {
-    const { app } = await authorizedAppFor(
+    const { settings } = await getAppBrickSettingsHandler(
       await requireEligibleResourceUser(),
-      data,
-      "app.manage"
+      data
     )
-    const { readAppBrickSettings } =
-      await import("@/server/app-brick-settings.server")
-    return readAppBrickSettings(app)
+    return settings
   })
-
-const configureBrick = resourceOperation({
-  kind: "app",
-  id: (input: z.infer<typeof appBrickSettingsInputSchema>) => input.appId,
-  name: "app.brick.configure",
-  lock: { part: "config" },
-  doing: "Changing this App's Brick settings",
-  permission: () => "app.manage",
-  run: async (user, data, subject) => {
-    const { app, relay } = await authorizedAppFor(user, data, "app.manage")
-    const { saveAppBrickSettings } =
-      await import("@/server/app-brick-settings.server")
-    const saved = await saveAppBrickSettings(app, data.settings, subject)
-    publishAppChange(relay.id, false)
-    return saved
-  },
-  changed: ({ image, variables }) => image || variables > 0,
-  summary: ({ image, variables }) => ({
-    fields: image ? ["image"] : [],
-    variables,
-  }),
-})
 
 // Changes apply on its next deploy.
 export const updateAppBrickSettings = createServerFn({ method: "POST" })
   .validator(appBrickSettingsInputSchema)
   .handler(async ({ data }) => {
-    const { config } = await runOperationPromise(configureBrick, data, {
+    const { config } = await runOperationPromise(changeAppBrickSettings, data, {
       user: await requireEligibleResourceUser(),
     })
     return { config }

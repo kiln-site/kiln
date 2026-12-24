@@ -1562,6 +1562,65 @@ export const CliAppEnvironmentRequest = Schema.Struct({
 })
 
 /**
+ * A question of the Brick an App follows, its answer, and why that can't be
+ * changed now (`lock`): null when it can. A sensitive answer is replaced
+ * unseen, so there is never a `value` for one. `warning` is what changing it
+ * does that can't be undone.
+ */
+export const CliAppBrickSetting = Schema.Struct({
+  key: Schema.String,
+  label: Schema.String,
+  help: Schema.optionalKey(Schema.String),
+  warning: Schema.optionalKey(Schema.String),
+  type: CliBrickInput.fields.type,
+  required: Schema.Boolean,
+  sensitive: Schema.Boolean,
+  options: Schema.optionalKey(Schema.Array(Schema.String)),
+  value: Schema.optionalKey(
+    Schema.Union([Schema.String, Schema.Number, Schema.Boolean])
+  ),
+  lock: Schema.NullOr(
+    Schema.Literals([
+      "group",
+      "init",
+      "kiln-file",
+      "port",
+      "revision",
+      "storage",
+    ])
+  ),
+})
+export type CliAppBrickSetting = typeof CliAppBrickSetting.Type
+
+/**
+ * The Brick an App follows, null for none, and the questions it was
+ * installed with; none when nothing could ever be changed. Only those who
+ * may configure the App are told them.
+ */
+export const CliAppBrick = Schema.Struct({
+  brick: Schema.NullOr(Schema.Struct({ name: Name })),
+  settings: Schema.Array(CliAppBrickSetting),
+})
+
+export const CliAppBrickChanged = Schema.Struct({
+  ...CliAppBrick.fields,
+  // False when every answer already stood as it was given.
+  changed: Schema.Boolean,
+})
+
+/**
+ * Answers to give and to take away, each by its input's key. One taken away
+ * goes back to its default. An answer may be a secret, so as with an
+ * environment's its schema checks nothing that would quote it.
+ */
+export const CliAppBrickRequest = Schema.Struct({
+  set: Schema.Array(
+    Schema.Struct({ key: CliVariableName, value: Schema.String })
+  ).check(Schema.isMaxLength(256)),
+  unset: Schema.Array(CliVariableName).check(Schema.isMaxLength(256)),
+})
+
+/**
  * Whether an App follows the Kiln file in its repository, where the file
  * is, whether the request changed that (unfollowing an App that follows
  * none doesn't), and why the deployment asked for as it began to wasn't,

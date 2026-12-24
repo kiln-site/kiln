@@ -46,3 +46,10 @@ Kiln applies default [tags](/tags) when a platform administrator installs a Bric
 Inspect **Info → Updates** for followed Brick changes. Compare inputs and back up persistent files before choosing **Update Brick**. For one repository's deploy settings, use a [Kiln file](/kiln-file).
 
 To change what you answered when you installed an App, such as how long Prometheus keeps metrics, choose **Configure** on its **Info** page, edit the answers, then **Save and redeploy**. The App keeps following its Brick, and updates keep your answers. Answers that only count at install are shown locked. Lowering a retention or storage limit permanently deletes the data past it.
+
+From the CLI, `kiln app brick <app-id>` lists the answers. Change one with `--variable`, then deploy:
+
+```sh
+kiln app brick '<app-id>' --variable metric_days=180
+kiln deploy '<app-id>'
+```
