@@ -76,6 +76,12 @@ import { CredentialError, ResourceNotFoundError } from "@/effect/errors"
 import { runAppEffect } from "@/effect/runtime"
 import { databasePool } from "@/lib/database"
 import { selectRelayIds, type RelaySelection } from "@/lib/relay-selection"
+import { publishResourceAccessChange } from "@/lib/access-policy-mutations"
+import {
+  installationWorkspaceId,
+  settleWorkspace,
+  workspaceForNewRelay,
+} from "@/effect/workspaces"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets, kilnPublicUrl } from "@/lib/environment"
 import {
@@ -419,7 +425,10 @@ export async function pairPersistedRelay(
   pairingUri: string,
   actor: RelayPairingActor,
   installation: "keep" | "use",
-  uptimeChecks?: boolean
+  options: {
+    readonly uptimeChecks?: boolean | undefined
+    readonly workspaceId?: string | undefined
+  } = {}
 ): Promise<{ installationWarning: string | null; relay: PersistedRelay }> {
   const envelope = decodePairingUri(pairingUri)
   const relay = await pairWithEnvelope(
@@ -434,7 +443,8 @@ export async function pairPersistedRelay(
     // An older Relay reports no ID, and replaces its own with any it's sent,
     // so it's sent only when someone said to.
     installation === "use",
-    uptimeChecks
+    options.uptimeChecks,
+    options.workspaceId
   )
   const reported = envelope.installation
   const hearthInstallationId = loadedKilnInstallationId()
@@ -785,7 +795,8 @@ async function pairWithEnvelope(
   subject?: string,
   creatorUserId: string | null = null,
   sendInstallationId?: boolean,
-  uptimeChecks?: boolean
+  uptimeChecks?: boolean,
+  workspaceId?: string
 ) {
   if (envelope.expiresAt <= Date.now()) {
     throw new Error("This Relay pairing invitation has expired")
@@ -952,6 +963,7 @@ async function pairWithEnvelope(
       relayPublicKey: envelope.relayPublicKeyPem,
       ...(sendInstallationId === undefined ? {} : { sendInstallationId }),
       uptimeChecks,
+      workspaceId: workspaceId ?? null,
       useTls: controlEndpoint.protocol === "wss:",
     })
   )
@@ -993,6 +1005,36 @@ interface PairedRelayOwnershipRow extends RowDataPacket {
   created_by: string | null
 }
 
+// The workspace a Relay being paired goes to, with room held for it. One
+// Hearth's own environment adds is the installation's.
+const newRelayWorkspace = Effect.fnUntraced(function* (
+  transaction: DatabaseTransaction,
+  input: {
+    readonly createdBy: string | null
+    readonly creatorUserId: string | null
+    readonly workspaceId: string | null
+  }
+) {
+  if (!input.createdBy)
+    return yield* installationWorkspaceId(transaction.queryRows)
+  const [person] = yield* transaction.queryRows<
+    RowDataPacket & { name: string; role: string | null }
+  >(`SELECT name, role FROM ${databaseTable("user")} WHERE id = ?`, [
+    input.createdBy,
+  ])
+  return yield* workspaceForNewRelay(
+    transaction,
+    {
+      // Who may only manage Relays they created is named as their creator.
+      admin: input.creatorUserId === null,
+      creator: person?.role === "relay_creator",
+      id: input.createdBy,
+      name: person?.name ?? "",
+    },
+    input.workspaceId
+  )
+})
+
 export function persistPairedRelayEffect(input: {
   // Run in the same transaction, as a join recording that its Relay is
   // saved: when it fails, nothing is saved.
@@ -1027,6 +1069,9 @@ export function persistPairedRelayEffect(input: {
   // a saved Relay, and on for a new one when not given.
   uptimeChecks?: boolean | undefined
   useTls: boolean
+  // The workspace a new Relay goes to; the first of theirs with room when
+  // null. One Hearth has stays where it is.
+  workspaceId: string | null
 }) {
   return Effect.gen(function* () {
     if (input.creatorUserId && input.createdBy !== input.creatorUserId) {
@@ -1117,15 +1162,16 @@ export function persistPairedRelayEffect(input: {
             ]
           )
         } else {
+          const workspaceId = yield* newRelayWorkspace(transaction, input)
           yield* transaction.execute(
             `INSERT INTO ${databaseTable("relay")} (
                 id, fingerprint, name, hostname, port, use_tls, browser_origin,
                 relay_public_key, relay_ca_certificate,
                 client_id, client_public_key, client_private_key_ciphertext,
                 client_role, client_actions, enabled, created_by,
-                send_installation_id, control_dial, uptime_checks,
+                workspace_id, send_installation_id, control_dial, uptime_checks,
                 created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?, ?, ?, ?, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?, ?, ?, ?, ?, ?, ?)`,
             [
               input.id,
               input.fingerprint,
@@ -1142,6 +1188,7 @@ export function persistPairedRelayEffect(input: {
               input.clientRole,
               input.clientActions,
               input.createdBy,
+              workspaceId,
               input.sendInstallationId ?? true,
               input.controlDial ?? "hearth",
               input.uptimeChecks ?? true,
@@ -1505,6 +1552,11 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
           `DELETE FROM ${databaseTable("tag_member")} WHERE subject_id=?`,
           [id]
         )
+        const [owned] = yield* transaction.queryRows<
+          RowDataPacket & { workspace_id: string | null }
+        >(`SELECT workspace_id FROM ${databaseTable("relay")} WHERE id = ?`, [
+          id,
+        ])
         const result = yield* transaction.execute(
           `DELETE FROM ${databaseTable("relay")} WHERE id = ?`,
           [id]
@@ -1512,10 +1564,19 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
         if (result.affectedRows !== 1) {
           return yield* Effect.fail(new Error("Relay not found"))
         }
-        return changed
+        // One over its limit may be back under it.
+        const touched = owned?.workspace_id
+          ? yield* settleWorkspace(transaction, owned.workspace_id)
+          : null
+        return { changed, touched }
       })
     )
-    if (yield* remove) publishPolicyChange()
+    const { changed, touched } = yield* remove
+    if (changed) publishPolicyChange()
+    if (touched?.people.length)
+      yield* Effect.promise(() =>
+        publishResourceAccessChange(touched.people, touched.relayIds)
+      )
   }
 )
 

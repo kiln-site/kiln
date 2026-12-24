@@ -9,7 +9,7 @@ export function selectRelayIds(ids: Iterable<string>) {
   return {
     values,
     includes: (id: string) => unique.has(id),
-    where: (column: "id" | "relay_id" | "g.relay_id") =>
+    where: (column: "id" | "relay_id" | "g.relay_id" | "relay.id") =>
       values.length ? `${column} ${predicate}` : "FALSE",
   }
 }

@@ -190,6 +190,8 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.schedules.volumeOptions),
   ],
   relays: [
+    // How many each workspace has, and so has room for.
+    prefix(queryKeys.workspaces.all),
     exact(queryKeys.securityPolicies.directory),
     // Removing a Relay takes its instances out of their groups.
     ...groupQueries,
@@ -225,6 +227,11 @@ const hearthRealtimeQueryScopes = {
   updates: [exact(queryKeys.updateIndicator)],
   // What web route hostnames' certificates wait for, read with their DNS.
   "web-certificates": [prefix(["domains"])],
+  workspaces: [
+    prefix(queryKeys.workspaces.all),
+    // Who may add Relays follows whose workspace they manage.
+    exact(queryKeys.access.capabilities),
+  ],
 } satisfies Record<HearthRealtimeTopic, ReadonlyArray<HearthRealtimeQueryScope>>
 
 function queryScopes(

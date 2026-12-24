@@ -63,6 +63,7 @@ import {
   backupDestinationRefusal,
   backupDestinationUse,
 } from "@/backups/destinations/use"
+import { requireBackupStorageRoom } from "@/effect/workspaces"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
 import {
@@ -660,6 +661,16 @@ const reserveBackupCreateIn = Effect.fnUntraced(function* (
       (storageId): storageId is string => storageId !== null
     )
   )
+  // The last backup of something being deleted is always kept.
+  if (
+    input.reason !== "final_delete" &&
+    [...lockedStorage.values()].some(({ owner_user_id }) => !owner_user_id)
+  )
+    yield* requireBackupStorageRoom(
+      transaction,
+      input.relayId,
+      "backup.reserve"
+    )
   const artifacts: Array<BackupDispatchArtifact> = []
   for (const storageId of selectedStorageIds) {
     const storage = storageId ? lockedStorage.get(storageId) : undefined
@@ -4460,6 +4471,12 @@ export const reserveBackupCopyEffect = Effect.fn("backups.reserveCopy")(
             ),
           })
         }
+        if (!storage.owner_user_id && input.targetKind !== "platform")
+          yield* requireBackupStorageRoom(
+            transaction,
+            input.relayId,
+            "backup.copy"
+          )
         const existing = (yield* transaction.queryRows<BackupArtifactRow>(
           `SELECT artifact.id, artifact.backup_id, artifact.storage_id,
                     artifact.status, artifact.filename, artifact.object_key,

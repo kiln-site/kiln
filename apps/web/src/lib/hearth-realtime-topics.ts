@@ -40,6 +40,7 @@ export const hearthRealtimeTopics = [
   "updates",
   "uptime",
   "web-certificates",
+  "workspaces",
 ] as const
 
 export const hearthRealtimeTopicSchema = z.enum(hearthRealtimeTopics)

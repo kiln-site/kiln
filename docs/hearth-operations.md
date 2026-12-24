@@ -255,6 +255,11 @@ request is answered once.
 | `alert-channel:<id>`                | An alert channel: deleting it; `#settings` saving it   |
 | `alert-channels`                    | Adding an alert channel, one at a time                 |
 | `user-settings:<id>#notifications`  | A person's notification settings                       |
+| `workspace:<id>`                    | A workspace: its people, its name, what it may use     |
+| `workspace-plans`                   | The plans workspaces are on, all together              |
+| `provisioning-tokens`               | Making or deleting a connector's token                 |
+| `workspace-ref:<ref>`               | A connector's workspace, by the connector's name       |
+| `workspace-allowance-ref:<ref>`     | A connector's allowance, likewise                      |
 | `platform-appearance#default`       | The appearance new people start with                   |
 | `recovery-code`                     | Kiln's recovery code: showing it, and marking it saved |
 | `resource-migration:<id>`           | A game server's copy; `#task` cancelling it            |

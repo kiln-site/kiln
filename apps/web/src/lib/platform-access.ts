@@ -3,6 +3,11 @@ import type { RowDataPacket } from "mysql2/promise"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { starKilnForAdministratorEffect } from "@/effect/instance-favorites"
+import {
+  moveRelay,
+  workspaceForNewOwner,
+  type AccessTouched,
+} from "@/effect/workspaces"
 import { isPlatformAdmin } from "@/lib/access-control"
 import {
   lockAccessActorEffect,
@@ -24,6 +29,7 @@ import type { ResourceScope } from "@/lib/resource-permissions"
 interface PlatformRoleUserRow extends RowDataPacket, AccountPolicy {
   id: string
   email: string
+  name: string
   role: string | null
 }
 interface OwnerGrantRow extends RowDataPacket {
@@ -365,6 +371,20 @@ export function transferResourceOwnershipEffect(
               )
           }
           const now = yield* Clock.currentTimeMillis
+          let moved: AccessTouched | null = null
+          if (data.resourceType === "relay") {
+            const workspaceId = yield* workspaceForNewOwner(transaction, {
+              byAdmin: isPlatformAdmin(actor),
+              owner: {
+                admin: target.role === "admin",
+                creator: target.role === "relay_creator",
+                id: target.id,
+                name: target.name,
+              },
+              relayId: data.relayId,
+            })
+            moved = yield* moveRelay(transaction, data.relayId, workspaceId)
+          }
           if (resource.write) {
             yield* transaction.execute(resource.write, [
               data.userId,
@@ -413,7 +433,7 @@ export function transferResourceOwnershipEffect(
               userId: changedUserId,
             })
           }
-          return { transferred: true, previousOwnerId: ownerId }
+          return { moved, transferred: true, previousOwnerId: ownerId }
         })
     )
   })

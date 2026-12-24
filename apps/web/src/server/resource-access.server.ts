@@ -101,8 +101,8 @@ export function peopleFilter(scope: AccessGrantScope): {
 }
 
 // How many people the Access page lists for a scope, with its owner: those
-// invited or with access, not platform admins who only see it as admins.
-// Null for those who can't read its people.
+// invited, with access, or in its Relay's workspace, not platform admins who
+// only see it as admins. Null for those who can't read its people.
 export async function getResourceUserCountHandler(
   user: AuthenticatedUser,
   data: AccessGrantScope
@@ -129,10 +129,14 @@ export async function getResourceUserCountHandler(
          JOIN ${databaseTable("user")} u ON u.id = g.user_id
         WHERE ${people.sql}
        UNION
+       SELECT m.user_id FROM ${databaseTable("workspace_member")} m
+         JOIN ${databaseTable("relay")} r ON r.workspace_id = m.workspace_id
+        WHERE r.id = ? AND m.state = 'active'
+       UNION
        SELECT owner.user_id FROM (${owner.sql}) owner
          JOIN ${databaseTable("user")} u ON u.id = owner.user_id
      ) people`,
-    [...people.values, ...owner.values]
+    [...people.values, data.relayId, ...owner.values]
   )
   return Number(rows[0]?.count ?? 0)
 }

@@ -163,6 +163,11 @@ import {
 import { alertPageSize, type AlertScope } from "@/lib/alerts"
 import { getUptime, getUptimePreferences } from "@/server/uptime"
 import { getAlertChannels } from "@/server/alert-channels"
+import {
+  getMyWorkspaces,
+  getRelayWorkspaces,
+  getWorkspaceDirectory,
+} from "@/server/workspaces"
 import { getAlerts } from "@/server/alerts"
 import {
   getAppDeployments,
@@ -212,6 +217,12 @@ export const queryKeys = {
     preferences: ["uptime", "preferences"] as const,
   },
   alertChannels: ["alert-channels"] as const,
+  workspaces: {
+    all: ["workspaces"] as const,
+    directory: ["workspaces", "directory"] as const,
+    forRelays: ["workspaces", "relays"] as const,
+    mine: ["workspaces", "mine"] as const,
+  },
   alerts: {
     all: ["alerts"] as const,
     open: ["alerts", "open"] as const,
@@ -2076,6 +2087,33 @@ export function alertChannelsQueryOptions() {
   return queryOptions({
     queryKey: queryKeys.alertChannels,
     queryFn: () => getAlertChannels(),
+    staleTime: Infinity,
+  })
+}
+
+/** The viewer's workspaces, and those they're invited to. */
+export function myWorkspacesQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.workspaces.mine,
+    queryFn: () => getMyWorkspaces(),
+    staleTime: Infinity,
+  })
+}
+
+/** Every workspace, for those who run Kiln. */
+export function workspaceDirectoryQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.workspaces.directory,
+    queryFn: () => getWorkspaceDirectory(),
+    staleTime: Infinity,
+  })
+}
+
+/** The workspaces the viewer may add a Relay to. */
+export function relayWorkspacesQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.workspaces.forRelays,
+    queryFn: () => getRelayWorkspaces(),
     staleTime: Infinity,
   })
 }

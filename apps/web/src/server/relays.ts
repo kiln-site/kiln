@@ -16,7 +16,8 @@ import {
   kilnOwnedEffect,
   type RelayOwnerFields,
 } from "@/effect/relay-owners"
-import { isPlatformAdmin, isRelayCreator } from "@/lib/access-control"
+import { requireWorkspaceForRelay } from "@/effect/workspaces"
+import { isPlatformAdmin } from "@/lib/access-control"
 import {
   relayScope,
   resolveScopeAuthorization,
@@ -77,6 +78,8 @@ const createRelaySchema = z.object({
   pairingUri: z.string().trim().min(64).max(32_768),
   // On when left out. A Relay Hearth already has keeps what it has.
   uptimeChecks: z.boolean().optional(),
+  // The first of theirs with room when left out.
+  workspaceId: z.uuid().optional(),
 })
 const pairingRoleSchema = z.object({
   relayId: relayFingerprintSchema,
@@ -102,9 +105,7 @@ const previewPairingSchema = z.object({
 
 async function requireRelayCreationAccess() {
   const user = await requireEligibleResourceUser()
-  if (!isPlatformAdmin(user) && !isRelayCreator(user)) {
-    throw new Error("Relay creator or platform administrator access required")
-  }
+  await runAppEffect("relays.mayAdd", relayCreator(user))
   return user
 }
 
@@ -152,6 +153,9 @@ const pairRelay = operation<z.infer<typeof createRelaySchema>>()({
       })
       if (preview.mode === "repair") {
         yield* relayAdministration(person, preview.relayFingerprint)
+      } else {
+        // Before the Relay is asked, which it would pair for nothing.
+        yield* requireWorkspaceForRelay(person, input.workspaceId)
       }
       return { relayId: preview.relayFingerprint, user: person }
     }),
@@ -166,7 +170,7 @@ const pairRelay = operation<z.infer<typeof createRelaySchema>>()({
           userId: user.id,
         },
         input.installation,
-        input.uptimeChecks
+        { uptimeChecks: input.uptimeChecks, workspaceId: input.workspaceId }
       )
       return {
         installationWarning,

@@ -22,7 +22,6 @@ import { forkPromise, promiseEffect } from "@/effect/promise"
 import {
   hasPlatformPermission,
   isPlatformAdmin,
-  isRelayCreator,
   listUserGrants,
   visibleRelaysForUser,
 } from "@/lib/access-control"
@@ -48,6 +47,9 @@ import {
   transferAppOwnershipHandler,
 } from "@/server/app-access"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { publishResourceAccessChange } from "@/lib/access-policy-mutations"
+import { usesWorkspacesEffect } from "@/effect/workspaces"
+import { mayAddRelaysEffect } from "@/server/relay-operations.server"
 import {
   accessKey,
   emailKey,
@@ -198,11 +200,22 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
   async () => {
     const user = await requireEligibleResourceUser()
     const platformAdmin = isPlatformAdmin(user)
-    const [directory, grants, pendingScopes] = await Promise.all([
-      listPersistedRelays(),
-      platformAdmin ? [] : listUserGrants(user.id),
-      pendingScopesForUser(user.id),
-    ])
+    const [directory, grants, pendingScopes, { canAddRelays, usesWorkspaces }] =
+      await Promise.all([
+        listPersistedRelays(),
+        platformAdmin ? [] : listUserGrants(user.id),
+        pendingScopesForUser(user.id),
+        runAppEffect(
+          "access.workspaces",
+          Effect.all(
+            {
+              canAddRelays: mayAddRelaysEffect(user),
+              usesWorkspaces: usesWorkspacesEffect(),
+            },
+            { concurrency: 2 }
+          )
+        ),
+      ])
     const relays = directory.filter((relay) => relay.enabled)
     const enabledRelayIds = new Set(relays.map((relay) => relay.id))
     return {
@@ -218,7 +231,7 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
       ),
       canManageAccess:
         platformAdmin ||
-        isRelayCreator(user) ||
+        canAddRelays ||
         grants.some(
           (grant) =>
             enabledRelayIds.has(grant.relayId) &&
@@ -235,10 +248,10 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
         ),
       canAdministerKiln: user.role === "admin",
       isPlatformAdmin: platformAdmin,
-      isRelayCreator: isRelayCreator(user),
+      canAddRelays,
+      usesWorkspaces,
       canManageRelays:
-        platformAdmin ||
-        isRelayCreator(user) ||
+        canAddRelays ||
         grants.some(
           (grant) =>
             enabledRelayIds.has(grant.relayId) &&
@@ -673,6 +686,11 @@ const transferOwnership = operation<
         false,
         relay.id
       )
+      const { moved } = result
+      if (moved?.people.length)
+        yield* Effect.promise(() =>
+          publishResourceAccessChange(moved.people, moved.relayIds)
+        )
       return { transferred: result.transferred }
     }),
   audit: ({ input }) => ({

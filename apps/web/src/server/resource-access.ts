@@ -46,9 +46,11 @@ import {
   deduplicatePermissionSelections,
   effectiveScopePermissions,
   expandStoredSelections,
+  workspaceRolePresets,
   type ResolvedAccessGrant,
   type AccessGrantScope,
 } from "@/lib/resource-permissions"
+import type { WorkspaceRole } from "@/lib/workspaces"
 import { displayNameFromEmail } from "@/lib/display-name"
 import {
   getResourceOwnerHandler,
@@ -1134,6 +1136,45 @@ export const getResourceOwner = createServerFn({ method: "GET" })
     getResourceOwnerHandler(await requireEligibleResourceUser(), data)
   )
 
+// Someone in the workspace a Relay belongs to, as its people are listed. What
+// they hold follows their role there, so it's changed there.
+function memberPerson(
+  member: UserRow & { created_at: number; role: WorkspaceRole },
+  relayId: string,
+  ownerId: string | undefined
+) {
+  const preset = workspaceRolePresets[member.role]
+  const joinedAt = new Date(Number(member.created_at)).toISOString()
+  return {
+    id: `workspace:${member.id}`,
+    userId: member.id,
+    isOwner: member.id === ownerId,
+    email: member.email,
+    name: member.name,
+    state: "active" as GrantRow["state"],
+    revision: 0,
+    scope: {
+      relayId,
+      resourceId: relayId,
+      resourceType: "relay",
+    } as AccessGrantScope,
+    fromWorkspace: true,
+    inherited: true,
+    selections: [] as Array<PermissionSelection>,
+    presetIds: [] as Array<string>,
+    builtinKeys: [preset],
+    permissions: expandPermissionSelections(
+      builtinPresetSelections(preset, "relay"),
+      "relay"
+    ),
+    invitationId: null as string | null,
+    invitationUrl: null as string | null,
+    invitationExpiresAt: null as string | null,
+    createdAt: joinedAt,
+    updatedAt: joinedAt,
+  }
+}
+
 export const getResourceAccess = createServerFn({ method: "GET" })
   .validator(
     resourceScopeSchema.extend({
@@ -1183,6 +1224,25 @@ export const getResourceAccess = createServerFn({ method: "GET" })
               ...scopePeople.values,
               ...(peopleSearch ? [peopleSearch, peopleSearch] : []),
               data.offset,
+            ]
+          )
+        : [[]]
+    // Whoever holds it through the workspace its Relay belongs to, ahead of
+    // everyone given access of their own.
+    const [members] =
+      canReadPeople && data.includePeople && data.offset === 0
+        ? await databasePool.query<
+            Array<UserRow & { created_at: number; role: WorkspaceRole }>
+          >(
+            `SELECT u.id, u.email, u.name, m.role, m.created_at
+               FROM ${databaseTable("workspace_member")} m
+               JOIN ${databaseTable("relay")} r ON r.workspace_id = m.workspace_id
+               JOIN ${databaseTable("user")} u ON u.id = m.user_id
+              WHERE r.id = ? AND m.state = 'active'${peopleSearch ? " AND (u.email LIKE ? OR u.name LIKE ?)" : ""}
+              ORDER BY m.role, u.name, u.id`,
+            [
+              data.relayId,
+              ...(peopleSearch ? [peopleSearch, peopleSearch] : []),
             ]
           )
         : [[]]
@@ -1251,73 +1311,83 @@ export const getResourceAccess = createServerFn({ method: "GET" })
         ? "platform-admin"
         : grants.some((g) => g.source === "owner")
           ? "owner"
-          : "access",
+          : grants.some((g) => g.source === "workspace")
+            ? "workspace"
+            : "access",
       canInvite: permissions.includes("access.invite"),
       canManage: permissions.includes("access.manage"),
       canCreatePreset: permissions.includes("preset.create"),
       canManagePresets: permissions.includes("preset.manage"),
       isPlatformAdmin: admin,
       hasMore: people.length > 100,
-      people: people.slice(0, 100).map((person) => {
-        const selections: Array<PermissionSelection> = selected.flatMap((s) =>
-          s.access_id === person.id
-            ? [{ kind: s.selection_kind, key: s.selection_key }]
-            : []
-        )
-        const assignments = assigned.filter((a) => a.access_id === person.id)
-        const presetIds = assignments.flatMap((a) =>
-          a.preset_id ? [a.preset_id] : []
-        )
-        const builtinKeys = assignments.flatMap((a) =>
-          a.builtin_key ? [a.builtin_key] : []
-        )
-        const assignedPresetIds = new Set(presetIds)
-        const expanded = [
-          ...selections,
-          ...presetSelections.flatMap((s) =>
-            assignedPresetIds.has(s.preset_id)
-              ? [{ kind: s.selection_kind, key: s.selection_key }]
-              : []
-          ),
-          ...builtinKeys.flatMap((key) =>
-            builtinPresetSelections(key, person.resource_type)
-          ),
-        ]
-        const invitation = attempts.find(
-          (attempt) => attempt.access_id === person.id
-        )
-        const inherited =
-          person.resource_type === "relay" && data.resourceType !== "relay"
-        return {
-          id: person.id,
-          userId: person.user_id,
-          isOwner: person.user_id === owners[0]?.id,
-          email: person.email,
-          name: person.name,
-          state: person.state,
-          revision: Number(person.revision),
-          scope: scopeFromRow(person),
-          inherited,
-          selections,
-          presetIds,
-          builtinKeys,
-          permissions: expandPermissionSelections(
-            deduplicatePermissionSelections(expanded),
-            person.resource_type
-          ),
-          invitationId: invitation?.id ?? null,
-          // A link that lets the invited person set up their account, for
-          // someone who could have invited them here. A bare ID link only
-          // works once they can sign in.
-          invitationUrl:
-            invitation && canInvite && !inherited
-              ? invitationShareUrl(invitation.id)
-              : null,
-          invitationExpiresAt: iso(invitation?.expires_at ?? null),
-          createdAt: new Date(person.created_at).toISOString(),
-          updatedAt: new Date(person.updated_at).toISOString(),
-        }
-      }),
+      people: members
+        .map((member) => memberPerson(member, data.relayId, owners[0]?.id))
+        .concat(
+          people.slice(0, 100).map((person) => {
+            const selections: Array<PermissionSelection> = selected.flatMap(
+              (s) =>
+                s.access_id === person.id
+                  ? [{ kind: s.selection_kind, key: s.selection_key }]
+                  : []
+            )
+            const assignments = assigned.filter(
+              (a) => a.access_id === person.id
+            )
+            const presetIds = assignments.flatMap((a) =>
+              a.preset_id ? [a.preset_id] : []
+            )
+            const builtinKeys = assignments.flatMap((a) =>
+              a.builtin_key ? [a.builtin_key] : []
+            )
+            const assignedPresetIds = new Set(presetIds)
+            const expanded = [
+              ...selections,
+              ...presetSelections.flatMap((s) =>
+                assignedPresetIds.has(s.preset_id)
+                  ? [{ kind: s.selection_kind, key: s.selection_key }]
+                  : []
+              ),
+              ...builtinKeys.flatMap((key) =>
+                builtinPresetSelections(key, person.resource_type)
+              ),
+            ]
+            const invitation = attempts.find(
+              (attempt) => attempt.access_id === person.id
+            )
+            const inherited =
+              person.resource_type === "relay" && data.resourceType !== "relay"
+            return {
+              id: person.id,
+              userId: person.user_id,
+              isOwner: person.user_id === owners[0]?.id,
+              email: person.email,
+              name: person.name,
+              state: person.state,
+              revision: Number(person.revision),
+              scope: scopeFromRow(person),
+              fromWorkspace: false,
+              inherited,
+              selections,
+              presetIds,
+              builtinKeys,
+              permissions: expandPermissionSelections(
+                deduplicatePermissionSelections(expanded),
+                person.resource_type
+              ),
+              invitationId: invitation?.id ?? null,
+              // A link that lets the invited person set up their account, for
+              // someone who could have invited them here. A bare ID link only
+              // works once they can sign in.
+              invitationUrl:
+                invitation && canInvite && !inherited
+                  ? invitationShareUrl(invitation.id)
+                  : null,
+              invitationExpiresAt: iso(invitation?.expires_at ?? null),
+              createdAt: new Date(person.created_at).toISOString(),
+              updatedAt: new Date(person.updated_at).toISOString(),
+            }
+          })
+        ),
       presets: presets.map((preset) => ({
         id: preset.id,
         name: preset.name,

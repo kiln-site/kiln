@@ -418,9 +418,11 @@ function PersonPermissionsDialog({
         <PermissionDialogContent
           title={`${person.name} permissions`}
           description={
-            person.inherited
-              ? "These permissions are inherited from the Relay."
-              : "Effective permissions from this assignment and its linked presets."
+            person.fromWorkspace
+              ? "These permissions follow their role in this Relay's workspace."
+              : person.inherited
+                ? "These permissions are inherited from the Relay."
+                : "Effective permissions from this assignment and its linked presets."
           }
           footer={
             <Button
@@ -711,9 +713,11 @@ function personStatus(person: Person) {
       ? person.invitationId
         ? "Pending invitation"
         : "Invitation ended"
-      : person.inherited
-        ? "From Relay"
-        : "Active"
+      : person.fromWorkspace
+        ? "From workspace"
+        : person.inherited
+          ? "From Relay"
+          : "Active"
 }
 /**
  * A person's own entries. Relay access seen from one of its resources is shown

@@ -102,6 +102,7 @@ const holdsSomething = `(${hasCredential}
   OR COALESCE(u.role, 'user') IN ('admin', 'relay_creator')
   OR EXISTS (SELECT 1 FROM ${databaseTable("invitation")} i WHERE i.user_id = u.id AND ${openInvitation("i")})
   OR EXISTS (SELECT 1 FROM ${databaseTable("access_grant")} g WHERE g.user_id = u.id AND g.state <> 'revoked')
+  OR EXISTS (SELECT 1 FROM ${databaseTable("workspace_member")} m WHERE m.user_id = u.id)
   OR EXISTS (SELECT 1 FROM ${databaseTable("instance")} s WHERE s.owner_id = u.id)
   OR EXISTS (SELECT 1 FROM ${databaseTable("database")} d WHERE d.owner_id = u.id)
   OR EXISTS (SELECT 1 FROM ${databaseTable("app")} a WHERE a.owner_id = u.id)
@@ -314,6 +315,8 @@ export interface UserAccess {
     resourceName: string
     relayName: string
   }>
+  /** The workspaces they're in or invited to, which removing them leaves. */
+  workspaceIds: Array<string>
   /** Unanswered platform invitations, which removing them cancels. */
   platformInvitationIds: Array<string>
 }
@@ -419,6 +422,12 @@ export async function getUserAccessHandler(
       WHERE a.owner_id = ?`,
     [userId, userId, userId, userId]
   )
+  const [workspaces] = await databasePool.query<
+    Array<RowDataPacket & { workspace_id: string }>
+  >(
+    `SELECT workspace_id FROM ${databaseTable("workspace_member")} WHERE user_id = ? ORDER BY workspace_id`,
+    [userId]
+  )
   const holdings = await userHoldings([userId])
   return {
     user: serializeUser(row, holdings.get(userId)),
@@ -462,6 +471,7 @@ export async function getUserAccessHandler(
       resourceName: resource.name,
       relayName: resource.relay_name,
     })),
+    workspaceIds: workspaces.map((row) => row.workspace_id),
     platformInvitationIds: invitations.flatMap((invitation) =>
       invitation.access_type === "scoped" ? [] : [invitation.id]
     ),

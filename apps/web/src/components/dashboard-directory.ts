@@ -32,7 +32,7 @@ import {
   accessibleInfrastructureDestinations,
   automationDestinations,
   backupDestinations,
-  settingsDestinations,
+  shownSettingsDestinations,
   homeDestinations,
   kilnDestinations,
   canAccessActivity,
@@ -201,7 +201,7 @@ export function recentPages(
   if (canAccessAutomations(access)) group("Automations", automationDestinations)
   if (canAccessBackups(access)) group("Backups", backupDestinations)
   if (canAccessMonitoring(access)) group("Monitoring", monitoringDestinations)
-  group("Settings", settingsDestinations)
+  group("Settings", shownSettingsDestinations(access))
   if (canAccessActivity(access))
     group("", [{ icon: Activity, label: "Activity", to: "/activity" }])
   if (access.canManageAccess)

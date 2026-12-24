@@ -29,7 +29,7 @@ import {
   canAccessBackups,
   monitoringDestinations,
   serverDestinationHref,
-  settingsDestinations,
+  shownSettingsDestinations,
   type NavigationAccessCapabilities,
   type NavigationDestination,
 } from "@/lib/navigation-destinations"
@@ -178,7 +178,7 @@ export function RouteCommandDialog({
           ) : null}
           <RouteGroup
             heading="Settings"
-            routes={settingsDestinations}
+            routes={shownSettingsDestinations(capabilities)}
             onSelect={navigateToRoute}
           />
           {infrastructureRoutes.length > 0 ? (

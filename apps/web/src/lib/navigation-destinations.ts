@@ -2,6 +2,7 @@ import type { ComponentType } from "react"
 import {
   Activity,
   Bell,
+  Building2,
   CalendarDays,
   CircleUserRound,
   CloudCog,
@@ -89,7 +90,9 @@ export interface NavigationAccessCapabilities {
   }>
   canAdministerKiln: boolean
   isPlatformAdmin: boolean
-  isRelayCreator: boolean
+  canAddRelays: boolean
+  /** Whether this Kiln has any workspace besides its own. */
+  usesWorkspaces: boolean
 }
 
 // Tabs render in this order, with a divider wherever `group` changes.
@@ -294,12 +297,27 @@ export const settingsDestinations = [
     to: "/settings/account",
   },
   {
+    icon: Building2,
+    keywords: ["settings", "team", "members", "plan", "limits"],
+    label: "Workspaces",
+    to: "/settings/workspaces",
+  },
+  {
     icon: CreditCard,
     keywords: ["settings", "plan", "subscription"],
     label: "Billing",
     to: "/settings/billing",
   },
 ] as const satisfies ReadonlyArray<NavigationDestination>
+
+/** Settings, without workspaces while this Kiln has only its own. */
+export function shownSettingsDestinations({
+  usesWorkspaces,
+}: Pick<NavigationAccessCapabilities, "usesWorkspaces">) {
+  return settingsDestinations.filter(
+    ({ to }) => usesWorkspaces || to !== "/settings/workspaces"
+  )
+}
 
 export type ServerDestinationId =
   | "console"
@@ -801,6 +819,12 @@ export const adminPages = [
     keywords: ["access", "invitations"],
   },
   {
+    icon: Building2,
+    label: "Workspaces",
+    to: "/kiln/workspaces",
+    keywords: ["plans", "limits", "quotas", "provisioning", "customers"],
+  },
+  {
     icon: ShieldAlert,
     label: "Security",
     to: "/kiln/security",
@@ -1042,7 +1066,7 @@ export function canAccessMonitoring(
 ): boolean {
   return (
     capabilities.isPlatformAdmin ||
-    capabilities.isRelayCreator ||
+    capabilities.canAddRelays ||
     capabilities.grants.length > 0
   )
 }
@@ -1092,10 +1116,10 @@ function hasScopedPermission(
 ): boolean {
   if (capabilities.isPlatformAdmin) return true
   const allowedResourceTypes = resourceTypes ? new Set(resourceTypes) : null
-  // A Relay Creator owns every Relay they pair, with every Relay permission.
-  // Show that workspace from the start instead of after the first pairing.
+  // Whoever adds a Relay holds every permission on it. Show what it brings
+  // from the start instead of after the first pairing.
   if (
-    capabilities.isRelayCreator &&
+    capabilities.canAddRelays &&
     (!allowedResourceTypes || allowedResourceTypes.has("relay")) &&
     accessPermissionSupported(permission, "relay")
   ) {

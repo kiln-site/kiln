@@ -68,7 +68,8 @@ accepts the invitation. Either link works:
   carries a separate share key for viewers with `access.invite` there.
   Whoever opens a shared link first sets up that email's Kiln account, with
   any other invitations waiting for it, so it's as sensitive as a password
-  setup link.
+  setup link. It doesn't work for an account that already has a
+  [workspace](workspaces.md#people), unless an administrator made it.
 
 The link sets up the account once. Afterwards the account has a password and
 the link only leads to sign-in. A person whose account already has a password
@@ -176,12 +177,17 @@ Relays whose App managers you'd trust with it.
 ## Permissions
 
 An account's authority on a resource is the union of everything that applies
-to it. Nothing subtracts from it: there are no deny rules.
+to it. There are no deny rules. The one thing that subtracts from it is the
+state of the [workspace](workspaces.md#allowances) a Relay belongs to: a
+read-only one leaves reading, backing up and removing its Relays, and a locked
+one leaves nothing, except to platform administrators.
 
 - **Platform administrator**: everything, everywhere. Showing Kiln's
   recovery code again, after its first showing, also takes a fresh
   two-factor code; see [Recovery](self-hosting.md#saving-it-from-hearth).
 - **Ownership**: see [Ownership](#ownership).
+- **Workspace role**: applies to every Relay in the
+  [workspace](workspaces.md#people), and to everything on them.
 - **Relay grant**: applies to the Relay and to every game server, database,
   and App on it, including ones added later. Kiln never writes per-child rows
   for it.
@@ -319,7 +325,9 @@ invitations, and drops their platform role; the account itself stays.
 Platform authority comes from the role, `admin` or `relay_creator`, shown as
 Kiln Admin and Relay Creator. No grant, collection, or preset carries it,
 and a resource's `all` never does. Relay creators can pair Relays and add
-Brick catalogs and custom Bricks. Only platform administrators can manage
+Brick catalogs and custom Bricks. Their first Relay makes them a
+[workspace](workspaces.md) without limits. Anyone else pairs Relays by owning
+or administering a workspace with room. Only platform administrators can manage
 accounts (status, verification, claims, platform roles, platform
 invitations), accept invitations for others, update Hearth, reach Kiln's own
 services, schedule Kiln's backups, and use the remaining platform permissions

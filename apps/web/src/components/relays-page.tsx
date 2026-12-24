@@ -1306,11 +1306,6 @@ function relayProxyMode(value: FormDataEntryValue | null) {
   return "none"
 }
 
-function selectCanAddRelay(capabilities: {
-  isPlatformAdmin: boolean
-  user: { role: string | null }
-}): boolean {
-  return (
-    capabilities.isPlatformAdmin || capabilities.user.role === "relay_creator"
-  )
+function selectCanAddRelay(capabilities: { canAddRelays: boolean }): boolean {
+  return capabilities.canAddRelays
 }

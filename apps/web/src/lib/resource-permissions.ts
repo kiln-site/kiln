@@ -17,6 +17,11 @@ import {
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { selectRelayIds, type RelaySelection } from "@/lib/relay-selection"
 import { databaseTable } from "@/lib/database-config"
+import {
+  permissionsUnderStatus,
+  type WorkspaceRole,
+  type WorkspaceStatus,
+} from "@/lib/workspaces"
 
 export interface ResourceScope {
   relayId: string
@@ -32,7 +37,7 @@ export interface AccessGrantScope extends ResourceScope {
 export interface ResolvedAccessGrant extends ResourceScope {
   id: string
   permissions: Array<AccessPermission>
-  source: "access" | "owner"
+  source: "access" | "owner" | "workspace"
 }
 
 interface GrantRow extends RowDataPacket {
@@ -41,6 +46,21 @@ interface GrantRow extends RowDataPacket {
   resource_type: PermissionScopeType
   resource_id: string
   engine: string | null
+  workspace_status: WorkspaceStatus | null
+}
+
+interface HeldRow extends GrantRow {
+  /** Their role in the Relay's workspace; null for what they own. */
+  role: WorkspaceRole | null
+}
+
+// What each workspace role holds on the workspace's Relays, and so on all
+// that runs there.
+export const workspaceRolePresets: Record<WorkspaceRole, string> = {
+  administrator: "kiln.administrator",
+  observer: "kiln.observer",
+  operator: "kiln.operator",
+  owner: "kiln.administrator",
 }
 
 interface SelectionRow extends RowDataPacket {
@@ -85,8 +105,11 @@ export const loadResourceGrantsEffect = Effect.fn("access.resolveGrants")(
     ]
     const filter = `g.user_id = ? AND g.state = 'active'${selection ? ` AND ${selection.where("g.relay_id")}` : ""}${scope ? (scope.resourceType === "relay" ? " AND g.resource_type = 'relay'" : " AND (g.resource_type = 'relay' OR (g.resource_type = ? AND g.resource_id = ?))") : ""}`
     const rows = yield* query<GrantRow>(
-      `SELECT g.id, g.relay_id, g.resource_type, g.resource_id, d.engine
+      `SELECT g.id, g.relay_id, g.resource_type, g.resource_id, d.engine,
+              w.status AS workspace_status
          FROM ${databaseTable("access_grant")} g
+         LEFT JOIN ${databaseTable("relay")} r ON r.id = g.relay_id
+         LEFT JOIN ${databaseTable("workspace")} w ON w.id = r.workspace_id
          LEFT JOIN ${databaseTable("database")} d ON g.resource_type = 'database' AND d.relay_id = g.relay_id AND d.database_id = g.resource_id
          WHERE ${filter}`,
       values
@@ -129,20 +152,25 @@ export const loadResourceGrantsEffect = Effect.fn("access.resolveGrants")(
       }
       byAccess.set(row.access_id, selected)
     }
-    const grants: Array<ResolvedAccessGrant> = rows.map((row) => ({
-      id: row.id,
-      relayId: row.relay_id,
-      resourceId: row.resource_id,
-      resourceType: row.resource_type,
-      permissions: expandResourceGrantPermissions(
-        row,
-        byAccess.get(row.id) ?? []
-      ),
-      source: "access",
-    }))
+    // A locked workspace leaves nothing, not even that its Relays are there.
+    const reached = (row: GrantRow) => row.workspace_status !== "locked"
+    const grants: Array<ResolvedAccessGrant> = rows
+      .filter(reached)
+      .map((row) => ({
+        id: row.id,
+        relayId: row.relay_id,
+        resourceId: row.resource_id,
+        resourceType: row.resource_type,
+        permissions: permissionsUnderStatus(
+          expandResourceGrantPermissions(row, byAccess.get(row.id) ?? []),
+          row.workspace_status
+        ),
+        source: "access",
+      }))
     // Ownership is authority in its own right, independent of invitations and
     // presets. Relays are owned by their creator; game servers, databases and
-    // apps by owner_id.
+    // apps by owner_id. So is a role in the workspace a Relay belongs to,
+    // which is read with them.
     const relayFilter = selection ? ` AND ${selection.where("relay_id")}` : ""
     const owned = (resourceType: PermissionScopeType) => [
       userId,
@@ -151,34 +179,54 @@ export const loadResourceGrantsEffect = Effect.fn("access.resolveGrants")(
         ? [scope.resourceType === resourceType ? scope.resourceId : ""]
         : []),
     ]
-    const ownerRows = yield* query<GrantRow>(
-      `SELECT id, id AS relay_id, 'relay' AS resource_type, id AS resource_id, NULL AS engine
+    const heldRows = yield* query<HeldRow>(
+      `SELECT held.*, w.status AS workspace_status FROM (
+       SELECT id, id AS relay_id, 'relay' AS resource_type, id AS resource_id, NULL AS engine, NULL AS role
          FROM ${databaseTable("relay")} WHERE created_by = ?${selection ? ` AND ${selection.where("id")}` : ""}
        UNION ALL
-       SELECT instance_id AS id, relay_id, 'instance', instance_id, NULL
+       SELECT instance_id AS id, relay_id, 'instance', instance_id, NULL, NULL
          FROM ${databaseTable("instance")} WHERE owner_id = ?${relayFilter}${scope ? " AND instance_id = ?" : ""}
        UNION ALL
-       SELECT database_id AS id, relay_id, 'database', database_id, engine
+       SELECT database_id AS id, relay_id, 'database', database_id, engine, NULL
          FROM ${databaseTable("database")} WHERE owner_id = ?${relayFilter}${scope ? " AND database_id = ?" : ""}
        UNION ALL
-       SELECT app_id AS id, relay_id, 'app', app_id, NULL
-         FROM ${databaseTable("app")} WHERE owner_id = ?${relayFilter}${scope ? " AND app_id = ?" : ""}`,
+       SELECT app_id AS id, relay_id, 'app', app_id, NULL, NULL
+         FROM ${databaseTable("app")} WHERE owner_id = ?${relayFilter}${scope ? " AND app_id = ?" : ""}
+       UNION ALL
+       SELECT relay.id, relay.id, 'relay', relay.id, NULL, member.role
+         FROM ${databaseTable("workspace_member")} member
+         JOIN ${databaseTable("relay")} relay ON relay.workspace_id = member.workspace_id
+        WHERE member.user_id = ? AND member.state = 'active'${selection ? ` AND ${selection.where("relay.id")}` : ""}
+       ) held
+       LEFT JOIN ${databaseTable("relay")} r ON r.id = held.relay_id
+       LEFT JOIN ${databaseTable("workspace")} w ON w.id = r.workspace_id`,
       [
         userId,
         ...ids,
         ...owned("instance"),
         ...owned("database"),
         ...owned("app"),
+        userId,
+        ...ids,
       ]
     )
-    for (const row of ownerRows) {
+    for (const row of heldRows.filter(reached)) {
+      const source = row.role ? "workspace" : "owner"
       grants.push({
-        id: `owner:${row.resource_type}:${row.resource_id}`,
+        id: `${source}:${row.resource_type}:${row.resource_id}`,
         relayId: row.relay_id,
         resourceId: row.resource_id,
         resourceType: row.resource_type,
-        permissions: ownerPermissions(row),
-        source: "owner",
+        permissions: permissionsUnderStatus(
+          row.role
+            ? expandResourceGrantPermissions(
+                row,
+                builtinPresetSelections(workspaceRolePresets[row.role], "relay")
+              )
+            : ownerPermissions(row),
+          row.workspace_status
+        ),
+        source,
       })
     }
     return grants

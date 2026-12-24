@@ -9,7 +9,12 @@ import {
 } from "@/lib/account-claims"
 import { invitationLinkKey } from "@/lib/invitation-link-key"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRows, insertUser, selectRows } from "@/test/seed"
+import {
+  insertRows,
+  insertUser,
+  insertWorkspace,
+  selectRows,
+} from "@/test/seed"
 
 // Better Auth only supplies the password hasher here.
 vi.mock("@/lib/auth", () => ({
@@ -107,6 +112,24 @@ describeMysql("links that set up an account", () => {
           yield* Effect.flip(redeem(key))
         }
         expect(yield* passwords).toEqual([])
+      })
+    )
+
+    it.effect("don't give a workspace to whoever else invited its owner", () =>
+      Effect.gen(function* () {
+        for (const [invitedBy, purpose, works] of [
+          ["someone", "share", false],
+          ["someone", "email", true],
+          ["admin", "share", true],
+        ] as const) {
+          yield* seedInvitation({ invited_by: invitedBy })
+          yield* insertUser("someone")
+          yield* insertWorkspace([{ role: "owner", userId: "recipient" }])
+          yield* Effect.ignore(redeem(invitationLinkKey(invitationId, purpose)))
+          expect((yield* passwords).length, `${invitedBy} ${purpose}`).toBe(
+            works ? 1 : 0
+          )
+        }
       })
     )
 

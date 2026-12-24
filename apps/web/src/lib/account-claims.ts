@@ -1,9 +1,9 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 
 import { Clock, Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
-import { Database, type DatabaseTransaction } from "@/effect/database"
+import { Database } from "@/effect/database"
 import { isDeadlock } from "@/effect/database-deadlocks"
 import { AccountClaimEmail } from "@/emails/account-claim-email"
 import { sendEmail } from "@/effect/email"
@@ -15,6 +15,13 @@ import {
 } from "@/lib/account-policy"
 import { auth } from "@/lib/auth"
 import { accountReturnPath } from "@/lib/account-return-path"
+import {
+  hasCredentials,
+  insertSetupToken,
+  requireTrustedSetup,
+  setupTokenHash as tokenHash,
+  setupUrl,
+} from "@/lib/account-setup-links"
 import { advanceSubjectAcrossEnabledRelaysEffect } from "@/lib/authorization-revision"
 import { databaseTable } from "@/lib/database-config"
 import { parseDisplayName } from "@/lib/display-name"
@@ -81,14 +88,15 @@ export async function previewAccountClaim(token: string) {
         [tokenHash(token)]
       )
       const claim = rows[0]
+      if (!claim) return null
+      // Opened again since, it leads to signing in.
+      if (claim.hasCredential) return { email: claim.email, ready: true }
       if (
-        !claim ||
         claim.consumed_at ||
-        claim.expires_at <= (yield* Clock.currentTimeMillis) ||
-        claim.hasCredential
+        claim.expires_at <= (yield* Clock.currentTimeMillis)
       )
         return null
-      return { email: claim.email }
+      return { email: claim.email, ready: false }
     })
   )
 }
@@ -147,11 +155,8 @@ async function issueClaim(input: {
   email?: string
   developmentBypass?: boolean
 }) {
-  const token = randomBytes(32).toString("hex")
-  const id = randomUUID()
   const now = Date.now()
-  const expiresAt = now + CLAIM_LIFETIME_MS
-  const subject = await runAppEffect(
+  const issued = await runAppEffect(
     "account.claim.issue",
     Effect.gen(function* () {
       const database = yield* Database
@@ -203,44 +208,24 @@ async function issueClaim(input: {
             `UPDATE ${databaseTable("account_claim")} SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL`,
             [now, user.id]
           )
-          yield* transaction.execute(
-            `INSERT INTO ${databaseTable("account_claim")} (id, user_id, token_hash, proof_method, created_by, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [
-              id,
-              user.id,
-              tokenHash(token),
-              input.method,
-              input.actorId,
-              expiresAt,
-              now,
-            ]
-          )
-          yield* transaction.execute(
-            `INSERT INTO ${databaseTable("auth_audit")} (user_id, event, metadata, created_at) VALUES (?, 'account.claim.issued', ?, ?)`,
-            [
-              user.id,
-              JSON.stringify({
-                actorId: input.actorId,
-                claimId: id,
-                method: input.method,
-              }),
-              now,
-            ]
-          )
-          return user
+          const link = yield* insertSetupToken(transaction, {
+            actorId: input.actorId,
+            lifetimeMs: CLAIM_LIFETIME_MS,
+            method: input.method,
+            userId: user.id,
+          })
+          return { ...link, email: user.email }
         })
       )
     }).pipe(retryDeadlock)
   )
-  if (!subject) return null
-  const url = new URL("/claim", kilnPublicUrl())
-  url.searchParams.set("token", token)
+  if (!issued) return null
   return {
-    id,
-    token,
-    email: subject.email,
-    claimUrl: url.toString(),
-    expiresAt: new Date(expiresAt).toISOString(),
+    id: issued.id,
+    token: issued.token,
+    email: issued.email,
+    claimUrl: setupUrl(issued.token),
+    expiresAt: new Date(issued.expiresAt).toISOString(),
   }
 }
 
@@ -318,6 +303,11 @@ export async function redeemAccountClaim(input: {
                 new Error("This account claim is invalid or expired")
               )
             }
+            if (claim.proof_method === "manual")
+              yield* requireTrustedSetup(transaction, {
+                userId: user.id,
+                vouchedBy: claim.created_by,
+              })
             yield* transaction.execute(
               `INSERT INTO ${databaseTable("account")} (id, accountId, providerId, userId, password, createdAt, updatedAt)
          VALUES (?, ?, 'credential', ?, ?, ?, ?)`,
@@ -486,6 +476,11 @@ export async function redeemInvitedAccount(input: {
                   "This account is already set up. Sign in to accept the invitation."
                 )
               )
+            if (lookup.proof === "manual")
+              yield* requireTrustedSetup(transaction, {
+                userId: user.id,
+                vouchedBy: invitation.invited_by,
+              })
             const nowDate = new Date(now)
             yield* transaction.execute(
               `INSERT INTO ${databaseTable("account")} (id, accountId, providerId, userId, password, createdAt, updatedAt)
@@ -543,25 +538,4 @@ export async function redeemInvitedAccount(input: {
     userIds: [result.userId],
   })
   return { email: result.email }
-}
-
-// A locking read, so it sees a credential another transaction committed
-// after this one's snapshot was taken, rather than setting up the account
-// twice.
-function hasCredentials(transaction: DatabaseTransaction, userId: string) {
-  return Effect.all([
-    transaction.queryRows<RowDataPacket>(
-      `SELECT id FROM ${databaseTable("account")} WHERE userId = ? LIMIT 1 LOCK IN SHARE MODE`,
-      [userId]
-    ),
-    transaction.queryRows<RowDataPacket>(
-      `SELECT id FROM ${databaseTable("passkey")} WHERE userId = ? LIMIT 1 LOCK IN SHARE MODE`,
-      [userId]
-    ),
-  ]).pipe(
-    Effect.map(([accounts, passkeys]) => accounts.length + passkeys.length > 0)
-  )
-}
-function tokenHash(token: string) {
-  return createHash("sha256").update(token).digest("hex")
 }

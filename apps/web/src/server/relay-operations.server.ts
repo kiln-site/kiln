@@ -13,7 +13,12 @@ import {
   stageRevision,
   type RestoreGuard,
 } from "@/lib/configuration-revisions.server"
+import { PermissionDeniedError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
+import {
+  managesAnyWorkspaceEffect,
+  requireWorkspaceForRelay,
+} from "@/effect/workspaces"
 import { isPlatformAdmin, isRelayCreator } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
@@ -56,14 +61,31 @@ export const confirmRelayJoinSchema = relayJoinIdSchema.extend({
   name: z.string().trim().max(120).nullable(),
   // On when left out. A Relay Hearth already has keeps what it has.
   uptimeChecks: z.boolean().optional(),
+  // The first of theirs with room when left out.
+  workspaceId: z.uuid().optional(),
 })
+
+/**
+ * Whether someone may add Relays: to a workspace they manage, or as an
+ * administrator or Relay Creator. Which workspace has room for one is
+ * decided as it's added.
+ */
+export const mayAddRelaysEffect = (user: AuthenticatedUser) =>
+  isPlatformAdmin(user) || isRelayCreator(user)
+    ? Effect.succeed(true)
+    : managesAnyWorkspaceEffect(user.id)
 
 // The person an operation runs for, who may add Relays.
 export const relayCreator = (user: AuthenticatedUser | null) =>
   signedIn(user).pipe(
-    Effect.filterOrFail(
-      (person) => isPlatformAdmin(person) || isRelayCreator(person),
-      () => new Error("Relay creator or platform administrator access required")
+    Effect.tap((person) =>
+      Effect.flatMap(mayAddRelaysEffect(person), (may) =>
+        may
+          ? Effect.void
+          : new PermissionDeniedError({
+              message: "You need a workspace of your own to add a Relay.",
+            })
+      )
     )
   )
 
@@ -169,6 +191,7 @@ export const confirmRelayJoinOperation = operation<
       const join = yield* relayJoinViewEffect(person.id, input.joinId)
       const existing = join.announcement?.existingRelay
       if (existing) yield* relayAdministration(person, existing.id)
+      else yield* requireWorkspaceForRelay(person, input.workspaceId)
       return {
         relayId: join.announcement?.relayFingerprint ?? null,
         user: person,
@@ -187,6 +210,7 @@ export const confirmRelayJoinOperation = operation<
           name: input.name,
           uptimeChecks: input.uptimeChecks ?? true,
           userId: user.id,
+          workspaceId: input.workspaceId ?? null,
         })
       )
     ),

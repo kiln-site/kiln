@@ -1,0 +1,947 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto"
+
+import type { RowDataPacket } from "mysql2/promise"
+import { Clock, Effect } from "effect"
+
+import { Database, type DatabaseTransaction } from "@/effect/database"
+import { retryDeadlocks } from "@/effect/database-deadlocks"
+import {
+  InvalidRequestError,
+  PermissionDeniedError,
+  ResourceNotFoundError,
+  StateConflictError,
+} from "@/effect/errors"
+import {
+  advancePeople,
+  allowanceTable,
+  insertWorkspace,
+  installationWorkspaceId,
+  lockWorkspaceRow,
+  memberTable,
+  planTable,
+  selfServePlan,
+  settleWorkspace,
+  startedOwnWorkspace,
+  workspaceRelayIds,
+  workspaceTable,
+  type AccessTouched,
+  type WorkspaceRow,
+} from "@/effect/workspaces"
+import { isPlatformAdmin } from "@/lib/access-control"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import {
+  hasCredentials,
+  insertSetupToken,
+  type SetupProof,
+} from "@/lib/account-setup-links"
+import { databaseTable } from "@/lib/database-config"
+import { displayNameFromEmail } from "@/lib/display-name"
+import {
+  managesWorkspace,
+  type AddAllowance,
+  type CreateWorkspace,
+  type SavePlan,
+  type WorkspaceRole,
+} from "@/lib/workspaces"
+
+// What changes workspaces (docs/workspaces.md). Each runs in one transaction
+// that holds the workspace, and answers whose access it touched, so that open
+// pages and Relays are told once it's saved.
+
+/** What a change to a workspace touched. */
+export interface WorkspaceChange extends AccessTouched {
+  /** Everyone in it, and whoever just left. */
+  readonly members: ReadonlyArray<string>
+}
+
+const untouched: AccessTouched = { people: [], relayIds: [] }
+
+const merged = (...touched: ReadonlyArray<AccessTouched>): AccessTouched => ({
+  people: [...new Set(touched.flatMap(({ people }) => people))],
+  relayIds: [...new Set(touched.flatMap(({ relayIds }) => relayIds))],
+})
+
+const inTransaction = <A, E, R>(
+  name: string,
+  run: (tx: DatabaseTransaction) => Effect.Effect<A, E, R>
+) =>
+  Effect.flatMap(Effect.service(Database), (database) =>
+    database.transaction(name, run).pipe(retryDeadlocks)
+  )
+
+const memberIds = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  id: string
+) {
+  const rows = yield* tx.queryRows<RowDataPacket & { user_id: string }>(
+    `SELECT user_id FROM ${memberTable()} WHERE workspace_id = ?`,
+    [id]
+  )
+  return rows.map((row) => row.user_id)
+})
+
+interface MemberRow extends RowDataPacket {
+  invited_by: string | null
+  role: WorkspaceRole
+  state: "active" | "invited"
+  user_id: string
+}
+
+const memberRow = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  id: string,
+  userId: string
+) {
+  const [row] = yield* tx.queryRows<MemberRow>(
+    `SELECT user_id, role, state, invited_by FROM ${memberTable()}
+      WHERE workspace_id = ? AND user_id = ? FOR UPDATE`,
+    [id, userId]
+  )
+  return row ?? null
+})
+
+const noSuchMember = () =>
+  new ResourceNotFoundError({
+    message: "They aren't in this workspace.",
+    resource: "workspace-member",
+  })
+
+const canChangeOwners = (
+  actor: AuthenticatedUser,
+  role: WorkspaceRole | null
+) => isPlatformAdmin(actor) || role === "owner"
+
+/** Holds a workspace for someone who may change its people and name. */
+const manage = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  id: string,
+  actor: AuthenticatedUser
+) {
+  const workspace = yield* lockWorkspaceRow(tx, id)
+  const member = yield* memberRow(tx, id, actor.id)
+  const role = member?.state === "active" ? member.role : null
+  if (!isPlatformAdmin(actor)) {
+    // Someone outside it isn't told it's there.
+    if (!role)
+      return yield* new ResourceNotFoundError({
+        message: "Workspace not found",
+        resource: "workspace",
+      })
+    if (!managesWorkspace(role))
+      return yield* new PermissionDeniedError({
+        message: "Only a workspace's owners and administrators can do this.",
+      })
+    if (workspace.status === "locked")
+      return yield* new PermissionDeniedError({
+        message: "This workspace is locked.",
+      })
+  }
+  return { role, workspace }
+})
+
+/** Refuses to leave a workspace with nobody who owns it. */
+const keepAnOwner = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  workspace: WorkspaceRow,
+  leaving: string
+) {
+  // The installation's is run by whoever administers the platform.
+  if (workspace.installation) return
+  const others = yield* tx.queryRows(
+    `SELECT 1 FROM ${memberTable()}
+      WHERE workspace_id = ? AND role = 'owner' AND state = 'active'
+        AND user_id <> ? LIMIT 1`,
+    [workspace.id, leaving]
+  )
+  if (!others.length)
+    return yield* new StateConflictError({
+      message: "A workspace needs an owner. Make someone else one first.",
+    })
+})
+
+/** The account at an address, made to be claimed when there's none. */
+const accountAt = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  email: string,
+  name?: string
+) {
+  const now = new Date(yield* Clock.currentTimeMillis)
+  yield* tx.execute(
+    `INSERT INTO ${databaseTable("user")}
+       (id, email, name, emailVerified, role, status, statusChangedAt, createdAt, updatedAt)
+     VALUES (?, ?, ?, FALSE, 'user', 'enabled', ?, ?, ?)
+     ON DUPLICATE KEY UPDATE id = id`,
+    [randomUUID(), email, name ?? displayNameFromEmail(email), now, now, now]
+  )
+  const [row] = yield* tx.queryRows<
+    RowDataPacket & { id: string; name: string }
+  >(`SELECT id, name FROM ${databaseTable("user")} WHERE email = ?`, [email])
+  if (!row) return yield* Effect.die("The account wasn't made")
+  return row
+})
+
+const setupLifetimeMs = 7 * 24 * 60 * 60 * 1_000
+
+/** A token that sets up a new person's account, or null when it's set up. */
+const setupTokenFor = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  userId: string,
+  actor: AuthenticatedUser,
+  method: SetupProof
+) {
+  if (yield* hasCredentials(tx, userId)) return null
+  const { token } = yield* insertSetupToken(tx, {
+    actorId: actor.id,
+    lifetimeMs: setupLifetimeMs,
+    method,
+    userId,
+  })
+  return token
+})
+
+/**
+ * Makes a workspace: for whoever an administrator names, on a plan or
+ * without limits, or the caller's own on the plan anyone may start, which
+ * each person may once.
+ */
+export const createWorkspaceEffect = Effect.fn("workspaces.create")(
+  (
+    id: string,
+    actor: AuthenticatedUser,
+    input: CreateWorkspace,
+    method: SetupProof
+  ) =>
+    inTransaction("workspaces.create", (tx) =>
+      Effect.gen(function* () {
+        const { provision } = input
+        if (provision) {
+          if (!isPlatformAdmin(actor))
+            return yield* new PermissionDeniedError({
+              message: "Platform administrator required",
+            })
+          if (provision.planId) yield* planExists(tx, provision.planId)
+          const owner = yield* accountAt(tx, provision.ownerEmail)
+          yield* insertWorkspace(tx, {
+            allowance: { planId: provision.planId },
+            createdBy: actor.id,
+            id,
+            name: input.name,
+            ownerId: owner.id,
+          })
+          return {
+            ...untouched,
+            members: [owner.id],
+            setupToken: yield* setupTokenFor(tx, owner.id, actor, method),
+          }
+        }
+        // Held, so two asked for at once don't both start one.
+        yield* tx.queryRows(
+          `SELECT id FROM ${databaseTable("user")} WHERE id = ? FOR UPDATE`,
+          [actor.id]
+        )
+        const planId = yield* selfServePlan(tx.queryRows)
+        if (!planId)
+          return yield* new PermissionDeniedError({
+            message: "Workspaces are set up by whoever runs this Kiln.",
+          })
+        if (yield* startedOwnWorkspace(tx.queryRows, actor.id))
+          return yield* new StateConflictError({
+            message: "You already started a workspace.",
+          })
+        yield* insertWorkspace(tx, {
+          allowance: { planId },
+          createdBy: actor.id,
+          id,
+          name: input.name,
+          ownerId: actor.id,
+        })
+        return { ...untouched, members: [actor.id], setupToken: null }
+      })
+    )
+)
+
+export const renameWorkspaceEffect = Effect.fn("workspaces.rename")(
+  (id: string, actor: AuthenticatedUser, name: string) =>
+    inTransaction("workspaces.rename", (tx) =>
+      Effect.gen(function* () {
+        yield* manage(tx, id, actor)
+        yield* tx.execute(
+          `UPDATE ${workspaceTable()} SET name = ? WHERE id = ?`,
+          [name, id]
+        )
+        return { ...untouched, members: yield* memberIds(tx, id) }
+      })
+    )
+)
+
+/** Deletes an empty workspace. Its Relays are removed or moved first. */
+export const deleteWorkspaceEffect = Effect.fn("workspaces.delete")(
+  (id: string, actor: AuthenticatedUser) =>
+    inTransaction("workspaces.delete", (tx) =>
+      Effect.gen(function* () {
+        const { role, workspace } = yield* manage(tx, id, actor)
+        if (!canChangeOwners(actor, role))
+          return yield* new PermissionDeniedError({
+            message: "Only an owner can delete a workspace.",
+          })
+        if (workspace.installation)
+          return yield* new StateConflictError({
+            message: "This Kiln's own workspace can't be deleted.",
+          })
+        // A connector's would come back, or leave someone paying for nothing.
+        const [managed] = yield* tx.queryRows(
+          `SELECT 1 FROM ${allowanceTable()}
+            WHERE workspace_id = ? AND status = 'active'
+              AND external_ref IS NOT NULL LIMIT 1`,
+          [id]
+        )
+        if (managed)
+          return yield* new StateConflictError({
+            message: "Cancel this workspace's plan before deleting it.",
+          })
+        if ((yield* workspaceRelayIds(tx, id)).length)
+          return yield* new StateConflictError({
+            message: "Remove this workspace's Relays before deleting it.",
+          })
+        const members = yield* memberIds(tx, id)
+        yield* tx.execute(`DELETE FROM ${workspaceTable()} WHERE id = ?`, [id])
+        return { ...untouched, members }
+      })
+    )
+)
+
+/** Invites someone, who is in it once they accept. */
+export const inviteMemberEffect = Effect.fn("workspaces.invite")(
+  (
+    id: string,
+    actor: AuthenticatedUser,
+    input: { readonly email: string; readonly role: WorkspaceRole },
+    method: SetupProof
+  ) =>
+    inTransaction("workspaces.invite", (tx) =>
+      Effect.gen(function* () {
+        const { role, workspace } = yield* manage(tx, id, actor)
+        if (input.role === "owner" && !canChangeOwners(actor, role))
+          return yield* new PermissionDeniedError({
+            message: "Only an owner can make someone an owner.",
+          })
+        const person = yield* accountAt(tx, input.email)
+        if (yield* memberRow(tx, id, person.id))
+          return yield* new StateConflictError({
+            message: "They're already in this workspace, or invited to it.",
+          })
+        yield* tx.execute(
+          `INSERT INTO ${memberTable()}
+             (workspace_id, user_id, role, state, invited_by, created_at)
+           VALUES (?, ?, ?, 'invited', ?, ?)`,
+          [id, person.id, input.role, actor.id, yield* Clock.currentTimeMillis]
+        )
+        return {
+          ...untouched,
+          members: yield* memberIds(tx, id),
+          setupToken: yield* setupTokenFor(tx, person.id, actor, method),
+          workspaceName: workspace.name,
+        }
+      })
+    )
+)
+
+/** Accepts or declines the caller's own invitation. */
+export const answerInvitationEffect = Effect.fn("workspaces.answer")(
+  (id: string, actor: AuthenticatedUser, accept: boolean) =>
+    inTransaction("workspaces.answer", (tx) =>
+      Effect.gen(function* () {
+        yield* lockWorkspaceRow(tx, id)
+        const member = yield* memberRow(tx, id, actor.id)
+        if (member?.state !== "invited")
+          return yield* new ResourceNotFoundError({
+            message: "This invitation is no longer open.",
+            resource: "workspace-invitation",
+          })
+        const members = yield* memberIds(tx, id)
+        if (!accept) {
+          yield* dropMember(tx, id, actor.id)
+          return { ...untouched, members }
+        }
+        yield* tx.execute(
+          `UPDATE ${memberTable()} SET state = 'active'
+            WHERE workspace_id = ? AND user_id = ?`,
+          [id, actor.id]
+        )
+        const relayIds = yield* workspaceRelayIds(tx, id)
+        yield* advancePeople(tx, [actor.id], relayIds)
+        return { members, people: [actor.id], relayIds }
+      })
+    )
+)
+
+const dropMember = (tx: DatabaseTransaction, id: string, userId: string) =>
+  tx.execute(
+    `DELETE FROM ${memberTable()} WHERE workspace_id = ? AND user_id = ?`,
+    [id, userId]
+  )
+
+/**
+ * Who takes over what someone leaving a workspace owned there: its
+ * longest-standing other owner, or an administrator of the platform for the
+ * installation's.
+ */
+const heirOf = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  id: string,
+  leaving: string
+) {
+  const [heir] = yield* tx.queryRows<RowDataPacket & { id: string }>(
+    `SELECT person.id FROM ${databaseTable("user")} person
+       LEFT JOIN ${memberTable()} member
+         ON member.user_id = person.id AND member.workspace_id = ?
+        AND member.role = 'owner' AND member.state = 'active'
+      WHERE person.id <> ? AND person.status = 'enabled'
+        AND (member.user_id IS NOT NULL OR person.role = 'admin')
+      ORDER BY member.user_id IS NULL, member.created_at, person.createdAt,
+               person.id
+      LIMIT 1`,
+    [id, leaving]
+  )
+  if (!heir)
+    return yield* new StateConflictError({
+      message: "Nobody is left to take over what they own here.",
+    })
+  return heir.id
+})
+
+// Owning a Relay, or something on one, is authority of its own, so it can't
+// stay with someone who no longer has the workspace's. Never left empty: a
+// game server without an owner is claimed again by whoever its Relay says
+// made it.
+const handOver = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  input: {
+    readonly everything: boolean
+    readonly from: string
+    readonly relayIds: ReadonlyArray<string>
+    readonly workspaceId: string
+  }
+) {
+  const { from, relayIds } = input
+  if (!relayIds.length) return []
+  const on = `IN (${relayIds.map(() => "?").join(", ")})`
+  const owned = [
+    ["relay", "created_by", "id", ""],
+    ...(input.everything
+      ? [
+          ["instance", "owner_id", "relay_id", ", owner_provisional = 0"],
+          ["database", "owner_id", "relay_id", ""],
+          ["app", "owner_id", "relay_id", ""],
+        ]
+      : []),
+  ] as Array<[string, string, string, string]>
+  const holding = yield* Effect.forEach(owned, ([table, owner, relay]) =>
+    tx.queryRows(
+      `SELECT 1 FROM ${databaseTable(table)} WHERE ${owner} = ? AND ${relay} ${on} LIMIT 1`,
+      [from, ...relayIds]
+    )
+  )
+  if (!holding.some((rows) => rows.length)) return []
+  const heir = yield* heirOf(tx, input.workspaceId, from)
+  yield* Effect.forEach(
+    owned,
+    ([table, owner, relay, also]) =>
+      tx.execute(
+        `UPDATE ${databaseTable(table)} SET ${owner} = ?${also}
+          WHERE ${owner} = ? AND ${relay} ${on}`,
+        [heir, from, ...relayIds]
+      ),
+    { discard: true }
+  )
+  return [heir]
+})
+
+/**
+ * Changes what someone does in a workspace. Someone who no longer manages it
+ * hands over the Relays they added, which they'd otherwise still hold whole.
+ */
+export const changeMemberEffect = Effect.fn("workspaces.member.change")(
+  (
+    id: string,
+    actor: AuthenticatedUser,
+    input: { readonly role: WorkspaceRole; readonly userId: string }
+  ) =>
+    inTransaction("workspaces.member.change", (tx) =>
+      Effect.gen(function* () {
+        const { role, workspace } = yield* manage(tx, id, actor)
+        const member = yield* memberRow(tx, id, input.userId)
+        if (!member) return yield* noSuchMember()
+        if (
+          (member.role === "owner" || input.role === "owner") &&
+          !canChangeOwners(actor, role)
+        )
+          return yield* new PermissionDeniedError({
+            message: "Only an owner can change who owns a workspace.",
+          })
+        const active = member.state === "active"
+        if (active && member.role === "owner" && input.role !== "owner")
+          yield* keepAnOwner(tx, workspace, input.userId)
+        yield* tx.execute(
+          `UPDATE ${memberTable()} SET role = ?
+            WHERE workspace_id = ? AND user_id = ?`,
+          [input.role, id, input.userId]
+        )
+        const members = yield* memberIds(tx, id)
+        if (!active) return { ...untouched, members }
+        const relayIds = yield* workspaceRelayIds(tx, id)
+        const heirs = managesWorkspace(input.role)
+          ? []
+          : yield* handOver(tx, {
+              everything: false,
+              from: input.userId,
+              relayIds,
+              workspaceId: id,
+            })
+        const people = [input.userId, ...heirs]
+        yield* advancePeople(tx, people, relayIds)
+        return { members, people, relayIds }
+      })
+    )
+)
+
+/**
+ * Takes someone out of a workspace, or lets them leave. They keep nothing
+ * there: access they were given on its Relays goes too, and what they own
+ * on them passes to an owner.
+ */
+export const removeMemberEffect = Effect.fn("workspaces.member.remove")(
+  (id: string, actor: AuthenticatedUser, userId: string) =>
+    inTransaction("workspaces.member.remove", (tx) =>
+      Effect.gen(function* () {
+        const leaving = actor.id === userId
+        // Anyone may leave, whatever they may do here.
+        const { role, workspace } = leaving
+          ? { role: null, workspace: yield* lockWorkspaceRow(tx, id) }
+          : yield* manage(tx, id, actor)
+        const member = yield* memberRow(tx, id, userId)
+        if (!member) return yield* noSuchMember()
+        if (
+          member.role === "owner" &&
+          !leaving &&
+          !canChangeOwners(actor, role)
+        )
+          return yield* new PermissionDeniedError({
+            message: "Only an owner can remove an owner.",
+          })
+        const members = yield* memberIds(tx, id)
+        if (member.state === "invited") {
+          yield* dropMember(tx, id, userId)
+          // The link that came with it no longer sets up their account.
+          yield* tx.execute(
+            `UPDATE ${databaseTable("account_claim")} SET consumed_at = ?
+              WHERE user_id = ? AND created_by = ? AND consumed_at IS NULL`,
+            [yield* Clock.currentTimeMillis, userId, member.invited_by ?? ""]
+          )
+          return { ...untouched, members }
+        }
+        if (member.role === "owner") yield* keepAnOwner(tx, workspace, userId)
+        yield* dropMember(tx, id, userId)
+        const relayIds = yield* workspaceRelayIds(tx, id)
+        if (!relayIds.length) return { ...untouched, members }
+        const on = `relay_id IN (${relayIds.map(() => "?").join(", ")})`
+        const now = yield* Clock.currentTimeMillis
+        yield* tx.execute(
+          `UPDATE ${databaseTable("invitation")}
+              SET revoked_at = ?, cancelled_at = ?, cancelled_by = ?
+            WHERE user_id = ? AND ${on} AND accepted_at IS NULL
+              AND declined_at IS NULL AND revoked_at IS NULL`,
+          [now, now, actor.id, userId, ...relayIds]
+        )
+        yield* tx.execute(
+          `UPDATE ${databaseTable("access_grant")}
+              SET state = 'revoked', revision = revision + 1, updated_at = ?
+            WHERE user_id = ? AND ${on} AND state <> 'revoked'`,
+          [now, userId, ...relayIds]
+        )
+        const heirs = yield* handOver(tx, {
+          everything: true,
+          from: userId,
+          relayIds,
+          workspaceId: id,
+        })
+        const people = [userId, ...heirs]
+        yield* advancePeople(tx, people, relayIds)
+        return { members, people, relayIds }
+      })
+    )
+)
+
+export const lockWorkspaceEffect = Effect.fn("workspaces.lock")(
+  (id: string, locked: boolean) =>
+    inTransaction("workspaces.lock", (tx) =>
+      Effect.gen(function* () {
+        const workspace = yield* lockWorkspaceRow(tx, id)
+        yield* refuseInstallation(workspace)
+        const touched = yield* settleWorkspace(tx, id, locked)
+        return { ...touched, members: yield* memberIds(tx, id) }
+      })
+    )
+)
+
+const refuseInstallation = (workspace: WorkspaceRow) =>
+  workspace.installation
+    ? Effect.fail(
+        new StateConflictError({
+          message: "This Kiln's own workspace has no limits.",
+        })
+      )
+    : Effect.void
+
+const planExists = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  planId: string
+) {
+  // Held, so it isn't deleted before what's on it is saved.
+  const [plan] = yield* tx.queryRows(
+    `SELECT id FROM ${planTable()} WHERE id = ? LOCK IN SHARE MODE`,
+    [planId]
+  )
+  if (!plan)
+    return yield* new ResourceNotFoundError({
+      message: "Plan not found",
+      resource: "workspace-plan",
+    })
+})
+
+export const addAllowanceEffect = Effect.fn("workspaces.allowance.add")(
+  ({ grant, workspaceId }: AddAllowance) =>
+    inTransaction("workspaces.allowance.add", (tx) =>
+      Effect.gen(function* () {
+        const workspace = yield* lockWorkspaceRow(tx, workspaceId)
+        yield* refuseInstallation(workspace)
+        if (grant.kind === "plan") yield* planExists(tx, grant.planId)
+        yield* tx.execute(
+          `INSERT INTO ${allowanceTable()}
+             (id, workspace_id, plan_id, quantity, relays,
+              backup_storage_bytes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            randomUUID(),
+            workspaceId,
+            ...(grant.kind === "plan"
+              ? [grant.planId, grant.quantity, null, null]
+              : [null, 1, grant.relays, grant.backupStorageBytes]),
+            yield* Clock.currentTimeMillis,
+          ]
+        )
+        const touched = yield* settleWorkspace(tx, workspaceId)
+        return { ...touched, members: yield* memberIds(tx, workspaceId) }
+      })
+    )
+)
+
+/** Takes back an allowance. A connector's stays until the connector ends it. */
+export const removeAllowanceEffect = Effect.fn("workspaces.allowance.remove")(
+  (input: { readonly allowanceId: string; readonly workspaceId: string }) =>
+    inTransaction("workspaces.allowance.remove", (tx) =>
+      Effect.gen(function* () {
+        const workspace = yield* lockWorkspaceRow(tx, input.workspaceId)
+        yield* refuseInstallation(workspace)
+        const [allowance] = yield* tx.queryRows<
+          RowDataPacket & { external_ref: string | null }
+        >(
+          `SELECT external_ref FROM ${allowanceTable()}
+            WHERE id = ? AND workspace_id = ? FOR UPDATE`,
+          [input.allowanceId, input.workspaceId]
+        )
+        if (!allowance)
+          return yield* new ResourceNotFoundError({
+            message: "It's already gone.",
+            resource: "workspace-allowance",
+          })
+        if (allowance.external_ref)
+          return yield* new StateConflictError({
+            message: "This is kept by a connector. End it where it's paid for.",
+          })
+        yield* tx.execute(`DELETE FROM ${allowanceTable()} WHERE id = ?`, [
+          input.allowanceId,
+        ])
+        const touched = yield* settleWorkspace(tx, input.workspaceId)
+        return {
+          ...touched,
+          members: yield* memberIds(tx, input.workspaceId),
+        }
+      })
+    )
+)
+
+// Plans change rarely and by hand, so a change to one brings every workspace
+// on it in line there and then.
+const settleOnPlan = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  planId: string
+) {
+  const rows = yield* tx.queryRows<RowDataPacket & { workspace_id: string }>(
+    `SELECT DISTINCT workspace_id FROM ${allowanceTable()}
+      WHERE plan_id = ? AND status = 'active' ORDER BY workspace_id
+      LOCK IN SHARE MODE`,
+    [planId]
+  )
+  const touched = yield* Effect.forEach(rows, (row) =>
+    settleWorkspace(tx, row.workspace_id)
+  )
+  const members = yield* Effect.forEach(rows, (row) =>
+    memberIds(tx, row.workspace_id)
+  )
+  return {
+    ...merged(...touched),
+    members: [...new Set(members.flat())],
+  } satisfies WorkspaceChange
+})
+
+/** Saves a plan. Whoever runs Kiln offers one plan people may start alone. */
+export const savePlanEffect = Effect.fn("workspacePlans.save")(
+  (id: string, input: SavePlan) =>
+    inTransaction("workspacePlans.save", (tx) =>
+      Effect.gen(function* () {
+        const [taken] = yield* tx.queryRows(
+          `SELECT 1 FROM ${planTable()} WHERE plan_key = ? AND id <> ? LIMIT 1`,
+          [input.key, id]
+        )
+        if (taken)
+          return yield* new StateConflictError({
+            message: "Another plan already has that key.",
+          })
+        if (input.selfServe)
+          yield* tx.execute(
+            `UPDATE ${planTable()} SET self_serve = 0 WHERE id <> ?`,
+            [id]
+          )
+        const limits = [
+          input.name,
+          input.relays,
+          input.backupStorageBytes,
+          input.selfServe,
+        ]
+        if (input.id) {
+          const [current] = yield* tx.queryRows<
+            RowDataPacket & { plan_key: string }
+          >(`SELECT plan_key FROM ${planTable()} WHERE id = ? FOR UPDATE`, [id])
+          if (!current)
+            return yield* new ResourceNotFoundError({
+              message: "Plan not found",
+              resource: "workspace-plan",
+            })
+          // Connectors name plans by their key.
+          if (current.plan_key !== input.key)
+            return yield* new InvalidRequestError({
+              message: "A plan's key can't change.",
+            })
+          yield* tx.execute(
+            `UPDATE ${planTable()}
+                SET name = ?, relays = ?, backup_storage_bytes = ?, self_serve = ?
+              WHERE id = ?`,
+            [...limits, id]
+          )
+        } else {
+          yield* tx.execute(
+            `INSERT INTO ${planTable()}
+               (id, plan_key, name, relays, backup_storage_bytes, self_serve,
+                created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [id, input.key, ...limits, yield* Clock.currentTimeMillis]
+          )
+        }
+        return yield* settleOnPlan(tx, id)
+      })
+    )
+)
+
+export const deletePlanEffect = Effect.fn("workspacePlans.delete")(
+  (id: string) =>
+    inTransaction("workspacePlans.delete", (tx) =>
+      Effect.gen(function* () {
+        yield* tx.queryRows(
+          `SELECT id FROM ${planTable()} WHERE id = ? FOR UPDATE`,
+          [id]
+        )
+        const [used] = yield* tx.queryRows(
+          `SELECT 1 FROM ${allowanceTable()}
+            WHERE plan_id = ? AND status = 'active' LIMIT 1`,
+          [id]
+        )
+        if (used)
+          return yield* new StateConflictError({
+            message: "Workspaces are on this plan. Move them off it first.",
+          })
+        // Those that ended are history without it.
+        yield* tx.execute(`DELETE FROM ${allowanceTable()} WHERE plan_id = ?`, [
+          id,
+        ])
+        yield* tx.execute(`DELETE FROM ${planTable()} WHERE id = ?`, [id])
+      })
+    )
+)
+
+const tokenHash = (token: string) =>
+  createHash("sha256").update(token).digest("hex")
+
+/** Makes a token for a connector, which is shown this once. */
+export const createProvisioningTokenEffect = Effect.fn(
+  "provisioningTokens.create"
+)(function* (id: string, actorId: string, name: string) {
+  const database = yield* Database
+  const token = `kiln_prov_${randomBytes(32).toString("base64url")}`
+  yield* database.execute(
+    "provisioningTokens.create",
+    `INSERT INTO ${databaseTable("provisioning_token")}
+       (id, name, token_hash, created_by, created_at) VALUES (?, ?, ?, ?, ?)`,
+    [id, name, tokenHash(token), actorId, yield* Clock.currentTimeMillis]
+  )
+  return { token }
+})
+
+export const deleteProvisioningTokenEffect = Effect.fn(
+  "provisioningTokens.delete"
+)(function* (id: string) {
+  const database = yield* Database
+  yield* database.execute(
+    "provisioningTokens.delete",
+    `DELETE FROM ${databaseTable("provisioning_token")} WHERE id = ?`,
+    [id]
+  )
+})
+
+// Often enough to see whether a token is used, without a write for each use.
+const usedEveryMs = 60_000
+
+/** The token a connector sent, or null when Hearth has no such token. */
+export const findProvisioningTokenEffect = Effect.fn("provisioningTokens.find")(
+  function* (token: string) {
+    const database = yield* Database
+    const [row] = yield* database.queryRows<
+      RowDataPacket & { id: string; last_used_at: number | string | null }
+    >(
+      "provisioningTokens.find",
+      `SELECT id, last_used_at FROM ${databaseTable("provisioning_token")}
+        WHERE token_hash = ?`,
+      [tokenHash(token)]
+    )
+    if (!row) return null
+    const now = yield* Clock.currentTimeMillis
+    if (now - Number(row.last_used_at ?? 0) > usedEveryMs)
+      yield* database.execute(
+        "provisioningTokens.used",
+        `UPDATE ${databaseTable("provisioning_token")} SET last_used_at = ? WHERE id = ?`,
+        [now, row.id]
+      )
+    return { id: row.id }
+  }
+)
+
+/** A workspace as a connector names it, made for its owner the first time. */
+export const provisionWorkspaceEffect = Effect.fn("workspaces.provision")(
+  (
+    id: string,
+    input: {
+      readonly email: string
+      readonly name?: string
+      readonly ref: string
+    }
+  ) =>
+    inTransaction("workspaces.provision", (tx) =>
+      Effect.gen(function* () {
+        const [known] = yield* tx.queryRows<WorkspaceRow>(
+          `SELECT * FROM ${workspaceTable()} WHERE external_ref = ? FOR UPDATE`,
+          [input.ref]
+        )
+        // Its people and name are its owner's to change from then on.
+        if (known)
+          return {
+            ...untouched,
+            created: false,
+            id: known.id,
+            members: yield* memberIds(tx, known.id),
+          }
+        const owner = yield* accountAt(tx, input.email)
+        yield* insertWorkspace(tx, {
+          createdBy: null,
+          externalRef: input.ref,
+          id,
+          name: input.name ?? `${owner.name.slice(0, 60)}'s workspace`,
+          ownerId: owner.id,
+        })
+        return { ...untouched, created: true, id, members: [owner.id] }
+      })
+    )
+)
+
+export interface ProvisionedAllowance {
+  readonly manageUrl: string | null
+  readonly plan: string
+  readonly quantity: number
+  readonly ref: string
+  readonly status: "active" | "ended"
+  readonly workspaceId: string
+}
+
+/**
+ * Makes an allowance what the connector says it is now: its plan, how many,
+ * whether it still stands, and whose it is. Saying it again changes nothing,
+ * so a connector may repeat itself, and a plan someone passes on moves to
+ * their workspace.
+ */
+export const provisionAllowanceEffect = Effect.fn(
+  "workspaces.allowance.provision"
+)((input: ProvisionedAllowance) =>
+  inTransaction("workspaces.allowance.provision", (tx) =>
+    Effect.gen(function* () {
+      const [plan] = yield* tx.queryRows<RowDataPacket & { id: string }>(
+        `SELECT id FROM ${planTable()} WHERE plan_key = ? LOCK IN SHARE MODE`,
+        [input.plan]
+      )
+      if (!plan)
+        return yield* new InvalidRequestError({
+          message: `There is no plan "${input.plan}".`,
+        })
+      const [known] = yield* tx.queryRows<
+        RowDataPacket & { workspace_id: string }
+      >(`SELECT workspace_id FROM ${allowanceTable()} WHERE external_ref = ?`, [
+        input.ref,
+      ])
+      const workspaceIds = [
+        ...new Set([input.workspaceId, ...(known ? [known.workspace_id] : [])]),
+      ].sort()
+      if (input.workspaceId === (yield* installationWorkspaceId(tx.queryRows)))
+        return yield* new InvalidRequestError({
+          message: "This Kiln's own workspace has no limits.",
+        })
+      for (const id of workspaceIds) yield* lockWorkspaceRow(tx, id)
+      yield* tx.execute(
+        `INSERT INTO ${allowanceTable()}
+           (id, workspace_id, external_ref, plan_id, quantity, status,
+            manage_url, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE workspace_id = VALUES(workspace_id),
+           plan_id = VALUES(plan_id), quantity = VALUES(quantity),
+           status = VALUES(status), manage_url = VALUES(manage_url)`,
+        [
+          randomUUID(),
+          input.workspaceId,
+          input.ref,
+          plan.id,
+          input.quantity,
+          input.status,
+          input.manageUrl,
+          yield* Clock.currentTimeMillis,
+        ]
+      )
+      const touched = yield* Effect.forEach(workspaceIds, (id) =>
+        settleWorkspace(tx, id)
+      )
+      const members = yield* Effect.forEach(workspaceIds, (id) =>
+        memberIds(tx, id)
+      )
+      return {
+        ...merged(...touched),
+        members: [...new Set(members.flat())],
+      } satisfies WorkspaceChange
+    })
+  )
+)

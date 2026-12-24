@@ -12,14 +12,10 @@ const AddRelayDialog = React.lazy(async () => ({
 }))
 
 function selectAwaitingFirstRelay(capabilities: {
-  isPlatformAdmin: boolean
-  isRelayCreator: boolean
+  canAddRelays: boolean
   relayConfigured: boolean
 }): boolean {
-  return (
-    !capabilities.relayConfigured &&
-    (capabilities.isPlatformAdmin || capabilities.isRelayCreator)
-  )
+  return !capabilities.relayConfigured && capabilities.canAddRelays
 }
 
 /** Whether this person can pair a Relay and has none yet. */

@@ -63,6 +63,39 @@ export const insertRelay = (id: string, row: Row = {}) =>
     ...row,
   })
 
+/** A workspace without limits, with its members' roles and states. */
+export const insertWorkspace = Effect.fnUntraced(function* (
+  members: ReadonlyArray<{
+    readonly role: "owner" | "administrator" | "operator" | "observer"
+    readonly state?: "active" | "invited"
+    readonly userId: string
+  }>
+) {
+  const id = randomUUID()
+  yield* insertRows("workspace", {
+    id,
+    name: "Workspace",
+    status_changed_at: seededAt,
+    created_at: seededAt,
+  })
+  yield* insertRows("workspace_allowance", {
+    id: randomUUID(),
+    workspace_id: id,
+    created_at: seededAt,
+  })
+  yield* insertRows(
+    "workspace_member",
+    members.map(({ role, state = "active", userId }) => ({
+      workspace_id: id,
+      user_id: userId,
+      role,
+      state,
+      created_at: seededAt,
+    }))
+  )
+  return id
+})
+
 export const insertInstance = (
   relayId: string,
   instanceId: string,

@@ -21,6 +21,13 @@ import { resourceOwnerQuery } from "@/lib/resource-owners"
 import { canReadSchedule } from "@/lib/schedule-permissions"
 import { systemOwner } from "@/lib/system-schedules"
 
+// Who is in the workspace a Relay belongs to.
+const relayMembersSql = () =>
+  `SELECT member.user_id FROM ${databaseTable("workspace_member")} member
+     JOIN ${databaseTable("relay")} relay
+       ON relay.workspace_id = member.workspace_id
+    WHERE relay.id = ? AND member.state = 'active'`
+
 /**
  * Everyone enabled who holds `permission` in `scope`: admins, and anyone
  * whose grants or ownership of the resource or its Relay give it to them,
@@ -46,6 +53,7 @@ export const resourceAudienceEffect = Effect.fn("resources.audience")(
               WHERE state = 'active' AND relay_id = ?
                 AND (resource_type = 'relay'
                   OR (resource_type = ? AND resource_id = ?))
+             UNION ${relayMembersSql()}
              UNION ${relayOwner.sql}${
                owner
                  ? `
@@ -59,6 +67,7 @@ export const resourceAudienceEffect = Effect.fn("resources.audience")(
           scope.relayId,
           scope.resourceType,
           scope.resourceId,
+          scope.relayId,
           ...relayOwner.values,
           ...(owner?.values ?? []),
         ]
@@ -215,11 +224,13 @@ const resourceRelationsEffect = Effect.fnUntraced(function* (
         WHERE state = 'active' AND relay_id = ?
           AND (resource_type = 'relay'
             OR (resource_type = ? AND resource_id = ?))
+        UNION ${relayMembersSql()}
         UNION ${relayOwner.sql}`,
       [
         scope.relayId,
         scope.resourceType,
         scope.resourceId,
+        scope.relayId,
         ...relayOwner.values,
       ]
     ),

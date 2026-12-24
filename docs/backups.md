@@ -279,7 +279,8 @@ A destination's ID is 12 hexadecimal characters from the
 says what kind of storage it is (`kind`; `s3` is the only kind so far).
 An owner ID of `null` makes a destination platform-wide; otherwise only that
 user can select it (`backupDestinationUse` is the one rule for who may send
-a backup where). Destination removal is blocked while cataloged artifacts
+a backup where). What a [workspace](workspaces.md#allowances) keeps on
+platform-wide ones can be limited. Destination removal is blocked while cataloged artifacts
 still depend on it.
 
 A full backup can go to several destinations at once: its task writes the

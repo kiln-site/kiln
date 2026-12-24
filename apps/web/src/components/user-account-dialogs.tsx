@@ -20,6 +20,7 @@ import {
   updateResourceAccess,
 } from "@/server/resource-access"
 import { revokeAllSessions } from "@/server/sessions"
+import { removeWorkspaceMember } from "@/server/workspaces"
 import { getUserAccess, setUserStatus, type ManagedUser } from "@/server/users"
 
 // The confirmations a person's account changes take, from the Users table's
@@ -53,6 +54,9 @@ export function RemoveUserDialog({
         throw new Error(
           `${user.name} owns resources now. Transfer them before removing.`
         )
+      // First, since one they alone own refuses.
+      for (const workspaceId of access.workspaceIds)
+        await removeWorkspaceMember({ data: { userId: user.id, workspaceId } })
       for (const grant of access.grants)
         await updateResourceAccess({
           data: {
@@ -95,7 +99,7 @@ export function RemoveUserDialog({
           <DialogDescription>
             {pending
               ? "Their invitations are cancelled and they're taken off this list. You can invite them again later."
-              : "They lose access to every Relay, game server, and database, and their platform role and open invitations are removed. Their account stays, so they can still sign in; disable it to stop that."}
+              : "They lose access to every Relay, game server, and database, leave their workspaces, and their platform role and open invitations are removed. Their account stays, so they can still sign in; disable it to stop that."}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

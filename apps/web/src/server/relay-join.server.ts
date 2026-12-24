@@ -49,6 +49,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import { z } from "zod"
 
 import { Database } from "@/effect/database"
+import { ResourceNotFoundError, StateConflictError } from "@/effect/errors"
 import { loadedKilnInstallationId } from "@/effect/installation"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { forkAppWorker } from "@/effect/runtime"
@@ -181,6 +182,8 @@ interface RelayJoinIntent {
   readonly targetInstallationId: string | null
   // Missing from a join confirmed before Kiln asked, which means on.
   readonly uptimeChecks?: boolean
+  // The workspace it goes to; the first with room without one.
+  readonly workspaceId?: string | null
 }
 
 interface ObservedInstallation {
@@ -255,6 +258,7 @@ export interface RelayJoinView {
     readonly installation: "keep" | "use"
     readonly name: string | null
     readonly uptimeChecks: boolean
+    readonly workspaceId: string | null
   } | null
   // The installation the Relay reported after it paired, when it isn't
   // what was reviewed.
@@ -364,6 +368,7 @@ const joinView = Effect.fn("relayJoin.view")(function* (row: RelayJoinRow) {
           installation: intent.installation,
           name: intent.name,
           uptimeChecks: intent.uptimeChecks ?? true,
+          workspaceId: intent.workspaceId ?? null,
         }
       : null,
     observedInstallation:
@@ -867,6 +872,7 @@ export const confirmRelayJoinEffect = Effect.fn("relayJoin.confirm")(
     readonly name: string | null
     readonly uptimeChecks: boolean
     readonly userId: string
+    readonly workspaceId: string | null
   }) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
@@ -914,7 +920,8 @@ export const confirmRelayJoinEffect = Effect.fn("relayJoin.confirm")(
             if (
               intent?.installation !== input.installation ||
               intent.name !== name ||
-              (intent.uptimeChecks ?? true) !== input.uptimeChecks
+              (intent.uptimeChecks ?? true) !== input.uptimeChecks ||
+              (intent.workspaceId ?? null) !== input.workspaceId
             ) {
               return yield* Effect.fail(
                 new RelayJoinFailure(
@@ -987,6 +994,7 @@ export const confirmRelayJoinEffect = Effect.fn("relayJoin.confirm")(
             targetInstallationId:
               input.installation === "use" ? hearthInstallationId : null,
             uptimeChecks: input.uptimeChecks,
+            workspaceId: input.workspaceId,
           }
           yield* transaction
             .execute(
@@ -1315,7 +1323,16 @@ const pairJoinedRelay = Effect.fn("relayJoin.pair")(function* (
     sendInstallationId: false,
     uptimeChecks: intent.uptimeChecks,
     useTls: true,
-  })
+    workspaceId: intent.workspaceId ?? null,
+  }).pipe(
+    // Its workspace filled up meanwhile, which is for them to sort out.
+    Effect.mapError((error) =>
+      Schema.is(StateConflictError)(error) ||
+      Schema.is(ResourceNotFoundError)(error)
+        ? new RelayJoinFailure(error.message)
+        : error
+    )
+  )
   if (existing) {
     const { closeRelayConnection } = yield* promiseEffect(
       () => import("@/lib/relay-connection")
