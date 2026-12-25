@@ -115,7 +115,7 @@ export const AccountSwitcherSection = React.memo(
     const atLimit = signedIn.length >= maximumBrowserAccounts
 
     return (
-      <div className="grid gap-0.5">
+      <div className="flex min-h-0 flex-col gap-0.5">
         {!accounts.data && accounts.isError ? (
           <div className="flex items-center gap-2.5 px-2 py-2">
             <AccountAvatar name={user.name} userId={user.id} />
@@ -134,9 +134,10 @@ export const AccountSwitcherSection = React.memo(
             Loading accounts
           </div>
         ) : null}
-        {/* Half of an eighth row shows there's more to scroll to. The padding
-            keeps focus rings from being cut off at the edges. */}
-        <div className="-m-0.5 grid max-h-86 gap-0.5 overflow-y-auto p-0.5">
+        {/* Half of an eighth row shows there's more to scroll to, and a short
+            screen shows fewer. The padding keeps focus rings from being cut
+            off at the edges. */}
+        <div className="-m-0.5 grid max-h-86 min-h-0 gap-0.5 overflow-y-auto p-0.5">
           {accounts.data?.map((account) => (
             <button
               key={account.userId}
@@ -192,34 +193,36 @@ export const AccountSwitcherSection = React.memo(
             </button>
           ))}
         </div>
-        {user.isDevelopmentBypass ? null : (
-          <>
-            {atLimit ? (
-              <p className="px-2 py-2 text-xs text-muted-foreground">
-                Up to {maximumBrowserAccounts} accounts can be signed in on this
-                browser.
-              </p>
-            ) : (
+        <div className="grid shrink-0 gap-0.5">
+          {user.isDevelopmentBypass ? null : (
+            <>
+              {atLimit ? (
+                <p className="px-2 py-2 text-xs text-muted-foreground">
+                  Up to {maximumBrowserAccounts} accounts can be signed in on
+                  this browser.
+                </p>
+              ) : (
+                <a
+                  href={addAccountHref}
+                  className={cn(menuRowClassName, "h-9")}
+                  onClick={onNavigate}
+                >
+                  <UserRoundPlus className="size-4" />
+                  <span>Add another account</span>
+                </a>
+              )}
               <a
-                href={addAccountHref}
+                href="/accounts"
                 className={cn(menuRowClassName, "h-9")}
                 onClick={onNavigate}
               >
-                <UserRoundPlus className="size-4" />
-                <span>Add another account</span>
+                <Users className="size-4" />
+                <span>Manage accounts</span>
               </a>
-            )}
-            <a
-              href="/accounts"
-              className={cn(menuRowClassName, "h-9")}
-              onClick={onNavigate}
-            >
-              <Users className="size-4" />
-              <span>Manage accounts</span>
-            </a>
-          </>
-        )}
-        {user.role === "admin" && <PersonalViewSwitch user={user} />}
+            </>
+          )}
+          {user.role === "admin" && <PersonalViewSwitch user={user} />}
+        </div>
       </div>
     )
   }

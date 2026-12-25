@@ -1940,6 +1940,10 @@ function AccountNavigation({
   )
 }
 
+// On a short screen the accounts scroll and the rest stays in view.
+const accountMenuClassName =
+  "flex max-h-(--radix-popover-content-available-height) w-64 flex-col p-1"
+
 function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
   const [open, setOpen] = React.useState(false)
   const prefetchAccounts = useSwitcherAccountsPrefetch()
@@ -1967,21 +1971,23 @@ function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
           aria-label="Account menu"
           side="right"
           align="end"
-          className="w-64 p-1"
+          className={accountMenuClassName}
         >
           <AccountSwitcherSection user={user} onNavigate={closeMenu} />
-          <div className="-mx-1 my-1 h-px bg-border" />
-          <NotificationsMenuItem onSelect={closeMenu} />
-          <Link
-            to="/settings/account"
-            preload="intent"
-            className="flex h-9 w-full items-center gap-2 px-2 text-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none"
-            onClick={() => setOpen(false)}
-          >
-            <Settings className="size-4" />
-            <span>Settings</span>
-          </Link>
-          <SignOutMenuItem developmentBypass={user.isDevelopmentBypass} />
+          <div className="shrink-0">
+            <div className="-mx-1 my-1 h-px bg-border" />
+            <NotificationsMenuItem onSelect={closeMenu} />
+            <Link
+              to="/settings/account"
+              preload="intent"
+              className="flex h-9 w-full items-center gap-2 px-2 text-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none"
+              onClick={() => setOpen(false)}
+            >
+              <Settings className="size-4" />
+              <span>Settings</span>
+            </Link>
+            <SignOutMenuItem developmentBypass={user.isDevelopmentBypass} />
+          </div>
         </PopoverContent>
       </Popover>
     </CollapsedNotificationsAnchor>
@@ -2019,11 +2025,13 @@ function ExpandedAccountRow({
           aria-label="Account menu"
           side="top"
           align="start"
-          className="w-64 p-1"
+          className={accountMenuClassName}
         >
           <AccountSwitcherSection user={user} onNavigate={closeMenu} />
-          <div className="-mx-1 my-1 h-px bg-border" />
-          <SignOutMenuItem developmentBypass={user.isDevelopmentBypass} />
+          <div className="shrink-0">
+            <div className="-mx-1 my-1 h-px bg-border" />
+            <SignOutMenuItem developmentBypass={user.isDevelopmentBypass} />
+          </div>
         </PopoverContent>
       </Popover>
       <SettingsIconButton tooltipHidden={isMobile} />
