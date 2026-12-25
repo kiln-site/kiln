@@ -283,7 +283,6 @@ function railScope(resource: RailResource) {
   }
 }
 
-// Shows once the owner loads, so it doesn't stand in for the platform first.
 const InfoRailOwner = React.memo(function InfoRailOwner({
   resource,
 }: {
@@ -291,14 +290,7 @@ const InfoRailOwner = React.memo(function InfoRailOwner({
 }) {
   const scope = railScope(resource)
   const { data: owner } = useQuery(resourceOwnerQueryOptions(scope))
-  if (owner === undefined) return null
-  return (
-    <OwnerCard
-      email={owner?.email ?? null}
-      name={owner?.name ?? null}
-      userId={owner?.userId ?? null}
-    />
-  )
+  return owner ? <OwnerCard workspace={owner} /> : null
 })
 
 // The Relay the instance runs on, with its ID to copy. It opens the Relay for
@@ -445,8 +437,7 @@ export function InfoRailActivityLink({
 // What has backups: an instance, or Kiln itself, kept by the Relay on its
 // host (`id` is that Relay's).
 type BackupsResource =
-  | RailResource
-  | { id: string; kind: "platform"; relayId: string }
+  RailResource | { id: string; kind: "platform"; relayId: string }
 
 // Opens the instance's backups on the Backups page, with how many it keeps.
 export function InfoRailBackupsLink({

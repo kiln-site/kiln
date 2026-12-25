@@ -16,8 +16,8 @@ import { showToast } from "@workspace/ui/components/sonner"
 
 import { transferAppOwnership } from "@/server/access"
 
-// Hands an app to someone else. They're named by email, so the owner doesn't
-// see who else can reach the Relay.
+// Puts someone else in charge of an app. They're named by email, so whoever is
+// now doesn't see who else can reach the Relay.
 export function AppTransferOwnershipDialog({
   appId,
   open,
@@ -37,7 +37,7 @@ export function AppTransferOwnershipDialog({
       await queryClient.invalidateQueries({
         queryKey: ["app-owner", relayId, appId],
       })
-      showToast({ message: "Ownership transferred", type: "success" })
+      showToast({ message: "They're in charge now", type: "success" })
       onOpenChange(false)
       setEmail("")
     },
@@ -58,16 +58,16 @@ export function AppTransferOwnershipDialog({
           }}
         >
           <DialogHeader>
-            <DialogTitle>Transfer ownership?</DialogTitle>
+            <DialogTitle>Put someone else in charge?</DialogTitle>
             <DialogDescription>
-              They become the app's owner, who can see it and its logs, delete
-              it, and hand it on. They need access to its Relay. Your remaining
-              access follows your Relay permissions. Remove Personal variable
-              grants and redeploy before transferring this App.
+              The app acts as them: they can see it and its logs, delete it, and
+              hand it on. Its workspace still owns it. They need access to its
+              Relay. You keep what your Relay permissions give you. Remove
+              Personal variable grants and redeploy first.
             </DialogDescription>
           </DialogHeader>
           <Input
-            aria-label="New owner's email"
+            aria-label="Their email"
             autoComplete="off"
             onChange={(event) => setEmail(event.target.value)}
             placeholder="person@example.com"
@@ -97,7 +97,7 @@ export function AppTransferOwnershipDialog({
               ) : (
                 <ArrowRightLeft />
               )}
-              Transfer ownership
+              Put in charge
             </Button>
           </DialogFooter>
         </form>

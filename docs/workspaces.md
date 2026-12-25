@@ -10,21 +10,50 @@ and limits on what it may use. Three questions stay apart:
 - **Staff**: who runs this Kiln, which is a
   [platform role](access-control.md#platform-roles).
 
-Every Relay is in exactly one workspace. The installation has one of its own,
-"Kiln", which holds what platform administrators add. It has no limits, and
-can't be locked or deleted.
+Every Relay is in exactly one workspace, and the workspace is what owns it.
+Tables and info pages show it as the owner of a Relay and of everything on one
+(`OwningWorkspace`, `WorkspaceIdentityCard`). Its card opens the workspace for
+people in it and for platform administrators. Each of these also has a person
+[in charge](access-control.md#ownership) of it, which is about access.
 
 Kiln → Workspaces lists every workspace for platform administrators, and only
-their own for anyone else, or for an administrator in personal view. It's in
-the sidebar for administrators outside personal view, for people who are in
-one or invited to one, and for everyone once a plan lets people start their own
-(`usesWorkspacesEffect`).
+their own for anyone else, or for an administrator in personal view. The empty
+one of someone who hasn't set up their account yet isn't listed.
 
 A workspace has a 12-character ID from the same directory as
 [instances](instance-ids.md), so it's never given to anything else.
 
-Someone who was only given access to a Relay, a game server or a database
-isn't in a workspace and doesn't need one.
+## Everyone's own
+
+Nobody is ever without a workspace. They have their own, or are in or invited
+to someone else's. Whoever has neither gets their own: when they sign up or
+are given access to something, and when they leave the last one they were in,
+decline its invitation, or it's deleted (`ensureWorkspaces`). Signing in asks
+again, in case that failed.
+
+- **Whose it is** is kept on the workspace (`home_of`). It's named after them,
+  "Sam's workspace", and follows their name until someone renames it.
+- **What it starts with** is the [plan everyone starts on](#plans), or nothing
+  when there isn't one. Each person starts on a plan once (`startedOnPlan`),
+  whatever becomes of the workspace they started it with.
+- **Platform administrators and Relay Creators** always have one, without
+  limits for as long as they have the role (`followRole`). Promoting someone
+  lifts the limits on theirs, or makes them one. When they lose the role, the
+  limits it had come back, with room for the Relays it has by then but no more.
+  A platform administrator's own workspace can't be locked.
+- **It stops being theirs** when they no longer own it. It then belongs to its
+  other owners, with the plan it started on but without what their role gave
+  it. Nobody can leave their own while it's locked.
+- **Setting one up for someone** in Kiln → Workspaces uses their own while
+  nothing is in it, and makes another beside it otherwise. A locked one, or a
+  platform administrator's or Relay Creator's, is left as it is.
+
+People can be in any number of others too. A Relay nobody added, such as the
+one Kiln was installed with, may be on Kiln's own host. So it goes to the first
+platform administrator's workspace that only administrators are in. When there
+is none, it waits in one without people, called "Kiln", which the next
+administrator who has none takes over (`workspaceForNobody`). When whoever has
+it loses the role, it moves on the same way.
 
 ## People
 
@@ -50,17 +79,17 @@ Without email, someone invited by two people needs a platform administrator's
 link.
 
 Someone who leaves or is removed keeps nothing there. Access they were given
-on its Relays is revoked, and what they own on them passes to the
-longest-standing other owner, or to a platform administrator when nobody else
-can sign in as one. Their Apps stop following a Kiln file and lose the leaver's
-Personal variables, which the new owner sets up again if they want them. An App
-that deploys on push still does, so take away push access to its repository
-too.
+on its Relays is revoked, and its longest-standing other owner takes charge of
+what they were in charge of, or a platform administrator when nobody else can
+sign in as one. Their Apps stop following a Kiln file and lose the leaver's
+Personal variables, which whoever is in charge now sets up again if they want
+them. An App that deploys on push still does, so take away push access to its
+repository too.
 
 An owner or administrator who becomes an operator or observer hands over the
-Relays they added, but keeps the rest. An owner can't leave, be removed or stop being one unless
-another owner's account is enabled. If a platform administrator disables the
-last one, they make someone else an owner.
+Relays they added, but keeps the rest. An owner can't leave, be removed or stop
+being one unless another owner's account is enabled. If a platform
+administrator disables the last one, they make someone else an owner.
 
 Invitations to a workspace are cancelled when whoever sent them is removed or
 stops managing it, and invitations to own it when they stop being an owner.
@@ -69,11 +98,11 @@ Someone who leaves by themselves keeps theirs open, so they can invite whoever
 takes over first. Access people gave others on its Relays stays until it's
 [revoked there](access-control.md#invitations).
 
-Changing a Relay's owner moves it to the new owner's workspace, unless they're
-already in the one it's in. Only an owner of the workspace it leaves, or a
-platform administrator, can move it out, and the new owner needs a workspace of
-their own with room for it. When a platform administrator moves one, room is
-made for it, unless that workspace is read-only or locked.
+Putting someone in charge of a Relay moves it to their own workspace, never to
+another they're in, unless they're already in the one it's in. Only an owner of
+the workspace it leaves, or a platform administrator, can move it out, and the
+workspace it goes to needs room for it. When a platform administrator moves
+one, room is made for it, unless that workspace is read-only or locked.
 
 Whoever manages the workspace can pair any of its Relays again, whoever added
 it, unless the workspace is read-only or locked.
@@ -85,12 +114,10 @@ Once that workspace is deleted, the same Relay can be added anywhere.
 
 ## Adding Relays
 
-A Relay Creator can always add one. When no workspace they own has room, a new
-one is made for them without a limit on Relays, unless one of theirs is
-locked. If they lose that role, it keeps the Relays it has and can't add more,
-until they have the role again (`followRelayCreator`). Limits a platform
-administrator gave it stay as they are. Anyone else needs a
-workspace with room that they own or administer.
+A Relay goes to a workspace its adder owns or administers that has room. Their
+own comes first, and with more than one they choose. Platform administrators
+and Relay Creators always have room in their own, unless a Relay Creator's is
+locked.
 
 ## Allowances
 
@@ -127,10 +154,13 @@ runs there keeps running.
 ## Plans
 
 A plan is a name for limits, kept in Kiln → Workspaces. Changing one
-changes every workspace on it there and then. One plan can be marked as the
-one anyone can start a workspace on. Each person can start one, and can't start
-another when that plan changes. A workspace set up for them, or made for their
-Relays, doesn't count.
+changes every workspace on it there and then. One plan can be marked as the one
+everyone starts on. Everyone's own workspace is then on it, on top of what it
+has, and those there already too, unless its person started on one before.
+People who are only in someone else's workspace can start their own from Kiln →
+Workspaces. A plan can be deleted once no workspace was given it. Those that
+only started on it move to the one everyone starts on now, or else lose it and
+start on the next.
 
 ## Connectors
 
@@ -180,6 +210,10 @@ between releases, and the message may not:
 | 503    | `busy`, with when to try again in `Retry-After`                             |
 
 Repeat a request that got a 500, a 503 or no answer.
+
+The first workspace a connector asks for at an address is that person's own. If
+they already have one, the connector gets that one, with a name they gave it.
+Asked for again under another name, they get another beside it.
 
 Provisioning a workspace doesn't email anyone. A new owner signs up in Hearth
 with the same address, which emails them a link to set up their account, so

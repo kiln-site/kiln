@@ -290,9 +290,7 @@ function GroupHeader({
           <span className="truncate">
             {group.brick
               ? `From ${brickName(group.brick)}`
-              : group.owner
-                ? group.owner.name
-                : "Made by hand"}
+              : group.workspaces.map(({ name }) => name).join(", ")}
           </span>
         </DialogDescription>
       </div>

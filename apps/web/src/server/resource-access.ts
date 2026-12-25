@@ -23,6 +23,9 @@ import {
   resolveInvitationNotificationsEffect,
 } from "@/effect/notifications"
 import type { DatabaseTransaction } from "@/effect/database"
+import { retryDeadlocks } from "@/effect/database-deadlocks"
+import { ensureWorkspaces } from "@/effect/own-workspaces"
+import { relayWorkspacesEffect } from "@/effect/workspaces"
 import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -308,6 +311,7 @@ async function inviteResourceAccessHandler(
           [data.email]
         )
         const recipient = users[0]!
+        yield* ensureWorkspaces(tx, [recipient.id])
         const invitations: Array<{
           id: string
           accessId: string
@@ -434,7 +438,7 @@ async function inviteResourceAccessHandler(
         }
         return { userId: recipient.id, invitations }
       })
-    )
+    ).pipe(retryDeadlocks)
   )
   committed(result.userId)
   await publishResourceAccessChange(
@@ -508,7 +512,7 @@ export const getMyInvitations = createServerFn({ method: "GET" }).handler(
           (
             await runAppEffect(
               "resourceInvitations.invitedRelays",
-              listInvitedRelaysEffect(user.id, true)
+              listInvitedRelaysEffect(user.id)
             )
           ).map((relay) => [relay.id, relay])
         )
@@ -1013,7 +1017,7 @@ async function updateResourceAccessHandler(
         if (!grant) return yield* Effect.fail(new Error("Access not found"))
         if (resource.owner_id === grant.user_id)
           return yield* Effect.fail(
-            new Error("Transfer ownership before changing the owner's access")
+            new Error("Put someone else in charge before changing their access")
           )
         if (Number(grant.revision) !== data.revision)
           return yield* Effect.fail(
@@ -1205,10 +1209,13 @@ export const getResourceAccess = createServerFn({ method: "GET" })
       await supportedScopePermissions(data, permissions)
     if (!supportedPermissions.length) throw new Error("Resource not found")
     const ownerQuery = resourceOwnerQuery(data)
-    const [owners] = await databasePool.query<Array<UserRow>>(
-      `SELECT u.id, u.name, u.email FROM (${ownerQuery.sql}) r LEFT JOIN ${databaseTable("user")} u ON u.id = r.user_id`,
-      ownerQuery.values
-    )
+    const [[owners], workspaces] = await Promise.all([
+      databasePool.query<Array<RowDataPacket & { id?: string }>>(
+        `SELECT u.id FROM (${ownerQuery.sql}) r LEFT JOIN ${databaseTable("user")} u ON u.id = r.user_id`,
+        ownerQuery.values
+      ),
+      runAppEffect("access.workspace", relayWorkspacesEffect()),
+    ])
     if (!owners.length) throw new Error("Resource not found")
     const canReadPeople = permissions.includes("access.read")
     const canInvite = permissions.includes("access.invite")
@@ -1299,17 +1306,12 @@ export const getResourceAccess = createServerFn({ method: "GET" })
       },
       permissions: supportedPermissions,
       supportedCapabilities,
-      // An owner in a read-only workspace keeps it for now.
+      // Except in a read-only workspace, where it can't change hands for now.
       canTransferOwnership:
         admin ||
         (owners[0]?.id === user.id && permissions.includes("access.manage")),
-      owner: owners[0]?.id
-        ? {
-            id: owners[0].id,
-            name: owners[0].name,
-            email: permissions.includes("access.read") ? owners[0].email : "",
-          }
-        : null,
+      /** The one that owns it. */
+      workspace: workspaces.get(data.relayId) ?? null,
       authorizationSource: admin
         ? "platform-admin"
         : grants.some((g) => g.source === "owner")

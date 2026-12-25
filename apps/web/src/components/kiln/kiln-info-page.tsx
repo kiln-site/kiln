@@ -52,7 +52,7 @@ import {
 } from "@/components/kiln/kiln-presentation"
 import { KilnUnreported } from "@/components/kiln/kiln-workspace"
 import { useRestoreKiln } from "@/components/kiln/use-restore-kiln"
-import { OwnerCard } from "@/components/owner-card"
+import { KilnOwnerCard } from "@/components/owner-card"
 import {
   RelayNodeCard,
   useRelayNodeFacts,
@@ -425,7 +425,7 @@ function KilnInfoRail({ host }: { host: KilnPlatformHost }) {
           </p>
         ) : null}
       </InfoRailGroup>
-      <OwnerCard email={null} name={null} />
+      <KilnOwnerCard />
       <InfoRailCard
         action={<InstanceFavoriteButton {...kilnFavorite} />}
         icon={<HearthMark className="size-3.5" />}

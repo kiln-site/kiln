@@ -13,10 +13,16 @@ import {
   SelectValue,
 } from "@workspace/ui/components/select"
 import { showToast } from "@workspace/ui/components/sonner"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { InfoHint } from "@/components/info-page"
 import { formatBytes } from "@/lib/format-bytes"
+import { roleLabel } from "@/lib/managed-user"
 import { queryKeys } from "@/lib/query-options"
 import {
   emailSchema,
@@ -50,7 +56,7 @@ export function useWorkspaceChange<Input = void, Output = unknown>(
     onSuccess: async (output) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.workspaces.all }),
-        // Whether they may add Relays, and whether workspaces show at all.
+        // Whether they may add Relays, and which workspaces they may open.
         queryClient.invalidateQueries({
           queryKey: queryKeys.access.capabilities,
         }),
@@ -61,6 +67,12 @@ export function useWorkspaceChange<Input = void, Output = unknown>(
     },
   })
 }
+
+/** What having no plan or limits means, to those in a workspace. */
+export const withoutLimitsLabel = ({ status, usage }: WorkspaceView) =>
+  usage.relays
+    ? `It has no plan or limits now${status === "locked" ? "" : ", so it's read-only"}.`
+    : "It can't have Relays yet. Whoever runs this Kiln decides that."
 
 /**
  * An email as someone typed it, or why it can't be used in words for its
@@ -145,6 +157,17 @@ export function allowanceDetail(allowance: WorkspaceAllowanceView) {
   const detail = limitsLabel(allowanceLimits(allowance))
   return detail === allowanceName(allowance) ? null : detail
 }
+
+/** What keeps an allowance, when it isn't changed here. */
+export const allowanceSource = (
+  { keptBy }: WorkspaceAllowanceView,
+  { own }: WorkspaceView
+) =>
+  keptBy === "role"
+    ? `Comes with being a ${roleLabel(own?.role)}`
+    : keptBy === "connector"
+      ? "Kept by a connector"
+      : null
 
 /** Where an allowance a connector keeps is changed or cancelled. */
 export function ManageAllowance({
@@ -302,4 +325,53 @@ export function FormError({ error }: { error: Error | null }) {
       {error.message}
     </p>
   ) : null
+}
+
+export const sectionClassName =
+  "overflow-hidden rounded-lg border bg-background/35"
+
+/** An icon button with a tooltip: what it does, or why it's blocked. */
+export function IconAction({
+  blocked,
+  children,
+  label,
+  tooltip,
+  onClick,
+}: {
+  /** Why it can't be used, while it can't. */
+  blocked?: string
+  children: ReactNode
+  /** For screen readers, with what it acts on. */
+  label: string
+  tooltip: string
+  onClick: () => void
+}) {
+  const button = (
+    <Button
+      aria-label={label}
+      className="text-muted-foreground"
+      disabled={blocked !== undefined}
+      size="icon-sm"
+      type="button"
+      variant="ghost"
+      onClick={onClick}
+    >
+      {children}
+    </Button>
+  )
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        {blocked === undefined ? (
+          button
+        ) : (
+          // A disabled button gets no pointer events, so the tooltip hangs on its wrapper.
+          <span className="inline-flex" tabIndex={0}>
+            {button}
+          </span>
+        )}
+      </TooltipTrigger>
+      <TooltipContent>{blocked ?? tooltip}</TooltipContent>
+    </Tooltip>
+  )
 }

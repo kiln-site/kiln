@@ -4,6 +4,11 @@ import { Clock, Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
 import type { DatabaseTransaction } from "@/effect/database"
+import {
+  memberTable,
+  workspaceHoldsSql,
+  workspaceTable,
+} from "@/effect/workspaces"
 import { isAccountEnabled, type AccountPolicy } from "@/lib/account-policy"
 import { databaseTable } from "@/lib/database-config"
 import { developmentBypassUserId } from "@/lib/development-bypass"
@@ -102,12 +107,17 @@ export const requireTrustedSetup = Effect.fnUntraced(function* (
   if (input.vouchedBy === developmentBypassUserId && developmentBypassEnabled())
     return
   // An access grant is only active before then when an administrator accepted
-  // it for them.
+  // it for them. Everyone's own workspace is theirs from the start, with
+  // nothing in it.
   const [held] = yield* transaction.queryRows(
     `SELECT 1 FROM ${databaseTable("user")} person
-       LEFT JOIN ${databaseTable("workspace_member")} member
+       LEFT JOIN (${memberTable()} member
+                  JOIN ${workspaceTable()} workspace
+                    ON workspace.id = member.workspace_id)
          ON member.user_id = person.id
         AND (member.state = 'active' OR NOT (member.invited_by <=> ?))
+        AND (NOT (workspace.home_of <=> person.id)
+             OR ${workspaceHoldsSql("workspace")})
        LEFT JOIN ${databaseTable("access_grant")} access
          ON access.user_id = person.id AND access.state = 'active'
        LEFT JOIN ${databaseTable("invitation")} invitation

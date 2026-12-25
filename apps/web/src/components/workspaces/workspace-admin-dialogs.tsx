@@ -1,13 +1,5 @@
 import * as React from "react"
-import {
-  LoaderCircle,
-  Lock,
-  LockOpen,
-  Pencil,
-  Plus,
-  Trash2,
-  X,
-} from "lucide-react"
+import { LoaderCircle, Pencil, Plus, Trash2 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -27,39 +19,24 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@workspace/ui/components/tooltip"
 
 import { InfoSecretValue } from "@/components/info-page"
 import { Field, Toggle } from "@/components/network/fields"
 import { ConfirmDialog } from "@/components/network/network-page"
 import { RelativeTime } from "@/components/relative-time"
-import { RenameButton } from "@/components/rename-dialog"
-import {
-  InviteMemberButton,
-  WorkspaceLinkDialog,
-  WorkspaceMembers,
-} from "@/components/workspaces/workspace-members"
+import { WorkspaceLinkDialog } from "@/components/workspaces/workspace-members"
 import {
   FormError,
-  ManageAllowance,
-  WorkspaceStatusBadge,
-  WorkspaceUsage,
-  allowanceDetail,
-  allowanceName,
+  IconAction,
   backupsCountInFull,
   limitsLabel,
   readEmail,
+  sectionClassName,
   useWorkspaceChange,
 } from "@/components/workspaces/workspace-parts"
-import { DeleteWorkspaceDialog } from "@/components/workspaces/workspaces-page"
 import { notALoginField } from "@/lib/not-a-login-field"
 import type {
   ProvisioningTokenView,
-  WorkspaceAllowanceView,
   WorkspaceLimits,
   WorkspacePlanView,
   WorkspaceView,
@@ -69,18 +46,13 @@ import {
   giveWorkspaceAllowance,
   removeProvisioningToken,
   removeWorkspacePlan,
-  saveWorkspaceName,
   saveWorkspacePlan,
-  setWorkspaceLocked,
   startWorkspace,
-  takeWorkspaceAllowance,
 } from "@/server/workspaces"
 
 const GIB = 1024 ** 3
 /** A choice in place of a plan's ID. */
 const NO_PLAN = "none"
-
-const sectionClassName = "overflow-hidden rounded-lg border bg-background/35"
 
 /** Limits as they're typed, where nothing means no limit. */
 interface LimitDraft {
@@ -148,52 +120,6 @@ function LimitFields({
         {note} {backupsCountInFull}
       </p>
     </div>
-  )
-}
-
-/** An icon button with a tooltip: what it does, or why it's blocked. */
-function IconAction({
-  blocked,
-  children,
-  label,
-  tooltip,
-  onClick,
-}: {
-  /** Why it can't be used, while it can't. */
-  blocked?: string
-  children: React.ReactNode
-  /** For screen readers, with what it acts on. */
-  label: string
-  tooltip: string
-  onClick: () => void
-}) {
-  const button = (
-    <Button
-      aria-label={label}
-      className="text-muted-foreground"
-      disabled={blocked !== undefined}
-      size="icon-sm"
-      type="button"
-      variant="ghost"
-      onClick={onClick}
-    >
-      {children}
-    </Button>
-  )
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        {blocked === undefined ? (
-          button
-        ) : (
-          // A disabled button gets no pointer events, so the tooltip hangs on its wrapper.
-          <span className="inline-flex" tabIndex={0}>
-            {button}
-          </span>
-        )}
-      </TooltipTrigger>
-      <TooltipContent>{blocked ?? tooltip}</TooltipContent>
-    </Tooltip>
   )
 }
 
@@ -365,244 +291,8 @@ export function CreateWorkspaceDialog({
   )
 }
 
-export function ManageWorkspaceDialog({
-  plans,
-  workspace,
-  onClose,
-}: {
-  plans: ReadonlyArray<WorkspacePlanView>
-  workspace: WorkspaceView
-  onClose: () => void
-}) {
-  const [step, setStep] = React.useState<"delete" | "limits" | "lock" | null>(
-    null
-  )
-  const rename = useWorkspaceChange(
-    (name: string) =>
-      saveWorkspaceName({ data: { name, workspaceId: workspace.id } }),
-    { quiet: true }
-  )
-  const locked = workspace.status === "locked"
-  const lock = useWorkspaceChange(
-    () =>
-      setWorkspaceLocked({
-        data: { locked: !locked, workspaceId: workspace.id },
-      }),
-    {
-      message: locked ? "Workspace unlocked" : "Workspace locked",
-      onDone: () => setStep(null),
-      quiet: step === "lock",
-    }
-  )
-  if (step === "delete")
-    return (
-      <DeleteWorkspaceDialog
-        workspace={workspace}
-        onClose={() => setStep(null)}
-        onDeleted={onClose}
-      />
-    )
-  if (step === "limits")
-    return (
-      <AddAllowanceDialog
-        plans={plans}
-        workspace={workspace}
-        onClose={() => setStep(null)}
-      />
-    )
-  if (step === "lock")
-    return (
-      <ConfirmDialog
-        action="Lock workspace"
-        error={lock.error?.message ?? null}
-        pending={lock.isPending}
-        title={`Lock ${workspace.name}?`}
-        onConfirm={() => lock.mutate()}
-        onOpenChange={(open) => {
-          if (open || lock.isPending) return
-          lock.reset()
-          setStep(null)
-        }}
-      >
-        People can't reach its Relays, however they got access, until you unlock
-        it. What runs there keeps running.
-      </ConfirmDialog>
-    )
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[min(92dvh,52rem)] overflow-y-auto sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 truncate">{workspace.name}</span>
-            <RenameButton
-              compact
-              id={workspace.id}
-              maxLength={80}
-              name={workspace.name}
-              noun="workspace"
-              rename={rename.mutateAsync}
-            />
-            <WorkspaceStatusBadge status={workspace.status} />
-          </DialogTitle>
-          <DialogDescription>
-            <code className="font-mono text-xs">{workspace.id}</code>
-          </DialogDescription>
-        </DialogHeader>
-        <div className={`${sectionClassName} [&>div]:border-b-0`}>
-          <WorkspaceUsage workspace={workspace} />
-        </div>
-        {workspace.installation ? null : (
-          <Section
-            title="Limits"
-            action={
-              <Button
-                size="sm"
-                type="button"
-                variant="outline"
-                onClick={() => setStep("limits")}
-              >
-                <Plus />
-                Add
-              </Button>
-            }
-          >
-            <Allowances workspace={workspace} />
-          </Section>
-        )}
-        <Section
-          title="People"
-          action={<InviteMemberButton workspace={workspace} />}
-        >
-          <WorkspaceMembers workspace={workspace} />
-        </Section>
-        {workspace.installation ? null : (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <Button
-              className="text-destructive"
-              type="button"
-              variant="ghost"
-              onClick={() => setStep("delete")}
-            >
-              <Trash2 />
-              Delete
-            </Button>
-            <div className="flex items-center gap-3">
-              <p className="text-xs text-muted-foreground">
-                {locked
-                  ? "Nobody in it can use its Relays here."
-                  : "Locking stops its people, not its Relays."}
-              </p>
-              <Button
-                disabled={lock.isPending}
-                type="button"
-                variant="outline"
-                onClick={() => (locked ? lock.mutate() : setStep("lock"))}
-              >
-                {locked ? <LockOpen /> : <Lock />}
-                {locked ? "Unlock" : "Lock"}
-              </Button>
-            </div>
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function Section({
-  action,
-  children,
-  title,
-}: {
-  action: React.ReactNode
-  children: React.ReactNode
-  title: string
-}) {
-  return (
-    <section className="grid gap-2">
-      <div className="flex min-h-8 items-center justify-between gap-3">
-        <h3 className="type-label">{title}</h3>
-        {action}
-      </div>
-      <div className={sectionClassName}>{children}</div>
-    </section>
-  )
-}
-
-function Allowances({ workspace }: { workspace: WorkspaceView }) {
-  const [removing, setRemoving] = React.useState<WorkspaceAllowanceView | null>(
-    null
-  )
-  const take = useWorkspaceChange(
-    (allowanceId: string) =>
-      takeWorkspaceAllowance({
-        data: { allowanceId, workspaceId: workspace.id },
-      }),
-    { onDone: () => setRemoving(null), quiet: true }
-  )
-  if (!workspace.allowances.length)
-    return (
-      <p className="px-4 py-5 text-center text-xs text-muted-foreground">
-        It may use nothing until you add a plan or limits.
-      </p>
-    )
-  return (
-    <>
-      <ul className="divide-y">
-        {workspace.allowances.map((allowance) => (
-          <li
-            key={allowance.id}
-            className="flex min-h-11 items-center gap-3 px-4 py-2 text-xs"
-          >
-            <span className="font-medium">{allowanceName(allowance)}</span>
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">
-              {allowanceDetail(allowance)}
-            </span>
-            {allowance.managed ? (
-              <>
-                <span className="text-muted-foreground">
-                  Kept by a connector
-                </span>
-                <ManageAllowance allowance={allowance} />
-              </>
-            ) : (
-              <IconAction
-                label={`Remove ${allowanceName(allowance)}`}
-                tooltip="Remove"
-                onClick={() => setRemoving(allowance)}
-              >
-                <X />
-              </IconAction>
-            )}
-          </li>
-        ))}
-      </ul>
-      {removing ? (
-        <ConfirmDialog
-          action="Remove"
-          error={take.error?.message ?? null}
-          pending={take.isPending}
-          title={
-            removing.plan === null
-              ? "Remove these limits?"
-              : `Remove ${allowanceName(removing)}?`
-          }
-          onConfirm={() => take.mutate(removing.id)}
-          onOpenChange={(open) => {
-            if (open || take.isPending) return
-            take.reset()
-            setRemoving(null)
-          }}
-        >
-          If that leaves {workspace.name} with more Relays than it may have, it
-          becomes read-only for everyone in it. What runs there keeps running.
-        </ConfirmDialog>
-      ) : null}
-    </>
-  )
-}
-
-function AddAllowanceDialog({
+/** Gives a workspace more, for those who run Kiln. */
+export function AddAllowanceDialog({
   plans,
   workspace,
   onClose,
@@ -697,6 +387,9 @@ export function PlansDialog({
     (id: string) => removeWorkspacePlan({ data: { id } }),
     { message: "Plan deleted", onDone: () => setDeleting(null), quiet: true }
   )
+  const next = plans.find(
+    ({ id, selfServe }) => selfServe && id !== deleting?.id
+  )
   if (deleting)
     return (
       <ConfirmDialog
@@ -711,7 +404,10 @@ export function PlansDialog({
           setDeleting(null)
         }}
       >
-        No workspace is on it. A connector that asks for it by its key,{" "}
+        {deleting.inUse
+          ? `Those who only started on it ${next ? `move to ${next.name}` : "lose it"}, and any with more Relays than they may have then become read-only. `
+          : "No workspace is on it. "}
+        A connector that asks for it by its key,{" "}
         <code className="font-mono">{deleting.key}</code>, is refused until a
         plan has that key again.
       </ConfirmDialog>
@@ -750,7 +446,7 @@ export function PlansDialog({
                     </p>
                     <p className="truncate text-xs text-muted-foreground">
                       {limitsLabel(plan)}
-                      {plan.selfServe ? " · anyone can start on it" : null}
+                      {plan.selfServe ? " · everyone starts on it" : null}
                       {plan.inUse ? ` · ${plan.inUse} in use` : null}
                     </p>
                   </div>
@@ -762,7 +458,9 @@ export function PlansDialog({
                     <Pencil />
                   </IconAction>
                   <IconAction
-                    blocked={plan.inUse ? "Workspaces are on it" : undefined}
+                    blocked={
+                      plan.given ? "Workspaces were given it" : undefined
+                    }
                     label={`Delete ${plan.name}`}
                     tooltip="Delete"
                     onClick={() => setDeleting(plan)}
@@ -878,11 +576,12 @@ function PlanDialog({
             <Toggle
               checked={selfServe}
               disabled={pending}
-              label="Anyone can start a workspace on it"
+              label="Everyone's own workspace starts on it"
               onCheckedChange={setSelfServe}
             />
             <p className="text-xs text-muted-foreground">
-              Each person can start one. Only one plan can offer this.
+              Everyone who hasn't started on a plan gets it now, on top of what
+              they have. Only one plan can do this.
             </p>
           </div>
           <FormError error={save.error} />

@@ -44,27 +44,36 @@ export function RemoveUserDialog({
 }) {
   const client = useQueryClient()
   const remove = useMutation({
-    // Every grant is revoked through the same path as the Access page, so
-    // each Relay hears about it; then platform access and invitations go.
+    // Platform access goes first. Every grant is then revoked through the
+    // same path as the Access page, so each Relay hears about it.
     mutationFn: async () => {
       let access = await getUserAccess({ data: { userId: user.id } })
       // Ownership can arrive after the table loaded, and removal would leave
       // it in place, so check again before changing anything.
       if (access.user.access.owned)
         throw new Error(
-          `${user.name} owns resources now. Transfer them before removing.`
+          `${user.name} is in charge of something now. Put someone else in charge before removing them.`
         )
       const kept = access.workspaces.find(({ removal }) => removal === "refuse")
       if (kept)
         throw new Error(
-          `Only ${user.name} owns ${kept.name}. Give it another owner, or delete it, before removing them.`
+          `Only ${user.name} owns ${kept.name}. Give it another owner, or empty it, before removing them.`
         )
-      for (const { id: workspaceId, removal } of access.workspaces)
+      // Their own workspace follows it, and Kiln's own Relays leave with it.
+      if (
+        access.user.role === "admin" ||
+        access.user.role === "relay_creator"
+      ) {
+        await removePlatformAccess({ data: { userId: user.id } })
+        access = await getUserAccess({ data: { userId: user.id } })
+      }
+      const left = access.workspaces.filter(({ removal }) => removal !== "keep")
+      for (const { id: workspaceId, removal } of left)
         await (removal === "delete"
           ? removeWorkspace({ data: { workspaceId } })
           : removeWorkspaceMember({ data: { member: user.id, workspaceId } }))
       // Leaving one takes back what they were given on its Relays.
-      if (access.workspaces.length)
+      if (left.length)
         access = await getUserAccess({ data: { userId: user.id } })
       for (const grant of access.grants)
         await updateResourceAccess({
@@ -80,8 +89,6 @@ export function RemoveUserDialog({
         })
       for (const id of access.platformInvitationIds)
         await revokeAccessInvitation({ data: { id } })
-      if (access.user.role === "admin" || access.user.role === "relay_creator")
-        await removePlatformAccess({ data: { userId: user.id } })
     },
     onSuccess: () => {
       invalidateUsers(client)

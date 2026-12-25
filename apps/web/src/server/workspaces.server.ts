@@ -27,13 +27,17 @@ import {
 } from "@/effect/workspace-changes"
 import {
   workspaceIdByRefEffect,
+  workspaceToSetUpEffect,
   type WorkspaceChange,
 } from "@/effect/workspaces"
-import { publishResourceAccessChange } from "@/lib/access-policy-mutations"
 import { setupUrl } from "@/lib/account-setup-links"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { emailDeliveryConfig, kilnPublicUrl } from "@/lib/environment"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
+import {
+  publishWorkspaceChange,
+  publishWorkspaceDirectory,
+} from "@/lib/workspace-changes.server"
 import type {
   AddAllowance,
   CreateWorkspace,
@@ -61,33 +65,13 @@ const locks = ({ input }: { input: InWorkspace }) => [
 const audited = (id: string) => ({ id, kind: "workspace" })
 const audit = ({ input }: { input: InWorkspace }) => audited(input.workspaceId)
 
-/** Tells open pages, and Relays, whose access and workspaces changed. */
-export const publishWorkspaceChange = (change: WorkspaceChange) => {
-  const { members, people, relayIds } = change
-  if (members.length)
-    publishRealtimeChange({
-      audience: { kind: "users", userIds: [...members] },
-      topics: ["workspaces"],
-      type: "hearth.invalidate",
-    })
-  publishWorkspaceDirectory()
-  if (people.length) void publishResourceAccessChange(people, relayIds)
-}
 const announce = (change: WorkspaceChange) =>
   Effect.sync(() => publishWorkspaceChange(change))
 
-// A plan anyone may start a workspace on is offered to everyone.
+// The plan everyone's own workspace starts on may have changed for them all.
 const publishPlans = () =>
   publishRealtimeChange({
     audience: { kind: "authenticated" },
-    topics: ["workspaces"],
-    type: "hearth.invalidate",
-  })
-
-/** Tells whoever runs Kiln that its workspaces changed. */
-const publishWorkspaceDirectory = () =>
-  publishRealtimeChange({
-    audience: { kind: "platform-admins" },
     topics: ["workspaces"],
     type: "hearth.invalidate",
   })
@@ -147,9 +131,15 @@ export const createWorkspace = operation<CreateWorkspace>()({
   name: "workspace.create",
   doing: "Creating a workspace",
   authorize: ({ input, user }) =>
-    (input.provision ? platformAdministrator(user) : signedIn(user)).pipe(
-      Effect.map((person) => ({ id: newInstanceId(), person }))
-    ),
+    Effect.gen(function* () {
+      const { provision } = input
+      const person = yield* provision
+        ? platformAdministrator(user)
+        : signedIn(user)
+      const own =
+        provision && (yield* workspaceToSetUpEffect(provision.ownerEmail))
+      return { id: own || newInstanceId(), person }
+    }),
   locks: ({ context, input }) => [
     exclusive(
       input.provision
@@ -160,7 +150,7 @@ export const createWorkspace = operation<CreateWorkspace>()({
   run: ({ context: { id, person }, input, operationId }) =>
     createWorkspaceEffect(id, person, input, setupProof()).pipe(
       Effect.tap(announce),
-      Effect.flatMap(({ setupToken }) =>
+      Effect.flatMap(({ id: made, setupToken }) =>
         input.provision
           ? welcome({
               by: person,
@@ -168,12 +158,11 @@ export const createWorkspace = operation<CreateWorkspace>()({
               operationId,
               role: null,
               setupToken,
-              workspaceId: id,
+              workspaceId: made,
               workspaceName: input.name,
-            })
-          : Effect.succeed({ url: null })
-      ),
-      Effect.map(({ url }) => ({ id, url }))
+            }).pipe(Effect.map(({ url }) => ({ id: made, url })))
+          : Effect.succeed({ id: made, url: null })
+      )
     ),
   audit: ({ context }) => audited(context.id),
 })
@@ -310,8 +299,7 @@ export const removeAllowance = operation<
   audit,
 })
 
-// All plans together: which one people may start alone is a choice among
-// them.
+// All plans together: which one everyone starts on is a choice among them.
 const plansKey = "workspace-plans"
 
 export const savePlan = operation<SavePlan>()({
@@ -333,7 +321,8 @@ export const deletePlan = operation<{ id: string }>()({
   doing: "Changing this Kiln's plans",
   authorize: ({ user }) => platformAdministrator(user),
   locks: () => [exclusive(plansKey)],
-  run: ({ input }) => deletePlanEffect(input.id),
+  run: ({ input }) =>
+    deletePlanEffect(input.id).pipe(Effect.tap(announce), Effect.asVoid),
   audit: ({ input }) => ({ id: input.id, kind: "workspace-plan" }),
   publish: publishPlans,
 })
@@ -374,9 +363,9 @@ export const provisionWorkspace = operation<{
 }>()({
   name: "workspace.provision",
   doing: "Setting up a workspace",
-  // The one it made before, or a new one's.
+  // The one it has already, the person's own, or a new one's.
   authorize: ({ input }) =>
-    workspaceIdByRefEffect(input.ref).pipe(
+    workspaceIdByRefEffect(input.ref, input.email).pipe(
       Effect.map((known) => ({ id: known ?? newInstanceId() }))
     ),
   locks: ({ input }) => [

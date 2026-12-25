@@ -284,8 +284,9 @@ A Brick or a person makes one:
 - Infrastructure → Instances lists every game server, App and database in
   one table, each with its kind's icon and what it was made from under its
   name (a game server's software, an App's Brick, a database's engine), its
-  primary address, the group it's in and its owner; it replaces the Game Servers, Apps
-  and Databases tabs, whose links open it filtered to their kind (`?kind=`).
+  primary address, the group it's in and the [workspace](workspaces.md) that
+  owns it; it replaces the Game Servers, Apps and Databases tabs, whose links
+  open it filtered to their kind (`?kind=`).
   Its filters (kind, status, group or none, Relay, favorites) are kept in the
   address, so `?group=<id>` lists one group's members. Its + adds an instance
   of the kind filtered to. Checking rows floats their actions over the
@@ -297,10 +298,10 @@ A Brick or a person makes one:
   The icon index uses the automatic choice for viewers who can't read that
   member. Leaving the group clears the choice, even if the member rejoins.
 - Infrastructure → Groups (`/infra/groups`) lists the groups: each one's
-  icon, a count of its members by kind, and who made it (its owner). New
+  icon, a count of its members by kind, and the workspaces that own them. New
   group makes one from a name and the instances checked for it. A group
   opens as a dialog over the table, at `/infra/groups/$groupId`: its icon
-  (which opens the icon editor), name, member counts, ID and owner,
+  (which opens the icon editor), name, member counts, ID and owners,
   then its members in the Instances table, each with its primary address to
   copy, or open on a second click. Add puts more in it; checking members
   powers them, moves them, splits them off or removes them.

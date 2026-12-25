@@ -8,6 +8,7 @@ import {
   listMyWorkspacesEffect,
   listWorkspaceDirectoryEffect,
   relayWorkspaceOptionsEffect,
+  workspaceDetailEffect,
 } from "@/effect/workspaces"
 import { isPlatformAdmin } from "@/lib/access-control"
 import { databaseTable } from "@/lib/database-config"
@@ -67,6 +68,19 @@ export const getWorkspaceDirectory = createServerFn({ method: "GET" }).handler(
     )
   }
 )
+
+/** One workspace, for whoever is in it or runs Kiln, or null. */
+export const getWorkspace = createServerFn({ method: "GET" })
+  .validator(workspaceIdSchema)
+  .handler(async ({ data }) =>
+    runAppEffect(
+      "workspaces.detail",
+      workspaceDetailEffect(
+        await requireEligibleResourceUser(),
+        data.workspaceId
+      )
+    )
+  )
 
 /** The workspaces the viewer may add a Relay to. */
 export const getRelayWorkspaces = createServerFn({ method: "GET" }).handler(

@@ -49,7 +49,7 @@ import {
   createAddInstanceDialogStore,
 } from "@/components/add-instance-dialog"
 import { InfoCopyValue } from "@/components/info-page"
-import { UserIdentity } from "@/components/user-identity"
+import { WorkspaceIdentityCard } from "@/components/workspaces/workspace-identity-card"
 import { useAppPrimaryLink } from "@/components/apps-page"
 import { TailscaleLogo } from "@/components/brand-logos"
 import {
@@ -133,6 +133,7 @@ import {
   type InfraInstanceRow,
 } from "@/lib/infra-table-source"
 import { canCreateGameServers } from "@/lib/navigation-destinations"
+import type { OwningWorkspace } from "@/lib/workspaces"
 import {
   accessCapabilitiesQueryOptions,
   instanceGroupsQueryOptions,
@@ -163,15 +164,11 @@ interface InstanceEntry {
   implementation?: string | null
   kind: ResourceKind
   name: string
-  owner: InstanceOwner | null
   relayId: string
   relayName: string
   tunnelName: string | null
-}
-/** Who owns an instance, as its directory names them. */
-interface InstanceOwner {
-  id: string
-  name: string
+  /** The one that owns it. */
+  workspace: OwningWorkspace | null
 }
 interface EntryGroup {
   id: string
@@ -281,9 +278,9 @@ function useInstanceEntries(): Array<InstanceEntry> {
       row: {
         id: string
         name?: string | null
-        owner?: InstanceOwner | null
         relayId: string
         relayName?: string | null
+        workspace?: OwningWorkspace | null
       }
     ) => ({
       address: null,
@@ -293,10 +290,10 @@ function useInstanceEntries(): Array<InstanceEntry> {
       id: row.id,
       kind,
       name: row.name || row.id,
-      owner: row.owner ?? null,
       relayId: row.relayId,
       relayName: row.relayName || row.relayId,
       tunnelName: null,
+      workspace: row.workspace ?? null,
     })
     return [
       ...servers.map((row): InstanceEntry => ({
@@ -798,7 +795,7 @@ const instanceSearchFields = [
   (row: InstanceRow) => groupKindName(row.kind),
   (row: InstanceRow) => row.relayName,
   (row: InstanceRow) => row.address,
-  (row: InstanceRow) => row.owner?.name,
+  (row: InstanceRow) => row.workspace?.name,
   (row: InstanceRow) => row.tunnelName,
   (row: InstanceRow) => row.group?.name,
   (row: InstanceRow) => row.tags.map((t) => t.name).join(" "),
@@ -1015,14 +1012,19 @@ function InstanceTable({
           width: "minmax(5rem,0.8fr)",
         }),
       }),
-      instanceColumnHelper.accessor((row) => row.owner?.name ?? "", {
+      instanceColumnHelper.accessor((row) => row.workspace?.name ?? "", {
         id: "owner",
         header: "Owner",
         sortFn: "text",
-        cell: ({ row }) => <InstanceOwnerCell owner={row.original.owner} />,
+        cell: ({ row }) =>
+          row.original.workspace ? (
+            <WorkspaceIdentityCard compact workspace={row.original.workspace} />
+          ) : (
+            <span className="type-meta text-muted-foreground">—</span>
+          ),
         meta: dataTableColumnMeta({
           hideBelow: "lg",
-          width: "minmax(5rem,0.8fr)",
+          width: "minmax(6.5rem,0.8fr)",
         }),
       }),
       instanceColumnHelper.accessor((row) => row.relayName, {
@@ -1480,19 +1482,6 @@ function InstanceBrick({ row }: { row: InstanceRow }) {
         {label}
       </span>
     </span>
-  )
-}
-
-function InstanceOwnerCell({ owner }: { owner: InstanceOwner | null }) {
-  return owner ? (
-    <UserIdentity
-      avatarClassName="size-7"
-      className="w-full"
-      name={owner.name}
-      userId={owner.id}
-    />
-  ) : (
-    <span className="type-meta text-muted-foreground">—</span>
   )
 }
 

@@ -77,7 +77,7 @@ async function requireKilnFileOwner(user: AuthenticatedUser, data: AppInput) {
   if (ownerId !== user.id) {
     throw new KilnFileError({
       message:
-        "Only the App's owner can have it follow its Kiln file: the file acts as them",
+        "Only the person in charge of the App can have it follow its Kiln file: the file acts as them",
     })
   }
 }

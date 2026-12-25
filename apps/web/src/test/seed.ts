@@ -76,7 +76,8 @@ export const insertWorkspace = Effect.fnUntraced(function* (
     readonly role: "owner" | "administrator" | "operator" | "observer"
     readonly state?: "active" | "invited"
     readonly userId: string
-  }>
+  }>,
+  row: Row = {}
 ) {
   const id = newInstanceId()
   yield* insertRows("workspace", {
@@ -84,6 +85,7 @@ export const insertWorkspace = Effect.fnUntraced(function* (
     name: "Workspace",
     status_changed_at: seededAt,
     created_at: seededAt,
+    ...row,
   })
   yield* insertRows("workspace_allowance", {
     id: randomUUID(),

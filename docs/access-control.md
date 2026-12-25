@@ -300,8 +300,12 @@ Relay enforces the read-only action list itself.
 
 ## Ownership
 
-Each resource has exactly one owner. A Relay's owner is the person who added
-it (`relay.created_by`). A game server's, database's, or App's owner is its
+A Relay and everything on it belong to its [workspace](workspaces.md), which is
+the owner that tables and info pages show. Each resource also has exactly one
+person who holds access to it by themselves, whatever they were given. Pages
+say that person is **in charge** of it; the code, and the rest of these docs
+where they speak of access, call them its owner. A Relay's is the person who
+added it (`relay.created_by`). A game server's, database's, or App's is its
 creator (`owner_id`). A game server whose creator is unknown is owned
 provisionally by its Relay's owner, until the Relay's audit log names who
 created it. Owners of a Relay or a database hold `all` there; on a Relay,
@@ -325,31 +329,34 @@ its own yet (`requireGatewayPermission`). Reading it takes `instance.read`
 there, which lists it on Infrastructure → Tunnels with what else they may
 do with it; changing its tailnet stays a platform administrator's.
 
-Only the owner or a platform administrator can transfer ownership, to an
-enabled, verified account that already has access there: an active grant on the
-Relay or the resource, ownership of the Relay, a place in its
-[workspace](workspaces.md), or the platform administrator role. A Relay's new
-owner also needs to be in its workspace or have one of their own with room, and
-only an owner of the workspace may let it leave
-([People](workspaces.md#people)). Transfers other than an App's also take
-`access.manage` on the resource. Nothing on a read-only or locked workspace's
+Only the owner or a platform administrator can put someone else in charge: an
+enabled, verified account that already has access there, by an active grant on
+the Relay or the resource, being in charge of the Relay, a place in its
+[workspace](workspaces.md), or the platform administrator role. Someone put in
+charge of a Relay takes it to their own workspace when they aren't in its
+workspace. That one needs room, and only an owner of the workspace it's in may
+let it leave ([People](workspaces.md#people)). Other than for an App, it also
+takes `access.manage` on the resource. Nothing on a read-only or locked workspace's
 Relays changes owner, except by a platform administrator. The owner's own grant
 on a resource can't be edited until ownership moves. The Users page won't
-remove someone who still owns something. Removing a person takes them out of
-their workspaces, revokes their grants, cancels their platform invitations, and
-drops their platform role; the account itself stays. It deletes a workspace
-only they are in that has no Relays and nothing a connector provides, and is
-refused while they are the only owner of any other.
+remove someone who is still in charge of something. Removing a person takes
+them out of their workspaces, revokes their grants, cancels their platform
+invitations, and drops their platform role; the account itself stays, with a
+workspace of its own. It deletes any other that only they are in, unless it has
+Relays or something a connector provides, and is refused while they are the
+only owner of one of those. Relays nobody added don't count in an
+administrator's own workspace, since those
+[move on](workspaces.md#everyones-own) with the role.
 
 ## Platform roles
 
 Platform authority comes from the role, `admin` or `relay_creator`, shown as
 Kiln Admin and Relay Creator. No grant, collection, or preset carries it,
 and a resource's `all` never does. Relay creators can pair Relays and add
-Brick catalogs and custom Bricks. When no workspace they own has room, a Relay
-makes them a [workspace](workspaces.md#adding-relays) without a limit on
-Relays, for as long as they have the role. Anyone else pairs Relays by owning
-or administering a workspace with room. Only platform administrators can manage
+Brick catalogs and custom Bricks. They and platform administrators always have
+a [workspace of their own](workspaces.md#everyones-own), without limits for as
+long as they have the role. Anyone else pairs Relays by owning or administering
+a workspace with room. Only platform administrators can manage
 accounts (status, verification, claims, platform roles, platform
 invitations), accept invitations for others, update Hearth, reach Kiln's own
 services, schedule Kiln's backups, and use the remaining platform permissions
@@ -357,11 +364,11 @@ in `apps/web/src/lib/permissions.ts`: backup storage and limits, the default
 appearance, and overriding the public-port range.
 
 Accounts are managed from Kiln → Platform admin → Users, which lists everyone. Opening
-a person shows their account, sign-in methods, what they own or can reach,
+a person shows their account, workspaces, sign-in methods, what they can reach,
 and links to their activity. The server decides which account actions the
 dialog offers (`getUserProfile`): it blocks, with the reason, what the
-account operations would refuse, such as removing yourself or someone who
-still owns something, or disabling the last enabled, verified Kiln Admin.
+account operations would refuse, such as removing yourself or someone who is
+still in charge of something, or disabling the last enabled, verified Kiln Admin.
 
 ## Enforcement
 

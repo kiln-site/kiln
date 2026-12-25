@@ -37,6 +37,8 @@ import {
 import { InvalidRequestError, ResourceNotFoundError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import { ownerDisplayName } from "@/effect/relay-owners"
+import { relayWorkspacesEffect } from "@/effect/workspaces"
+import type { OwningWorkspace } from "@/lib/workspaces"
 import { loadPrimaryTunnelNamesEffect } from "@/effect/primary-addresses"
 import {
   changesAppRegistryLoginsEffect,
@@ -80,10 +82,6 @@ import {
   type AppMountsChanged,
 } from "@/server/app-mounts.server"
 import { requireEligibleResourceUser } from "@/server/auth"
-import {
-  instanceOwnerKey,
-  instanceOwnersEffect,
-} from "@/server/instance-owners.server"
 import { requiredRelay } from "@/server/managed-database-access"
 import { resourceOperation } from "@/server/resource-operation.server"
 import {
@@ -605,17 +603,24 @@ const appPermissions = accessPermissions.filter(
 
 /** The Apps a person can see, each with what they may do to it. */
 export async function getAppDirectoryHandler(user: AuthenticatedUser) {
-  const [persistedRelays, grants, records, tunnelNames, brickNames] =
-    await Promise.all([
-      listPersistedRelays(),
-      isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
-      runAppEffect("apps.directory", listAppRecordsEffect()),
-      runAppEffect(
-        "primaryAddresses.tunnelNames",
-        loadPrimaryTunnelNamesEffect("app")
-      ),
-      runAppEffect("apps.directory.bricks", listAppBrickNamesEffect()),
-    ])
+  const [
+    persistedRelays,
+    grants,
+    records,
+    tunnelNames,
+    brickNames,
+    workspaces,
+  ] = await Promise.all([
+    listPersistedRelays(),
+    isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
+    runAppEffect("apps.directory", listAppRecordsEffect()),
+    runAppEffect(
+      "primaryAddresses.tunnelNames",
+      loadPrimaryTunnelNamesEffect("app")
+    ),
+    runAppEffect("apps.directory.bricks", listAppBrickNamesEffect()),
+    runAppEffect("apps.directory.workspaces", relayWorkspacesEffect()),
+  ])
   const primaryTunnelNames = new Map(
     tunnelNames.map(({ instanceId, name }) => [instanceId, name])
   )
@@ -629,53 +634,48 @@ export async function getAppDirectoryHandler(user: AuthenticatedUser) {
       relayNames.has(record.relayId) &&
       hasAppPermission(user, grants, record, "app.read")
   )
-  const owners = await runAppEffect(
-    "apps.directory.owners",
-    instanceOwnersEffect(
-      user,
-      "app",
-      readable.map((record) => ({ id: record.appId, relayId: record.relayId }))
-    )
-  )
   return readable.flatMap((record) => {
     const relayName = relayNames.get(record.relayId)
     if (!relayName) return []
-    const key = instanceOwnerKey(record.relayId, record.appId)
     return [
       {
         /** The name of the Brick it follows, or null for none. */
-        brickName: brickNames.get(key) ?? null,
+        brickName: brickNames.get(`${record.relayId}:${record.appId}`) ?? null,
         id: record.appId,
         createdAt: record.createdAt,
         permissions: appPermissions.filter((permission) =>
           hasAppPermission(user, grants, record, permission)
         ),
         name: record.name,
-        owner: owners.get(key) ?? null,
         // Its name in a tailnet, when that is its primary address.
         primaryTunnelName: primaryTunnelNames.get(record.appId) ?? null,
         relayId: record.relayId,
         relayName,
+        workspace: workspaces.get(record.relayId) ?? null,
       },
     ]
   })
 }
 
-interface AppOwnerRow extends RowDataPacket {
-  email: string
-  id: string
+interface AppInChargeRow extends RowDataPacket {
+  email: string | null
+  id: string | null
   name: string | null
+  owner_id: string | null
 }
 
-// Who created an app, for those who can read the Relay's apps. As on the
-// Access page, only those who can read the Relay's people see their email.
-async function readableAppOwner(
+/**
+ * Who owns an app, as its Info rail shows it to those who can read the Relay's
+ * apps: the workspace its Relay is in. Whoever may hand the app on also sees
+ * who's in charge of it, or null when their account is gone.
+ */
+export async function getAppOwnerHandler(
   user: AuthenticatedUser,
   data: { appId: string; relayId: string }
 ): Promise<{
-  canReadPeople: boolean
-  canTransfer: boolean
-  row: AppOwnerRow | undefined
+  /** Left out for those who can't change it. */
+  inCharge?: { email: string | null; name: string; userId: string } | null
+  workspace: OwningWorkspace | null
 }> {
   const grants = isPlatformAdmin(user)
     ? []
@@ -683,59 +683,42 @@ async function readableAppOwner(
   if (!hasAppPermission(user, grants, data, "app.read")) {
     throw new Error("App not found")
   }
-  const [apps] = await databasePool.query<
-    Array<RowDataPacket & { owner_id: string | null }>
-  >(
-    `SELECT owner_id FROM ${databaseTable("app")} WHERE relay_id = ? AND app_id = ?`,
-    [data.relayId, data.appId]
-  )
+  const [[apps], workspaces] = await Promise.all([
+    databasePool.query<Array<AppInChargeRow>>(
+      `SELECT app.owner_id, person.id, person.name, person.email
+         FROM ${databaseTable("app")} app
+         LEFT JOIN ${databaseTable("user")} person ON person.id = app.owner_id
+        WHERE app.relay_id = ? AND app.app_id = ?`,
+      [data.relayId, data.appId]
+    ),
+    runAppEffect("apps.owner.workspace", relayWorkspacesEffect()),
+  ])
   const app = apps[0]
   if (!app) throw new Error("App not found")
-  const [rows] = await databasePool.query<Array<AppOwnerRow>>(
-    `SELECT id, name, email FROM ${databaseTable("user")} WHERE id = ?`,
-    [app.owner_id]
-  )
+  const workspace = workspaces.get(data.relayId) ?? null
+  // Except in a read-only workspace, where it can't change hands for now.
+  const canTransfer =
+    isPlatformAdmin(user) ||
+    (app.owner_id === user.id &&
+      hasAppPermission(user, grants, data, "app.delete"))
+  if (!canTransfer) return { workspace }
+  const { email, id, name } = app
+  if (id === null || email === null) return { inCharge: null, workspace }
+  // As on the Access page, only those who can read the Relay's people see
+  // their email.
+  const canReadPeople = hasAppPermission(user, grants, data, "access.read")
   return {
-    canReadPeople: hasAppPermission(user, grants, data, "access.read"),
-    // What every owner may do, except in a read-only workspace, where it
-    // keeps its owner for now.
-    canTransfer:
-      isPlatformAdmin(user) ||
-      (app.owner_id === user.id &&
-        hasAppPermission(user, grants, data, "app.delete")),
-    row: rows[0],
+    inCharge: {
+      email: canReadPeople ? email : null,
+      name: ownerDisplayName({ email, name }, canReadPeople),
+      // For their picture.
+      userId: id,
+    },
+    workspace,
   }
 }
 
-// The app's owner as its Info rail shows them, or null when their account is
-// gone, and whether the viewer may hand the app to someone else.
-export async function getAppOwnerHandler(
-  user: AuthenticatedUser,
-  data: { appId: string; relayId: string }
-): Promise<{
-  canTransfer: boolean
-  owner: { email: string | null; name: string; userId: string } | null
-}> {
-  const { canReadPeople, canTransfer, row } = await readableAppOwner(user, data)
-  return {
-    canTransfer,
-    owner: row
-      ? {
-          email: canReadPeople ? row.email : null,
-          name: ownerDisplayName(row, canReadPeople),
-          // For their picture.
-          userId: row.id,
-        }
-      : null,
-  }
-}
-
-/**
- * Makes the account with `email` the app's owner. The transfer admits only
- * an administrator or the app's owner, and a new owner with Relay access.
- * Asking by email keeps the Relay's people out of the owner's view.
- */
-/** Refuses all but an App's owner or an administrator its transfer. */
+/** Refuses all but an administrator, or who's in charge of an App, its transfer. */
 export async function requireAppTransferable(
   user: AuthenticatedUser,
   data: { appId: string; relayId: string }
@@ -748,9 +731,14 @@ export async function requireAppTransferable(
   )
   if (!apps[0]) throw new Error("App not found")
   if (!isPlatformAdmin(user) && apps[0].owner_id !== user.id)
-    throw new Error("Only the app owner can transfer ownership")
+    throw new Error("Only who's in charge of this app can hand it over")
 }
 
+/**
+ * Puts the account with `email` in charge of the app. The transfer admits only
+ * an administrator or whoever is now, and someone with Relay access. Asking by
+ * email keeps the Relay's people out of their view.
+ */
 export async function transferAppOwnershipHandler(
   user: AuthenticatedUser,
   data: { appId: string; email: string; relayId: string }

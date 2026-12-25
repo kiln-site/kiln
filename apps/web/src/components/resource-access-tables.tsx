@@ -207,14 +207,16 @@ export const ResourcePeopleTable = memo(function ResourcePeopleTable({
             store: searchStore,
           }}
           leading={
-            access?.owner ? (
+            access?.workspace ? (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span className="max-w-40 truncate text-xs text-muted-foreground">
-                    Owner: {access.owner.name}
+                    Owner: {access.workspace.name}
                   </span>
                 </TooltipTrigger>
-                <TooltipContent>Owner: {access.owner.name}</TooltipContent>
+                <TooltipContent>
+                  The workspace {access.workspace.name} owns it
+                </TooltipContent>
               </Tooltip>
             ) : null
           }
@@ -376,7 +378,10 @@ const PersonActions = memo(function PersonActions({
           (!person.inherited || person.fromWorkspace) &&
           person.state === "active" ? (
             <DropdownMenuItem onSelect={() => onTransfer(person)}>
-              <ArrowRightLeft /> Transfer ownership
+              <ArrowRightLeft />{" "}
+              {movesWithThem(person)
+                ? "Move to their workspace"
+                : "Put in charge"}
             </DropdownMenuItem>
           ) : null}
           {person.invitationId ? (
@@ -706,9 +711,14 @@ const PresetActions = memo(function PresetActions({
     </div>
   )
 })
+
+/** Whether putting them in charge of a Relay takes it to a workspace of theirs. */
+export const movesWithThem = (person: Person) =>
+  person.scope.resourceType === "relay" && !person.fromWorkspace
+
 function personStatus(person: Person) {
   return person.isOwner
-    ? "Owner"
+    ? "In charge"
     : person.state === "pending"
       ? person.invitationId
         ? "Pending invitation"

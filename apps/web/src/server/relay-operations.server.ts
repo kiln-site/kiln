@@ -17,7 +17,7 @@ import {
 import { PermissionDeniedError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import {
-  managesAnyWorkspaceEffect,
+  managesRelayRoomEffect,
   requireWorkspaceForRelay,
 } from "@/effect/workspaces"
 import { isPlatformAdmin, isRelayCreator } from "@/lib/access-control"
@@ -67,14 +67,14 @@ export const confirmRelayJoinSchema = relayJoinIdSchema.extend({
 })
 
 /**
- * Whether someone may add Relays: to a workspace they manage, or as an
- * administrator or Relay Creator. Which workspace has room for one is
- * decided as it's added.
+ * Whether someone may add Relays: to a workspace they manage whose limits
+ * allow any, or as an administrator or Relay Creator. Which has room for one
+ * is decided as it's added.
  */
 export const mayAddRelaysEffect = (user: AuthenticatedUser) =>
   isPlatformAdmin(user) || isRelayCreator(user)
     ? Effect.succeed(true)
-    : managesAnyWorkspaceEffect(user.id)
+    : managesRelayRoomEffect(user.id)
 
 // The person an operation runs for, who may add Relays.
 export const relayCreator = (user: AuthenticatedUser | null) =>
@@ -85,7 +85,7 @@ export const relayCreator = (user: AuthenticatedUser | null) =>
           ? Effect.void
           : new PermissionDeniedError({
               message:
-                "Adding a Relay takes Relay Creator access, or a workspace you own or administer.",
+                "Adding a Relay takes Relay Creator access, or a workspace you own or administer that allows Relays.",
             })
       )
     )

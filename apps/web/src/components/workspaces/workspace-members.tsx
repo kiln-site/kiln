@@ -54,7 +54,14 @@ const roleHints: Record<WorkspaceRole, string> = {
 }
 
 /** Who is in a workspace, and what they do there. */
-export function WorkspaceMembers({ workspace }: { workspace: WorkspaceView }) {
+export function WorkspaceMembers({
+  workspace,
+  onLeave,
+}: {
+  workspace: WorkspaceView
+  /** Once the viewer has taken themselves out. */
+  onLeave?: () => void
+}) {
   const viewerId = useRouteContext({
     from: "/_app",
     select: ({ user }) => user.id,
@@ -63,9 +70,7 @@ export function WorkspaceMembers({ workspace }: { workspace: WorkspaceView }) {
   if (!workspace.members.length)
     return (
       <p className="px-4 py-5 text-center text-xs text-muted-foreground">
-        {workspace.installation
-          ? "Platform administrators run this workspace. Anyone you add here can use every Relay in it."
-          : "Nobody is in this workspace."}
+        Nobody is in this workspace.
       </p>
     )
   return (
@@ -87,6 +92,7 @@ export function WorkspaceMembers({ workspace }: { workspace: WorkspaceView }) {
           self={leaving.id === viewerId}
           workspace={workspace}
           onClose={() => setLeaving(null)}
+          onLeft={onLeave}
         />
       ) : null}
     </>
@@ -191,7 +197,7 @@ const MemberRow = React.memo(function MemberRow({
           }}
         >
           {asking.handsOver
-            ? `Relays ${self ? "you" : "they"} added here pass to another owner, and don't come back with the old role.`
+            ? `Another owner takes charge of the Relays ${self ? "you" : "they"} added here. They don't come back with the old role.`
             : null}{" "}
           {self ? "You may need someone else to change it back." : null}
         </ConfirmDialog>
@@ -205,18 +211,24 @@ function RemoveMemberDialog({
   self,
   workspace,
   onClose,
+  onLeft,
 }: {
   member: WorkspaceMemberView
   self: boolean
   workspace: WorkspaceView
   onClose: () => void
+  /** Once they've taken themselves out. */
+  onLeft?: () => void
 }) {
   const invited = member.state === "invited"
   const remove = useWorkspaceChange(
-    () =>
-      removeWorkspaceMember({
+    async () => {
+      await removeWorkspaceMember({
         data: { member: member.id, workspaceId: workspace.id },
-      }),
+      })
+      // Before anything asks about the workspace again, which they can't see.
+      if (self) onLeft?.()
+    },
     { onDone: onClose, quiet: true }
   )
   return (
@@ -242,7 +254,7 @@ function RemoveMemberDialog({
           They can be invited again later.
         </>
       ) : (
-        `${self ? "You" : "They"} lose access to everything on its Relays. What ${self ? "you own" : "they own"} there passes to another owner.`
+        `${self ? "You" : "They"} lose access to everything on its Relays. Another owner takes charge of what ${self ? "you were" : "they were"} in charge of there.`
       )}
     </ConfirmDialog>
   )

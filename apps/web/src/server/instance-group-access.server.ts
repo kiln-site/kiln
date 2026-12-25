@@ -14,7 +14,7 @@ import {
 } from "@/effect/instance-groups"
 import { InvalidRequestError, PermissionDeniedError } from "@/effect/errors"
 import { requireEmptyVariableScope } from "@/effect/value-links"
-import { viewedOwnersEffect } from "@/effect/relay-owners"
+import { relayWorkspacesEffect } from "@/effect/workspaces"
 import {
   grantsAllowPermission,
   isPlatformAdmin,
@@ -27,6 +27,7 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import { requireDeleteConfirmationEffect } from "@/lib/delete-confirmation.server"
 import type { AccessPermission } from "@/lib/permissions"
 import { requestResourceDeletionEffect } from "@/lib/resource-deletion.server"
+import type { OwningWorkspace } from "@/lib/workspaces"
 import {
   exclusive,
   instanceGroupKey,
@@ -167,8 +168,19 @@ export const getInstanceGroupEffect = Effect.fn("instanceGroups.get")(
 export const publicGroupBrick = (source: string | null) =>
   publicBrickSource(source ?? undefined) ?? null
 
-/** Who made a group, as a group's page and the Groups table show them. */
-export type { ViewedOwner as InstanceGroupOwner } from "@/effect/relay-owners"
+/** The workspaces that own `members`, by name, each once. */
+export const workspacesOf = (
+  members: ReadonlyArray<{ readonly relayId: string }>,
+  workspaces: ReadonlyMap<string, OwningWorkspace>
+) =>
+  [
+    ...new Map(
+      members.flatMap(({ relayId }) => {
+        const workspace = workspaces.get(relayId)
+        return workspace ? [[workspace.id, workspace] as const] : []
+      })
+    ).values(),
+  ].sort((left, right) => left.name.localeCompare(right.name))
 
 /**
  * Every group, as this person may see it: with the members they may read,
@@ -176,27 +188,31 @@ export type { ViewedOwner as InstanceGroupOwner } from "@/effect/relay-owners"
  */
 export const listInstanceGroupsForEffect = Effect.fn("instanceGroups.listFor")(
   function* (user: AuthenticatedUser) {
-    const [groups, can] = yield* Effect.all(
-      [listInstanceGroupsEffect(), memberAccessEffect(user)],
-      { concurrency: 2 }
+    const [groups, can, workspaces] = yield* Effect.all(
+      [
+        listInstanceGroupsEffect(),
+        memberAccessEffect(user),
+        relayWorkspacesEffect(),
+      ],
+      { concurrency: 3 }
     )
-    const seen = groups.flatMap((group) => {
+    return groups.flatMap((group) => {
       const members = group.members.filter((member) => can(member, "read"))
-      return members.length === 0 ? [] : [{ group, members }]
+      return members.length === 0
+        ? []
+        : [
+            {
+              brick: publicGroupBrick(group.brick),
+              /** Members this person may not see, so can't choose with it. */
+              hidden: group.members.length - members.length,
+              id: group.id,
+              members,
+              name: group.name,
+              /** Those that own the members they see. */
+              workspaces: workspacesOf(members, workspaces),
+            },
+          ]
     })
-    const owners = yield* viewedOwnersEffect(
-      user,
-      seen.map(({ group }) => group)
-    )
-    return seen.map(({ group, members }, index) => ({
-      brick: publicGroupBrick(group.brick),
-      /** Members this person may not see, so can't choose with it. */
-      hidden: group.members.length - members.length,
-      id: group.id,
-      members,
-      name: group.name,
-      owner: owners[index] ?? null,
-    }))
   }
 )
 

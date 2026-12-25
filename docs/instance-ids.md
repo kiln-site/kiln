@@ -39,7 +39,7 @@ has one ID: 12 lowercase hexadecimal characters, such as `a7c39f204bd1`.
   destination may ever share an ID with a Relay. A Relay that turned up
   with a destination's ID would be refused when it paired. A
   [workspace](workspaces.md) takes its ID from the directory too, reserved in
-  the transaction that makes it (`insertWorkspace`).
+  the transaction that makes it (`effect/own-workspaces.ts`).
 - A Relay that was removed and paired again has the ID it had, and with it its
   backups and history. So `kiln_removed_relay` keeps which workspace a removed
   Relay was in, and [only that one's owners](workspaces.md#people) or a

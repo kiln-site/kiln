@@ -1,14 +1,7 @@
 import * as React from "react"
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import {
-  ArrowRight,
-  EllipsisVertical,
-  List,
-  Pencil,
-  Plus,
-  UserRound,
-} from "lucide-react"
+import { ArrowRight, EllipsisVertical, List, Pencil, Plus } from "lucide-react"
 import {
   instanceNouns,
   type ResourceKind,
@@ -34,7 +27,6 @@ import {
   DataTableToolbar,
   DataTableWorkspace,
 } from "@/components/data-table-workspace"
-import { IdentityName } from "@/components/identity-name"
 import { InfraSyncButton } from "@/components/infra-sync-button"
 import { RenameGroupDialog } from "@/components/instance-groups/group-dialogs"
 import { GroupName } from "@/components/instance-groups/group-name"
@@ -43,7 +35,7 @@ import {
   GroupKindIcon,
   instanceKindIcons,
 } from "@/components/instance-kind-icon"
-import { UserIdentity } from "@/components/user-identity"
+import { WorkspaceIdentityCard } from "@/components/workspaces/workspace-identity-card"
 import {
   createDataTableColumnHelper,
   dataTableColumnMeta,
@@ -57,7 +49,7 @@ import type { DataTableSource } from "@/lib/data-table-source"
 import { instanceGroupsQueryOptions, queryKeys } from "@/lib/query-options"
 
 // Every group someone can see, as a table: its name, how many of each kind
-// it keeps, and who made it. A group opens as a dialog over the table; + makes
+// it keeps, and whose they are. A group opens as a dialog over the table; + makes
 // a new one of instances checked for it.
 
 type Group = Awaited<
@@ -76,7 +68,7 @@ const groupColumnHelper = createDataTableColumnHelper<GroupRow>()
 const groupSearchFields = [
   (row: GroupRow) => row.name,
   (row: GroupRow) => row.id,
-  (row: GroupRow) => row.owner?.name,
+  (row: GroupRow) => row.workspaces.map(({ name }) => name).join(" "),
   (row: GroupRow) =>
     row.members.map((member) => member.name ?? member.instanceId).join(" "),
 ] as const
@@ -138,7 +130,7 @@ export function GroupsPage({
               width: "minmax(9rem,0.6fr)",
             }),
           }),
-          groupColumnHelper.accessor((row) => row.owner?.name ?? "", {
+          groupColumnHelper.accessor((row) => row.workspaces[0]?.name ?? "", {
             id: "owner",
             header: "Owner",
             sortFn: "text",
@@ -298,20 +290,19 @@ export function MemberKindCounts({
   )
 }
 
-function GroupOwner({ group }: { group: GroupRow }) {
-  return group.owner ? (
-    <UserIdentity
-      avatarClassName="size-7"
-      className="w-full"
-      name={group.owner.name}
-      userId={group.owner.id}
-    />
+// Whose its members are, which can be on several workspaces' Relays.
+function GroupOwner({ group: { workspaces } }: { group: GroupRow }) {
+  const [workspace, ...others] = workspaces
+  if (!workspace) return null
+  return others.length ? (
+    <span
+      className="truncate text-[0.8125rem] text-muted-foreground"
+      title={workspaces.map(({ name }) => name).join("\n")}
+    >
+      {workspaces.length} workspaces
+    </span>
   ) : (
-    <IdentityName
-      icon={<UserRound aria-hidden="true" className="size-4" />}
-      iconClassName="border-0 bg-transparent"
-      name="Unknown"
-    />
+    <WorkspaceIdentityCard compact workspace={workspace} />
   )
 }
 

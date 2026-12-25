@@ -91,8 +91,6 @@ export interface NavigationAccessCapabilities {
   canAdministerKiln: boolean
   isPlatformAdmin: boolean
   canAddRelays: boolean
-  /** Whether they're in a workspace, are invited to one or may start one. */
-  usesWorkspaces: boolean
 }
 
 // Tabs render in this order, with a divider wherever `group` changes.
@@ -790,11 +788,7 @@ export function accessibleHomeDestinations(
   capabilities: NavigationAccessCapabilities
 ) {
   return homeDestinations.filter(({ to }) =>
-    to === "/monitoring"
-      ? canAccessMonitoring(capabilities)
-      : to !== "/workspaces" ||
-        capabilities.usesWorkspaces ||
-        capabilities.isPlatformAdmin
+    to === "/monitoring" ? canAccessMonitoring(capabilities) : true
   )
 }
 

@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode } from "react"
+import { Fragment, memo, useMemo, useState, type ReactNode } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
@@ -85,6 +85,7 @@ import {
   SignOutSessionsDialog,
   UserStatusDialog,
 } from "@/components/user-account-dialogs"
+import { WorkspaceDialog } from "@/components/workspaces/workspace-dialog"
 import {
   createDataTableColumnHelper,
   dataTableColumnMeta,
@@ -109,7 +110,8 @@ import {
   type UserWorkspace,
 } from "@/server/users"
 
-type Nested = "access" | "status" | "remove" | "accept" | "signOut"
+type Nested =
+  "access" | "status" | "remove" | "accept" | "signOut" | { workspace: string }
 
 /**
  * One person: who they are, what they reach, how they sign in, and quick
@@ -228,6 +230,8 @@ function ProfileContent({
         <AcceptInvitationsDialog user={user} onClose={closeNested} />
       ) : nested === "signOut" ? (
         <SignOutSessionsDialog user={user} onClose={closeNested} />
+      ) : nested ? (
+        <WorkspaceDialog workspaceId={nested.workspace} onClose={closeNested} />
       ) : null}
     </>
   )
@@ -509,7 +513,10 @@ function AccountFacts({
         )}
       </Fact>
       <SignInFact profile={profile} />
-      <WorkspacesFact workspaces={profile.workspaces} />
+      <WorkspacesFact
+        workspaces={profile.workspaces}
+        onOpen={(workspace) => onAction({ workspace })}
+      />
       {actions.issueClaim === true ||
       actions.verify === true ||
       actions.signOut ? (
@@ -561,20 +568,35 @@ function Fact({
 /** The workspaces they're in, whose Relays they reach, or invited to. */
 function WorkspacesFact({
   workspaces,
+  onOpen,
 }: {
   workspaces: ReadonlyArray<UserWorkspace>
+  onOpen: (workspaceId: string) => void
 }) {
   if (!workspaces.length) return null
-  const names = workspaces.map(
-    ({ name, role, state }) =>
-      `${name} (${state === "invited" ? "invited as " : ""}${workspaceRoleLabels[role].toLowerCase()})`
-  )
+  const partOf = ({ role, state }: UserWorkspace) =>
+    `${state === "invited" ? "invited as " : ""}${workspaceRoleLabels[role].toLowerCase()}`
   return (
     <Fact
-      label={names.length === 1 ? "Workspace" : "Workspaces"}
-      title={names.join("\n")}
+      label={workspaces.length === 1 ? "Workspace" : "Workspaces"}
+      title={workspaces
+        .map((workspace) => `${workspace.name} (${partOf(workspace)})`)
+        .join("\n")}
     >
-      {names.join(", ")}
+      {workspaces.map((workspace, index) => (
+        <Fragment key={workspace.id}>
+          {index ? ", " : null}
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            className="rounded-sm underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"
+            onClick={() => onOpen(workspace.id)}
+          >
+            {workspace.name}
+          </button>{" "}
+          ({partOf(workspace)})
+        </Fragment>
+      ))}
     </Fact>
   )
 }
@@ -789,13 +811,13 @@ function SignOutButton({
 }
 
 const holdLabel: Record<UserProfileResource["hold"], string> = {
-  owner: "Owner",
+  owner: "In charge",
   access: "Access",
   workspace: "Workspace",
   invited: "Invited",
 }
 
-// Sorts as text, owners first.
+// Sorts as text, what they're in charge of first.
 const holdRank: Record<UserProfileResource["hold"], string> = {
   owner: "0",
   access: "1",
@@ -937,7 +959,7 @@ function InstancesTable({ profile }: { profile: UserProfile }) {
                   </TooltipTrigger>
                   <TooltipContent side="bottom" className="max-w-64">
                     As a Kiln Admin, they reach every Relay, game server, App,
-                    and database. Listed are the ones they own.
+                    and database. Listed are the ones they're in charge of.
                   </TooltipContent>
                 </Tooltip>
               ) : null
@@ -956,7 +978,7 @@ function InstancesTable({ profile }: { profile: UserProfile }) {
                 searchActive
                   ? "No instances match your search"
                   : admin
-                    ? "Owns nothing yet"
+                    ? "In charge of nothing yet"
                     : inWorkspace
                       ? "Nothing in their workspaces yet"
                       : "No access yet"

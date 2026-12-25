@@ -21,9 +21,12 @@ import {
   storedKilnReleasesEffect,
 } from "@/effect/kiln-release-feed"
 import { PermissionDeniedError, RelayUnavailableError } from "@/effect/errors"
-import { platformAdminIdsEffect } from "@/effect/notifications"
-import { attachRelayOwnersEffect } from "@/effect/relay-owners"
 import { runAppEffect } from "@/effect/runtime"
+import {
+  administratorWorkspaceIdsEffect,
+  memberWorkspaceIdsEffect,
+  relayWorkspacesEffect,
+} from "@/effect/workspaces"
 import {
   grantsAllowPermission,
   isPlatformAdmin,
@@ -249,21 +252,15 @@ const updateOverviewEffect = Effect.fnUntraced(function* ({
     "relay.unreachable": relayRows.filter((relay) => !relay.reachable).length,
     "updates.platformAdmin": platformAdmin,
   })
-  const [stored, [relaysWithOwners, adminIds], previousVersions] =
+  const [stored, workspaces, platformIds, viewerIds, previousVersions] =
     yield* Effect.all(
       [
         storedKilnReleasesEffect(),
-        // Admins can update Relays other people brought, so those name who
-        // paired them. Relays an admin paired are the platform's own and
-        // name nobody. Like the Relays page, only admins see email-derived
-        // names.
-        Effect.all(
-          [
-            attachRelayOwnersEffect(relays, platformAdmin),
-            platformAdminIdsEffect(),
-          ],
-          { concurrency: "unbounded" }
-        ),
+        // Admins can update Relays other workspaces brought, so those name
+        // it. Those in an admin's own are the platform's, and name nobody.
+        relayWorkspacesEffect(),
+        administratorWorkspaceIdsEffect(),
+        memberWorkspaceIdsEffect(userId),
         // The versions each component ran before, so the changelog can show
         // where it came from. Recording them is best effort.
         recordComponentVersionsEffect([
@@ -286,19 +283,6 @@ const updateOverviewEffect = Effect.fnUntraced(function* ({
       { concurrency: "unbounded" }
     )
   yield* Effect.annotateCurrentSpan("releases.count", stored.releases.length)
-  const admins = new Set(adminIds)
-  const owners = new Map(
-    relaysWithOwners.map((relay) => [
-      relay.id,
-      {
-        ownedByViewer: relay.createdBy === userId,
-        ownerName:
-          relay.createdBy && admins.has(relay.createdBy)
-            ? null
-            : relay.ownerName,
-      },
-    ])
-  )
 
   return {
     canUpdateHearth: platformAdmin,
@@ -310,11 +294,15 @@ const updateOverviewEffect = Effect.fnUntraced(function* ({
     releases: stored.releases,
     // When Hearth last asked GitHub for releases.
     releasesCheckedAt: stored.checkedAt,
-    relays: relayRows.map((relay) => ({
-      ...relay,
-      ownedByViewer: owners.get(relay.relayId)?.ownedByViewer ?? false,
-      ownerName: owners.get(relay.relayId)?.ownerName ?? null,
-    })),
+    relays: relayRows.map((relay) => {
+      const workspace = workspaces.get(relay.relayId)
+      return {
+        ...relay,
+        ownedByViewer: workspace ? viewerIds.includes(workspace.id) : false,
+        workspace:
+          workspace && !platformIds.includes(workspace.id) ? workspace : null,
+      }
+    }),
   }
 })
 

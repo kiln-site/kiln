@@ -1,8 +1,15 @@
 import type { RowDataPacket } from "mysql2/promise"
 import type { PermissionSelection } from "@workspace/contracts"
 
+import {
+  memberTable,
+  workspaceHoldsSql,
+  workspaceNameSql,
+  workspaceTable,
+} from "@/effect/workspaces"
 import { isPlatformAdmin } from "@/lib/access-control"
 import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
+import { hasSignInSql } from "@/lib/account-sign-in.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { databasePool } from "@/lib/database"
@@ -52,7 +59,7 @@ export interface ManagedUser {
     /** Of those, how many they own; ownership must be transferred first. */
     owned: number
     pending: number
-    /** Those they're in, whose Relays count above. */
+    /** Those they're in, less their own while nothing is in it. */
     workspaces: number
   }
 }
@@ -96,10 +103,13 @@ function requirePlatformAdmin(actor: AuthenticatedUser) {
 
 const openInvitation = (alias: string) =>
   `${alias}.accepted_at IS NULL AND ${alias}.revoked_at IS NULL AND ${alias}.declined_at IS NULL AND ${alias}.cancelled_at IS NULL AND ${alias}.expires_at > ?`
-const hasCredential = `(EXISTS (SELECT 1 FROM ${databaseTable("account")} a WHERE a.userId = u.id)
-  OR EXISTS (SELECT 1 FROM ${databaseTable("passkey")} p WHERE p.userId = u.id))`
+const hasCredential = hasSignInSql("u")
 const lastActiveAt = `(SELECT MAX(se.updatedAt) FROM ${databaseTable("session")} se WHERE se.userId = u.id)`
-const workspaceCount = `(SELECT COUNT(*) FROM ${databaseTable("workspace_member")} m WHERE m.user_id = u.id AND m.state = 'active')`
+// Someone's own workspace, with nothing in it: everyone has one, so it isn't
+// something they hold. `m` is their place in it, which is `w`.
+const bareOwn = `(w.home_of <=> m.user_id AND NOT ${workspaceHoldsSql("w")})`
+const memberships = `${memberTable()} m JOIN ${workspaceTable()} w ON w.id = m.workspace_id`
+const workspaceCount = `(SELECT COUNT(*) FROM ${memberships} WHERE m.user_id = u.id AND m.state = 'active' AND NOT ${bareOwn})`
 // A row someone was invited with and has nothing left: no sign-in, no role,
 // no open invitation, no access, and nothing they own. Removing a pending
 // person leaves only this, so it isn't listed.
@@ -107,7 +117,7 @@ const holdsSomething = `(${hasCredential}
   OR COALESCE(u.role, 'user') IN ('admin', 'relay_creator')
   OR EXISTS (SELECT 1 FROM ${databaseTable("invitation")} i WHERE i.user_id = u.id AND ${openInvitation("i")})
   OR EXISTS (SELECT 1 FROM ${databaseTable("access_grant")} g WHERE g.user_id = u.id AND g.state <> 'revoked')
-  OR EXISTS (SELECT 1 FROM ${databaseTable("workspace_member")} m WHERE m.user_id = u.id)
+  OR EXISTS (SELECT 1 FROM ${memberships} WHERE m.user_id = u.id AND NOT ${bareOwn})
   OR EXISTS (SELECT 1 FROM ${databaseTable("instance")} s WHERE s.owner_id = u.id)
   OR EXISTS (SELECT 1 FROM ${databaseTable("database")} d WHERE d.owner_id = u.id)
   OR EXISTS (SELECT 1 FROM ${databaseTable("app")} a WHERE a.owner_id = u.id)
@@ -340,11 +350,12 @@ export interface UserWorkspace {
   role: WorkspaceRole
   state: "active" | "invited"
   /**
-   * What removing them from Kiln does here: they leave it; or it goes with
-   * them, since only they are in it and nothing is kept there; or it's
-   * refused, since nobody else owns it.
+   * What removing them from Kiln does here: they keep it, as it's their own
+   * and nothing is in it; they leave it; it goes with them, since only they
+   * are in it and nothing is kept there; or it's refused, since nobody else
+   * owns it.
    */
-  removal: "leave" | "delete" | "refuse"
+  removal: "keep" | "leave" | "delete" | "refuse"
 }
 
 interface UserWorkspaceRow extends RowDataPacket {
@@ -354,27 +365,29 @@ interface UserWorkspaceRow extends RowDataPacket {
   state: "active" | "invited"
   only_owner: number
   in_use: number
+  bare: number
 }
 
 // Decided as leaving and deleting one decide it (`keepAnOwner` and
 // `deleteWorkspaceEffect`): an owner whose account is disabled doesn't count,
-// a connector's allowance keeps a workspace, and the installation's needs no
-// owner.
+// and a connector's allowance keeps a workspace. An administrator's own may
+// have Relays nobody added, which move on with their role.
 async function userWorkspaces(userId: string): Promise<Array<UserWorkspace>> {
-  const others = `SELECT 1 FROM ${databaseTable("workspace_member")} o WHERE o.workspace_id = w.id AND o.user_id <> m.user_id`
+  const others = `SELECT 1 FROM ${memberTable()} o WHERE o.workspace_id = w.id AND o.user_id <> m.user_id`
   const [rows] = await databasePool.query<Array<UserWorkspaceRow>>(
-    `SELECT w.id, w.name, m.role, m.state,
-            (w.installation = 0 AND m.role = 'owner' AND m.state = 'active'
+    `SELECT w.id, ${workspaceNameSql("w")} AS name, m.role, m.state,
+            ${bareOwn} AS bare,
+            (m.role = 'owner' AND m.state = 'active'
               AND NOT EXISTS (${others} AND o.role = 'owner' AND o.state = 'active'
                 AND EXISTS (SELECT 1 FROM ${databaseTable("user")} u WHERE u.id = o.user_id
                   AND (u.status <> 'disabled' OR u.statusExpiresAt <= ?)))) AS only_owner,
             (EXISTS (${others})
-              OR EXISTS (SELECT 1 FROM ${databaseTable("relay")} r WHERE r.workspace_id = w.id)
+              OR EXISTS (SELECT 1 FROM ${databaseTable("relay")} r WHERE r.workspace_id = w.id
+                AND NOT (r.created_by IS NULL AND w.home_of <=> m.user_id))
               OR EXISTS (SELECT 1 FROM ${databaseTable("workspace_allowance")} a
                 WHERE a.workspace_id = w.id AND a.status = 'active' AND a.external_ref IS NOT NULL)) AS in_use
-       FROM ${databaseTable("workspace_member")} m
-       JOIN ${databaseTable("workspace")} w ON w.id = m.workspace_id
-      WHERE m.user_id = ? ORDER BY w.name, w.id`,
+       FROM ${memberships}
+      WHERE m.user_id = ? ORDER BY name, w.id`,
     [new Date(), userId]
   )
   return rows.map((row) => ({
@@ -382,7 +395,13 @@ async function userWorkspaces(userId: string): Promise<Array<UserWorkspace>> {
     name: row.name,
     role: row.role,
     state: row.state,
-    removal: !row.only_owner ? "leave" : row.in_use ? "refuse" : "delete",
+    removal: row.bare
+      ? "keep"
+      : !row.only_owner
+        ? "leave"
+        : row.in_use
+          ? "refuse"
+          : "delete",
   }))
 }
 
@@ -693,9 +712,9 @@ export async function getUserProfileHandler(
       remove: self
         ? "You can't remove yourself"
         : user.access.owned
-          ? "Transfer what they own first"
+          ? "Hand over what they're in charge of first"
           : kept
-            ? `Give ${kept.name} another owner, or delete it, first`
+            ? `Give ${kept.name} another owner, or empty it, first`
             : true,
     },
   }

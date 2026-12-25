@@ -166,6 +166,7 @@ import { getAlertChannels } from "@/server/alert-channels"
 import {
   getMyWorkspaces,
   getRelayWorkspaces,
+  getWorkspace,
   getWorkspaceDirectory,
 } from "@/server/workspaces"
 import { getAlerts } from "@/server/alerts"
@@ -219,6 +220,8 @@ export const queryKeys = {
   alertChannels: ["alert-channels"] as const,
   workspaces: {
     all: ["workspaces"] as const,
+    detail: (id: string) => ["workspaces", "detail", id] as const,
+    details: ["workspaces", "detail"] as const,
     directory: ["workspaces", "directory"] as const,
     forRelays: ["workspaces", "relays"] as const,
     mine: ["workspaces", "mine"] as const,
@@ -639,9 +642,9 @@ export function resourceUserCountQueryOptions(scope: {
   })
 }
 
-// Who owns a resource, or null when the platform does. Keyed under the
-// Access page's own queries, so a transfer refreshes it; nothing announces
-// an owner renaming themselves, so it goes stale after a while too.
+// The workspace that owns a resource. Keyed under the Access page's own
+// queries, so a transfer refreshes it. Not everyone who sees it is told when
+// it's renamed, so it goes stale after a while too.
 export function resourceOwnerQueryOptions(scope: {
   relayId: string
   resourceId: string
@@ -888,9 +891,9 @@ export function appDirectoryQueryOptions() {
   })
 }
 
-// Who created the app, outside "apps" so its changes don't refetch it. Like
-// a resource's owner, it goes stale after a while for owners who rename
-// themselves.
+// The workspace that owns the app, and who's in charge of it, outside "apps" so
+// its changes don't refetch it. It goes stale after a while, like a resource's
+// owner.
 export function appOwnerQueryOptions(relayId: string, appId: string) {
   return queryOptions({
     queryKey: ["app-owner", relayId, appId] as const,
@@ -2076,8 +2079,7 @@ export function resolvedAlertsQueryOptions(scope: AlertScope | undefined) {
       return last && { alertId: last.alertId, openedAt: last.openedAt }
     },
     initialPageParam: undefined as
-      | { alertId: string; openedAt: number }
-      | undefined,
+      { alertId: string; openedAt: number } | undefined,
     staleTime: Infinity,
   })
 }
@@ -2105,6 +2107,15 @@ export function workspaceDirectoryQueryOptions() {
   return queryOptions({
     queryKey: queryKeys.workspaces.directory,
     queryFn: () => getWorkspaceDirectory(),
+    staleTime: Infinity,
+  })
+}
+
+/** One workspace, for whoever is in it or runs Kiln. */
+export function workspaceQueryOptions(id: string) {
+  return queryOptions({
+    queryKey: queryKeys.workspaces.detail(id),
+    queryFn: () => getWorkspace({ data: { workspaceId: id } }),
     staleTime: Infinity,
   })
 }

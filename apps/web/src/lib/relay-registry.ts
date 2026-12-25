@@ -79,8 +79,8 @@ import { runAppEffect } from "@/effect/runtime"
 import { databasePool } from "@/lib/database"
 import { selectRelayIds, type RelaySelection } from "@/lib/relay-selection"
 import { publishResourceAccessChange } from "@/lib/access-policy-mutations"
+import { workspaceForNobody } from "@/effect/own-workspaces"
 import {
-  installationWorkspaceId,
   settleWorkspace,
   requireMayPairAgain,
   requireMayReturn,
@@ -1007,12 +1007,11 @@ async function pairWithEnvelope(
 }
 
 interface RelayAdderRow extends RowDataPacket {
-  name: string
   role: string | null
 }
 
 // The workspace a Relay being paired goes to, with room held for it. One
-// Hearth's own environment adds is the installation's.
+// Hearth's own environment adds is nobody's.
 const newRelayWorkspace = Effect.fnUntraced(function* (
   transaction: DatabaseTransaction,
   input: {
@@ -1026,27 +1025,28 @@ const newRelayWorkspace = Effect.fnUntraced(function* (
   // Whether Hearth had a Relay with its ID before.
   known: boolean
 ) {
-  if (!input.createdBy)
-    return yield* installationWorkspaceId(transaction.queryRows)
-  const adder = {
-    // Who doesn't administer the platform is named as its creator, unless
-    // they came to since.
-    admin: input.creatorUserId === null || person?.role === "admin",
-    creator: person?.role === "relay_creator",
-    id: input.createdBy,
-    name: person?.name ?? "",
-  }
+  if (!input.createdBy || !person) return yield* workspaceForNobody(transaction)
   const workspaceId = yield* workspaceForNewRelay(
     transaction,
-    adder,
+    input.createdBy,
     input.workspaceId
   )
   if (known)
-    yield* requireMayReturn(transaction, adder, {
-      fingerprint: input.fingerprint,
-      id: input.id,
-      to: workspaceId,
-    })
+    yield* requireMayReturn(
+      transaction,
+      {
+        // Who doesn't administer the platform is named as its creator, unless
+        // they came to since.
+        admin: input.creatorUserId === null || person.role === "admin",
+        id: input.createdBy,
+        relayCreator: person.role === "relay_creator",
+      },
+      {
+        fingerprint: input.fingerprint,
+        id: input.id,
+        to: workspaceId,
+      }
+    )
   return workspaceId
 })
 
@@ -1097,10 +1097,9 @@ export function persistPairedRelayEffect(input: {
     return yield* database.transaction("relay.pairing.persist", (transaction) =>
       Effect.gen(function* () {
         // Held first, as a change of their role does, so that one can't slip
-        // in between, and two Relays of theirs saved at once don't each make
-        // a workspace.
+        // in between.
         const [person] = yield* transaction.queryRows<RelayAdderRow>(
-          `SELECT name, role FROM ${databaseTable("user")}
+          `SELECT role FROM ${databaseTable("user")}
             WHERE id = ? FOR UPDATE`,
           [input.createdBy ?? ""]
         )

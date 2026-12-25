@@ -101,7 +101,7 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
       Effect.mapError(
         () =>
           new KilnFileError({
-            message: `${args.input.path} changes this App's databases, which its owner may not do. Give them that, or take the change out of the file.`,
+            message: `${args.input.path} changes this App's databases, which the person in charge of it may not do. Give them that, or take the change out of the file.`,
           })
       )
     ),

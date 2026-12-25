@@ -10,6 +10,7 @@ import {
   DataTableToolbar,
   DataTableWorkspace,
 } from "@/components/data-table-workspace"
+import { WorkspaceIdentityCard } from "@/components/workspaces/workspace-identity-card"
 import {
   WorkspaceStatusBadge,
   allowanceName,
@@ -33,9 +34,6 @@ const loadDialogs = () =>
 const CreateWorkspaceDialog = React.lazy(async () => ({
   default: (await loadDialogs()).CreateWorkspaceDialog,
 }))
-const ManageWorkspaceDialog = React.lazy(async () => ({
-  default: (await loadDialogs()).ManageWorkspaceDialog,
-}))
 const PlansDialog = React.lazy(async () => ({
   default: (await loadDialogs()).PlansDialog,
 }))
@@ -43,19 +41,16 @@ const TokensDialog = React.lazy(async () => ({
   default: (await loadDialogs()).TokensDialog,
 }))
 
-type OpenDialog =
-  { kind: "create" | "plans" | "tokens" } | { kind: "workspace"; id: string }
+type OpenDialog = "create" | "plans" | "tokens"
 
-const ownersOf = ({ installation, members }: WorkspaceView) =>
+const ownersOf = ({ members }: WorkspaceView) =>
   members
     .filter(({ role, state }) => role === "owner" && state === "active")
     .map(({ name }) => name)
-    .join(", ") || (installation ? "Platform administrators" : "Nobody")
+    .join(", ") || "Nobody"
 
-const plansOf = ({ allowances, installation }: WorkspaceView) =>
-  installation
-    ? "No limits"
-    : allowances.map(allowanceName).join(", ") || "None"
+const plansOf = ({ allowances, own }: WorkspaceView) =>
+  own?.role ? "No limits" : allowances.map(allowanceName).join(", ") || "None"
 
 const helper = createDataTableColumnHelper<WorkspaceView>()
 
@@ -84,25 +79,14 @@ export function WorkspacesAdminPage() {
             header: "Workspace",
             sortFn: "text",
             cell: ({ row: { original: workspace } }) => (
-              <div className="grid min-w-0">
-                <button
-                  className="min-w-0 text-left after:absolute after:inset-0"
-                  type="button"
-                  onClick={() =>
-                    setDialog({ id: workspace.id, kind: "workspace" })
-                  }
-                >
-                  <DataTableTextCell
-                    className="font-medium"
-                    value={workspace.name}
-                  />
-                </button>
-                <span className="truncate text-xs text-muted-foreground">
-                  {ownersOf(workspace)}
-                </span>
-              </div>
+              <WorkspaceIdentityCard
+                // Its button covers the whole row.
+                className="static w-full"
+                meta={ownersOf(workspace)}
+                workspace={workspace}
+              />
             ),
-            meta: dataTableColumnMeta({ width: "minmax(0,1.4fr)" }),
+            meta: dataTableColumnMeta({ width: "minmax(0,2fr)" }),
           }),
           helper.accessor(plansOf, {
             id: "plan",
@@ -126,12 +110,12 @@ export function WorkspacesAdminPage() {
               />
             ),
             meta: dataTableColumnMeta({
-              width: { base: "5.5rem", lg: "7rem" },
+              width: { base: "5.5rem", lg: "6rem" },
             }),
           }),
           helper.accessor(({ usage }) => usage.backupStorageBytes, {
             id: "storage",
-            header: "Backup storage",
+            header: "Backups",
             cell: ({ row: { original } }) => (
               <DataTableTextCell
                 value={usageLabel(
@@ -141,7 +125,7 @@ export function WorkspacesAdminPage() {
                 )}
               />
             ),
-            meta: dataTableColumnMeta({ hideBelow: "lg", width: "11rem" }),
+            meta: dataTableColumnMeta({ hideBelow: "lg", width: "8rem" }),
           }),
           helper.accessor(({ members }) => members.length, {
             id: "people",
@@ -178,10 +162,6 @@ export function WorkspacesAdminPage() {
       }),
     []
   )
-  const opened =
-    dialog?.kind === "workspace"
-      ? data?.workspaces.find(({ id }) => id === dialog.id)
-      : undefined
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col gap-3 px-3 pt-3 pb-3 sm:px-5 sm:pb-5">
       <WorkspaceInvitations />
@@ -199,7 +179,7 @@ export function WorkspacesAdminPage() {
                   aria-label="Provisioning tokens"
                   disabled={!data}
                   variant="outline"
-                  onClick={() => setDialog({ kind: "tokens" })}
+                  onClick={() => setDialog("tokens")}
                 >
                   <KeyRound />
                   <span className="hidden lg:inline">Tokens</span>
@@ -208,7 +188,7 @@ export function WorkspacesAdminPage() {
                   aria-label="Plans"
                   disabled={!data}
                   variant="outline"
-                  onClick={() => setDialog({ kind: "plans" })}
+                  onClick={() => setDialog("plans")}
                 >
                   <Layers />
                   <span className="hidden lg:inline">Plans</span>
@@ -216,7 +196,7 @@ export function WorkspacesAdminPage() {
                 <Button
                   aria-label="New workspace"
                   disabled={!data}
-                  onClick={() => setDialog({ kind: "create" })}
+                  onClick={() => setDialog("create")}
                 >
                   <Plus />
                   <span className="hidden sm:inline">New workspace</span>
@@ -240,18 +220,12 @@ export function WorkspacesAdminPage() {
         />
         {data ? (
           <React.Suspense fallback={null}>
-            {dialog?.kind === "create" ? (
+            {dialog === "create" ? (
               <CreateWorkspaceDialog plans={data.plans} onClose={close} />
-            ) : dialog?.kind === "plans" ? (
+            ) : dialog === "plans" ? (
               <PlansDialog plans={data.plans} onClose={close} />
-            ) : dialog?.kind === "tokens" ? (
+            ) : dialog === "tokens" ? (
               <TokensDialog tokens={data.tokens} onClose={close} />
-            ) : opened ? (
-              <ManageWorkspaceDialog
-                plans={data.plans}
-                workspace={opened}
-                onClose={close}
-              />
             ) : null}
           </React.Suspense>
         ) : null}

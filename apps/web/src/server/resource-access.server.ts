@@ -9,20 +9,21 @@ import {
   type PermissionSelection,
 } from "@workspace/contracts"
 
-import { ownerDisplayName } from "@/effect/relay-owners"
 import { runAppEffect } from "@/effect/runtime"
+import { relayWorkspacesEffect } from "@/effect/workspaces"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { isPlatformAdmin } from "@/lib/permissions"
 import { databaseTable } from "@/lib/database-config"
 import { databasePool } from "@/lib/database"
-import { resourceOwnerQuery } from "@/lib/resource-owners"
 import type { AccessPermission } from "@/lib/permissions"
+import { resourceOwnerQuery } from "@/lib/resource-owners"
 import {
   databaseScopeCapabilities,
   effectiveScopePermissions,
   loadResourceGrantsEffect,
   type AccessGrantScope,
 } from "@/lib/resource-permissions"
+import type { OwningWorkspace } from "@/lib/workspaces"
 
 // Who the Access page lists for a scope. The server functions in
 // ./resource-access authenticate, then hand the user here.
@@ -141,12 +142,6 @@ export async function getResourceUserCountHandler(
   return Number(rows[0]?.count ?? 0)
 }
 
-interface ResourceOwnerRow extends RowDataPacket {
-  email: string
-  id: string
-  name: string | null
-}
-
 // The permissions a viewer holds on a scope that apply to it, as the Access
 // page reads them: Relay access that doesn't reach this kind of resource,
 // or this database's engine, doesn't count.
@@ -180,12 +175,14 @@ export async function supportedScopePermissions(
   }
 }
 
-// A scope's owner, for those the Access page would show the scope to. Like
-// it, only those who can read its people see the owner's email.
-async function readableResourceOwner(
+/**
+ * The workspace that owns a scope, as its Info rail shows it, for those the
+ * Access page would show the scope to.
+ */
+export async function getResourceOwnerHandler(
   user: AuthenticatedUser,
   data: AccessGrantScope
-): Promise<{ canReadPeople: boolean; row: ResourceOwnerRow } | null> {
+): Promise<OwningWorkspace | null> {
   if (data.resourceType === "relay" && data.resourceId !== data.relayId)
     throw new Error("Resource not found")
   const admin = isPlatformAdmin(user)
@@ -205,30 +202,6 @@ async function readableResourceOwner(
       ]
   const supported = await supportedScopePermissions(data, permissions)
   if (!supported.permissions.length) throw new Error("Resource not found")
-  const owner = resourceOwnerQuery(data)
-  const [rows] = await databasePool.query<Array<ResourceOwnerRow>>(
-    `SELECT u.id, u.name, u.email FROM (${owner.sql}) owner
-       JOIN ${databaseTable("user")} u ON u.id = owner.user_id`,
-    owner.values
-  )
-  const row = rows[0]
-  return row
-    ? { canReadPeople: permissions.includes("access.read"), row }
-    : null
-}
-
-// Who owns a scope, as its Info rail shows them, or null when no one does
-// and the platform manages it.
-export async function getResourceOwnerHandler(
-  user: AuthenticatedUser,
-  data: AccessGrantScope
-): Promise<{ email: string | null; name: string; userId: string } | null> {
-  const owner = await readableResourceOwner(user, data)
-  if (!owner) return null
-  return {
-    email: owner.canReadPeople ? owner.row.email : null,
-    name: ownerDisplayName(owner.row, owner.canReadPeople),
-    // For their picture.
-    userId: owner.row.id,
-  }
+  const workspaces = await runAppEffect("access.owner", relayWorkspacesEffect())
+  return workspaces.get(data.relayId) ?? null
 }

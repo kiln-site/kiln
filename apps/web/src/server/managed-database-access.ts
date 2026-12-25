@@ -10,6 +10,7 @@ import {
   loadManagedDatabaseCredentialEffect,
 } from "@/effect/managed-databases"
 import { runAppEffect } from "@/effect/runtime"
+import { relayWorkspacesEffect } from "@/effect/workspaces"
 import {
   isPlatformAdmin,
   listUserGrants,
@@ -27,10 +28,6 @@ import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { activeRelay, listPersistedRelays } from "@/lib/relay-registry"
 import { requireEligibleResourceUser } from "@/server/auth"
-import {
-  instanceOwnerKey,
-  instanceOwnersEffect,
-} from "@/server/instance-owners.server"
 
 // Server-only helpers for managed database requests. They live apart from
 // the server functions in databases.ts: plain exports there would keep these
@@ -114,12 +111,16 @@ const databasePermissions = accessPermissions.filter(
 
 /** The databases a person can see, each with what they may do to it. */
 export async function readManagedDatabaseDirectory(user: AuthenticatedUser) {
-  const [persistedRelays, grants, records] = await Promise.all([
+  const [persistedRelays, grants, records, workspaces] = await Promise.all([
     listPersistedRelays(),
     isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
     runAppEffect(
       "managedDatabases.directory",
       listManagedDatabaseDirectoryEffect()
+    ),
+    runAppEffect(
+      "managedDatabases.directory.workspaces",
+      relayWorkspacesEffect()
     ),
   ])
   const relays = persistedRelays.filter((relay) => relay.enabled)
@@ -134,17 +135,6 @@ export async function readManagedDatabaseDirectory(user: AuthenticatedUser) {
         record.databaseId,
         "database.read"
       )
-  )
-  const owners = await runAppEffect(
-    "managedDatabases.directory.owners",
-    instanceOwnersEffect(
-      user,
-      "database",
-      readable.map((record) => ({
-        id: record.databaseId,
-        relayId: record.relayId,
-      }))
-    )
   )
   return readable.flatMap((record) => {
     const relayName = relayNames.get(record.relayId)
@@ -171,12 +161,10 @@ export async function readManagedDatabaseDirectory(user: AuthenticatedUser) {
         ),
         id: record.databaseId,
         name: record.name,
-        owner:
-          owners.get(instanceOwnerKey(record.relayId, record.databaseId)) ??
-          null,
         relayId: record.relayId,
         relayName,
         supportsImportExport: record.supportsImportExport,
+        workspace: workspaces.get(record.relayId) ?? null,
       },
     ]
   })

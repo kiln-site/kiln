@@ -231,7 +231,7 @@ const applyKilnFile = resourceOperation({
         Effect.mapError(
           () =>
             new KilnFileError({
-              message: `${path} sets limits, routes or mounts a path on the node, which this App's owner may not do. Give them that, or take it out of the file.`,
+              message: `${path} sets limits, routes or mounts a path on the node, which the person in charge of this App may not do. Give them that, or take it out of the file.`,
             })
         )
       )
@@ -261,7 +261,7 @@ const applyKilnFile = resourceOperation({
         Effect.mapError(
           () =>
             new KilnFileError({
-              message: `${path} connects this App to databases whose logins its owner may not read, or disconnects one they may not. Give them that, or change the file.`,
+              message: `${path} connects this App to databases whose logins the person in charge of it may not read, or disconnects one they may not. Give them that, or change the file.`,
             })
         ),
         Effect.andThen(
@@ -584,7 +584,7 @@ export async function owner(relayId: string, appId: string, path: string) {
   )
   if (ownerId === null) {
     throw new KilnFileError({
-      message: `This App has no owner for ${path} to act as. Give it one, or stop following the file.`,
+      message: `Nobody is in charge of this App for ${path} to act as. Put someone in charge, or stop following the file.`,
     })
   }
   const base = {
@@ -615,7 +615,7 @@ export async function owner(relayId: string, appId: string, path: string) {
       Effect.mapError(
         () =>
           new KilnFileError({
-            message: `This App's owner can no longer act, so ${path} wasn't applied. Give it another owner, or stop following the file.`,
+            message: `The person in charge of this App can no longer act, so ${path} wasn't applied. Put someone else in charge, or stop following the file.`,
           })
       )
     )
@@ -670,7 +670,7 @@ async function applyFollowed(
       Effect.mapError(
         () =>
           new KilnFileError({
-            message: `${path} acts as this App's owner, who may not configure Apps on its Relay. Give them that, or stop following the file.`,
+            message: `${path} acts as the person in charge of this App, who may not configure Apps on its Relay. Give them that, or stop following the file.`,
           })
       )
     )

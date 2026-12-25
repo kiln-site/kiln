@@ -5,8 +5,13 @@ import {
   changeMemberEffect,
   removeMemberEffect,
 } from "@/effect/workspace-changes"
+import { relayWorkspaceOptionsEffect } from "@/effect/workspaces"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { transferResourceOwnershipEffect } from "@/lib/platform-access"
+import {
+  assignPlatformAccessEffect,
+  removePlatformAccessEffect,
+  transferResourceOwnershipEffect,
+} from "@/lib/platform-access"
 import {
   deletePersistedRelayEffect,
   persistPairedRelayEffect,
@@ -73,6 +78,11 @@ describeMysql("workspace people", () => {
           left.map(({ relayId }) => relayId),
           ["elsewhere"]
         )
+        assert.strictEqual(
+          (yield* relayWorkspaceOptionsEffect(person("leaver"))).length,
+          1,
+          "a workspace of their own"
+        )
         const taken = yield* loadResourceGrantsEffect("owner")
         assert.includeMembers(
           taken.map(({ id }) => id),
@@ -91,7 +101,9 @@ describeMysql("workspace people", () => {
           { role: "administrator", userId: "administrator" },
         ] as const
         const workspaceId = yield* insertWorkspace(members)
-        yield* insertWorkspace([{ role: "owner", userId: "recipient" }])
+        yield* insertWorkspace([{ role: "owner", userId: "recipient" }], {
+          home_of: "recipient",
+        })
         yield* insertRelay("moving", {
           created_by: "administrator",
           workspace_id: workspaceId,
@@ -181,6 +193,48 @@ describeMysql("workspace people", () => {
             added,
             workspaceId === left ? "back where it was" : "elsewhere"
           )
+      })
+    )
+
+    it.effect("limits someone's own workspace again without their role", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        for (const id of ["admin", "promoted"])
+          yield* insertUser(id, {
+            manuallyVerifiedAt: new Date(),
+            role: id === "admin" ? "admin" : "user",
+          })
+        // In someone else's, so without one of their own until they need it.
+        yield* insertWorkspace(
+          [
+            { role: "owner", userId: "admin" },
+            { role: "observer", userId: "promoted" },
+          ],
+          { home_of: "admin" }
+        )
+        // The one with room for a Relay, if any.
+        const room = Effect.map(
+          relayWorkspaceOptionsEffect(person("promoted")),
+          (options) => options.map(({ refusal }) => refusal === null)
+        )
+
+        yield* assignPlatformAccessEffect({
+          accessType: "platform_admin",
+          actingUserId: "admin",
+          developmentBypass: false,
+          userId: "promoted",
+        })
+        assert.deepStrictEqual(yield* room, [true], "with the role")
+        // One nobody added, as on Kiln's own host.
+        const [own] = yield* relayWorkspaceOptionsEffect(person("promoted"))
+        yield* insertRelay("host", { workspace_id: own!.id })
+        yield* removePlatformAccessEffect({
+          actingUserId: "admin",
+          developmentBypass: false,
+          targetUserId: "promoted",
+        })
+        assert.deepStrictEqual(yield* room, [false], "without it")
+        assert.deepStrictEqual(yield* loadResourceGrantsEffect("promoted"), [])
       })
     )
 

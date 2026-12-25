@@ -90,7 +90,7 @@ export const KilnWatchSection = React.memo(function KilnWatchSection() {
 
 function Devices({ state: { devices, watchers } }: { state: KilnWatchState }) {
   if (watchers.length === 0) {
-    return "No Relay can now: it takes a connected one that a platform admin owns."
+    return "No Relay can now: it takes a connected one that a platform admin is in charge of."
   }
   if (devices > 0) {
     return `${devices} ${devices === 1 ? "device gets" : "devices get"} it.`

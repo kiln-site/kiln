@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
+import { useSuspenseQuery } from "@tanstack/react-query"
 import { getRouteApi, useRouteContext } from "@tanstack/react-router"
 import { Building2, LoaderCircle, Plus, Trash2 } from "lucide-react"
 
@@ -24,11 +24,7 @@ import { ConfirmDialog } from "@/components/network/network-page"
 import { PersonalViewNotice } from "@/components/personal-view-recovery"
 import { RedactedText } from "@/components/redacted-text"
 import { RenameButton } from "@/components/rename-dialog"
-import {
-  SettingsEmptyState,
-  SettingsPage,
-  SettingsPanel,
-} from "@/components/settings-panel"
+import { SettingsPage, SettingsPanel } from "@/components/settings-panel"
 import {
   InviteMemberButton,
   WorkspaceMembers,
@@ -40,13 +36,13 @@ import {
   WorkspaceUsage,
   allowanceDetail,
   allowanceName,
+  allowanceSource,
   useWorkspaceChange,
+  withoutLimitsLabel,
 } from "@/components/workspaces/workspace-parts"
+import { myWorkspacesQueryOptions } from "@/lib/query-options"
 import {
-  accessCapabilitiesQueryOptions,
-  myWorkspacesQueryOptions,
-} from "@/lib/query-options"
-import {
+  canDeleteWorkspace,
   workspaceRoleLabels,
   type WorkspaceInvitationView,
   type WorkspaceView,
@@ -63,20 +59,9 @@ const workspacesRoute = getRouteApi("/_app/workspaces")
 /** The viewer's workspaces: what each uses, and who is in it. */
 export const WorkspacesPage = React.memo(function WorkspacesPage() {
   const {
-    data: { canCreate, invitations, workspaces },
+    data: { canCreate, workspaces },
   } = useSuspenseQuery(myWorkspacesQueryOptions())
-  // Who may add Relays without being in one.
-  const { data: canAddRelays } = useQuery({
-    ...accessCapabilitiesQueryOptions(),
-    select: (capabilities) => capabilities.canAddRelays,
-  })
   const [creating, setCreating] = React.useState(false)
-  const create = canCreate ? (
-    <Button size="sm" type="button" onClick={() => setCreating(true)}>
-      <Plus />
-      New workspace
-    </Button>
-  ) : null
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <SettingsPage>
@@ -87,20 +72,14 @@ export const WorkspacesPage = React.memo(function WorkspacesPage() {
         {workspaces.map((workspace) => (
           <WorkspacePanel key={workspace.id} workspace={workspace} />
         ))}
-        {workspaces.length ? (
-          create && <div className="flex">{create}</div>
-        ) : invitations.length ? null : (
-          <SettingsPanel icon={<Building2 />} title="Workspaces">
-            <SettingsEmptyState icon={<Building2 />}>
-              <p className="max-w-[52ch]">
-                {canAddRelays
-                  ? "You aren't in a workspace, and don't need one to add Relays."
-                  : "You aren't in a workspace. You need one to add Relays of your own; what others have shared with you works without one."}
-              </p>
-              {create}
-            </SettingsEmptyState>
-          </SettingsPanel>
-        )}
+        {canCreate ? (
+          <div className="flex">
+            <Button size="sm" type="button" onClick={() => setCreating(true)}>
+              <Plus />
+              New workspace
+            </Button>
+          </div>
+        ) : null}
         {creating ? (
           <StartWorkspaceDialog onClose={() => setCreating(false)} />
         ) : null}
@@ -225,7 +204,7 @@ const WorkspacePanel = React.memo(function WorkspacePanel({
               rename={rename.mutateAsync}
             />
           ) : null}
-          {workspace.canOwn && !workspace.installation ? (
+          {canDeleteWorkspace(workspace) ? (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -252,7 +231,7 @@ const WorkspacePanel = React.memo(function WorkspacePanel({
         </p>
       )}
       <WorkspaceUsage workspace={workspace} />
-      {workspace.installation ? null : <Plans workspace={workspace} />}
+      <Plans workspace={workspace} />
       <WorkspaceMembers workspace={workspace} />
       {deleting ? (
         <DeleteWorkspaceDialog
@@ -269,7 +248,7 @@ function Plans({ workspace }: { workspace: WorkspaceView }) {
   if (!workspace.allowances.length)
     return (
       <p className="border-b px-4 py-3 text-xs text-muted-foreground">
-        No plan yet, so it can't take any Relays.
+        {withoutLimitsLabel(workspace)}
       </p>
     )
   return (
@@ -283,6 +262,11 @@ function Plans({ workspace }: { workspace: WorkspaceView }) {
           <span className="min-w-0 flex-1 truncate text-muted-foreground">
             {allowanceDetail(allowance)}
           </span>
+          {allowance.keptBy === "role" ? (
+            <span className="text-muted-foreground">
+              {allowanceSource(allowance, workspace)}
+            </span>
+          ) : null}
           <ManageAllowance allowance={allowance} />
         </li>
       ))}
@@ -321,7 +305,8 @@ export function DeleteWorkspaceDialog({
         if (!open && !remove.isPending) onClose()
       }}
     >
-      Everyone in it leaves it. Its Relays have to be removed first.
+      Everyone in it leaves it, and whoever is in no other gets a new one of
+      their own. Its Relays have to be removed first.
     </ConfirmDialog>
   )
 }

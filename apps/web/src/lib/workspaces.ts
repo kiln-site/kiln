@@ -24,6 +24,13 @@ export const workspaceRoleLabels: Record<WorkspaceRole, string> = {
 export const managesWorkspace = (role: WorkspaceRole | null | undefined) =>
   role === "owner" || role === "administrator"
 
+/** The platform roles someone's own workspace has no limits for. */
+export type RoleWithoutLimits = "admin" | "relay_creator"
+export const roleWithoutLimits = (
+  role: string | null | undefined
+): RoleWithoutLimits | null =>
+  role === "admin" || role === "relay_creator" ? role : null
+
 export type WorkspaceStatus = "active" | "read_only" | "locked"
 
 /** What a workspace may use. Null is no limit. */
@@ -112,8 +119,8 @@ export const workspaceIdSchema = z.strictObject({
 export const createWorkspaceSchema = z.strictObject({
   name: nameSchema,
   // Someone else's, on a plan or on none, which has no limits: only for
-  // administrators. Without it, the caller's own, on the plan anyone may
-  // start.
+  // administrators. Without it, the caller's own, on the plan everyone's
+  // starts on.
   provision: z
     .strictObject({ ownerEmail: emailSchema, planId: z.uuid().nullable() })
     .optional(),
@@ -184,8 +191,11 @@ export interface WorkspaceMemberView {
 
 export interface WorkspaceAllowanceView extends WorkspaceLimits {
   readonly id: string
-  /** Whether a connector keeps it, under a reference of its own. */
-  readonly managed: boolean
+  /**
+   * What keeps it, and so is where it changes: the connector that provides
+   * it, or the platform role of whoever's own workspace it is.
+   */
+  readonly keptBy: "connector" | "role" | null
   /** Where whoever pays for it changes it. */
   readonly manageUrl: string | null
   /** Its plan's name, or null for limits of its own. */
@@ -200,17 +210,31 @@ export interface WorkspaceView {
   /** Whether they may also change who owns it, and delete it. */
   readonly canOwn: boolean
   readonly id: string
-  /** The installation's own, which platform administrators run. */
-  readonly installation: boolean
   readonly limits: WorkspaceLimits
   readonly members: ReadonlyArray<WorkspaceMemberView>
   readonly name: string
+  /** Whose own it is, if it's anyone's, and their role if it lifts limits. */
+  readonly own: {
+    readonly role: RoleWithoutLimits | null
+    readonly userId: string
+  } | null
   /** The viewer's role, or null for an administrator who isn't in it. */
   readonly role: WorkspaceRole | null
   readonly status: WorkspaceStatus
   readonly statusChangedAt: number
   readonly usage: WorkspaceUsage
 }
+
+/**
+ * Whether the viewer may delete a workspace. Not someone's own with only them
+ * in it, as a new one would be made for them.
+ */
+export const canDeleteWorkspace = ({
+  canOwn,
+  members,
+  own,
+}: Pick<WorkspaceView, "canOwn" | "members" | "own">) =>
+  canOwn && !(own && members.length === 1)
 
 /** An invitation the viewer hasn't answered, before they see any more. */
 export interface WorkspaceInvitationView {
@@ -221,13 +245,15 @@ export interface WorkspaceInvitationView {
 }
 
 export interface MyWorkspaces {
-  /** Whether they may start one of their own, and on which plan. */
+  /** Whether they may start one of their own, having none. */
   readonly canCreate: boolean
   readonly invitations: ReadonlyArray<WorkspaceInvitationView>
   readonly workspaces: ReadonlyArray<WorkspaceView>
 }
 
 export interface WorkspacePlanView extends WorkspaceLimits {
+  /** Of those on it, how many were given it, rather than starting on it. */
+  readonly given: number
   readonly id: string
   readonly inUse: number
   readonly key: string
@@ -248,10 +274,21 @@ export interface WorkspaceDirectory {
   readonly workspaces: ReadonlyArray<WorkspaceView>
 }
 
+/** One workspace, with the plans to choose from for those who run Kiln. */
+export interface WorkspaceDetail {
+  readonly plans: Array<WorkspacePlanView>
+  readonly workspace: WorkspaceView
+}
+
+/** The workspace that owns something, for whoever may see that thing. */
+export interface OwningWorkspace {
+  readonly id: string
+  readonly name: string
+}
+
 /** A workspace someone may add a Relay to. */
 export interface RelayWorkspaceOption {
-  /** Null for one of their own, made with the Relay. */
-  readonly id: string | null
+  readonly id: string
   readonly name: string
   /** Null when it has room for another. */
   readonly refusal: string | null

@@ -15,7 +15,7 @@ import {
 } from "@/effect/instance-groups"
 import { InvalidRequestError, PermissionDeniedError } from "@/effect/errors"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
-import { viewedOwnersEffect } from "@/effect/relay-owners"
+import { relayWorkspacesEffect } from "@/effect/workspaces"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { exclusive, instanceGroupKey } from "@/operations/lanes"
 import { operation, signedIn } from "@/operations/operation"
@@ -24,6 +24,7 @@ import {
   memberGroupLock,
   publicGroupBrick,
   visibleGroupEffect,
+  workspacesOf,
   type MemberAccess,
 } from "@/server/instance-group-access.server"
 import { locateReadableInstance } from "@/server/instance-reads.server"
@@ -372,19 +373,18 @@ const changesAll = (can: MemberAccess, group: InstanceGroup) =>
 export const readInstanceGroupViewEffect = Effect.fn("instanceGroups.view")(
   function* (user: AuthenticatedUser, groupId: string) {
     const { can, group } = yield* visibleGroupEffect(user, groupId)
-    return yield* viewOf(user, can, group)
+    return yield* viewOf(can, group)
   }
 )
 
 const viewOf = Effect.fnUntraced(function* (
-  user: AuthenticatedUser,
   can: MemberAccess,
   group: InstanceGroup
 ) {
   const members = group.members
     .filter((member) => can(member, "read"))
     .map((member) => ({ ...member, canRemove: can(member, "group") }))
-  const [owner] = yield* viewedOwnersEffect(user, [group])
+  const workspaces = yield* relayWorkspacesEffect()
   return {
     brick: publicGroupBrick(group.brick),
     canDelete: group.members.every((member) => can(member, "delete")),
@@ -394,7 +394,8 @@ const viewOf = Effect.fnUntraced(function* (
     id: group.id,
     members,
     name: group.name,
-    owner: owner ?? null,
+    /** Those that own the members they see. */
+    workspaces: workspacesOf(members, workspaces),
   }
 })
 

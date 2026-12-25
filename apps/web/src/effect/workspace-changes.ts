@@ -12,10 +12,15 @@ import {
   StateConflictError,
 } from "@/effect/errors"
 import {
+  disown,
+  ensureWorkspaces,
+  insertAllowance,
+  insertWorkspace,
+} from "@/effect/own-workspaces"
+import {
   advancePeople,
   allowanceTable,
-  insertWorkspace,
-  installationWorkspaceId,
+  latest,
   lockWorkspaceRow,
   memberIds,
   memberTable,
@@ -23,9 +28,8 @@ import {
   planTable,
   selfServePlan,
   settleWorkspace,
-  startedOwnWorkspace,
-  workspaceNameFor,
   workspaceRelayIds,
+  workspaceToSetUp,
   workspaceTable,
   type AccessTouched,
   type WorkspaceChange,
@@ -142,8 +146,6 @@ const keepAnOwner = Effect.fnUntraced(function* (
   workspace: WorkspaceRow,
   leaving: string
 ) {
-  // The installation's is run by whoever administers the platform.
-  if (workspace.installation) return
   const others = yield* tx.queryRows(
     `SELECT 1 FROM ${memberTable()} member
        JOIN ${databaseTable("user")} person ON person.id = member.user_id
@@ -159,7 +161,10 @@ const keepAnOwner = Effect.fnUntraced(function* (
     })
 })
 
-/** The account at an address, made to be claimed when there's none. */
+/**
+ * The account at an address, made to be claimed when there's none. Whoever
+ * asks gives it a place in a workspace.
+ */
 const accountAt = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
   email: string
@@ -204,8 +209,9 @@ const setupTokenFor = Effect.fnUntraced(function* (
 
 /**
  * Makes a workspace: for whoever an administrator names, on a plan or
- * without limits, or the caller's own on the plan anyone may start, which
- * each person may once.
+ * without limits, or the caller's own, for someone who only has a place in
+ * other people's. Someone's own that's still empty is set up for them rather
+ * than another made beside it.
  */
 export const createWorkspaceEffect = Effect.fn("workspaces.create")(
   (
@@ -224,16 +230,42 @@ export const createWorkspaceEffect = Effect.fn("workspaces.create")(
             })
           if (provision.planId) yield* planExists(tx, provision.planId)
           const owner = yield* accountAt(tx, provision.ownerEmail)
-          yield* insertWorkspace(tx, {
-            allowance: { planId: provision.planId },
-            createdBy: actor.id,
-            id,
-            name: input.name,
-            origin: "provisioned",
-            ownerId: owner.id,
-          })
+          const own = yield* workspaceToSetUp(tx, provision.ownerEmail)
+          if (own) {
+            yield* lockWorkspaceRow(tx, own)
+            yield* tx.execute(
+              `UPDATE ${workspaceTable()} SET name = ? WHERE id = ?`,
+              [input.name, own]
+            )
+            // As in one made for them, which keeps the link they get here when
+            // another invitation of the same person's is taken back.
+            yield* tx.execute(
+              `UPDATE ${memberTable()} SET invited_by = ?
+                WHERE workspace_id = ? AND user_id = ?`,
+              [actor.id, own, owner.id]
+            )
+            // In place of the plan they started on, and of room kept for
+            // Relays it no longer has.
+            yield* tx.execute(
+              `DELETE FROM ${allowanceTable()}
+                WHERE workspace_id = ? AND automatic = 1`,
+              [own]
+            )
+            yield* insertAllowance(tx, own, {
+              automatic: false,
+              planId: provision.planId,
+            })
+          } else
+            yield* insertWorkspace(tx, {
+              allowance: { planId: provision.planId },
+              id,
+              invitedBy: actor.id,
+              name: input.name,
+              ownerId: owner.id,
+            })
           return {
             ...untouched,
+            id: own ?? id,
             members: [owner.id],
             setupToken: yield* setupTokenFor(tx, owner.id, actor, method),
           }
@@ -243,24 +275,25 @@ export const createWorkspaceEffect = Effect.fn("workspaces.create")(
           `SELECT id FROM ${databaseTable("user")} WHERE id = ? FOR UPDATE`,
           [actor.id]
         )
-        const planId = yield* selfServePlan(tx.queryRows)
-        if (!planId)
+        if (!(yield* selfServePlan(tx.queryRows)))
           return yield* new PermissionDeniedError({
             message: "Workspaces are set up by whoever runs this Kiln.",
           })
-        if (yield* startedOwnWorkspace(tx.queryRows, actor.id))
+        const [own] = yield* tx.queryRows(
+          `SELECT 1 FROM ${workspaceTable()} WHERE home_of = ?`,
+          [actor.id]
+        )
+        if (own)
           return yield* new StateConflictError({
-            message: "You already started a workspace.",
+            message: "You already have a workspace of your own.",
           })
         yield* insertWorkspace(tx, {
-          allowance: { planId },
-          createdBy: actor.id,
           id,
+          invitedBy: null,
           name: input.name,
-          origin: "started",
           ownerId: actor.id,
         })
-        return { ...untouched, members: [actor.id], setupToken: null }
+        return { ...untouched, id, members: [actor.id], setupToken: null }
       })
     )
 )
@@ -274,24 +307,27 @@ export const renameWorkspaceEffect = Effect.fn("workspaces.rename")(
           `UPDATE ${workspaceTable()} SET name = ? WHERE id = ?`,
           [name, id]
         )
-        return { ...untouched, members: yield* memberIds(tx, id) }
+        return {
+          ...untouched,
+          members: yield* memberIds(tx, id),
+          renamed: yield* workspaceRelayIds(tx, id),
+        }
       })
     )
 )
 
-/** Deletes an empty workspace. Its Relays are removed or moved first. */
+/**
+ * Deletes an empty workspace. Its Relays are removed or moved first. Whoever
+ * it leaves without one gets a new one of their own.
+ */
 export const deleteWorkspaceEffect = Effect.fn("workspaces.delete")(
   (id: string, actor: AuthenticatedUser) =>
     inTransaction("workspaces.delete", (tx) =>
       Effect.gen(function* () {
-        const { role, workspace } = yield* manage(tx, id, actor)
+        const { role } = yield* manage(tx, id, actor)
         if (!canChangeOwners(actor, role))
           return yield* new PermissionDeniedError({
             message: "Only an owner can delete a workspace.",
-          })
-        if (workspace.installation)
-          return yield* new StateConflictError({
-            message: "This Kiln's own workspace can't be deleted.",
           })
         // A connector's would come back, or leave someone paying for nothing.
         const [managed] = yield* tx.queryRows(
@@ -310,6 +346,7 @@ export const deleteWorkspaceEffect = Effect.fn("workspaces.delete")(
           })
         const members = yield* memberIds(tx, id)
         yield* tx.execute(`DELETE FROM ${workspaceTable()} WHERE id = ?`, [id])
+        yield* ensureWorkspaces(tx, members)
         return { ...untouched, members }
       })
     )
@@ -366,6 +403,7 @@ export const answerInvitationEffect = Effect.fn("workspaces.answer")(
         const members = yield* memberIds(tx, id)
         if (!accept) {
           yield* dropMember(tx, id, actor.id)
+          yield* ensureWorkspaces(tx, [actor.id])
           return { ...untouched, members }
         }
         yield* tx.execute(
@@ -387,7 +425,8 @@ const dropMember = (tx: DatabaseTransaction, id: string, userId: string) =>
   )
 
 // Takes back an invitation. The links its sender made to set up that person's
-// account go with the last place they gave them.
+// account go with the last place they gave them. They have a workspace of
+// their own once it was the only one they had.
 const dropInvitation = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
   id: string,
@@ -410,6 +449,7 @@ const dropInvitation = Effect.fnUntraced(function* (
       invitedBy ?? "",
     ]
   )
+  yield* ensureWorkspaces(tx, [userId])
 })
 
 // Someone who may no longer invite people, or make them owners, doesn't leave
@@ -468,9 +508,9 @@ export const dropAdministratorInvitations = Effect.fnUntraced(function* (
 })
 
 /**
- * Who takes over what someone leaving a workspace owned there: its
- * longest-standing other owner, or an administrator of the platform for the
- * installation's.
+ * Who takes over what someone leaving a workspace had there: its
+ * longest-standing other owner, or an administrator of the platform when
+ * none can sign in.
  */
 const heirOf = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
@@ -491,7 +531,7 @@ const heirOf = Effect.fnUntraced(function* (
   )
   if (!heir)
     return yield* new StateConflictError({
-      message: "Nobody is left to take over what they own here.",
+      message: "Nobody is left to take over what they're in charge of here.",
     })
   return heir.id
 })
@@ -630,6 +670,11 @@ export const changeMemberEffect = Effect.fn("workspaces.member.change")(
             userId,
             managesWorkspace(input.role) ? "owners" : "all"
           )
+        const limits =
+          input.role === "owner"
+            ? untouched
+            : yield* disown(tx, workspace, userId)
+        yield* ensureWorkspaces(tx, [userId])
         const relayIds = yield* workspaceRelayIds(tx, id)
         const heirs =
           managesWorkspace(member.role) && !managesWorkspace(input.role)
@@ -642,7 +687,7 @@ export const changeMemberEffect = Effect.fn("workspaces.member.change")(
             : []
         const people = [userId, ...heirs]
         yield* advancePeople(tx, people, relayIds)
-        return { members, people, relayIds }
+        return { ...merged({ people, relayIds }, limits), members }
       })
     )
 )
@@ -650,7 +695,7 @@ export const changeMemberEffect = Effect.fn("workspaces.member.change")(
 /**
  * Takes someone out of a workspace, or lets them leave. They keep nothing
  * there: access they were given on its Relays goes too, and what they own
- * on them passes to an owner.
+ * on them passes to an owner. They have a workspace of their own after it.
  */
 export const removeMemberEffect = Effect.fn("workspaces.member.remove")(
   (id: string, actor: AuthenticatedUser, named: string) =>
@@ -678,10 +723,21 @@ export const removeMemberEffect = Effect.fn("workspaces.member.remove")(
           return { ...untouched, members }
         }
         if (member.role === "owner") yield* keepAnOwner(tx, workspace, userId)
+        // Or they'd have another of their own, which isn't locked.
+        if (
+          leaving &&
+          workspace.home_of === userId &&
+          workspace.status === "locked"
+        )
+          return yield* new PermissionDeniedError({
+            message: "This workspace is locked.",
+          })
         yield* dropMember(tx, id, userId)
+        const limits = yield* disown(tx, workspace, userId)
+        yield* ensureWorkspaces(tx, [userId])
         if (!leaving) yield* dropInvitationsFrom(tx, id, userId, "all")
         const relayIds = yield* workspaceRelayIds(tx, id)
-        if (!relayIds.length) return { ...untouched, members }
+        if (!relayIds.length) return { ...limits, members }
         const on = `relay_id IN (${relayIds.map(() => "?").join(", ")})`
         const now = yield* Clock.currentTimeMillis
         yield* tx.execute(
@@ -712,7 +768,7 @@ export const removeMemberEffect = Effect.fn("workspaces.member.remove")(
         })
         const people = [userId, ...heirs]
         yield* advancePeople(tx, people, relayIds)
-        return { members, people, relayIds }
+        return { ...merged({ people, relayIds }, limits), members }
       })
     )
 )
@@ -722,21 +778,28 @@ export const lockWorkspaceEffect = Effect.fn("workspaces.lock")(
     inTransaction("workspaces.lock", (tx) =>
       Effect.gen(function* () {
         const workspace = yield* lockWorkspaceRow(tx, id)
-        yield* refuseInstallation(workspace)
+        if (locked) yield* refuseAdministrator(tx, workspace)
         const touched = yield* settleWorkspace(tx, id, locked)
         return { ...touched, members: yield* memberIds(tx, id) }
       })
     )
 )
 
-const refuseInstallation = (workspace: WorkspaceRow) =>
-  workspace.installation
-    ? Effect.fail(
-        new StateConflictError({
-          message: "This Kiln's own workspace has no limits.",
-        })
-      )
-    : Effect.void
+// One can lock out the people of another's workspace by taking the role
+// from them first.
+const refuseAdministrator = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  { home_of }: WorkspaceRow
+) {
+  const [administrator] = yield* tx.queryRows(
+    `SELECT 1 FROM ${databaseTable("user")} WHERE id = ? AND role = 'admin'`,
+    [home_of ?? ""]
+  )
+  if (administrator)
+    return yield* new StateConflictError({
+      message: "A platform administrator's own workspace can't be locked.",
+    })
+})
 
 const planExists = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
@@ -758,8 +821,7 @@ export const addAllowanceEffect = Effect.fn("workspaces.allowance.add")(
   ({ grant, workspaceId }: AddAllowance) =>
     inTransaction("workspaces.allowance.add", (tx) =>
       Effect.gen(function* () {
-        const workspace = yield* lockWorkspaceRow(tx, workspaceId)
-        yield* refuseInstallation(workspace)
+        yield* lockWorkspaceRow(tx, workspaceId)
         if (grant.kind === "plan") yield* planExists(tx, grant.planId)
         yield* tx.execute(
           `INSERT INTO ${allowanceTable()}
@@ -787,11 +849,12 @@ export const removeAllowanceEffect = Effect.fn("workspaces.allowance.remove")(
     inTransaction("workspaces.allowance.remove", (tx) =>
       Effect.gen(function* () {
         const workspace = yield* lockWorkspaceRow(tx, input.workspaceId)
-        yield* refuseInstallation(workspace)
         const [allowance] = yield* tx.queryRows<
-          RowDataPacket & { external_ref: string | null }
+          RowDataPacket & { external_ref: string | null; of_role: number }
         >(
-          `SELECT external_ref FROM ${allowanceTable()}
+          `SELECT external_ref,
+                  automatic = 1 AND plan_id IS NULL AND relays IS NULL AS of_role
+             FROM ${allowanceTable()}
             WHERE id = ? AND workspace_id = ? FOR UPDATE`,
           [input.allowanceId, input.workspaceId]
         )
@@ -803,6 +866,10 @@ export const removeAllowanceEffect = Effect.fn("workspaces.allowance.remove")(
         if (allowance.external_ref)
           return yield* new StateConflictError({
             message: "This is kept by a connector. End it where it's paid for.",
+          })
+        if (allowance.of_role && workspace.home_of)
+          return yield* new StateConflictError({
+            message: "This comes with their role. Change that instead.",
           })
         yield* tx.execute(`DELETE FROM ${allowanceTable()} WHERE id = ?`, [
           input.allowanceId,
@@ -816,18 +883,24 @@ export const removeAllowanceEffect = Effect.fn("workspaces.allowance.remove")(
     )
 )
 
-// Plans change rarely and by hand, so a change to one brings every workspace
-// on it in line there and then.
-const settleOnPlan = Effect.fnUntraced(function* (
-  tx: DatabaseTransaction,
-  planId: string
-) {
-  const rows = yield* tx.queryRows<RowDataPacket & { workspace_id: string }>(
-    `SELECT DISTINCT workspace_id FROM ${allowanceTable()}
-      WHERE plan_id = ? AND status = 'active' ORDER BY workspace_id
-      LOCK IN SHARE MODE`,
+// Those with Relays that a plan gives room to. No other's status depends on
+// it, however many are on it.
+const withRelaysOn = (tx: DatabaseTransaction, planId: string) =>
+  tx.queryRows<RowDataPacket & { workspace_id: string }>(
+    `SELECT DISTINCT allowance.workspace_id FROM ${allowanceTable()} allowance
+       JOIN ${databaseTable("relay")} relay
+         ON relay.workspace_id = allowance.workspace_id
+      WHERE allowance.plan_id = ? AND allowance.status = 'active'
+      ORDER BY allowance.workspace_id LOCK IN SHARE MODE`,
     [planId]
   )
+
+// Plans change rarely and by hand, so a change to one brings its workspaces in
+// line there and then.
+const settleAll = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  rows: ReadonlyArray<{ readonly workspace_id: string }>
+) {
   const touched = yield* Effect.forEach(rows, (row) =>
     settleWorkspace(tx, row.workspace_id)
   )
@@ -840,13 +913,46 @@ const settleOnPlan = Effect.fnUntraced(function* (
   } satisfies WorkspaceChange
 })
 
-/** Saves a plan. Whoever runs Kiln offers one plan people may start alone. */
+// Puts everyone's own workspace on the plan they start on from now, but for
+// whoever has started on one.
+const startOnPlan = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  planId: string
+) {
+  const own = yield* tx.queryRows<
+    RowDataPacket & { home_of: string; id: string }
+  >(
+    `SELECT workspace.id, workspace.home_of FROM ${workspaceTable()} workspace
+       JOIN ${databaseTable("user")} person ON person.id = workspace.home_of
+      WHERE person.startedOnPlan = 0`
+  )
+  const now = yield* Clock.currentTimeMillis
+  for (let from = 0; from < own.length; from += 500) {
+    const some = own.slice(from, from + 500)
+    yield* tx.execute(
+      `INSERT INTO ${allowanceTable()}
+         (id, workspace_id, plan_id, automatic, created_at)
+       VALUES ${some.map(() => "(?, ?, ?, 1, ?)").join(", ")}`,
+      some.flatMap(({ id }) => [randomUUID(), id, planId, now])
+    )
+    yield* tx.execute(
+      `UPDATE ${databaseTable("user")} SET startedOnPlan = 1
+        WHERE id IN (${some.map(() => "?").join(", ")})`,
+      some.map(({ home_of }) => home_of)
+    )
+  }
+})
+
+/** Saves a plan. One of them may be what everyone's own workspace starts on. */
 export const savePlanEffect = Effect.fn("workspacePlans.save")(
   (id: string, input: SavePlan) =>
     inTransaction("workspacePlans.save", (tx) =>
       Effect.gen(function* () {
+        // Held, as a plain read would have the rest see whoever there was at
+        // this point, and miss anyone who signed up before the plan changed.
         const [taken] = yield* tx.queryRows(
-          `SELECT 1 FROM ${planTable()} WHERE plan_key = ? AND id <> ? LIMIT 1`,
+          `SELECT 1 FROM ${planTable()} WHERE plan_key = ? AND id <> ? LIMIT 1
+            LOCK IN SHARE MODE`,
           [input.key, id]
         )
         if (taken)
@@ -858,6 +964,7 @@ export const savePlanEffect = Effect.fn("workspacePlans.save")(
             `UPDATE ${planTable()} SET self_serve = 0 WHERE id <> ?`,
             [id]
           )
+        let starts = false
         const limits = [
           input.name,
           input.relays,
@@ -866,8 +973,12 @@ export const savePlanEffect = Effect.fn("workspacePlans.save")(
         ]
         if (input.id) {
           const [current] = yield* tx.queryRows<
-            RowDataPacket & { plan_key: string }
-          >(`SELECT plan_key FROM ${planTable()} WHERE id = ? FOR UPDATE`, [id])
+            RowDataPacket & { plan_key: string; self_serve: number }
+          >(
+            `SELECT plan_key, self_serve FROM ${planTable()}
+              WHERE id = ? FOR UPDATE`,
+            [id]
+          )
           if (!current)
             return yield* new ResourceNotFoundError({
               message: "Plan not found",
@@ -878,6 +989,7 @@ export const savePlanEffect = Effect.fn("workspacePlans.save")(
             return yield* new InvalidRequestError({
               message: "A plan's key can't change.",
             })
+          starts = Boolean(current.self_serve)
           yield* tx.execute(
             `UPDATE ${planTable()}
                 SET name = ?, relays = ?, backup_storage_bytes = ?, self_serve = ?
@@ -893,11 +1005,16 @@ export const savePlanEffect = Effect.fn("workspacePlans.save")(
             [id, input.key, ...limits, yield* Clock.currentTimeMillis]
           )
         }
-        return yield* settleOnPlan(tx, id)
+        if (input.selfServe && !starts) yield* startOnPlan(tx, id)
+        return yield* settleAll(tx, yield* withRelaysOn(tx, id))
       })
     )
 )
 
+/**
+ * Deletes a plan nobody was given. Those who only started on it move to the
+ * one everyone starts on now, or lose it and start on the next.
+ */
 export const deletePlanEffect = Effect.fn("workspacePlans.delete")(
   (id: string) =>
     inTransaction("workspacePlans.delete", (tx) =>
@@ -908,18 +1025,36 @@ export const deletePlanEffect = Effect.fn("workspacePlans.delete")(
         )
         const [used] = yield* tx.queryRows(
           `SELECT 1 FROM ${allowanceTable()}
-            WHERE plan_id = ? AND status = 'active' LIMIT 1`,
+            WHERE plan_id = ? AND status = 'active' AND automatic = 0 LIMIT 1`,
           [id]
         )
         if (used)
           return yield* new StateConflictError({
-            message: "Workspaces are on this plan. Move them off it first.",
+            message: "Workspaces were given this plan. Move them off it first.",
           })
+        const losing = yield* withRelaysOn(tx, id)
+        const next = yield* selfServePlan(tx.queryRows, latest)
+        if (next && next !== id)
+          yield* tx.execute(
+            `UPDATE ${allowanceTable()} SET plan_id = ?
+              WHERE plan_id = ? AND automatic = 1`,
+            [next, id]
+          )
+        yield* tx.execute(
+          `UPDATE ${databaseTable("user")} person
+             JOIN ${workspaceTable()} workspace ON workspace.home_of = person.id
+             JOIN ${allowanceTable()} allowance
+               ON allowance.workspace_id = workspace.id
+              SET person.startedOnPlan = 0
+            WHERE allowance.plan_id = ? AND allowance.automatic = 1`,
+          [id]
+        )
         // Those that ended are history without it.
         yield* tx.execute(`DELETE FROM ${allowanceTable()} WHERE plan_id = ?`, [
           id,
         ])
         yield* tx.execute(`DELETE FROM ${planTable()} WHERE id = ?`, [id])
+        return yield* settleAll(tx, losing)
       })
     )
 )
@@ -977,7 +1112,10 @@ export const findProvisioningTokenEffect = Effect.fn("provisioningTokens.find")(
   }
 )
 
-/** A workspace as a connector names it, made for its owner the first time. */
+/**
+ * A workspace as a connector names it: its owner's own the first time, unless
+ * a connector has that already, and then another made for them.
+ */
 export const provisionWorkspaceEffect = Effect.fn("workspaces.provision")(
   (
     id: string,
@@ -990,8 +1128,8 @@ export const provisionWorkspaceEffect = Effect.fn("workspaces.provision")(
     inTransaction("workspaces.provision", (tx) =>
       Effect.gen(function* () {
         // Not held: a lock on what isn't there yet blocks others being made.
-        const [known] = yield* tx.queryRows<WorkspaceRow>(
-          `SELECT * FROM ${workspaceTable()} WHERE external_ref = ?`,
+        const [known] = yield* tx.queryRows<RowDataPacket & { id: string }>(
+          `SELECT id FROM ${workspaceTable()} WHERE external_ref = ?`,
           [input.ref]
         )
         // Its people and name are its owner's to change from then on.
@@ -1003,12 +1141,32 @@ export const provisionWorkspaceEffect = Effect.fn("workspaces.provision")(
             members: yield* memberIds(tx, known.id),
           }
         const owner = yield* accountAt(tx, input.email)
+        const [own] = yield* tx.queryRows<RowDataPacket & { id: string }>(
+          `SELECT id FROM ${workspaceTable()}
+            WHERE home_of = ? AND external_ref IS NULL`,
+          [owner.id]
+        )
+        if (own) {
+          yield* lockWorkspaceRow(tx, own.id)
+          // A name they gave it stays.
+          yield* tx.execute(
+            `UPDATE ${workspaceTable()}
+                SET external_ref = ?, name = COALESCE(name, ?) WHERE id = ?`,
+            [input.ref, input.name ?? null, own.id]
+          )
+          return {
+            ...untouched,
+            created: true,
+            id: own.id,
+            members: yield* memberIds(tx, own.id),
+            renamed: yield* workspaceRelayIds(tx, own.id),
+          }
+        }
         yield* insertWorkspace(tx, {
-          createdBy: null,
           externalRef: input.ref,
           id,
-          name: input.name ?? workspaceNameFor(owner),
-          origin: "provisioned",
+          invitedBy: null,
+          name: input.name ?? null,
           ownerId: owner.id,
         })
         return { ...untouched, created: true, id, members: [owner.id] }
@@ -1055,10 +1213,6 @@ export const provisionAllowanceEffect = Effect.fn(
       const workspaceIds = [
         ...new Set([input.workspaceId, ...(known ? [known.workspace_id] : [])]),
       ].sort()
-      if (input.workspaceId === (yield* installationWorkspaceId(tx.queryRows)))
-        return yield* new InvalidRequestError({
-          message: "This Kiln's own workspace has no limits.",
-        })
       for (const id of workspaceIds) yield* lockWorkspaceRow(tx, id)
       yield* tx.execute(
         `INSERT INTO ${allowanceTable()}

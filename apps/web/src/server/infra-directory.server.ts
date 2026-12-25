@@ -1,6 +1,7 @@
 import { instanceCreatePermissions } from "@workspace/contracts"
 import { Effect } from "effect"
 
+import { relayWorkspacesEffect } from "@/effect/workspaces"
 import { isPlatformAdmin, listUserGrantsEffect } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { grantHasPermission } from "@/lib/permissions"
@@ -15,10 +16,6 @@ import {
   loadManagedDomainAddressesEffect,
   managedAddressForInstance,
 } from "@/server/addresses.server"
-import {
-  instanceOwnerKey,
-  instanceOwnersEffect,
-} from "@/server/instance-owners.server"
 
 const readableServers = Effect.fnUntraced(function* (
   user: AuthenticatedUser,
@@ -63,17 +60,20 @@ const readableServers = Effect.fnUntraced(function* (
 
 export const readInfraServerDirectory = Effect.fn("Infra.directory.servers")(
   function* (user: AuthenticatedUser, ids?: readonly string[]) {
-    const { readable, describe } = yield* readableServers(user, ids)
-    const owners = yield* instanceOwnersEffect(user, "server", readable)
+    const [{ readable, describe }, workspaces] = yield* Effect.all(
+      [readableServers(user, ids), relayWorkspacesEffect()],
+      { concurrency: 2 }
+    )
     return readable.map((record) => ({
       ...describe(record),
-      owner: owners.get(instanceOwnerKey(record.relayId, record.id)) ?? null,
+      workspace: workspaces.get(record.relayId) ?? null,
     }))
   }
 )
 
 // Count the same permission-filtered, decodable records as the full list.
-// Only the selected game server needs an address. Navigation never needs owners.
+// Only the selected game server needs an address. Navigation never needs the
+// workspaces.
 export const readServerNavigation = Effect.fn("Infra.navigation")(function* (
   user: AuthenticatedUser,
   input: ServerNavigationInput

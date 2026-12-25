@@ -9,6 +9,7 @@ import { z } from "zod"
 
 import { Database } from "@/effect/database"
 import { setInstanceFavoriteEffect } from "@/effect/instance-favorites"
+import { ensureWorkspaceEffect } from "@/effect/own-workspaces"
 import { runAppEffect } from "@/effect/runtime"
 import { advanceSubjectAcrossEnabledRelaysEffect } from "@/lib/authorization-revision"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -306,14 +307,20 @@ async function createFirstUser(input: {
       if (Number(countRows[0]?.user_count ?? 0) > 0) return false
 
       const userId = await createCredentialUser({ ...input, role: "admin" })
-      // The first administrator finds Kiln starred in their instance picker.
+      // The first administrator finds Kiln starred in their instance picker,
+      // and what Kiln was installed with in their workspace.
       await runAppEffect(
-        "account.bootstrap.kilnFavorite",
-        setInstanceFavoriteEffect(userId, kilnFavorite, true).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning(
-              "Could not star Kiln for its first administrator",
-              cause
+        "account.bootstrap.firstUser",
+        Effect.all(
+          [
+            setInstanceFavoriteEffect(userId, kilnFavorite, true),
+            Effect.asVoid(ensureWorkspaceEffect(userId)),
+          ].map(
+            Effect.catch((cause) =>
+              Effect.logWarning(
+                "Could not finish setting up the first administrator",
+                cause
+              )
             )
           )
         )

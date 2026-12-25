@@ -29,6 +29,7 @@ import { emailDeliveryConfig, kilnPublicUrl } from "@/lib/environment"
 import type { InvitationReference } from "@/lib/invitation-auth"
 import { invitationLinkPurpose } from "@/lib/invitation-link-key"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
+import { announceOwnWorkspaceEffect } from "@/lib/workspace-changes.server"
 
 interface ClaimUser extends RowDataPacket {
   id: string
@@ -353,6 +354,11 @@ export async function redeemAccountClaim(input: {
     reauthenticate: true,
     userIds: [result.userId],
   })
+  // Their name is new, and administrators see their workspace from now on.
+  await runAppEffect(
+    "account.announceWorkspace",
+    announceOwnWorkspaceEffect(result.userId)
+  )
   return { email: result.email }
 }
 
@@ -540,5 +546,10 @@ export async function redeemInvitedAccount(input: {
     reauthenticate: true,
     userIds: [result.userId],
   })
+  // Their name is new, and administrators see their workspace from now on.
+  await runAppEffect(
+    "account.announceWorkspace",
+    announceOwnWorkspaceEffect(result.userId)
+  )
   return { email: result.email }
 }

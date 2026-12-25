@@ -186,13 +186,13 @@ export const saveKilnRoutesEffect = Effect.fn("KilnFile.routes.save")(
       const where = typeof index === "number" ? next[index] : undefined
       if (issue?.code === "too_big" && where === undefined) {
         return yield* new KilnFileError({
-          message: `Its Kiln file's routes and its owner's are ${next.length} together, more than an App may have. Take some out of the file, or remove some in Hearth.`,
+          message: `Its Kiln file's routes and the ones set in Hearth are ${next.length} together, more than an App may have. Take some out of the file, or remove some in Hearth.`,
         })
       }
       // Which route, and why, name the addresses written in the file and
       // in Hearth: for whoever is shown it on a page.
       const unsavable =
-        "Its Kiln file's routes can't be saved beside its owner's"
+        "Its Kiln file's routes can't be saved beside the ones set in Hearth"
       return yield* new KilnFileError({
         message: `${unsavable} (${where ? `${routeKey(where)}: ` : ""}${issue?.message ?? "they aren't valid together"})`,
         summary: unsavable,

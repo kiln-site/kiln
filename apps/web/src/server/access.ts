@@ -16,7 +16,9 @@ import type { ResourceScope } from "@/lib/resource-permissions"
 import { AccessInvitationEmail } from "@/emails/access-invitation-email"
 import { traceAuthRead } from "@/observability/auth-reads.server"
 import { Database } from "@/effect/database"
+import { retryDeadlocks } from "@/effect/database-deadlocks"
 import { sendEmail } from "@/effect/email"
+import { ensureWorkspaces } from "@/effect/own-workspaces"
 import { runAppEffect } from "@/effect/runtime"
 import { forkPromise, promiseEffect } from "@/effect/promise"
 import {
@@ -49,11 +51,11 @@ import {
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   readOnlyRelaysEffect,
-  usesWorkspacesEffect,
+  memberWorkspaceIdsEffect,
   type WorkspaceChange,
 } from "@/effect/workspaces"
 import { mayAddRelaysEffect } from "@/server/relay-operations.server"
-import { publishWorkspaceChange } from "@/server/workspaces.server"
+import { publishWorkspaceChange } from "@/lib/workspace-changes.server"
 import {
   accessKey,
   emailKey,
@@ -208,7 +210,7 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
       directory,
       grants,
       pendingScopes,
-      { canAddRelays, readOnlyRelays, usesWorkspaces },
+      { canAddRelays, readOnlyRelays, workspaceIds },
     ] = await Promise.all([
       listPersistedRelays(),
       platformAdmin ? [] : listUserGrants(user.id),
@@ -219,7 +221,7 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
           {
             canAddRelays: mayAddRelaysEffect(user),
             readOnlyRelays: readOnlyRelaysEffect(user.id),
-            usesWorkspaces: usesWorkspacesEffect(user.id),
+            workspaceIds: memberWorkspaceIdsEffect(user.id),
           },
           { concurrency: 3 }
         )
@@ -258,7 +260,8 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
       canAdministerKiln: user.role === "admin",
       isPlatformAdmin: platformAdmin,
       canAddRelays,
-      usesWorkspaces,
+      // The workspaces they're in, whose details they may open.
+      workspaceIds,
       canManageRelays:
         canAddRelays ||
         grants.some(
@@ -408,6 +411,7 @@ async function grantOrInvite(
             return yield* Effect.fail(
               new Error("Could not create invited user")
             )
+          yield* ensureWorkspaces(tx, [subject.id])
           yield* tx.execute(
             `UPDATE ${databaseTable("invitation")} SET revoked_at = ?, cancelled_at = ? WHERE user_id = ? AND access_type = ? AND accepted_at IS NULL AND revoked_at IS NULL`,
             [now, now, subject.id, data.accessType]
@@ -439,7 +443,7 @@ async function grantOrInvite(
           )
         })
       )
-    })
+    }).pipe(retryDeadlocks)
   )
   const inviteUrl = new URL("/invite", publicUrl())
   inviteUrl.searchParams.set("token", token)
@@ -734,7 +738,7 @@ const transferAppOwnershipSchema = z.object({
 
 const transferApp = operation<z.infer<typeof transferAppOwnershipSchema>>()({
   name: "access.app.transfer",
-  doing: "Changing who owns this App",
+  doing: "Changing who's in charge of this App",
   authorize: ({ input, user }) =>
     signedIn(user).pipe(
       Effect.tap((person) =>

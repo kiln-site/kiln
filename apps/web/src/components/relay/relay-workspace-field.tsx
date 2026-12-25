@@ -11,13 +11,7 @@ import {
 
 import { relayWorkspacesQueryOptions } from "@/lib/query-options"
 
-// What a select calls the option without an ID.
-const ownWorkspace = "own"
-
-/**
- * Which workspace a new Relay goes to, for someone with more than one. Null
- * is one of their own, made with the Relay, which is asked for by naming none.
- */
+/** Which workspace a new Relay goes to, for someone with more than one. */
 export function useRelayWorkspace(saved?: string | null) {
   const { data: options } = useQuery(relayWorkspacesQueryOptions())
   const [chosen, setChosen] = React.useState(saved)
@@ -31,7 +25,7 @@ export function useRelayWorkspace(saved?: string | null) {
     current,
     options,
     setChosen,
-    workspaceId: (chosen === undefined ? current?.id : chosen) ?? undefined,
+    workspaceId: chosen ?? current?.id,
   }
 }
 
@@ -54,10 +48,8 @@ export function RelayWorkspaceField({
       </label>
       <Select
         disabled={disabled || only}
-        value={current ? (current.id ?? ownWorkspace) : ""}
-        onValueChange={(value) =>
-          setChosen(value === ownWorkspace ? null : value)
-        }
+        value={current?.id ?? ""}
+        onValueChange={setChosen}
       >
         <SelectTrigger
           className="w-full [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate"
@@ -77,9 +69,9 @@ export function RelayWorkspaceField({
         <SelectContent>
           {options.map((option) => (
             <SelectItem
-              key={option.id ?? ownWorkspace}
+              key={option.id}
               disabled={option.refusal !== null}
-              value={option.id ?? ownWorkspace}
+              value={option.id}
             >
               {option.name}
             </SelectItem>
