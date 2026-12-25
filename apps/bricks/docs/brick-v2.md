@@ -222,9 +222,8 @@ one.
 
 `applies: init` says the default, and `warning` is shown when someone changes
 the answer. A number has to be whole. An App has to be at its Brick's newest
-revision to change one.
-Kiln builds from before these fields refuse a recipe that has one, so it
-needs `metadata.minKilnVersion`.
+revision to change one. Kiln builds from before these fields refuse a recipe
+that has one.
 
 ### App storage
 

@@ -16,16 +16,22 @@ inputs:
     help: Private DNS name or IPv4 address reachable from the collector on 3100.
     type: text
     pattern: "^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$"
+    applies: redeploy
+    warning: New data goes to this host, and data already stored isn't moved. The Collector won't start until it can reach it.
   - key: tempo_host
     label: Tempo host
     help: Private DNS name or IPv4 address reachable from the collector on 3200 and 4318.
     type: text
     pattern: "^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$"
+    applies: redeploy
+    warning: New data goes to this host, and data already stored isn't moved. The Collector won't start until it can reach it.
   - key: prometheus_host
     label: Prometheus host
     help: Private DNS name or IPv4 address reachable from the collector on 9090.
     type: text
     pattern: "^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$"
+    applies: redeploy
+    warning: New data goes to this host, and data already stored isn't moved. The Collector won't start until it can reach it.
   - key: ingest_token
     type: secret
     label: OTLP bearer token

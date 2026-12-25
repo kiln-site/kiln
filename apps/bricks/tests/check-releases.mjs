@@ -8,7 +8,38 @@ import { Result } from "effect"
 import { Yaml } from "effect/encoding"
 
 const root = new URL("../", import.meta.url)
-const firstCurrentReader = "0.1.0-nightly.20261216.000356"
+// A recipe that names no minimum is for the newest Kiln there is. One bad
+// recipe stops Hearth reading the whole catalog, and a recipe is live as soon
+// as it is merged, so what reads a new field is released before it is used.
+// A release is tagged before it is published, and a tag whose release then
+// failed is no Kiln anyone can update to.
+async function newestPublished() {
+  const tags = execFileSync(
+    "git",
+    [
+      "-c",
+      "versionsort.suffix=-",
+      "ls-remote",
+      "--tags",
+      "--refs",
+      "--sort=-version:refname",
+      "https://github.com/kiln-site/kiln",
+      "v*",
+    ],
+    { encoding: "utf8" }
+  ).matchAll(/refs\/tags\/v(\S+)/gu)
+  for (const [, version] of tags) {
+    const { ok, status } = await fetch(
+      `https://github.com/kiln-site/kiln/releases/download/${encodeURIComponent("v" + version)}/release-manifest.json`,
+      { method: "HEAD", signal: AbortSignal.timeout(15000) }
+    )
+    if (ok) return version
+    if (status !== 404)
+      throw new Error(`Could not read Kiln ${version} (HTTP ${status}).`)
+  }
+  throw new Error("Could not find the newest Kiln release.")
+}
+let newestRelease
 const changed = execFileSync(
   "git",
   [
@@ -33,7 +64,9 @@ for (const path of changed) {
   const recipe = Result.getOrThrow(
     Yaml.parse(await readFile(new URL(path, root), "utf8"))
   )
-  const version = recipe.metadata.minKilnVersion ?? firstCurrentReader
+  const version =
+    recipe.metadata.minKilnVersion ??
+    (newestRelease ??= await newestPublished())
   if (!validators.has(version)) {
     const tag = encodeURIComponent("v" + version)
     const response = await fetch(
