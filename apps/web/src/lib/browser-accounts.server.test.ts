@@ -7,6 +7,7 @@ import { insertRows, insertUser, selectRows } from "@/test/seed"
 
 vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
 vi.stubEnv("KILN_URL", "http://localhost:3000")
+vi.stubEnv("KILN_ENVIRONMENT", "prod")
 
 const origin = "http://localhost:3000"
 const password = "correct-horse-battery"
@@ -143,7 +144,7 @@ describeMysql("browser accounts", () => {
 
         yield* Effect.acquireRelease(
           Effect.sync(() => vi.stubEnv("KILN_ENVIRONMENT", "dev")),
-          () => Effect.sync(() => vi.stubEnv("KILN_ENVIRONMENT", undefined))
+          () => Effect.sync(() => vi.stubEnv("KILN_ENVIRONMENT", "prod"))
         )
         // Even there, only Kiln's server functions reach it.
         const requested = yield* Effect.promise(() =>
