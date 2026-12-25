@@ -32,6 +32,8 @@ const publicServerFunctions: Record<string, string> = {
     "Authorized by the invitation link's token or emailed key, rate limited",
   "browser-accounts.ts:getBrowserAccounts":
     "Lists only accounts this browser holds signed session cookies for",
+  "browser-accounts.ts:getSwitcherAccounts":
+    "As getBrowserAccounts; in development, everyone, to someone signed in",
   "browser-accounts.ts:switchBrowserAccountSession":
     "Authorized by this browser's signed cookie for the chosen session",
   "browser-accounts.ts:getActiveBrowserAccount":
@@ -113,6 +115,8 @@ const notOperations: Record<string, string> = {
   "browser-accounts.ts:setPersonalView": "Sets only this browser's view cookie",
   "browser-accounts.ts:rememberActiveBrowserAccountSession":
     "Sets this browser's account cookie",
+  "browser-accounts.ts:signInToDevelopmentAccount":
+    "Signs this browser in, verifying an invited account as setting it up would; refused outside development",
   "github-sync.ts:startGitHubConnection":
     "Signs the state for GitHub's redirect; changes nothing",
   "relay-capability.ts:issueBrowserCapabilities":

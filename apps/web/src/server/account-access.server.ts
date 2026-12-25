@@ -16,7 +16,7 @@ import { promiseEffect } from "@/effect/promise"
 import { isEligibleAccount } from "@/lib/account-policy"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
-  findBrowserSignOutTarget,
+  findBrowserSession,
   signOutBrowserSession,
 } from "@/lib/browser-accounts.server"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -208,9 +208,7 @@ export const signOutBrowserAccountOperation = operation<{
   authorize: ({ input, user }) =>
     signedIn(user).pipe(
       Effect.andThen(
-        promiseEffect(() =>
-          findBrowserSignOutTarget(input.headers, input.sessionId)
-        )
+        promiseEffect(() => findBrowserSession(input.headers, input.sessionId))
       )
     ),
   locks: ({ context: target, input }) => [

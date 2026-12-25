@@ -72,12 +72,15 @@ export async function switchBrowserAccount(
   headers: Headers,
   sessionId: string
 ): Promise<{ userId: string }> {
-  const target = await findDeviceSession(headers, sessionId)
-  await auth.api.setActiveSession({
-    headers,
-    body: { sessionToken: target.session.token },
-  })
-  return { userId: target.user.id }
+  const target = await findBrowserSession(headers, sessionId)
+  // One that isn't remembered is the active one already.
+  if (target.remembered) {
+    await auth.api.setActiveSession({
+      headers,
+      body: { sessionToken: target.sessionToken },
+    })
+  }
+  return { userId: target.userId }
 }
 
 /**
@@ -103,19 +106,19 @@ export async function findBrowserAccountUser(
 }
 
 /**
- * A session this browser holds, to sign out of it: one remembered for
- * switching, or the active one when it isn't remembered.
+ * A session this browser holds: one remembered for switching, or the active
+ * one when it isn't remembered.
  */
-export interface BrowserSignOutTarget {
+export interface BrowserSession {
   readonly remembered: boolean
   readonly sessionToken: string
   readonly userId: string
 }
 
-export async function findBrowserSignOutTarget(
+export async function findBrowserSession(
   headers: Headers,
   sessionId: string
-): Promise<BrowserSignOutTarget> {
+): Promise<BrowserSession> {
   const sessions = await auth.api.listDeviceSessions({ headers })
   const target = sessions.find(({ session }) => session.id === sessionId)
   if (target) {
@@ -140,7 +143,7 @@ export async function findBrowserSignOutTarget(
  */
 export async function signOutBrowserSession(
   headers: Headers,
-  target: BrowserSignOutTarget
+  target: BrowserSession
 ): Promise<void> {
   if (target.remembered) {
     await auth.api.revokeDeviceSession({
@@ -172,16 +175,6 @@ export async function resumeBrowserAccount(
     body: { sessionToken: next.session.token },
   })
   return { userId: next.user.id }
-}
-
-async function findDeviceSession(
-  headers: Headers,
-  sessionId: string
-): Promise<DeviceSession> {
-  const sessions = await auth.api.listDeviceSessions({ headers })
-  const target = sessions.find(({ session }) => session.id === sessionId)
-  if (!target) throw new BrowserAccountMissingError()
-  return target
 }
 
 // Sessions revoked elsewhere or expired leave their cookies behind, and those

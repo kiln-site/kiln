@@ -3,7 +3,7 @@ import { Effect } from "effect"
 import { expect, vi } from "vite-plus/test"
 
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRows, insertUser } from "@/test/seed"
+import { insertRows, insertUser, selectRows } from "@/test/seed"
 
 vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
 vi.stubEnv("KILN_URL", "http://localhost:3000")
@@ -121,6 +121,42 @@ describeMysql("browser accounts", () => {
           )
           expect(activated.status).toBe(404)
         })
+    )
+
+    // It asks for nothing but a user ID, so a mistake here would let anyone
+    // in as anyone, on installations where nobody would see it offered.
+    it.effect("signs in without a password only in development", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* seedAccount("alice")
+        const { auth } = yield* Effect.promise(() => import("@/lib/auth"))
+        const body = { userId: "alice" }
+        const signIn = Effect.tryPromise(() =>
+          auth.api.signInForDevelopment({
+            headers: new Browser().headers(),
+            body,
+          })
+        )
+
+        yield* Effect.flip(signIn)
+        expect(yield* selectRows("session")).toEqual([])
+
+        yield* Effect.acquireRelease(
+          Effect.sync(() => vi.stubEnv("KILN_ENVIRONMENT", "dev")),
+          () => Effect.sync(() => vi.stubEnv("KILN_ENVIRONMENT", undefined))
+        )
+        // Even there, only Kiln's server functions reach it.
+        const requested = yield* Effect.promise(() =>
+          new Browser().request("/development/sign-in", body)
+        )
+        expect(requested.status).toBe(404)
+        expect(yield* selectRows("session")).toEqual([])
+
+        yield* signIn
+        expect(yield* selectRows("session")).toMatchObject([
+          { userId: "alice" },
+        ])
+      })
     )
   })
 })

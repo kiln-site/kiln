@@ -22,6 +22,7 @@ import { AuthCodeEmail } from "@/emails/auth-code-email"
 import { databasePool } from "@/lib/database"
 import { databaseTable, databaseTableName } from "@/lib/database-config"
 import { developmentBypassUserId } from "@/lib/development-bypass"
+import { developmentSignIn } from "@/lib/development-sign-in"
 import { parseDisplayName } from "@/lib/display-name"
 import {
   betterAuthSecrets,
@@ -291,6 +292,7 @@ export const auth = betterAuth({
         "/multi-session/set-active",
         "/multi-session/revoke",
         "/multi-session/remember-active",
+        "/development/sign-in",
       ])
       if (!onboardingPaths.has(context.path)) {
         const session = await getSessionFromCtx(context)
@@ -422,6 +424,7 @@ export const auth = betterAuth({
     passwordConfirmation(),
     multiSession({ maximumSessions: maximumBrowserAccounts }),
     browserAccountMemory(),
+    developmentSignIn(),
     tanstackStartCookies(),
   ],
 })

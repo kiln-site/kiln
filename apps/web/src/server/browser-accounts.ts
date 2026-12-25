@@ -8,8 +8,9 @@ import {
   resumeBrowserAccount,
   switchBrowserAccount,
 } from "@/lib/browser-accounts.server"
-import type { BrowserAccount } from "@/lib/browser-accounts"
-import { kilnPublicUrl } from "@/lib/environment"
+import { auth } from "@/lib/auth"
+import type { BrowserAccount, SwitcherAccount } from "@/lib/browser-accounts"
+import { developmentBypassEnabled, kilnPublicUrl } from "@/lib/environment"
 import {
   getAuthenticatedUserFromHeaders,
   personalViewCookie,
@@ -17,9 +18,11 @@ import {
 import { runOperationPromise } from "@/operations/operation"
 import { signOutBrowserAccountOperation } from "@/server/account-access.server"
 import {
+  leaveDevelopmentBypass,
   requireAuthenticatedUser,
   requireEligibleResourceUser,
 } from "@/server/auth"
+import { listDevelopmentAccounts } from "@/server/development-accounts.server"
 
 const browserSessionInput = z.object({
   sessionId: z.string().min(1).max(128),
@@ -30,11 +33,34 @@ export const getBrowserAccounts = createServerFn({ method: "GET" }).handler(
     listBrowserAccounts(getRequestHeaders())
 )
 
+/** What the account switcher offers: in development, every account. */
+export const getSwitcherAccounts = createServerFn({ method: "GET" }).handler(
+  async (): Promise<Array<SwitcherAccount>> => {
+    const headers = getRequestHeaders()
+    if (!developmentBypassEnabled()) return listBrowserAccounts(headers)
+    const user = await requireAuthenticatedUser()
+    return listDevelopmentAccounts(headers, user.id)
+  }
+)
+
 export const switchBrowserAccountSession = createServerFn({ method: "POST" })
   .validator(browserSessionInput)
-  .handler(({ data }) =>
-    switchBrowserAccount(getRequestHeaders(), data.sessionId)
-  )
+  .handler(async ({ data }) => {
+    const headers = getRequestHeaders()
+    const switched = await switchBrowserAccount(headers, data.sessionId)
+    await leaveDevelopmentBypass(headers)
+    return switched
+  })
+
+/** Signs this browser in to another account of a development installation. */
+export const signInToDevelopmentAccount = createServerFn({ method: "POST" })
+  .validator(z.object({ userId: z.string().min(1).max(36) }))
+  .handler(async ({ data }) => {
+    await requireAuthenticatedUser()
+    const headers = getRequestHeaders()
+    await auth.api.signInForDevelopment({ headers, body: data })
+    await leaveDevelopmentBypass(headers)
+  })
 
 export const signOutBrowserAccountSession = createServerFn({ method: "POST" })
   .validator(browserSessionInput)

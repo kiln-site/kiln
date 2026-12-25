@@ -146,8 +146,8 @@ export function InvitationPage({
   }
 
   async function signOut() {
+    await authClient.signOut()
     if (user?.isDevelopmentBypass) await disableDevelopmentBypass()
-    else await authClient.signOut()
     clearAppearanceCache()
     window.location.assign(invitePath)
   }

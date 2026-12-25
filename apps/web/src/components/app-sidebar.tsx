@@ -56,7 +56,7 @@ import { AccountAvatar } from "@/components/account-avatar"
 import {
   AccountSwitcherSection,
   signOutAllAccounts,
-  useBrowserAccountsPrefetch,
+  useSwitcherAccountsPrefetch,
 } from "@/components/account-switcher"
 import { HearthMark } from "@/components/hearth-mark"
 import {
@@ -91,7 +91,6 @@ import {
 import { SidebarInstancePicker } from "@/components/deferred-parts"
 import type { InstancePickerItem } from "@/components/instance-picker"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { clearAppearanceCache } from "@/lib/appearance"
 import {
   accessCapabilitiesQueryOptions,
   appDirectoryQueryOptions,
@@ -107,7 +106,6 @@ import {
   usePrefetchInfraUpdates,
 } from "@/components/infra-update-dialog-provider"
 import type { KilnPlatformHost } from "@/server/platform"
-import { disableDevelopmentBypass } from "@/server/auth"
 import {
   kilnPickerKey,
   sidebarPickerKey,
@@ -1944,7 +1942,7 @@ function AccountNavigation({
 
 function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
   const [open, setOpen] = React.useState(false)
-  const prefetchAccounts = useBrowserAccountsPrefetch(!user.isDevelopmentBypass)
+  const prefetchAccounts = useSwitcherAccountsPrefetch()
   const closeMenu = React.useCallback(() => setOpen(false), [])
 
   return (
@@ -1999,7 +1997,7 @@ function ExpandedAccountRow({
 }) {
   const [open, setOpen] = React.useState(false)
   const closeMenu = React.useCallback(() => setOpen(false), [])
-  const prefetchAccounts = useBrowserAccountsPrefetch(!user.isDevelopmentBypass)
+  const prefetchAccounts = useSwitcherAccountsPrefetch()
   return (
     <div className="flex h-11 items-center gap-1 px-2">
       <Popover open={open} onOpenChange={setOpen}>
@@ -2074,7 +2072,7 @@ function SignOutMenuItem({
       onClick={() => {
         setSigningOut(true)
         forkPromise(
-          () => signOut(developmentBypass),
+          () => signOutAllAccounts(developmentBypass),
           () => {
             setSigningOut(false)
             showToast({
@@ -2112,13 +2110,6 @@ function AccessNavigationButton() {
       <span>Access</span>
     </SidebarMenuButton>
   )
-}
-
-async function signOut(isDevelopmentBypass: boolean) {
-  if (!isDevelopmentBypass) return signOutAllAccounts()
-  await disableDevelopmentBypass()
-  clearAppearanceCache()
-  window.location.assign("/")
 }
 
 function globalSectionFromPathname(pathname: string): GlobalSection {

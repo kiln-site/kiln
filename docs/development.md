@@ -34,6 +34,28 @@ Development stacks don't ask you to save their recovery code, which is still on
 Kiln → Platform admin → Security. To work on the reminder itself, start with
 `VITE_RECOVERY_CODE_REMINDER=true pnpm dev:docker`.
 
+## Accounts
+
+**Skip login for development** on the sign-in page opens Hearth as Kiln
+Developer, a platform administrator that isn't a real account. The account menu
+at the bottom of the sidebar then lists every account on the stack. Choose one
+to become it, without its password or two-factor code, and choose Kiln Developer
+to go back.
+
+You get an ordinary session, so everything behaves as it would for that person,
+including deletions that ask for the account's password. Two kinds of account
+need care:
+
+- An account that was invited but never set up is verified when you switch to it,
+  as setting it up would do. It still has no password, and its invitation is
+  still there to accept.
+- A disabled account, or one that signed up and never verified, opens on the page
+  that says so. **Sign out** there, then skip login again to get back.
+
+Only `KILN_ENVIRONMENT=dev`, which development stacks set, allows any of this.
+Anyone who can open such a Hearth can act as every account on it, so never set it
+on an installation people rely on.
+
 ## Measuring a Hearth page load
 
 Open the page directly and reload it with React Scan off. In the browser
