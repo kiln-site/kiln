@@ -6,6 +6,8 @@ import {
   CPU_LIMIT_MILLIS_PER_CORE,
   APP_ENVIRONMENT_NAME_PATTERN,
   appEnvironmentReserved,
+  appEnvironmentUnreadLine,
+  appEnvironmentVariables,
   sourceReference,
   isContext,
   CliSourceId,
@@ -28,6 +30,7 @@ import {
   exitCodes,
   usageError,
 } from "./errors.js"
+import { ordinal } from "./output.js"
 
 // What the changing commands take beyond IDs and paths: limits, Brick
 // variables, where a backup goes, and text from standard input. Each is
@@ -161,7 +164,7 @@ export function limitsPatch(input: LimitInput) {
 }
 
 // A name as the CLI API takes it, which is a Brick input's key.
-const isVariableName = Schema.is(CliVariableName)
+const isBrickKey = Schema.is(CliVariableName)
 
 /**
  * `name=value` pairs. The value is everything after the first `=`, so it may
@@ -169,7 +172,7 @@ const isVariableName = Schema.is(CliVariableName)
  * Brick's input holds it, a number or a boolean where that is what it asks.
  */
 const parseVariableAssignments = assignmentsOf(
-  (name) => isVariableName(name),
+  (name) => isBrickKey(name),
   "name=value, with the name a Brick gives the variable (lowercase letters, digits and underscores, up to 48), such as max_players=20"
 )
 
@@ -219,12 +222,21 @@ export const variableFlag = Flag.String("variable").pipe(
   Flag.mapTryCatch(parseVariableAssignments, refusedMessage)
 )
 
+/** `--variable-file <path|->`: a Brick's inputs, a secret among them. */
+export const variableFileFlag = Flag.String("variable-file").pipe(
+  Flag.withDescription(
+    "Read Brick variables as name=value lines from a file, or - for standard input, to keep secrets out of shell history. --variable wins over it"
+  ),
+  Flag.optional
+)
+
 /**
  * A game server's startup as flags: `--variable`, and the two that name a
  * variable of their own, which win over a `--variable` of it.
  */
 export const variableFlags = {
   variable: variableFlag,
+  variableFile: variableFileFlag,
   gameVersion: Flag.String("game-version").pipe(
     Flag.withDescription("Set the Brick's version variable"),
     Flag.optional
@@ -235,23 +247,39 @@ export const variableFlags = {
   ),
 }
 
-export function variablesOf(input: {
+/**
+ * What a command sets of its Brick's variables: a file's lines, then the
+ * command line's over them.
+ */
+export const variablesOf = Effect.fn("cli.variables.read")(function* (input: {
   readonly variable: Record<string, string>
-  readonly gameVersion: Option.Option<string>
-  readonly javaVersion: Option.Option<string>
-}): Record<string, string> {
-  return {
-    ...input.variable,
-    ...Option.match(input.javaVersion, {
-      onNone: () => ({}),
-      onSome: (java_version) => ({ java_version }),
-    }),
-    ...Option.match(input.gameVersion, {
-      onNone: () => ({}),
-      onSome: (version) => ({ version }),
-    }),
+  readonly variableFile: Option.Option<string>
+  readonly gameVersion?: Option.Option<string>
+  readonly javaVersion?: Option.Option<string>
+}) {
+  const read = Option.isSome(input.variableFile)
+    ? yield* readAssignments(input.variableFile.value)
+    : []
+  if (Option.isSome(input.variableFile) && read.length === 0) {
+    return yield* usageError("The --variable-file has no variables in it.")
   }
-}
+  // Named by where it is, not quoted: it may be a secret misplaced.
+  const wrong = read.findIndex(({ name }) => !isBrickKey(name))
+  if (wrong !== -1) {
+    return yield* usageError(
+      `The ${ordinal(wrong + 1)} variable in the --variable-file isn't named by an input's key, as \`kiln bricks list\` shows it, such as max_players.`
+    )
+  }
+  const version = Option.getOrUndefined(input.gameVersion ?? Option.none())
+  const java = Option.getOrUndefined(input.javaVersion ?? Option.none())
+  const variables: Record<string, string> = {
+    ...Object.fromEntries(read.map(({ name, value }) => [name, value])),
+    ...input.variable,
+    ...(java === undefined ? {} : { java_version: java }),
+    ...(version === undefined ? {} : { version }),
+  }
+  return variables
+})
 
 /** `--storage local|<destination-id>`: null for the Relay's own disk. */
 export const storageFlag = Flag.String("storage").pipe(
@@ -392,6 +420,37 @@ export const readText = Effect.fn("cli.text.read")(function* (
     maximumBytes,
     tooLarge
   )
+})
+
+// The most an App's environment holds, in characters, and so in bytes at
+// most three times that. A Brick's variables fit in less.
+const MAXIMUM_ASSIGNMENTS_LENGTH = 65_536
+const assignmentsTooLarge = `Variables read from a file are at most ${MAXIMUM_ASSIGNMENTS_LENGTH.toLocaleString("en-US")} characters.`
+
+/**
+ * What a file, or standard input for `-`, sets, read as an env file and as
+ * an App's environment is: quotes around a value are taken off, comments
+ * and blank lines set nothing, and a later line wins.
+ */
+export const readAssignments = Effect.fn("cli.assignments.read")(function* (
+  source: string
+) {
+  const text = yield* readText(
+    source,
+    MAXIMUM_ASSIGNMENTS_LENGTH * 3,
+    assignmentsTooLarge
+  )
+  const where = source === "-" ? "standard input" : source
+  const unread = appEnvironmentUnreadLine(text)
+  if (unread !== null) {
+    return yield* usageError(
+      `Line ${unread} of ${where} isn't KEY=VALUE, a comment or blank.`
+    )
+  }
+  return [...appEnvironmentVariables(text)].map(([name, value]) => ({
+    name,
+    value,
+  }))
 })
 
 export const isRegistryLoginId = Schema.is(CliRegistryLoginId)

@@ -142,7 +142,7 @@ Updating a Brick leaves installed instances’ tags alone.
 | `author`    | required |                                                                     |
 | `icon`      |          | A path beside the recipe, or an `https://` link.                    |
 | `color`     |          | `#rrggbb`. Kiln derives one from the ID without it.                 |
-| `keywords`  |          | For catalog search and categories.                                  |
+| `keywords`  |          | For catalog search and categories.                                                         |
 | `links`     |          | `homepage`, `source`, `docs`, `support`.                            |
 | `platforms` |          | `amd64`, `arm64`. Any, without it.                                  |
 
@@ -187,55 +187,44 @@ templates as `{{ key }}`. A recipe may have as many as it needs.
 | `sensitive` |          | Keeps what it holds out of what Kiln shows of a recipe. A secret always is. |
 | `generate`  | `secret` | Kiln makes a strong random value when none is given.                        |
 | `suggest`   |          | Defaults that follow another answer.                                        |
-| `applies`   | Apps     | When a changed answer takes effect: `init` or `redeploy`.                   |
+| `applies`   | Apps     | `redeploy` lets its answer change after install; otherwise it is locked.    |
 | `warning`   | Apps     | What to know before changing its answer after install.                      |
 
 ### Changing an answer after install
 
-An App keeps its answers. **Configure** on its Info page shows the questions
-it was installed with, and its owner can answer them again without detaching
-it. `applies` says when a new answer takes effect:
-
-| `applies`  |                                                                                              |
-| ---------- | -------------------------------------------------------------------------------------------- |
-| `init`     | Only the first time the App starts, so the answer is locked once it is installed.            |
-| `redeploy` | On the App's next deployment. An answer the App reads each time it starts, like a log level. |
-
-Without it, a `secret` or `sensitive` input is `init` and any other is
-`redeploy`. So mark an input `init` when its App ignores a new value, such as
-the name of the account it makes on its first start. Mark a secret `redeploy`
-when replacing it is safe, such as an access token. Leave out one that would
-make saved data unreadable or that the App keeps in its own database.
+An App's answers are locked once it is installed, unless its recipe says
+`applies: redeploy`. **Configure** on the App's Info page then offers that
+one, and a new answer reaches the App on its next deployment. The App keeps
+following its Brick, and updates keep the answer.
 
 ```yaml
 inputs:
-  - key: admin_name
-    label: First account name
-    type: text
-    applies: init
-  - key: access_token
-    label: Access token
-    type: secret
-    generate: true
-    applies: redeploy
   - key: keep_days
     label: Days to keep
     type: number
     min: 1
     default: 30
+    applies: redeploy
     warning: Lowering it permanently deletes the data past the new limit.
+deploy:
+  env:
+    KEEP_DAYS: "{{ keep_days }}"
 ```
 
-`warning` is shown once someone changes the answer there. A saved secret is
-never shown; it can only be replaced.
+Only an answer that is the whole of one or more variables of a single App
+can be `redeploy`, as above. One that is part of a longer value, an image, a
+port, a `destination` or a connection, or that two members of a group use,
+can't. Use it for what the App reads each time it starts. Leave it out for
+what it reads once, such as the name of the account it makes on its first
+start, and for a secret that saved data depends on. A secret that is safe to
+replace, such as an access token, can have it: Kiln never shows the saved
+one.
 
-Some answers are locked whatever `applies` says: a `destination`, since the
-App's data is there; one a port uses; and in a group, one that a database,
-another App or a connection uses.
-
-Only an App or a group's inputs take these two fields. A game server's answers
-are all changed on its Startup page. Kiln builds from before these fields
-refuse a recipe that has one, so it needs `metadata.minKilnVersion`.
+`applies: init` says the default, and `warning` is shown when someone changes
+the answer. A number has to be whole. An App has to be at its Brick's newest
+revision to change one.
+Kiln builds from before these fields refuse a recipe that has one, so it
+needs `metadata.minKilnVersion`.
 
 ### App storage
 
@@ -330,7 +319,7 @@ section, and a group member's `connect` can use `{{ name }}`:
 | `{{ <input key> }}`                             | An answer                              |
 | `{{ brick.id }}`, `{{ brick.name }}`            | The Brick's own                        |
 | `{{ self.database }}`, `.username`, `.password` | A database Brick: the login Kiln makes |
-| `{{ self.host }}`, `{{ self.port }}`            | A database Brick: where it is reached  |
+| `{{ self.host }}`, `{{ self.port }}`    | A database Brick: where it is reached  |
 | `{{ connection }}`, `host`, `port`, `name`, …   | In `connect`: the member connected to  |
 
 Templates are literal replacement: no expressions, escaping or shell. A

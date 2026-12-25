@@ -411,7 +411,7 @@ export class CliAppsApi extends HttpApiGroup.make("apps").add(
     payload: CliAppEnvironmentRequest,
     success: CliAppEnvironmentChanged,
   }).middleware(CliChanges),
-  // The questions the Brick it follows asked at install, answered again.
+  // The answers of the Brick it follows that can change.
   HttpApiEndpoint.get("brick", "/instances/:id/brick", {
     params: instance,
     success: CliAppBrick,

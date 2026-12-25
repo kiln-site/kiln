@@ -1246,7 +1246,10 @@ const without = <const Keys extends ReadonlyArray<string>>(...keys: Keys) =>
     keys.map((key) => [key, Schema.optionalKey(Schema.Never)])
   ) as { readonly [Key in Keys[number]]: Schema.optionalKey<Schema.Never> }
 
-/** What creating from a Brick asks, as its page asks it. */
+/**
+ * What creating from a Brick asks, as its page asks it. `warning` is what
+ * to know before changing the answer once it is installed.
+ */
 export const CliBrickInput = Schema.Struct({
   key: Schema.String,
   label: Schema.String,
@@ -1256,6 +1259,8 @@ export const CliBrickInput = Schema.Struct({
     Schema.Union([Schema.String, Schema.Number, Schema.Boolean])
   ),
   options: Schema.optionalKey(Schema.Array(Schema.String)),
+  help: Schema.optionalKey(Schema.String),
+  warning: Schema.optionalKey(Schema.String),
 })
 
 /** A Brick the caller may create an instance of its kind from. */
@@ -1562,43 +1567,24 @@ export const CliAppEnvironmentRequest = Schema.Struct({
 })
 
 /**
- * A question of the Brick an App follows, its answer, and why that can't be
- * changed now (`lock`): null when it can. A sensitive answer is replaced
- * unseen, so there is never a `value` for one. `warning` is what changing it
- * does that can't be undone.
+ * An answer of its Brick an App can change. A sensitive one has no `value`:
+ * it is replaced unseen.
  */
 export const CliAppBrickSetting = Schema.Struct({
-  key: Schema.String,
-  label: Schema.String,
-  help: Schema.optionalKey(Schema.String),
-  warning: Schema.optionalKey(Schema.String),
-  type: CliBrickInput.fields.type,
-  required: Schema.Boolean,
-  sensitive: Schema.Boolean,
-  options: Schema.optionalKey(Schema.Array(Schema.String)),
+  ...CliBrickInput.fields,
   value: Schema.optionalKey(
     Schema.Union([Schema.String, Schema.Number, Schema.Boolean])
   ),
-  lock: Schema.NullOr(
-    Schema.Literals([
-      "group",
-      "init",
-      "kiln-file",
-      "port",
-      "revision",
-      "storage",
-    ])
-  ),
 })
-export type CliAppBrickSetting = typeof CliAppBrickSetting.Type
 
 /**
- * The Brick an App follows, null for none, and the questions it was
- * installed with; none when nothing could ever be changed. Only those who
- * may configure the App are told them.
+ * The Brick an App follows, null for none, and the answers it can change;
+ * none while it is `behind` the Brick's newest revision. Only those who may
+ * configure the App are told them.
  */
 export const CliAppBrick = Schema.Struct({
   brick: Schema.NullOr(Schema.Struct({ name: Name })),
+  behind: Schema.Boolean,
   settings: Schema.Array(CliAppBrickSetting),
 })
 
@@ -1608,17 +1594,7 @@ export const CliAppBrickChanged = Schema.Struct({
   changed: Schema.Boolean,
 })
 
-/**
- * Answers to give and to take away, each by its input's key. One taken away
- * goes back to its default. An answer may be a secret, so as with an
- * environment's its schema checks nothing that would quote it.
- */
-export const CliAppBrickRequest = Schema.Struct({
-  set: Schema.Array(
-    Schema.Struct({ key: CliVariableName, value: Schema.String })
-  ).check(Schema.isMaxLength(256)),
-  unset: Schema.Array(CliVariableName).check(Schema.isMaxLength(256)),
-})
+export const CliAppBrickRequest = Schema.Struct({ variables: CliVariables })
 
 /**
  * Whether an App follows the Kiln file in its repository, where the file

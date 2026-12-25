@@ -1,17 +1,13 @@
 import {
-  type CliAppBrickSetting,
   type CliAppConfig,
   CliAppVariableName,
   type CliConflict,
   CliGitHubRepository,
   CliSourceId,
-  CliVariableName,
   MAXIMUM_APP_DOCKERFILE_LENGTH,
   MAXIMUM_APP_FILE_LENGTH,
   appEnvironmentHolds,
   appEnvironmentReserved,
-  appEnvironmentUnreadLine,
-  appEnvironmentVariables,
   appRepositoryPathSchema,
   githubBranchNameSchema,
 } from "@workspace/contracts"
@@ -20,9 +16,17 @@ import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { commandError, usageError } from "../errors.js"
-import { readText, registryLoginFlag, variableFlag } from "../inputs.js"
-import { answer, line, lines, tableOr } from "../output.js"
+import {
+  readAssignments,
+  readText,
+  registryLoginFlag,
+  variableFileFlag,
+  variableFlag,
+  variablesOf,
+} from "../inputs.js"
+import { answer, line, lines, ordinal, tableOr } from "../output.js"
 import { instanceId } from "../params.js"
+import { inputNotes } from "./bricks.js"
 import { deployedLines, sourceLines } from "./instances.js"
 
 // What only an App has: its environment, what it runs and how, the
@@ -67,11 +71,6 @@ export const autoDeploy = Command.make(
 
 // Environment.
 
-// The most an environment holds, in characters, and so in bytes at most
-// three times that.
-const MAXIMUM_ENVIRONMENT_LENGTH = 65_536
-const environmentTooLarge = `An App's environment is at most ${MAXIMUM_ENVIRONMENT_LENGTH.toLocaleString("en-US")} characters.`
-
 const isVariableName = Schema.is(CliAppVariableName)
 const nameRule =
   "letters, digits and underscores, not starting with a digit, such as DATABASE_URL"
@@ -82,17 +81,6 @@ const variableNames = Argument.String("name").pipe(
   Argument.withDescription("A variable's name"),
   Argument.atLeast(1)
 )
-
-const ordinal = (position: number) => {
-  const tens = position % 100
-  const suffix =
-    tens >= 11 && tens <= 13
-      ? "th"
-      : (({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[
-          position % 10
-        ] ?? "th")
-  return `${position}${suffix}`
-}
 
 // A name the Relay keeps for itself, which it would never set.
 const reservedName = (name: string) =>
@@ -180,29 +168,6 @@ const assignmentOf = (assignment: string, index: number) =>
     return { name, value: assignment.slice(separator + 1) }
   })
 
-// What a file says, read as an env file and as the App's environment is:
-// quotes around a value are taken off, comments and blank lines set
-// nothing, and a later line wins.
-const fileVariables = (source: string) =>
-  Effect.gen(function* () {
-    const text = yield* readText(
-      source,
-      MAXIMUM_ENVIRONMENT_LENGTH * 3,
-      environmentTooLarge
-    )
-    const where = source === "-" ? "standard input" : source
-    const unread = appEnvironmentUnreadLine(text)
-    if (unread !== null) {
-      return yield* usageError(
-        `Line ${unread} of ${where} isn't KEY=VALUE, a comment or blank.`
-      )
-    }
-    return [...appEnvironmentVariables(text)].map(([name, value]) => ({
-      name,
-      value,
-    }))
-  })
-
 const envSet = Command.make(
   "set",
   {
@@ -223,7 +188,7 @@ const envSet = Command.make(
   asking((input) =>
     Effect.gen(function* () {
       const read = Option.isSome(input.file)
-        ? yield* fileVariables(input.file.value)
+        ? yield* readAssignments(input.file.value)
         : []
       const given = yield* Effect.forEach(input.assignment, (assignment, at) =>
         assignmentOf(assignment, at)
@@ -338,130 +303,72 @@ export const env = Command.make("env").pipe(
   Command.withSubcommands([envList, envSet, envUnset])
 )
 
-// Its Brick's questions.
-
-const isBrickKey = Schema.is(CliVariableName)
-const keyRule =
-  "an input's key, as `kiln app brick <id>` lists it, such as metric_days"
-
-const lockReasons: Record<NonNullable<CliAppBrickSetting["lock"]>, string> = {
-  group: "set at install for the whole group",
-  init: "set at install",
-  "kiln-file": "set by its Kiln file",
-  port: "set at install",
-  revision: "update the App's Brick in Hearth first",
-  storage: "set at install, its data is there",
-}
-
-const settingRow = (setting: CliAppBrickSetting) => [
-  setting.key,
-  setting.label,
-  setting.sensitive ? "(hidden)" : String(setting.value ?? "-"),
-  setting.lock === null ? "yes" : `no: ${lockReasons[setting.lock]}`,
-  setting.options?.join(", ") ?? setting.type,
-]
+// Its Brick's answers.
 
 /** `kiln app brick <id> [--variable key=value]`: shown, or changed. */
 export const appBrick = Command.make(
   "brick",
-  {
-    id: instanceId,
-    variable: variableFlag,
-    file: Flag.String("file").pipe(
-      Flag.withDescription(
-        "Read key=value lines from a file, or - for standard input, to keep secrets out of shell history"
-      ),
-      Flag.optional
-    ),
-    unset: Flag.String("unset").pipe(
-      Flag.withDescription(
-        "Take this answer away, back to the Brick's default; repeat it for several"
-      ),
-      Flag.filter(isBrickKey, () => keyRule),
-      Flag.atLeast(0)
-    ),
-  },
+  { id: instanceId, variable: variableFlag, variableFile: variableFileFlag },
   asking((input) =>
     Effect.gen(function* () {
-      const read = Option.isSome(input.file)
-        ? yield* fileVariables(input.file.value)
-        : []
-      // Named by where it is, not quoted: it may be a secret misplaced.
-      const wrong = read.findIndex(({ name }) => !isBrickKey(name))
-      if (wrong !== -1) {
-        return yield* usageError(
-          `The ${ordinal(wrong + 1)} answer in the file isn't named by ${keyRule}.`
-        )
-      }
-      // The command line's over the file's.
-      const set = new Map([
-        ...read.map(({ name, value }) => [name, value] as const),
-        ...Object.entries(input.variable),
-      ])
-      const both = input.unset.find((key) => set.has(key))
-      if (both !== undefined) {
-        return yield* usageError(`Set ${both} or unset it, not both.`)
-      }
+      const variables = yield* variablesOf(input)
+      const keys = Object.keys(variables)
       const { api } = yield* Hearth
-      if (set.size === 0 && input.unset.length === 0) {
-        if (Option.isSome(input.file)) {
-          return yield* usageError("The file has no answers in it.")
-        }
+      if (keys.length === 0) {
         const shown = yield* api.apps.brick({ params: { id: input.id } })
-        return answer(shown, ({ brick, settings }) =>
+        return answer(shown, ({ behind, brick, settings }) =>
           brick === null
             ? line("It follows no Brick.")
             : lines([`Brick: ${brick.name}`]) +
               tableOr(
-                "It has no answers that can be changed.",
-                ["KEY", "LABEL", "ANSWER", "CHANGEABLE", "TAKES"],
-                settings.map(settingRow)
-              )
+                behind
+                  ? "Update its Brick in Hearth to change its answers."
+                  : "It has no answers that can be changed.",
+                ["KEY", "LABEL", "ANSWER", "TAKES"],
+                settings.map(({ key, label, options, type, value }) => [
+                  key,
+                  label,
+                  value === undefined ? "(hidden)" : String(value),
+                  options?.join(", ") ?? type,
+                ])
+              ) +
+              inputNotes(settings)
         )
       }
-      const changed = yield* api.apps.configureBrick({
+      const saved = yield* api.apps.configureBrick({
         params: { id: input.id },
-        payload: {
-          set: [...set].map(([key, value]) => ({ key, value })),
-          unset: input.unset,
-        },
+        payload: { variables },
       })
-      const asked = changed.settings.filter(
-        ({ key }) => set.has(key) || input.unset.includes(key)
-      )
       return answer(
-        changed,
-        () =>
-          changed.changed
-            ? lines([
-                `Saved ${joined(asked.map(({ key }) => key))}.`,
-                deployHint(input.id),
-              ])
+        saved,
+        ({ changed }) =>
+          changed
+            ? lines([`Saved ${joined(keys)}.`, deployHint(input.id)])
             : line("Nothing changed."),
         undefined,
         // Said before the deployment that does it.
-        () =>
-          changed.changed
-            ? lines(
-                asked.flatMap(({ key, warning }) =>
-                  warning === undefined ? [] : [`Warning: ${key}: ${warning}`]
-                )
-              )
-            : ""
+        ({ changed, settings }) =>
+          lines(
+            settings.flatMap(({ key, warning }) =>
+              changed && keys.includes(key) && warning !== undefined
+                ? [`Warning: ${key}: ${warning}`]
+                : []
+            )
+          )
       )
     })
   )
 ).pipe(
   Command.withShortDescription(
-    "Show or change the answers an App was installed with"
+    "Show or change the answers of the Brick an App was installed from"
   ),
   Command.withDescription(
-    "Show the questions the App's Brick asked when it was installed and their answers, or answer them again, such as how long Prometheus keeps its metrics. The App keeps following its Brick, and updates keep the answers. A secret can be replaced where its Brick allows it, and is never shown. An answer that only counts at install is refused. Only someone who can configure the App sees them. It takes effect when the App next deploys."
+    "Show the answers an App can change of the Brick it was installed from, such as how long Prometheus keeps its metrics, or change them. The App keeps following its Brick, and updates keep the answers. A secret can be replaced but is never shown. It takes effect when the App next deploys."
   ),
   Command.withExamples([
     {
       command: "kiln app brick <id>",
-      description: "Show its answers and which can change",
+      description: "Show the answers it can change",
     },
     {
       command:
@@ -469,7 +376,7 @@ export const appBrick = Command.make(
       description: "Change two of them",
     },
     {
-      command: "kiln app brick <id> --file - < answers.env",
+      command: "kiln app brick <id> --variable-file - < answers.env",
       description: "Replace a secret, read from standard input",
     },
   ])

@@ -29,6 +29,7 @@ import {
   appEnvironmentUnreadLine,
   appEnvironmentVariables,
 } from "@workspace/contracts/app-environment"
+import type { BrickInputValue } from "@workspace/contracts/brick-recipe"
 import { sharedValuesKey } from "@/components/value-source"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -81,7 +82,6 @@ import {
 import { saveAppGitHubSource } from "@/server/app-deployments"
 import { deployInstanceAgain } from "@/lib/instance-actions"
 import type { AppMountChange } from "@/lib/app-mount-changes"
-import type { AppBrickSettingValues } from "@/server/app-brick-settings.server"
 import {
   updateAppBrickSettings,
   updateAppConfig,
@@ -253,7 +253,7 @@ export function useAppBrickSettingsSave(
       settings,
     }: {
       next: SaveNext
-      settings: AppBrickSettingValues
+      settings: Readonly<Record<string, BrickInputValue>>
     }) => {
       const { config } = await updateAppBrickSettings({
         data: { appId: app.id, relayId: app.relayId, settings },

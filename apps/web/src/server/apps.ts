@@ -2,6 +2,7 @@ import { environmentEditsSchema } from "@/lib/shared-values"
 import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
+  brickInputValuesSchema,
   databaseIdSchema,
   relayIdSchema,
 } from "@workspace/contracts"
@@ -15,7 +16,6 @@ import { appMountChangesSchema } from "@/lib/app-mount-changes"
 import type { AccessPermission } from "@/lib/permissions"
 import { appRegistryLoginIdsSchema } from "@/lib/registry-logins"
 import {
-  appBrickSettingValuesSchema,
   appConfigPatchSchema,
   authorizedAppFor,
   changeAppBrickSettings,
@@ -152,21 +152,15 @@ export const updateAppMounts = createServerFn({ method: "POST" })
   )
 
 const appBrickSettingsInputSchema = appInputSchema.extend({
-  settings: appBrickSettingValuesSchema,
+  settings: brickInputValuesSchema,
 })
 
-// The questions its Brick asked when the App was installed, and which can be
-// answered again. The answers are part of its environment, so only people
-// who can change it see them, and a secret's never leaves the server.
+// The answers of its Brick the App can change, for those who may.
 export const getAppBrickSettings = createServerFn({ method: "GET" })
   .validator(appInputSchema)
-  .handler(async ({ data }) => {
-    const { settings } = await getAppBrickSettingsHandler(
-      await requireEligibleResourceUser(),
-      data
-    )
-    return settings
-  })
+  .handler(async ({ data }) =>
+    getAppBrickSettingsHandler(await requireEligibleResourceUser(), data)
+  )
 
 // Changes apply on its next deploy.
 export const updateAppBrickSettings = createServerFn({ method: "POST" })

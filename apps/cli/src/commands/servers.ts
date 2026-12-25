@@ -85,7 +85,7 @@ export const create = Command.make(
         )
       }
       const limits = limitsPatch(input)
-      const variables = variablesOf(input)
+      const variables = yield* variablesOf(input)
       const { api } = yield* Hearth
       const created = yield* api.servers
         .create({
@@ -212,19 +212,22 @@ type StartupFlags = {
   ]: (typeof startupFlags)[K] extends Flag.Flag<infer A> ? A : never
 }
 
-const startupOf = (input: StartupFlags, brick: string | undefined) => ({
-  brick,
-  variables: variablesOf(input),
-  limits: limitsPatch(input),
-  start: input.start,
-})
+const startupOf = (input: StartupFlags, brick: string | undefined) =>
+  Effect.map(variablesOf(input), (variables) => ({
+    brick,
+    variables,
+    limits: limitsPatch(input),
+    start: input.start,
+  }))
 
 /** `kiln server brick <id> <brick> [...]`. */
 export const brick = Command.make(
   "brick",
   { id: instanceId, brick: brickArgument(), ...startupFlags },
   asking((input) =>
-    changeStartup(input.id, "brick", startupOf(input, input.brick))
+    Effect.flatMap(startupOf(input, input.brick), (startup) =>
+      changeStartup(input.id, "brick", startup)
+    )
   )
 ).pipe(
   Command.withDescription(
@@ -237,10 +240,9 @@ export const startup = Command.make(
   "startup",
   { id: instanceId, brick: brickOption, ...startupFlags },
   asking((input) =>
-    changeStartup(
-      input.id,
-      "startup",
-      startupOf(input, Option.getOrUndefined(input.brick))
+    Effect.flatMap(
+      startupOf(input, Option.getOrUndefined(input.brick)),
+      (startup) => changeStartup(input.id, "startup", startup)
     )
   )
 ).pipe(

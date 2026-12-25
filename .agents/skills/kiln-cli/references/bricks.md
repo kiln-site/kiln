@@ -11,8 +11,9 @@ in schedules. Other installers get a warning and skip the defaults.
 search terms only.
 
 Read the ID, required
-inputs, options and defaults. Pass only declared keys as repeated
-`--variable key=value` flags. Generated credentials and sensitive defaults
+inputs, options, defaults and notes. Pass only declared keys as repeated
+`--variable key=value` flags, and secrets as `key=value` lines through
+`--variable-file -`. Generated credentials and sensitive defaults
 are hidden. A repository with a Kiln file can create an App without a Brick.
 
 `kiln sources list` shows GitHub connections and whether they're usable.

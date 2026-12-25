@@ -687,16 +687,14 @@ takes both:
   file, saved or from its repository; they stay saved, as on the page.
   What its Brick or its Kiln file holds is refused as the page refuses it
   (`CliConflict`). Mounts are not offered.
-- The answers an App gave its Brick (`GET` and `PATCH` on
+- The answers of its Brick an App can change (`GET` and `PATCH` on
   `/instances/{id}/brick`) are what **Configure** on its page shows and
-  saves (`app.brick.configure`), each by its input's key: `set` with its
-  value as text, and `unset` to go back to the Brick's default. They are
-  told only to someone who may configure the App. An answer whose input is a
-  secret or sensitive is said to be so and never answered with its value.
-  `lock` says why one can't change, and changing it is refused
-  (`CliInvalid`), as is one the App's input doesn't take, naming the input
-  and never quoting the value. `warning` is the recipe's, for a change that
-  can't be undone. `changed` is false when every answer already stood.
+  saves (`app.brick.configure`), each by its input's key. They are told only
+  to someone who may configure the App, and a secret's or sensitive input's
+  without its value. Any other is refused (`CliInvalid`), as is a value its
+  input doesn't take, naming the input and never quoting the value. `behind`
+  says the App has to take its Brick's newest revision first. `changed` is
+  false when every answer already stood.
 - Making a repository an App's source (`PUT /instances/{id}/source`) runs
   the Source dialog's `app.source.save`. What the dialog always sends and
   the CLI may leave out is decided there, from the source saved when it

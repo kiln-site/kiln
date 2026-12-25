@@ -9,7 +9,7 @@ import { Argument, Command, Flag } from "effect/cli"
 import { asking, Hearth } from "../api.js"
 import { commandError, exitCodes } from "../errors.js"
 import { noun } from "../kinds.js"
-import { answer, line, table, tableOr } from "../output.js"
+import { answer, line, lines, table, tableOr } from "../output.js"
 
 // What instances are created from: `kiln bricks list`, and the GitHub
 // sources an App's repository is read through, `kiln sources list|repos`.
@@ -41,7 +41,7 @@ function describeBricks(bricks: ReadonlyArray<Brick>): string {
                 // A default can be long, so it ends the row, unpadded.
                 ["INPUT", "LABEL", "TYPE", "REQUIRED", "OPTIONS", "DEFAULT"],
                 brick.inputs.map(inputRow)
-              )
+              ) + inputNotes(brick.inputs)
             ),
       ].join("")
     )
@@ -56,6 +56,18 @@ const inputRow = (input: BrickInput) => [
   input.options?.join(", ") ?? "-",
   input.default === undefined ? "-" : String(input.default),
 ]
+
+/** What a form says beside its inputs, a line to each that says anything. */
+export const inputNotes = (
+  inputs: ReadonlyArray<Pick<BrickInput, "help" | "key" | "warning">>
+) =>
+  lines(
+    inputs.flatMap(({ help, key, warning }) =>
+      help === undefined && warning === undefined
+        ? []
+        : [`${key}: ${[help, warning].filter(Boolean).join(" ")}`]
+    )
+  )
 
 const indent = (text: string) => text.replace(/^(?=.)/gmu, "  ")
 
@@ -82,8 +94,11 @@ const bricksList = Command.make(
     })
   )
 ).pipe(
-  Command.withDescription(
+  Command.withShortDescription(
     "List the Bricks you can create from, with the variables each takes"
+  ),
+  Command.withDescription(
+    "List the Bricks you can create from, with the variables each takes. Set them when you create with --variable, or with --variable-file for a secret."
   )
 )
 

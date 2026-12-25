@@ -275,6 +275,18 @@ export function table(
   )
 }
 
+/** 1st, 2nd, 3rd: which one is wrong, said without quoting it. */
+export function ordinal(position: number): string {
+  const tens = position % 100
+  const suffix =
+    tens >= 11 && tens <= 13
+      ? "th"
+      : (({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[
+          position % 10
+        ] ?? "th")
+  return `${position}${suffix}`
+}
+
 /** A table, or what to say when there is nothing in it. */
 export function tableOr(
   empty: string,

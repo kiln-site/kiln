@@ -127,10 +127,9 @@ export const brickInputSchema = z.strictObject({
   generate: z.boolean().optional(),
   suggest: z.array(brickSuggestRuleSchema).min(1).max(16).optional(),
   /**
-   * When an App uses its answer: `init`, only the first time it starts, so
-   * it is locked once installed; or `redeploy`, each time it deploys, so its
-   * owner can change it. Without it, a sensitive input is `init` and any
-   * other `redeploy`.
+   * When an App uses its answer: `init`, only when it is installed, as
+   * without it; or `redeploy`, each time it deploys, so its owner can change
+   * it later (`checkChangeable`).
    */
   applies: z.enum(["init", "redeploy"]).optional(),
   /** What to know before changing its answer on an installed App. */
@@ -635,7 +634,6 @@ function inputValueType(input: BrickInput): "string" | "number" | "boolean" {
 }
 
 function checkInputs(
-  kind: BrickKind,
   inputs: ReadonlyArray<BrickInput>,
   path: ReadonlyArray<PropertyKey>,
   issue: Issue
@@ -643,17 +641,6 @@ function checkInputs(
   const keys = new Set<string>()
   inputs.forEach((input, index) => {
     const at = [...path, index]
-    // Only an App's answers are changed by these rules once it is
-    // installed. Refused elsewhere, rather than silently ignored.
-    if (kind !== "app" && kind !== "group") {
-      for (const field of ["applies", "warning"] as const) {
-        if (input[field] !== undefined)
-          issue([...at, field], "Only an App or a group's input has this")
-      }
-    }
-    if (input.destination && input.applies === "redeploy") {
-      issue([...at, "applies"], "A destination is chosen when it is installed")
-    }
     if (keys.has(input.key))
       issue([...at, "key"], `Duplicate input ${input.key}`)
     keys.add(input.key)
@@ -788,6 +775,46 @@ function checkTemplates(
   }
 }
 
+/**
+ * An answer changes after install by giving its App its variables again, so
+ * `applies: redeploy` is only for one that is all of a variable, or of
+ * several, of one App. Anything else it filled would keep the old answer.
+ */
+function checkChangeable(
+  inputs: ReadonlyArray<BrickInput>,
+  apps: ReadonlyArray<{
+    connect?: unknown
+    deploy?: BrickDeploy | undefined
+    inputs?: unknown
+  }>,
+  issue: Issue
+): void {
+  inputs.forEach(({ applies, destination, key }, index) => {
+    if (applies !== "redeploy") return
+    const uses = (value: unknown): boolean =>
+      typeof value === "string"
+        ? brickTemplateReferences(value).includes(key)
+        : typeof value === "object" &&
+          value !== null &&
+          Object.values(value).some(uses)
+    const given = apps.filter(({ deploy }) => uses(deploy?.env))
+    const elsewhere = apps.some(
+      ({ connect, deploy, inputs: answers }) =>
+        uses([connect, answers, deploy?.ports]) ||
+        (deploy && "image" in deploy && uses(deploy.image)) ||
+        Object.values(deploy?.env ?? {}).some(
+          (template) => uses(template) && brickTemplateInput(template) !== key
+        )
+    )
+    if (destination || elsewhere || given.length !== 1) {
+      issue(
+        ["inputs", index, "applies"],
+        "Only an answer that is the whole of one App's variables can change after install"
+      )
+    }
+  })
+}
+
 function checkDeploy(
   kind: Exclude<BrickKind, "group">,
   deploy: BrickDeploy,
@@ -866,7 +893,7 @@ function checkInstance(
     )
   }
   const inputs = recipe.inputs ?? []
-  checkInputs(kind, inputs, [...path, "inputs"], issue)
+  checkInputs(inputs, [...path, "inputs"], issue)
   if (!recipe.deploy) {
     issue([...path, "deploy"], "Say how it runs")
   } else {
@@ -923,6 +950,13 @@ function checkRecipe(
 ): void {
   const issue: Issue = (path, message) =>
     context.addIssue({ code: "custom", message, path: [...path] })
+  checkChangeable(
+    recipe.inputs ?? [],
+    recipe.kind === "app"
+      ? [{ deploy: recipe.deploy }]
+      : Object.values(recipe.group?.members ?? {}),
+    issue
+  )
   if (recipe.kind !== "group") {
     if (recipe.group !== undefined) {
       issue(["group"], "Only a group has members")
@@ -948,7 +982,7 @@ function checkRecipe(
     }
   }
   const inputs = recipe.inputs ?? []
-  checkInputs("group", inputs, ["inputs"], issue)
+  checkInputs(inputs, ["inputs"], issue)
   if (!recipe.group) {
     issue(["group"], "A group lists its members")
     return
@@ -1332,6 +1366,25 @@ export function brickInputs(
   recipe: Pick<BrickRecipe, "inputs">
 ): ReadonlyArray<BrickInput> {
   return recipe.inputs ?? []
+}
+
+/**
+ * The answers that can change once an App is installed from this Brick, or
+ * as this member of a group Brick, with the variables each one is.
+ */
+export function changeableBrickInputs(
+  recipe: Pick<BrickRecipe, "deploy" | "group" | "inputs">,
+  member?: string
+): Array<{ input: BrickInput; variables: Array<string> }> {
+  const made = member === undefined ? recipe : recipe.group?.members[member]
+  const env = made && "deploy" in made ? made.deploy?.env : undefined
+  return brickInputs(recipe).flatMap((input) => {
+    if (input.applies !== "redeploy") return []
+    const variables = Object.entries(env ?? {}).flatMap(([name, template]) =>
+      brickTemplateInput(template) === input.key ? [name] : []
+    )
+    return variables.length > 0 ? [{ input, variables }] : []
+  })
 }
 
 /** The game a game server Brick runs: its own name when it names none. */

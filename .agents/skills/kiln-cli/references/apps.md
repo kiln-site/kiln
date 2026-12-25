@@ -155,11 +155,11 @@ See [networking](networking.md).
   [registry logins](#private-images).
   `--health-check` takes a command, or an HTTP request as `GET :3000/health`.
   Check ownership first. Change file-controlled settings in the repository.
-- `kiln app brick <id>` shows the answers an App was installed with and which
-  can change. Change them with `--variable key=value` or `--unset key`, and
-  pass a secret privately via `--file -`. Don't set the variables they fill
-  with `env set`: those are refused while the App follows its Brick. Report
-  any `warning` before deploying: lowering a retention deletes data.
+- `kiln app brick <id>` shows the answers an App can change of its Brick.
+  Change them with `--variable key=value`, and pass a secret privately via
+  `--variable-file -`. `env set` refuses the variables they fill while the
+  App follows its Brick. Report any `warning` before deploying: lowering a
+  retention deletes data.
 - `kiln app env list <id>` shows names. Pass secret values privately via
   `kiln app env set <id> --file -`. Remove named keys with
   `kiln app env unset <id> KEY`. Check results after multi-key changes.

@@ -18,7 +18,9 @@ import {
   kilnDatabaseFlag,
   readText,
   registryLoginFlag,
+  variableFileFlag,
   variableFlag,
+  variablesOf,
 } from "../inputs.js"
 import { answer, line, lines } from "../output.js"
 import { brickArgument, brickFlag, instanceName, relayId } from "../params.js"
@@ -116,6 +118,7 @@ export const createApp = Command.make(
     sharedVariable: sharedVariableFlag,
     registryLogin: registryLoginFlag,
     variable: variableFlag,
+    variableFile: variableFileFlag,
     repo: Flag.String("repo").pipe(
       Flag.withDescription(
         "Deploy the Brick's file from a GitHub repository, owner/name, that a source includes (`kiln sources repos`)"
@@ -201,6 +204,14 @@ export const createApp = Command.make(
           "Pass --repo or --file, not both: the Brick runs one file."
         )
       }
+      if (
+        Option.contains(input.file, "-") &&
+        Option.contains(input.variableFile, "-")
+      ) {
+        return yield* usageError(
+          "Only one of --file and --variable-file can read standard input."
+        )
+      }
       // What only a repository source takes, by the flag that sets it.
       const repositoryOnly = [
         ...(Option.isSome(input.source) ? ["--source"] : []),
@@ -234,6 +245,7 @@ export const createApp = Command.make(
         const unread = [
           ...(Option.isSome(input.brick) ? ["the Brick"] : []),
           ...(Object.keys(input.variable).length > 0 ? ["--variable"] : []),
+          ...(Option.isSome(input.variableFile) ? ["--variable-file"] : []),
           ...(Option.isSome(input.path) ? ["--path"] : []),
           ...(Option.isSome(input.database) ? ["--database"] : []),
           ...(Option.isSome(input.newDatabase) ? ["--new-database"] : []),
@@ -327,6 +339,7 @@ export const createApp = Command.make(
         : Option.isSome(input.newDatabase)
           ? { brick: input.newDatabase.value }
           : undefined
+      const variables = yield* variablesOf(input)
       const { api } = yield* Hearth
       return created(
         yield* api.apps
@@ -346,9 +359,7 @@ export const createApp = Command.make(
                 ? { alias: input.alias.value }
                 : {}),
               ...(input.noDeploy ? { deploy: false } : {}),
-              ...(Object.keys(input.variable).length > 0
-                ? { variables: input.variable }
-                : {}),
+              ...(Object.keys(variables).length > 0 ? { variables } : {}),
               ...(database ? { database } : {}),
               ...(source ? { source } : {}),
               // As above: sent again, it is refused, not made twice.
@@ -420,6 +431,7 @@ export const createDatabase = Command.make(
       Flag.optional
     ),
     variable: variableFlag,
+    variableFile: variableFileFlag,
     databaseName: textFlag(
       "database-name",
       "The database to make in it; generated when left out"
@@ -428,6 +440,7 @@ export const createDatabase = Command.make(
   },
   asking((input) =>
     Effect.gen(function* () {
+      const variables = yield* variablesOf(input)
       const { api } = yield* Hearth
       const created = yield* api.databases
         .create({
@@ -436,9 +449,7 @@ export const createDatabase = Command.make(
             brick: input.brick,
             name: input.name,
             ...(Option.isSome(input.alias) ? { alias: input.alias.value } : {}),
-            ...(Object.keys(input.variable).length > 0
-              ? { variables: input.variable }
-              : {}),
+            ...(Object.keys(variables).length > 0 ? { variables } : {}),
             ...Option.match(input.databaseName, {
               onNone: () => ({}),
               onSome: (databaseName) => ({ databaseName }),

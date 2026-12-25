@@ -13,13 +13,16 @@ import {
   appEnvironmentVariables,
   appEnvironmentReserved,
   appServiceNameSchema,
-  brickInputValueSchema,
   changeAppEnvironment,
   healthCheckSchema,
   permissionRelayReach,
   sameHealthCheck,
 } from "@workspace/contracts"
-import type { AppConfig, AppEnvironmentChange } from "@workspace/contracts"
+import type {
+  AppConfig,
+  AppEnvironmentChange,
+  BrickInputValue,
+} from "@workspace/contracts"
 import { Effect } from "effect"
 import { z } from "zod"
 
@@ -83,7 +86,13 @@ import {
 } from "@/server/instance-owners.server"
 import { requiredRelay } from "@/server/managed-database-access"
 import { resourceOperation } from "@/server/resource-operation.server"
-import { exclusive, relayKey, resourceKey, shared } from "@/operations/lanes"
+import {
+  exclusive,
+  lockAs,
+  relayKey,
+  resourceKey,
+  shared,
+} from "@/operations/lanes"
 
 // Server-only helpers for app requests, kept apart from the server functions
 // in apps.ts so their server imports stay out of the client bundle. App
@@ -813,16 +822,9 @@ export const changeAppConfig = resourceOperation({
   changed: ({ changed }) => changed,
 })
 
-/** New answers to its Brick's questions, by input. Null takes one away. */
-export const appBrickSettingValuesSchema = z.record(
-  z.string().max(64),
-  brickInputValueSchema.nullable()
-)
-
 /**
- * The questions its Brick asked when the App was installed, and which can be
- * answered again, for those who may change it: the answers are part of its
- * environment. A secret's never leaves the server.
+ * The answers of its Brick the App can change, for those who may: they are
+ * part of its environment. A secret's is left out.
  */
 export async function getAppBrickSettingsHandler(
   user: AuthenticatedUser,
@@ -833,21 +835,25 @@ export async function getAppBrickSettingsHandler(
     await import("@/server/app-brick-settings.server")
   return {
     brick: app.brick ? { name: app.brick.name } : null,
-    settings: await readAppBrickSettings(app),
+    ...(await readAppBrickSettings(app)),
   }
 }
 
-// Answers the questions of the Brick the App follows again, from its page
-// and the CLI alike.
+// Changes answers of the Brick the App follows, from its page and the CLI
+// alike.
 export const changeAppBrickSettings = resourceOperation({
   kind: "app",
   id: (input: {
     appId: string
     relayId: string
-    settings: z.infer<typeof appBrickSettingValuesSchema>
+    settings: Readonly<Record<string, BrickInputValue>>
   }) => input.appId,
   name: "app.brick.configure",
   lock: { part: "config" },
+  // An answer may be its group's, so it stays in the group it is in.
+  alsoLocks: (input) => [
+    lockAs(resourceKey("app", input.relayId, input.appId), { part: "group" }),
+  ],
   doing: "Changing this App's Brick settings",
   permission: () => "app.manage",
   run: async (user, data, subject) => {
@@ -858,11 +864,8 @@ export const changeAppBrickSettings = resourceOperation({
     publishAppChange(relay.id, false)
     return saved
   },
-  changed: ({ image, variables }) => image || variables > 0,
-  summary: ({ image, variables }) => ({
-    fields: image ? ["image"] : [],
-    variables,
-  }),
+  changed: ({ variables }) => variables > 0,
+  summary: ({ variables }) => ({ fields: [], variables }),
 })
 
 // What the App mounts, changed one mount at a time, from its page and the
