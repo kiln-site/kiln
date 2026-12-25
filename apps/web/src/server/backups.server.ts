@@ -1032,6 +1032,7 @@ export async function updateBackupExcludesHandler(
   await runAppEffect(
     "backups.updateExcludes",
     updateBackupExcludesEffect({
+      byAdmin: isPlatformAdmin(user),
       exclude: data.exclude,
       relayId: data.relayId,
       targetId: target.id,

@@ -139,6 +139,7 @@ import { uptime } from "./0141_uptime"
 import { registryLogins } from "./0142_registry_logins"
 import { logDrain } from "./0143_log_drain"
 import { alertChannels } from "./0144_alert_channels"
+import { workspaces } from "./0145_workspaces"
 import { relayControlFallback } from "./0137_relay_control_fallback"
 import { policyDailyBackups } from "./0136_policy_daily_backups"
 import { tunnelHttps } from "@/migrations/0125_tunnel_https"
@@ -288,4 +289,5 @@ export const migrations: ReadonlyArray<Migration> = [
   registryLogins,
   logDrain,
   alertChannels,
+  workspaces,
 ]

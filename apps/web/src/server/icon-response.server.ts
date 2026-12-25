@@ -22,7 +22,7 @@ export async function iconResponse(
 ): Promise<Response> {
   const segments = path.split("/").map(safeDecode)
   const parsed = iconSubjectSchema.safeParse(
-    (segments[0] === "user" || segments[0] === "group") && segments.length === 2
+    segments.length === 2
       ? { kind: segments[0], id: segments[1] }
       : segments.length === 3
         ? { kind: segments[0], relayId: segments[1], id: segments[2] }

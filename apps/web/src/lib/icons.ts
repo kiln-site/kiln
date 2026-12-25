@@ -6,14 +6,14 @@ import {
 } from "@workspace/contracts/instance-id"
 import { z } from "zod"
 
-// Icons for game servers, apps, databases, instance groups, and accounts.
-// Someone's own choice is shown first, then one Hearth found itself, then
-// the kind's or Brick's own icon (or, for an account, its Minecraft head and
-// initials).
+// Icons for game servers, apps, databases, instance groups, workspaces, and
+// accounts. Someone's own choice is shown first, then one Hearth found itself,
+// then the kind's or Brick's own icon (or, for an account, its Minecraft head
+// and initials, and for a workspace, its owner's picture).
 
 /**
- * What an icon belongs to. A user's icon is their profile picture. A group
- * is on no one Relay, so, like a user, it is found by its ID alone.
+ * What an icon belongs to. A user's icon is their profile picture. A group or
+ * workspace is on no one Relay, so, like a user, it is found by its ID alone.
  */
 export const iconSubjectSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -36,6 +36,10 @@ export const iconSubjectSchema = z.discriminatedUnion("kind", [
     id: instanceIdSchema,
   }),
   z.strictObject({
+    kind: z.literal("workspace"),
+    id: instanceIdSchema,
+  }),
+  z.strictObject({
     kind: z.literal("user"),
     id: z
       .string()
@@ -46,10 +50,11 @@ export const iconSubjectSchema = z.discriminatedUnion("kind", [
 ])
 export type IconSubject = z.infer<typeof iconSubjectSchema>
 /** A subject on a Relay: a game server, an app or a database. */
-export type InstanceIconSubject = Exclude<
-  IconSubject,
-  { kind: "group" | "user" }
->
+export type InstanceIconSubject = Extract<IconSubject, { relayId: string }>
+
+export const isInstanceIcon = (
+  subject: IconSubject
+): subject is InstanceIconSubject => "relayId" in subject
 
 /**
  * Where an icon came from, shown beside it so people know what to change.
@@ -90,17 +95,16 @@ export const ICON_SOURCE_MAX_BYTES = 4 * 1024 * 1024
 export const SERVER_ICON_PATH = "server-icon.png"
 
 export function iconSubjectKey(subject: IconSubject): string {
-  return subject.kind === "user" || subject.kind === "group"
-    ? `${subject.kind}::${subject.id}`
-    : `${subject.kind}:${subject.relayId}:${subject.id}`
+  return isInstanceIcon(subject)
+    ? `${subject.kind}:${subject.relayId}:${subject.id}`
+    : `${subject.kind}::${subject.id}`
 }
 
 /** Where the browser loads an icon; the digest keeps it cached until it changes. */
 export function iconUrl(subject: IconSubject, digest: string): string {
-  const path =
-    subject.kind === "user" || subject.kind === "group"
-      ? `/api/icons/${subject.kind}/${encodeURIComponent(subject.id)}`
-      : `/api/icons/${subject.kind}/${encodeURIComponent(subject.relayId)}/${encodeURIComponent(subject.id)}`
+  const path = isInstanceIcon(subject)
+    ? `/api/icons/${subject.kind}/${encodeURIComponent(subject.relayId)}/${encodeURIComponent(subject.id)}`
+    : `/api/icons/${subject.kind}/${encodeURIComponent(subject.id)}`
   return `${path}?v=${encodeURIComponent(digest)}`
 }
 

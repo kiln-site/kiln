@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start"
 import { Effect } from "effect"
 import {
+  instanceIdSchema,
   relayIdSchema as relayFingerprintSchema,
   relayFileRootId,
   relayHostAccessSchema,
@@ -11,12 +12,14 @@ import {
 import { z } from "zod"
 
 import { promiseEffect } from "@/effect/promise"
+import { kilnOwnedEffect } from "@/effect/relay-owners"
 import {
-  attachRelayOwnersEffect,
-  kilnOwnedEffect,
-  type RelayOwnerFields,
-} from "@/effect/relay-owners"
-import { isPlatformAdmin, isRelayCreator } from "@/lib/access-control"
+  relayWorkspacesEffect,
+  requireWorkspaceForRelay,
+} from "@/effect/workspaces"
+import { isPlatformAdmin } from "@/lib/access-control"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import type { OwningWorkspace } from "@/lib/workspaces"
 import {
   relayScope,
   resolveScopeAuthorization,
@@ -50,11 +53,12 @@ import {
 import { removeRelayThenCleanup } from "@/server/relay-removal"
 import { managedRelays } from "@/server/relay-snapshots.server"
 
-export type ManagedRelay = PersistedRelay &
-  RelayOwnerFields & {
-    /** Whether the viewer may have it check other people's Apps. */
-    canPoolUptime: boolean
-  }
+export type ManagedRelay = PersistedRelay & {
+  /** Whether the viewer may have it check other people's Apps. */
+  canPoolUptime: boolean
+  /** The one that owns it, or null if it's just been removed. */
+  workspace: OwningWorkspace | null
+}
 
 const relayIdSchema = z.object({
   id: relayFingerprintSchema,
@@ -77,6 +81,8 @@ const createRelaySchema = z.object({
   pairingUri: z.string().trim().min(64).max(32_768),
   // On when left out. A Relay Hearth already has keeps what it has.
   uptimeChecks: z.boolean().optional(),
+  // The first of theirs with room when left out.
+  workspaceId: instanceIdSchema.optional(),
 })
 const pairingRoleSchema = z.object({
   relayId: relayFingerprintSchema,
@@ -102,9 +108,7 @@ const previewPairingSchema = z.object({
 
 async function requireRelayCreationAccess() {
   const user = await requireEligibleResourceUser()
-  if (!isPlatformAdmin(user) && !isRelayCreator(user)) {
-    throw new Error("Relay creator or platform administrator access required")
-  }
+  await runAppEffect("relays.mayAdd", relayCreator(user))
   return user
 }
 
@@ -136,7 +140,7 @@ async function enabledRelay(relayId: string): Promise<PersistedRelay> {
 
 export const getRelays = createServerFn({ method: "GET" }).handler(async () => {
   const user = await requireEligibleResourceUser()
-  return attachRelayOwners(await managedRelays(user), isPlatformAdmin(user))
+  return describeRelays(user, await managedRelays(user))
 })
 
 // Pairs a Relay, or repairs one Hearth has, which replaces its credentials.
@@ -150,10 +154,16 @@ const pairRelay = operation<z.infer<typeof createRelaySchema>>()({
         const { previewPairingUri } = await import("@/lib/relay-registry")
         return previewPairingUri(input.pairingUri)
       })
-      if (preview.mode === "repair") {
-        yield* relayAdministration(person, preview.relayFingerprint)
+      if (preview.existingRelayId) {
+        yield* relayAdministration(person, preview.existingRelayId)
+      } else {
+        // Before the Relay is asked, which it would pair for nothing.
+        yield* requireWorkspaceForRelay(person, input.workspaceId)
       }
-      return { relayId: preview.relayFingerprint, user: person }
+      return {
+        relayId: preview.existingRelayId ?? preview.relayFingerprint,
+        user: person,
+      }
     }),
   locks: ({ context }) => [exclusive(relayKey(context.relayId))],
   run: ({ context: { user }, input }) =>
@@ -166,11 +176,11 @@ const pairRelay = operation<z.infer<typeof createRelaySchema>>()({
           userId: user.id,
         },
         input.installation,
-        input.uptimeChecks
+        { uptimeChecks: input.uptimeChecks, workspaceId: input.workspaceId }
       )
       return {
         installationWarning,
-        relay: (await attachRelayOwners([relay], isPlatformAdmin(user)))[0]!,
+        relay: (await describeRelays(user, [relay]))[0]!,
       }
     }),
   audit: ({ context }) => relayAudit(context.relayId),
@@ -184,20 +194,26 @@ export const addRelay = createServerFn({ method: "POST" })
     })
   )
 
-function attachRelayOwners(
-  relays: Array<PersistedRelay>,
-  includeOwnerDetails: boolean
+function describeRelays(
+  user: AuthenticatedUser,
+  relays: ReadonlyArray<PersistedRelay>
 ): Promise<Array<ManagedRelay>> {
   return runAppEffect(
-    "relays.owners.attach",
+    "relays.describe",
     Effect.gen(function* () {
-      const owned = yield* attachRelayOwnersEffect(relays, includeOwnerDetails)
-      const kilnOwned = includeOwnerDetails
-        ? yield* kilnOwnedEffect()
-        : () => false
-      return owned.map((relay) => ({
+      const [workspaces, kilnOwned] = yield* Effect.all(
+        [
+          relayWorkspacesEffect(),
+          isPlatformAdmin(user)
+            ? kilnOwnedEffect()
+            : Effect.succeed(() => false),
+        ],
+        { concurrency: 2 }
+      )
+      return relays.map((relay) => ({
         ...relay,
         canPoolUptime: kilnOwned(relay),
+        workspace: workspaces.get(relay.id) ?? null,
       }))
     })
   )
@@ -410,8 +426,8 @@ export const previewRelayPairing = createServerFn({ method: "POST" })
     const { previewPairingUri } = await import("@/lib/relay-registry")
     await requireRelayCreationAccess()
     const preview = await previewPairingUri(data.pairingUri)
-    if (preview.mode === "repair") {
-      await requireRelayAdministrator(preview.relayFingerprint)
+    if (preview.existingRelayId) {
+      await requireRelayAdministrator(preview.existingRelayId)
     }
     return preview
   })

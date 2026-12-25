@@ -30,7 +30,6 @@ import {
   ServerCog,
   ShieldCheck,
   TriangleAlert,
-  UserRound,
   X,
 } from "lucide-react"
 
@@ -61,6 +60,7 @@ import {
 } from "@workspace/ui/components/tooltip"
 
 import { RelayKindIcon } from "@/components/instance-kind-icon"
+import { WorkspaceIcon } from "@/components/workspaces/workspace-icon"
 import {
   cutOffWarning,
   describeWork,
@@ -123,6 +123,7 @@ import {
   systemUpdateSteps,
 } from "@/lib/system-update-progress"
 import type { ReleaseChangeGroup } from "@/lib/release-notes"
+import type { OwningWorkspace } from "@/lib/workspaces"
 import {
   applicationConnectionToastId,
   applicationReconnectedToastId,
@@ -161,8 +162,10 @@ type UpdateTarget = {
   eligible: boolean
   key: string
   name: string
-  // Who brought the Relay; null for the Panel and Relays an admin paired.
-  ownerName: string | null
+  // The workspace that owns the Relay; null for the Panel, and Relays in an
+  // administrator's own.
+  owner: OwningWorkspace | null
+  // Whether the viewer is in that workspace.
   ownedByViewer: boolean
   reachable: boolean
   reason: string | null
@@ -2196,12 +2199,7 @@ const UpdateTargetRow = React.memo(function UpdateTargetRow({
           <h3 className="type-card-title min-w-0 shrink truncate">
             {target.name}
           </h3>
-          {target.ownerName ? (
-            <UpdateTargetOwner
-              name={target.ownerName}
-              viewer={target.ownedByViewer}
-            />
-          ) : null}
+          {target.owner ? <UpdateTargetOwner workspace={target.owner} /> : null}
         </div>
         <div
           aria-live="polite"
@@ -2243,27 +2241,18 @@ const UpdateTargetRow = React.memo(function UpdateTargetRow({
   )
 }, areUpdateTargetRowPropsEqual)
 
-function UpdateTargetOwner({
-  name,
-  viewer,
-}: {
-  name: string
-  viewer: boolean
-}) {
+function UpdateTargetOwner({ workspace }: { workspace: OwningWorkspace }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <span className="type-meta flex max-w-44 min-w-0 shrink-0 cursor-default items-center gap-1 text-muted-foreground">
-          <UserRound
-            aria-hidden="true"
-            className="size-3.5 shrink-0 text-primary-ink"
-          />
-          <span className="truncate">{viewer ? "You" : name}</span>
+          <span className="grid size-4 shrink-0 place-items-center overflow-hidden rounded-sm">
+            <WorkspaceIcon workspace={workspace} />
+          </span>
+          <span className="truncate">{workspace.name}</span>
         </span>
       </TooltipTrigger>
-      <TooltipContent>
-        {viewer ? "You brought this Relay" : `Brought by ${name}`}
-      </TooltipContent>
+      <TooltipContent>Owned by the workspace {workspace.name}</TooltipContent>
     </Tooltip>
   )
 }
@@ -2939,8 +2928,9 @@ function UpdateConfirmationBar({
       : `${targets.length} components`
   // Updating Hearth alone leaves every Relay's deployments running, and the
   // Relays it holds back wait for theirs once it's their turn.
-  const relayIds = updatePhases(targets).now.flatMap(({ component, relayId }) =>
-    component === "relay" && relayId ? [relayId] : []
+  const relayIds = updatePhases(targets).now.flatMap(
+    ({ component, relayId }) =>
+      component === "relay" && relayId ? [relayId] : []
   )
   const work = useRelaysWork(relayIds)
   const busyWork = work && relaysAreBusy(work) ? work : null
@@ -2955,9 +2945,9 @@ function UpdateConfirmationBar({
         {error ? (
           <span className="text-destructive">{error}</span>
         ) : targets.length === 1 &&
-          targets[0]?.ownerName &&
+          targets[0]?.owner &&
           !targets[0].ownedByViewer ? (
-          `Brought by ${targets[0].ownerName}. Game servers keep running.`
+          `Owned by ${targets[0].owner.name}. Game servers keep running.`
         ) : (
           "Game servers keep running."
         )}
@@ -4080,6 +4070,7 @@ function withDevMockRelays(
   const previousVersions = { ...overview.previousVersions }
   const relays = Array.from({ length: count }, (_, index) => {
     const relayId = `dev-mock-relay-${index + 1}`
+    const owner = ["Notch", "jeb_", "Dinnerbone"][index % 3] ?? ""
     // Most share one nightly; the rest trail behind.
     const current = versionAt(index < count * 0.6 ? 2 : index % 2 ? 5 : 12)
     const previous = versionAt(index % 3 === 0 ? 5 : 20)
@@ -4091,14 +4082,18 @@ function withDevMockRelays(
       currentVersion: current,
       name: `relay-${["eu", "us", "ap"][index % 3]}-${String(index + 1).padStart(2, "0")}`,
       ownedByViewer: index % 4 === 0,
-      // The development user is an admin, so its own Relays name nobody.
-      ownerName:
-        index % 4 === 0
-          ? null
-          : (["Notch", "jeb_", "Dinnerbone"][index % 3] ?? null),
       reachable: !offline,
       reason: offline ? "Development mock Relay" : null,
       relayId,
+      // The development user is an admin, so its own Relays name nobody.
+      workspace:
+        index % 4 === 0
+          ? null
+          : {
+              id: `dev-mock-workspace-${index % 3}`,
+              name: owner,
+              owner: { id: `dev-mock-user-${index % 3}`, name: owner },
+            },
     }
   })
   const mockEligibility = relays.map((relay, index) => ({
@@ -4276,7 +4271,7 @@ function updateTargets(
     eligible: hearthTarget?.eligible ?? false,
     key: "hearth",
     name: "Panel",
-    ownerName: null,
+    owner: null,
     ownedByViewer: false,
     reachable: true,
     reason: hearthChecking
@@ -4308,7 +4303,7 @@ function updateTargets(
         eligible: inspection?.eligible ?? false,
         key: relayTargetKey(relay.relayId),
         name: relay.name,
-        ownerName: relay.ownerName,
+        owner: relay.workspace,
         ownedByViewer: relay.ownedByViewer,
         reachable,
         reason:
@@ -4704,7 +4699,7 @@ function areUpdateTargetsEqual(
     previous.eligible === next.eligible &&
     previous.key === next.key &&
     previous.name === next.name &&
-    previous.ownerName === next.ownerName &&
+    previous.owner === next.owner &&
     previous.ownedByViewer === next.ownedByViewer &&
     previous.reachable === next.reachable &&
     previous.reason === next.reason &&

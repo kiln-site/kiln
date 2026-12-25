@@ -185,7 +185,7 @@ export const UserAccessEditor = memo(function UserAccessEditor({
             </RailSection>
           ) : null}
           {owned.length ? (
-            <RailSection title="Owned">
+            <RailSection title="In charge">
               {owned.map((target) => (
                 <ResourceItem
                   key={target.key}
@@ -641,7 +641,7 @@ function hasEntries(target: PermissionAssignment) {
 }
 
 function accessSummary(target: AccessEditorTarget) {
-  if (target.locked) return "Owner"
+  if (target.locked) return "In charge"
   if (target.change === "revoke") return "No permissions · access removed"
   if (!hasEntries(target)) return "No permissions yet"
   const roles = [

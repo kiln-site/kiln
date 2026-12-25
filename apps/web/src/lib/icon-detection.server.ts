@@ -28,11 +28,13 @@ import {
   instanceGroupKey,
   partKey,
   resourceKey,
+  workspaceKey,
 } from "@/operations/lanes"
 import { inLanes } from "@/operations/operation"
 import { fetchPublicHttps } from "@/lib/public-https.server"
 import {
   SERVER_ICON_PATH,
+  isInstanceIcon,
   type IconOrigin,
   type IconSubject,
   type InstanceIconSubject,
@@ -83,10 +85,9 @@ declare global {
 /** Tells everyone who may see it that a subject's shown icon changed. */
 export function publishIconChange(subject: IconSubject): void {
   publishRealtimeChange({
-    audience:
-      subject.kind === "user" || subject.kind === "group"
-        ? { kind: "authenticated" }
-        : { kind: "relays", relayIds: [subject.relayId] },
+    audience: isInstanceIcon(subject)
+      ? { kind: "relays", relayIds: [subject.relayId] }
+      : { kind: "authenticated" },
     topics: ["icons"],
     type: "hearth.invalidate",
   })
@@ -301,6 +302,8 @@ export function iconLaneKey(subject: IconSubject): string {
   }
   if (subject.kind === "group")
     return partKey(instanceGroupKey(subject.id), "icon")
+  if (subject.kind === "workspace")
+    return partKey(workspaceKey(subject.id), "icon")
   return partKey(
     resourceKey(scopeType(subject.kind), subject.relayId, subject.id),
     "icon"

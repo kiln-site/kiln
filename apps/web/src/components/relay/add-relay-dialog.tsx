@@ -25,6 +25,10 @@ import { cn } from "@workspace/ui/lib/utils"
 
 import { invalidateRelayRuntimeQueries } from "@/components/relay/relay-actions"
 import { RelayUptimeToggle } from "@/components/relay/relay-uptime-toggle"
+import {
+  RelayWorkspaceField,
+  useRelayWorkspace,
+} from "@/components/relay/relay-workspace-field"
 import { queryKeys } from "@/lib/query-options"
 import { pairingFeedbackFrom } from "@/lib/relay-pairing-errors"
 import type { PersistedRelay } from "@/lib/relay-registry"
@@ -126,6 +130,7 @@ function PairingLinkForm({ onDone }: { onDone: () => void }) {
   } | null>(null)
   const [installation, setInstallation] = React.useState<"keep" | "use">("keep")
   const [uptimeChecks, setUptimeChecks] = React.useState(true)
+  const workspace = useRelayWorkspace()
   const addMutation = useMutation({
     mutationFn: addRelay,
     onSuccess: async ({ relay }) => {
@@ -176,6 +181,7 @@ function PairingLinkForm({ onDone }: { onDone: () => void }) {
               installation,
               pairingUri: reviewedPairing.pairingUri,
               uptimeChecks,
+              workspaceId: workspace.workspaceId,
             },
           })
           const repaired = reviewedPairing.preview.mode === "repair"
@@ -224,11 +230,14 @@ function PairingLinkForm({ onDone }: { onDone: () => void }) {
             onChange={setInstallation}
           />
           {preview.mode === "add" ? (
-            <RelayUptimeToggle
-              checked={uptimeChecks}
-              disabled={pending}
-              onChange={setUptimeChecks}
-            />
+            <>
+              <RelayWorkspaceField disabled={pending} workspace={workspace} />
+              <RelayUptimeToggle
+                checked={uptimeChecks}
+                disabled={pending}
+                onChange={setUptimeChecks}
+              />
+            </>
           ) : null}
         </>
       ) : (
@@ -254,7 +263,10 @@ function PairingLinkForm({ onDone }: { onDone: () => void }) {
       ) : null}
 
       <DialogFooter>
-        <Button type="submit" disabled={pending}>
+        <Button
+          type="submit"
+          disabled={pending || (preview?.mode === "add" && !workspace.ready)}
+        >
           {pending ? <LoaderCircle className="animate-spin" /> : <Check />}
           {preview?.mode === "repair"
             ? "Repair connection"

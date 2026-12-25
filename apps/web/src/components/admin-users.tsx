@@ -424,7 +424,7 @@ const UserActions = memo(function UserActions({
   const removeBlocked = self
     ? "You can't remove yourself"
     : user.access.owned
-      ? "Transfer what they own first"
+      ? "Hand over what they're in charge of first"
       : null
   return (
     <DataTableActionGroup>

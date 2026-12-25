@@ -41,6 +41,7 @@ import { refuseResourcesBeingDeleted } from "@/effect/resource-deletions"
 import { kilnInstallationId } from "@/effect/installation"
 import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
+import { readAuthorizationRevisionEffect } from "@/lib/authorization-revision"
 import { databasePool } from "@/lib/database"
 import { databaseTable } from "@/lib/database-config"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -380,13 +381,22 @@ export async function deployScheduleToRelay(
   const deployed = await Effect.runPromise(
     Effect.result(
       promiseEffect(async () => {
+        const owner = await scheduleOwner(schedule.id)
+        // Read before what the owner's access admits, so a change to it
+        // while this is sent has it sent again.
+        const accessRevision = owner
+          ? await runAppEffect(
+              "schedules.ownerAccess",
+              readAuthorizationRevisionEffect(owner)
+            )
+          : 0
         // Field by field: callers can pass a loaded schedule, with Hearth's
         // own fields, and Relays reject keys they don't know.
         const projection: RelayScheduleProjection = {
           actions: await prepareRelayScheduleActions(
             schedule.actions,
             targets,
-            await scheduleOwner(schedule.id),
+            owner,
             relay
           ),
           continueOnFailure: schedule.continueOnFailure === true,
@@ -411,6 +421,9 @@ export async function deployScheduleToRelay(
         // generation Hearth has issued: an answer for an older send, or one
         // overtaken by a change since, leaves it owed.
         const acknowledgedGeneration = result.acknowledgedGeneration ?? 0
+        if (acknowledgedGeneration === generation) {
+          sentUnder.set(deploymentKey(schedule.id, relayId), accessRevision)
+        }
         await databasePool.execute(
           `UPDATE ${databaseTable("schedule_deployment")}
           SET status = IF(? >= desired_revision AND ? >= desired_generation,
@@ -448,6 +461,66 @@ export async function deployScheduleToRelay(
       schedule.revision,
       errorMessage(deployed.failure),
       generation
+    )
+  }
+}
+
+const deploymentKey = (scheduleId: string, relayId: string) =>
+  `${scheduleId}:${relayId}`
+
+// The revision of its owner's access that each schedule a Relay holds was
+// admitted under. Known only while Hearth runs, so after a restart the ones
+// that turn on it are sent once more.
+const sentUnder = new Map<string, number>()
+
+// Marks as owed the schedules that back up to someone's own destination,
+// once their owner's access has changed since they were sent: whether the
+// owner may still download those backups decides whether they run, and
+// anything can change it, from a role in a workspace to a locked one.
+async function oweChangedAccess(): Promise<void> {
+  const [personal] = await databasePool.query<
+    Array<{ id: string } & RowDataPacket>
+  >(
+    `SELECT id FROM ${databaseTable("backup_storage")}
+      WHERE owner_user_id IS NOT NULL`
+  )
+  if (personal.length === 0) return
+  const [rows] = await databasePool.query<
+    Array<
+      {
+        relay_id: string
+        revision: string
+        schedule_id: string
+      } & RowDataPacket
+    >
+  >(
+    `SELECT deployment.schedule_id, deployment.relay_id,
+            CAST(COALESCE(subject.revision, 0) AS CHAR) AS revision
+       FROM ${databaseTable("schedule_deployment")} deployment
+       JOIN ${databaseTable("schedule")} schedule
+         ON schedule.id = deployment.schedule_id
+       LEFT JOIN ${databaseTable("authorization_subject")} subject
+         ON subject.user_id = schedule.created_by
+      WHERE deployment.status = 'applied' AND schedule.deleted_at IS NULL
+        AND EXISTS (
+          SELECT 1 FROM ${databaseTable("schedule_action")} action
+           WHERE action.schedule_id = deployment.schedule_id
+             AND action.action_type = 'backup'
+             AND JSON_UNQUOTE(
+                   JSON_EXTRACT(action.action_config, '$.destination.storageId')
+                 ) IN (?)
+        )`,
+    [personal.map(({ id }) => id)]
+  )
+  for (const row of rows) {
+    const sent = sentUnder.get(deploymentKey(row.schedule_id, row.relay_id))
+    if (sent === Number(row.revision)) continue
+    await databasePool.execute(
+      `UPDATE ${databaseTable("schedule_deployment")}
+          SET status = 'pending', desired_generation = desired_generation + 1,
+              updated_at = ?
+        WHERE schedule_id = ? AND relay_id = ?`,
+      [Date.now(), row.schedule_id, row.relay_id]
     )
   }
 }
@@ -1252,9 +1325,12 @@ export async function oweLostSchedules(): Promise<void> {
 /**
  * Sends each Relay the schedules it hasn't acknowledged, as reconciling on
  * the Schedules page does, so a deploy that failed, such as a fresh
- * installation's first, is retried without anyone opening it.
+ * installation's first, is retried without anyone opening it. A schedule
+ * that backs up to someone's own destination is also sent again once its
+ * owner's access changed.
  */
 export async function redeployUnacknowledgedSchedules(): Promise<void> {
+  await oweChangedAccess()
   const [rows] = await databasePool.query<
     Array<
       {
@@ -1347,6 +1423,7 @@ export async function removeRelayProjections(
               AND desired_revision = ? AND desired_generation = ?`,
               [scheduleId, relayId, revision, generation]
             )
+            sentUnder.delete(deploymentKey(scheduleId, relayId))
           })
         )
       )

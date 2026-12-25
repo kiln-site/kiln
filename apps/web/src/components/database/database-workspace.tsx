@@ -36,6 +36,7 @@ import {
   type ResourceWorkspaceQuery,
 } from "@/components/resource-workspace"
 import { WorkspaceFrame } from "@/components/workspace-frame"
+import { ReadOnlyRelayNotice } from "@/components/workspaces/read-only-relay-notice"
 import { WorkloadResourceMeters } from "@/components/workload-resource-meters"
 import {
   WorkspaceCopyValueButton,
@@ -61,6 +62,11 @@ export const DatabaseWorkspaceShell = React.memo(
     return (
       <WorkspaceFrame
         header={<DatabaseWorkspaceHeader workspace={workspace} />}
+        notice={
+          workspace.status === "found" ? (
+            <ReadOnlyRelayNotice relayId={workspace.value.database.relayId} />
+          ) : null
+        }
       >
         <div data-slot="database-workspace-surface" className="contents">
           <ResourceWorkspaceBoundary

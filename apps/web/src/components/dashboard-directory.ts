@@ -29,11 +29,11 @@ import {
   accessibleDestinationsForServer,
   accessibleDestinationsForRelay,
   accessibleDestinationsForTunnel,
+  accessibleHomeDestinations,
   accessibleInfrastructureDestinations,
   automationDestinations,
   backupDestinations,
   settingsDestinations,
-  homeDestinations,
   kilnDestinations,
   canAccessActivity,
   canAccessAutomations,
@@ -195,7 +195,9 @@ export function recentPages(
   group("Infra", accessibleInfrastructureDestinations(access))
   group(
     "Kiln",
-    homeDestinations.filter((page) => page.to !== "/dashboard")
+    accessibleHomeDestinations(access).filter(
+      (page) => page.to !== "/dashboard"
+    )
   )
   if (access.canAdministerKiln) group("Kiln", kilnDestinations)
   if (canAccessAutomations(access)) group("Automations", automationDestinations)

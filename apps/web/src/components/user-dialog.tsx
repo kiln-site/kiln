@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode } from "react"
+import { Fragment, memo, useMemo, useState, type ReactNode } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
@@ -85,6 +85,7 @@ import {
   SignOutSessionsDialog,
   UserStatusDialog,
 } from "@/components/user-account-dialogs"
+import { WorkspaceDialog } from "@/components/workspaces/workspace-dialog"
 import {
   createDataTableColumnHelper,
   dataTableColumnMeta,
@@ -96,6 +97,7 @@ import { roleLabel, stateLabel } from "@/lib/managed-user"
 import { canAccessActivity } from "@/lib/navigation-destinations"
 import { notificationResourceHref } from "@/lib/notification-links"
 import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
+import { workspaceRoleLabels } from "@/lib/workspaces"
 import { updateResourceAccess } from "@/server/resource-access"
 import {
   getUserProfile,
@@ -105,9 +107,11 @@ import {
   type UserActionAllowance,
   type UserProfile,
   type UserProfileResource,
+  type UserWorkspace,
 } from "@/server/users"
 
-type Nested = "access" | "status" | "remove" | "accept" | "signOut"
+type Nested =
+  "access" | "status" | "remove" | "accept" | "signOut" | { workspace: string }
 
 /**
  * One person: who they are, what they reach, how they sign in, and quick
@@ -226,6 +230,8 @@ function ProfileContent({
         <AcceptInvitationsDialog user={user} onClose={closeNested} />
       ) : nested === "signOut" ? (
         <SignOutSessionsDialog user={user} onClose={closeNested} />
+      ) : nested ? (
+        <WorkspaceDialog workspaceId={nested.workspace} onClose={closeNested} />
       ) : null}
     </>
   )
@@ -507,6 +513,10 @@ function AccountFacts({
         )}
       </Fact>
       <SignInFact profile={profile} />
+      <WorkspacesFact
+        workspaces={profile.workspaces}
+        onOpen={(workspace) => onAction({ workspace })}
+      />
       {actions.issueClaim === true ||
       actions.verify === true ||
       actions.signOut ? (
@@ -552,6 +562,42 @@ function Fact({
         {children}
       </dd>
     </div>
+  )
+}
+
+/** The workspaces they're in, whose Relays they reach, or invited to. */
+function WorkspacesFact({
+  workspaces,
+  onOpen,
+}: {
+  workspaces: ReadonlyArray<UserWorkspace>
+  onOpen: (workspaceId: string) => void
+}) {
+  if (!workspaces.length) return null
+  const partOf = ({ role, state }: UserWorkspace) =>
+    `${state === "invited" ? "invited as " : ""}${workspaceRoleLabels[role].toLowerCase()}`
+  return (
+    <Fact
+      label={workspaces.length === 1 ? "Workspace" : "Workspaces"}
+      title={workspaces
+        .map((workspace) => `${workspace.name} (${partOf(workspace)})`)
+        .join("\n")}
+    >
+      {workspaces.map((workspace, index) => (
+        <Fragment key={workspace.id}>
+          {index ? ", " : null}
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            className="rounded-sm underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"
+            onClick={() => onOpen(workspace.id)}
+          >
+            {workspace.name}
+          </button>{" "}
+          ({partOf(workspace)})
+        </Fragment>
+      ))}
+    </Fact>
   )
 }
 
@@ -765,21 +811,24 @@ function SignOutButton({
 }
 
 const holdLabel: Record<UserProfileResource["hold"], string> = {
-  owner: "Owner",
+  owner: "In charge",
   access: "Access",
+  workspace: "Workspace",
   invited: "Invited",
 }
 
-// Sorts as text, owners first.
+// Sorts as text, what they're in charge of first.
 const holdRank: Record<UserProfileResource["hold"], string> = {
   owner: "0",
   access: "1",
-  invited: "2",
+  workspace: "2",
+  invited: "3",
 }
 
 const holdTone: Record<UserProfileResource["hold"], string> = {
   owner: "border-primary/35 text-primary-ink",
   access: "text-muted-foreground",
+  workspace: "text-muted-foreground",
   invited: "border-amber-500/35 text-amber-700 dark:text-amber-300",
 }
 
@@ -843,7 +892,7 @@ function resourceTable(onRevoke: (resource: UserProfileResource) => void) {
             {holdLabel[row.original.hold]}
           </Badge>
         ),
-        meta: dataTableColumnMeta({ width: "6.5rem" }),
+        meta: dataTableColumnMeta({ width: "7.5rem" }),
       }),
       resourceColumns.display({
         id: "actions",
@@ -868,8 +917,9 @@ function resourceTable(onRevoke: (resource: UserProfileResource) => void) {
 
 /** What they own, reach, or are invited to, each linking to its page. */
 function InstancesTable({ profile }: { profile: UserProfile }) {
-  const { user, resources } = profile
+  const { user, resources, workspaces } = profile
   const admin = user.role === "admin"
+  const inWorkspace = workspaces.some(({ state }) => state === "active")
   const [searchStore] = useState(() => createDataTableSearchStore())
   const [revoking, setRevoking] = useState<UserProfileResource | null>(null)
   const definition = useMemo(() => resourceTable(setRevoking), [])
@@ -909,7 +959,7 @@ function InstancesTable({ profile }: { profile: UserProfile }) {
                   </TooltipTrigger>
                   <TooltipContent side="bottom" className="max-w-64">
                     As a Kiln Admin, they reach every Relay, game server, App,
-                    and database. Listed are the ones they own.
+                    and database. Listed are the ones they're in charge of.
                   </TooltipContent>
                 </Tooltip>
               ) : null
@@ -928,15 +978,19 @@ function InstancesTable({ profile }: { profile: UserProfile }) {
                 searchActive
                   ? "No instances match your search"
                   : admin
-                    ? "Owns nothing yet"
-                    : "No access yet"
+                    ? "In charge of nothing yet"
+                    : inWorkspace
+                      ? "Nothing in their workspaces yet"
+                      : "No access yet"
               }
               description={
                 searchActive
                   ? null
                   : admin
                     ? "As a Kiln Admin, they still reach every instance."
-                    : "Manage access to invite them to a Relay, game server, or database."
+                    : inWorkspace
+                      ? "They reach every Relay added there, with their role."
+                      : "Manage access to invite them to a Relay, game server, or database."
               }
             />
           )}

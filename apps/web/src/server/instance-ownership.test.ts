@@ -75,7 +75,7 @@ describeMysql("ownership transfer fresh authority", () => {
             input
           ).pipe(Effect.flip)
 
-          assert.include(error.message, "Only the game server owner")
+          assert.include(error.message, "in charge")
           assert.strictEqual(yield* instanceOwner, "owner")
         })
     )

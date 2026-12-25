@@ -137,6 +137,7 @@ export function IconImage({
   if (!shown || failed === shown) return <>{fallback}</>
   return (
     <img
+      ref={retryBroken}
       alt=""
       aria-hidden="true"
       className={cn(
@@ -150,6 +151,13 @@ export function IconImage({
       src={shown}
     />
   )
+}
+
+// An image in the page's first HTML can fail before React listens for it.
+// Loading it again lets `onError` hear of it.
+function retryBroken(image: HTMLImageElement | null) {
+  if (image?.complete && image.naturalWidth === 0)
+    image.setAttribute("src", image.src)
 }
 
 /**

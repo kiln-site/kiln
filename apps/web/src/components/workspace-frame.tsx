@@ -5,15 +5,19 @@ import { cn } from "@workspace/ui/lib/utils"
 export function WorkspaceFrame({
   children,
   header,
+  notice,
   surfaceClassName,
 }: {
   children: React.ReactNode
   header: React.ReactNode
+  /** What someone should know before anything on these pages. */
+  notice?: React.ReactNode
   surfaceClassName?: string
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       {header}
+      {notice}
       <div
         data-slot="workspace-surface"
         className={cn(

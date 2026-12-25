@@ -2,6 +2,7 @@ import type { ComponentType } from "react"
 import {
   Activity,
   Bell,
+  Building2,
   CalendarDays,
   CircleUserRound,
   CloudCog,
@@ -89,7 +90,7 @@ export interface NavigationAccessCapabilities {
   }>
   canAdministerKiln: boolean
   isPlatformAdmin: boolean
-  isRelayCreator: boolean
+  canAddRelays: boolean
 }
 
 // Tabs render in this order, with a divider wherever `group` changes.
@@ -302,13 +303,7 @@ export const settingsDestinations = [
 ] as const satisfies ReadonlyArray<NavigationDestination>
 
 export type ServerDestinationId =
-  | "console"
-  | "files"
-  | "info"
-  | "logs"
-  | "network"
-  | "startup"
-  | "terminal"
+  "console" | "files" | "info" | "logs" | "network" | "startup" | "terminal"
 
 export interface ServerDestination extends NavigationDestination {
   id: ServerDestinationId
@@ -486,11 +481,7 @@ export function tunnelDestinationHref(
 }
 
 export type DatabaseDestinationId =
-  | "info"
-  | "logs"
-  | "network"
-  | "terminal"
-  | "viewer"
+  "info" | "logs" | "network" | "terminal" | "viewer"
 
 export interface DatabaseDestination extends NavigationDestination {
   // Engines the destination applies to; every engine when omitted.
@@ -682,13 +673,7 @@ export function appDestinationHref(
 }
 
 export type RelayDestinationId =
-  | "info"
-  | "connections"
-  | "terminal"
-  | "desktop"
-  | "volumes"
-  | "files"
-  | "logs"
+  "info" | "connections" | "terminal" | "desktop" | "volumes" | "files" | "logs"
 
 export interface RelayDestination extends NavigationDestination {
   id: RelayDestinationId
@@ -771,6 +756,20 @@ export const homeDestinations = [
     keywords: ["home", "kiln", "dashboard"],
   },
   {
+    icon: Building2,
+    label: "Workspaces",
+    to: "/workspaces",
+    keywords: [
+      "team",
+      "members",
+      "plans",
+      "limits",
+      "quotas",
+      "provisioning",
+      "customers",
+    ],
+  },
+  {
     icon: HeartPulse,
     label: "Monitoring",
     to: "/monitoring",
@@ -788,8 +787,8 @@ export const homeDestinations = [
 export function accessibleHomeDestinations(
   capabilities: NavigationAccessCapabilities
 ) {
-  return homeDestinations.filter(
-    ({ to }) => to !== "/monitoring" || canAccessMonitoring(capabilities)
+  return homeDestinations.filter(({ to }) =>
+    to === "/monitoring" ? canAccessMonitoring(capabilities) : true
   )
 }
 
@@ -1042,7 +1041,7 @@ export function canAccessMonitoring(
 ): boolean {
   return (
     capabilities.isPlatformAdmin ||
-    capabilities.isRelayCreator ||
+    capabilities.canAddRelays ||
     capabilities.grants.length > 0
   )
 }
@@ -1092,10 +1091,10 @@ function hasScopedPermission(
 ): boolean {
   if (capabilities.isPlatformAdmin) return true
   const allowedResourceTypes = resourceTypes ? new Set(resourceTypes) : null
-  // A Relay Creator owns every Relay they pair, with every Relay permission.
-  // Show that workspace from the start instead of after the first pairing.
+  // Whoever adds a Relay holds every permission on it. Show what it brings
+  // from the start instead of after the first pairing.
   if (
-    capabilities.isRelayCreator &&
+    capabilities.canAddRelays &&
     (!allowedResourceTypes || allowedResourceTypes.has("relay")) &&
     accessPermissionSupported(permission, "relay")
   ) {

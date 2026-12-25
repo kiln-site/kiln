@@ -31,11 +31,7 @@ export function RelayInfoRail({ relay }: { relay: RelayDirectoryEntry }) {
           resourceType="relay"
         />
       </InfoRailGroup>
-      <RelayOwnerCard
-        createdBy={relay.createdBy}
-        ownerEmail={relay.ownerEmail}
-        ownerName={relay.ownerName}
-      />
+      {relay.workspace ? <OwnerCard workspace={relay.workspace} /> : null}
       <RelayUptimeCard relay={relay} />
       <RelayNodeCard facts={node} relay={relay} />
       <RelayNotifications relay={relay} />
@@ -72,12 +68,3 @@ const readerKinds: ReadonlyArray<NotificationKind> = [
   "relay.disk-low",
   "relay.memory-low",
 ]
-
-// Who owns the Relay; its email only reaches platform admins.
-const RelayOwnerCard = React.memo(function RelayOwnerCard({
-  createdBy,
-  ownerEmail,
-  ownerName,
-}: Pick<RelayDirectoryEntry, "createdBy" | "ownerEmail" | "ownerName">) {
-  return <OwnerCard email={ownerEmail} name={ownerName} userId={createdBy} />
-})

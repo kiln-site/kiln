@@ -3,6 +3,15 @@ import type { RowDataPacket } from "mysql2/promise"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { starKilnForAdministratorEffect } from "@/effect/instance-favorites"
+import { retryDeadlocks } from "@/effect/database-deadlocks"
+import { followRole, workspaceForNewOwner } from "@/effect/own-workspaces"
+import { dropAdministratorInvitations } from "@/effect/workspace-changes"
+import {
+  memberTable,
+  moveRelay,
+  relayWorkspaceStatus,
+  type AccessTouched,
+} from "@/effect/workspaces"
 import { isPlatformAdmin } from "@/lib/access-control"
 import {
   lockAccessActorEffect,
@@ -24,12 +33,14 @@ import type { ResourceScope } from "@/lib/resource-permissions"
 interface PlatformRoleUserRow extends RowDataPacket, AccountPolicy {
   id: string
   email: string
+  name: string
   role: string | null
 }
 interface OwnerGrantRow extends RowDataPacket {
   user_id: string
 }
 
+/** Gives someone a platform role, and answers what it did to workspaces. */
 export function assignPlatformAccessEffect(input: {
   accessType: "platform_admin" | "relay_creator"
   actingUserId: string
@@ -97,21 +108,20 @@ export function assignPlatformAccessEffect(input: {
             `UPDATE ${databaseTable("user")} SET role = ?, updatedAt = ? WHERE id = ?`,
             [platformRole, new Date(now), input.userId]
           )
-          if (target.role !== platformRole) {
-            yield* advancePlatformAuthorization(
-              transaction,
-              input.userId,
-              input.actingUserId,
-              target.role,
-              platformRole
-            )
-            if (platformRole === "admin") {
-              yield* starKilnForAdministratorEffect(transaction, input.userId)
-            }
-          }
+          if (target.role === platformRole) return null
+          yield* advancePlatformAuthorization(
+            transaction,
+            input.userId,
+            input.actingUserId,
+            target.role,
+            platformRole
+          )
+          if (platformRole === "admin")
+            yield* starKilnForAdministratorEffect(transaction, input.userId)
+          return yield* roleChanged(transaction, target)
         })
     )
-  })
+  }).pipe(retryDeadlocks)
 }
 
 export function removePlatformAccessEffect(input: {
@@ -159,7 +169,7 @@ export function removePlatformAccessEffect(input: {
             !target ||
             (target.role !== "admin" && target.role !== "relay_creator")
           ) {
-            return { removed: true }
+            return null
           }
           if (
             target.role === "admin" &&
@@ -196,11 +206,25 @@ export function removePlatformAccessEffect(input: {
             target.role,
             "user"
           )
-          return { removed: true }
+          return yield* roleChanged(transaction, target)
         })
     )
-  })
+  }).pipe(retryDeadlocks)
 }
+
+// What someone's new part in running Kiln, already written, does to
+// workspaces.
+const roleChanged = Effect.fnUntraced(function* (
+  transaction: DatabaseTransaction,
+  before: { readonly id: string; readonly role: string | null }
+) {
+  const told =
+    before.role === "admin"
+      ? yield* dropAdministratorInvitations(transaction, before.id)
+      : []
+  const change = yield* followRole(transaction, before.id)
+  return { ...change, members: [...new Set([...told, ...change.members])] }
+})
 
 function advancePlatformAuthorization(
   transaction: DatabaseTransaction,
@@ -240,7 +264,8 @@ const ownedResources = {
 } as const
 
 /**
- * Refuses all but the owner or an administrator a resource's transfer, as
+ * Refuses all but whoever's in charge or an administrator a resource's
+ * transfer, as
  * the transfer does again while it holds the resource: checked before the
  * transfer takes its lanes.
  */
@@ -260,18 +285,20 @@ export function requireTransferableEffect(
     )
     if (!isPlatformAdmin(user) && ownerId !== user.id) {
       return yield* Effect.fail(
-        new Error(`Only the ${resource.label} owner can transfer ownership`)
+        new Error(
+          `Only whoever's in charge of this ${resource.label} can hand it over`
+        )
       )
     }
   })
 }
 
 /**
- * Makes `userId` the owner of a Relay, game server, database or app. Only an
- * administrator or the current owner may, and the new owner needs an active
- * account and access there already: to own the Relay or hold a grant on it
- * or on the resource. Apps have no grants of their own, so their new owner
- * needs Relay access.
+ * Puts `userId` in charge of a Relay, game server, database or app. Only an
+ * administrator or whoever is now may, and the new person needs an active
+ * account and access there already: to be in charge of the Relay, be in its
+ * workspace or hold a grant on it or on the resource. Apps have no grants of
+ * their own, so theirs needs Relay access.
  */
 export function transferResourceOwnershipEffect(
   user: AuthenticatedUser,
@@ -295,13 +322,28 @@ export function transferResourceOwnershipEffect(
           if (!isPlatformAdmin(actor) && ownerId !== actor.id) {
             return yield* Effect.fail(
               new Error(
-                `Only the ${resource.label} owner can transfer ownership`
+                `Only whoever's in charge of this ${resource.label} can hand it over`
+              )
+            )
+          }
+          if (
+            !isPlatformAdmin(actor) &&
+            (yield* relayWorkspaceStatus(
+              transaction.queryRows,
+              data.relayId
+            )) !== "active"
+          ) {
+            return yield* Effect.fail(
+              new Error(
+                `This Relay's workspace is locked or read-only, so this ${resource.label} can't be handed over for now`
               )
             )
           }
           if (ownerId === data.userId) {
             return yield* Effect.fail(
-              new Error(`This user already owns the ${resource.label}`)
+              new Error(
+                `This person is already in charge of the ${resource.label}`
+              )
             )
           }
 
@@ -316,7 +358,9 @@ export function transferResourceOwnershipEffect(
             !isAccountVerified(target)
           ) {
             return yield* Effect.fail(
-              new Error("The new owner must have an enabled, verified account")
+              new Error(
+                "They need an enabled, verified account to be put in charge"
+              )
             )
           }
           const resourceGrant =
@@ -332,16 +376,21 @@ export function transferResourceOwnershipEffect(
               ...(resourceGrant ? [data.resourceType, data.resourceId] : []),
             ]
           )
-          const relayOwners = yield* transaction.queryRows<OwnerGrantRow>(
-            `SELECT created_by AS user_id FROM ${databaseTable("relay")} WHERE id = ? AND created_by = ?`,
-            [data.relayId, data.userId]
+          const belongs = yield* transaction.queryRows(
+            `SELECT relay.id FROM ${databaseTable("relay")} relay
+               LEFT JOIN ${memberTable()} member
+                 ON member.workspace_id = relay.workspace_id
+                AND member.user_id = ? AND member.state = 'active'
+              WHERE relay.id = ?
+                AND (relay.created_by = ? OR member.user_id IS NOT NULL)`,
+            [data.userId, data.relayId, data.userId]
           )
-          if (target.role !== "admin" && !targetGrants[0] && !relayOwners[0])
+          if (target.role !== "admin" && !targetGrants[0] && !belongs[0])
             return yield* Effect.fail(
               new Error(
                 data.resourceType === "relay" || data.resourceType === "app"
-                  ? "Give this user access to the Relay before transferring ownership"
-                  : `Give this user access to the ${resource.label} before transferring ownership`
+                  ? "Give them access to the Relay before putting them in charge"
+                  : `Give them access to the ${resource.label} before putting them in charge`
               )
             )
 
@@ -365,6 +414,15 @@ export function transferResourceOwnershipEffect(
               )
           }
           const now = yield* Clock.currentTimeMillis
+          let moved: AccessTouched | null = null
+          if (data.resourceType === "relay") {
+            const workspaceId = yield* workspaceForNewOwner(transaction, {
+              actor: { admin: isPlatformAdmin(actor), id: actor.id },
+              ownerId: target.id,
+              relayId: data.relayId,
+            })
+            moved = yield* moveRelay(transaction, data.relayId, workspaceId)
+          }
           if (resource.write) {
             yield* transaction.execute(resource.write, [
               data.userId,
@@ -413,10 +471,10 @@ export function transferResourceOwnershipEffect(
               userId: changedUserId,
             })
           }
-          return { transferred: true, previousOwnerId: ownerId }
+          return { moved, transferred: true, previousOwnerId: ownerId }
         })
     )
-  })
+  }).pipe(retryDeadlocks)
 }
 
 interface PlatformInvitationRow extends RowDataPacket {
@@ -513,12 +571,12 @@ export function acceptPlatformInvitationEffect(
         yield* advanceSubjectAcrossEnabledRelaysEffect(tx, user.id, [
           { kind: "subject_relay" },
         ])
-        if (role === "admin" && subject.role !== "admin") {
-          yield* starKilnForAdministratorEffect(tx, user.id)
-        }
+        if (subject.role === role) return null
+        if (role === "admin") yield* starKilnForAdministratorEffect(tx, user.id)
+        return yield* roleChanged(tx, subject)
       })
     )
-  })
+  }).pipe(retryDeadlocks)
 }
 export function cancelPlatformInvitationEffect(
   user: AuthenticatedUser,

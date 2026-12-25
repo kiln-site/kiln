@@ -122,6 +122,9 @@ export const accessKey = (
     "access"
   )
 
+/** A workspace: its people, its name, and what it may use. */
+export const workspaceKey = (id: string) => `workspace:${id}`
+
 /** A person's account and what they may do. */
 export const userKey = (id: string) => `user:${id}`
 

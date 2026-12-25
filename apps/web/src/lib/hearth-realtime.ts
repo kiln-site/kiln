@@ -117,6 +117,10 @@ const hearthRealtimeQueryScopes = {
   ],
   "backup-storage": [exact(queryKeys.backups.storage)],
   backups: [
+    // How much each workspace keeps.
+    exact(queryKeys.workspaces.mine),
+    exact(queryKeys.workspaces.directory),
+    prefix(queryKeys.workspaces.details),
     prefix(["backups", "usage"]),
     prefix(["backups", "app"]),
     exact(queryKeys.backups.unfinished),
@@ -190,6 +194,8 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.schedules.volumeOptions),
   ],
   relays: [
+    // How many each workspace has, and so has room for.
+    prefix(queryKeys.workspaces.all),
     exact(queryKeys.securityPolicies.directory),
     // Removing a Relay takes its instances out of their groups.
     ...groupQueries,
@@ -225,6 +231,23 @@ const hearthRealtimeQueryScopes = {
   updates: [exact(queryKeys.updateIndicator)],
   // What web route hostnames' certificates wait for, read with their DNS.
   "web-certificates": [prefix(["domains"])],
+  workspaces: [
+    prefix(queryKeys.workspaces.all),
+    // Who may add Relays follows whose workspace they manage.
+    exact(queryKeys.access.capabilities),
+    // The Users page lists whoever is invited to one, and theirs.
+    prefix(["users"]),
+    // Everything on a Relay names the workspace that owns it.
+    exact(queryKeys.relays),
+    prefix(queryKeys.servers.directory),
+    exact(queryKeys.apps.directory),
+    exact(queryKeys.databases.directory),
+    prefix(queryKeys.instanceGroups.all),
+    prefix(["resource-access"]),
+    prefix(["app-owner"]),
+    // It lists the icons of workspaces someone is shown, and their owners'.
+    exact(queryKeys.icons.index),
+  ],
 } satisfies Record<HearthRealtimeTopic, ReadonlyArray<HearthRealtimeQueryScope>>
 
 function queryScopes(

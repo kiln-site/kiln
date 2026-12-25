@@ -12,6 +12,7 @@ import {
   AcceptingInvitationContext,
   ResourcePeopleTable,
   ResourcePresetsTable,
+  movesWithThem,
   type Person,
   type Preset,
   type ScopeAccess,
@@ -285,6 +286,7 @@ function ResourceAccessPanel({
   const [editing, setEditing] = useState<Person | null>(null)
   const [preset, setPreset] = useState<Preset | "new" | null>(null)
   const [transferTarget, setTransferTarget] = useState<Person | null>(null)
+  const moving = transferTarget !== null && movesWithThem(transferTarget)
   const [revokeTarget, setRevokeTarget] = useState<Person | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Preset | null>(null)
   const [searchStore] = useState(() => createDataTableSearchStore())
@@ -365,7 +367,7 @@ function ResourceAccessPanel({
       void queryClient.invalidateQueries({ queryKey: ["resource-access"] })
       void queryClient.invalidateQueries({ queryKey: ["access"] })
       setTransferTarget(null)
-      showToast({ type: "success", message: "Ownership transferred" })
+      showToast({ type: "success", message: "They're in charge now" })
     },
   })
   const removePreset = useMutation({
@@ -432,15 +434,16 @@ function ResourceAccessPanel({
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Transfer ownership?</DialogTitle>
+            <DialogTitle>
+              {moving
+                ? "Move this Relay to their workspace?"
+                : "Put them in charge?"}
+            </DialogTitle>
             <DialogDescription>
-              {transferTarget?.name} will become the only owner of this{" "}
-              {scope.resourceType === "instance"
-                ? "game server"
-                : scope.resourceType === "database"
-                  ? "database"
-                  : "Relay"}
-              . Your remaining access follows your assignments.
+              {moving
+                ? `${transferTarget?.name}'s own workspace will own this Relay and everything on it, unless they're in the one that does now. Everyone who has it through this workspace loses it.`
+                : `${transferTarget?.name} will be in charge of this ${scope.resourceType === "instance" ? "game server" : scope.resourceType === "database" ? "database" : "Relay"}, in place of whoever is now. Its workspace still owns it.`}{" "}
+              You keep what your own access gives you.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -466,7 +469,7 @@ function ResourceAccessPanel({
                 })
               }
             >
-              Transfer ownership
+              {moving ? "Move" : "Put in charge"}
             </Button>
           </DialogFooter>
         </DialogContent>

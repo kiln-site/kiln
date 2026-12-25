@@ -16,13 +16,14 @@ import type { ResourceScope } from "@/lib/resource-permissions"
 import { AccessInvitationEmail } from "@/emails/access-invitation-email"
 import { traceAuthRead } from "@/observability/auth-reads.server"
 import { Database } from "@/effect/database"
+import { retryDeadlocks } from "@/effect/database-deadlocks"
 import { sendEmail } from "@/effect/email"
+import { ensureWorkspaces } from "@/effect/own-workspaces"
 import { runAppEffect } from "@/effect/runtime"
 import { forkPromise, promiseEffect } from "@/effect/promise"
 import {
   hasPlatformPermission,
   isPlatformAdmin,
-  isRelayCreator,
   listUserGrants,
   visibleRelaysForUser,
 } from "@/lib/access-control"
@@ -48,6 +49,13 @@ import {
   transferAppOwnershipHandler,
 } from "@/server/app-access"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import {
+  readOnlyRelaysEffect,
+  memberWorkspaceIdsEffect,
+  type WorkspaceChange,
+} from "@/effect/workspaces"
+import { mayAddRelaysEffect } from "@/server/relay-operations.server"
+import { publishWorkspaceChange } from "@/lib/workspace-changes.server"
 import {
   accessKey,
   emailKey,
@@ -180,6 +188,7 @@ async function pendingScopesForUser(userId: string) {
            FROM ${databaseTable("access_grant")} g
            JOIN ${databaseTable("invitation")} i ON i.access_id = g.id AND i.user_id = g.user_id
            JOIN ${databaseTable("relay")} r ON r.id = g.relay_id AND r.enabled = TRUE
+           JOIN ${databaseTable("workspace")} w ON w.id = r.workspace_id AND w.status <> 'locked'
           WHERE g.user_id = ? AND g.state = 'pending' AND i.access_type = 'scoped'
             AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.declined_at IS NULL
             AND i.cancelled_at IS NULL AND i.expires_at > ?`,
@@ -198,10 +207,26 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
   async () => {
     const user = await requireEligibleResourceUser()
     const platformAdmin = isPlatformAdmin(user)
-    const [directory, grants, pendingScopes] = await Promise.all([
+    const [
+      directory,
+      grants,
+      pendingScopes,
+      { canAddRelays, readOnlyRelays, workspaceIds },
+    ] = await Promise.all([
       listPersistedRelays(),
       platformAdmin ? [] : listUserGrants(user.id),
       pendingScopesForUser(user.id),
+      runAppEffect(
+        "access.workspaces",
+        Effect.all(
+          {
+            canAddRelays: mayAddRelaysEffect(user),
+            readOnlyRelays: readOnlyRelaysEffect(user.id),
+            workspaceIds: memberWorkspaceIdsEffect(user.id),
+          },
+          { concurrency: 3 }
+        )
+      ),
     ])
     const relays = directory.filter((relay) => relay.enabled)
     const enabledRelayIds = new Set(relays.map((relay) => relay.id))
@@ -218,7 +243,7 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
       ),
       canManageAccess:
         platformAdmin ||
-        isRelayCreator(user) ||
+        canAddRelays ||
         grants.some(
           (grant) =>
             enabledRelayIds.has(grant.relayId) &&
@@ -235,16 +260,21 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
         ),
       canAdministerKiln: user.role === "admin",
       isPlatformAdmin: platformAdmin,
-      isRelayCreator: isRelayCreator(user),
+      canAddRelays,
+      // The workspaces they're in, whose details they may open.
+      workspaceIds,
       canManageRelays:
-        platformAdmin ||
-        isRelayCreator(user) ||
+        canAddRelays ||
         grants.some(
           (grant) =>
             enabledRelayIds.has(grant.relayId) &&
             grant.resourceType === "relay" &&
             grantHasPermission(grant, "relay.read")
         ),
+      // Relays they reach that nothing can be changed on, for now.
+      readOnlyRelayIds: readOnlyRelays.flatMap(({ gateway, id }) =>
+        gateway || grants.some(({ relayId }) => relayId === id) ? [id] : []
+      ),
       canUpdateHearth: platformAdmin,
       canUpdateRelays:
         platformAdmin ||
@@ -317,7 +347,7 @@ async function grantOrInvite(
   if (data.userId && existing[0]?.id !== data.userId)
     throw new Error("The account changed. Refresh the user list and try again.")
   if (existing[0] && (data.userId || existing[0].has_credentials)) {
-    await runAppEffect(
+    const touched = await runAppEffect(
       "access.platform.assign",
       assignPlatformAccessEffect({
         accessType: data.accessType,
@@ -327,6 +357,7 @@ async function grantOrInvite(
       })
     )
     publishAccessPolicyChange([existing[0].id], true)
+    publishWorkspaceAccess(touched)
     return {
       email: data.email,
       inviteUrl: null,
@@ -381,6 +412,7 @@ async function grantOrInvite(
             return yield* Effect.fail(
               new Error("Could not create invited user")
             )
+          yield* ensureWorkspaces(tx, [subject.id])
           yield* tx.execute(
             `UPDATE ${databaseTable("invitation")} SET revoked_at = ?, cancelled_at = ? WHERE user_id = ? AND access_type = ? AND accepted_at IS NULL AND revoked_at IS NULL`,
             [now, now, subject.id, data.accessType]
@@ -412,7 +444,7 @@ async function grantOrInvite(
           )
         })
       )
-    })
+    }).pipe(retryDeadlocks)
   )
   const inviteUrl = new URL("/invite", publicUrl())
   inviteUrl.searchParams.set("token", token)
@@ -562,7 +594,10 @@ const acceptPlatformInvitation = operation<z.infer<typeof tokenSchema>>()({
   locks: ({ context: person }) => [exclusive(userKey(person.id))],
   run: ({ context: person, input }) =>
     acceptPlatformInvitationEffect(person, hashToken(input.token)).pipe(
-      Effect.as({ accepted: true })
+      Effect.map((touched) => {
+        publishWorkspaceAccess(touched)
+        return { accepted: true }
+      })
     ),
   audit: ({ context: person }) => ({ id: person.id, kind: "user" }),
   publish: ({ context: person, exit }) => {
@@ -607,7 +642,12 @@ const removeUserAccess = operation<
       actingUserId: person.id,
       developmentBypass: person.isDevelopmentBypass,
       targetUserId: input.userId,
-    }),
+    }).pipe(
+      Effect.map((touched) => {
+        publishWorkspaceAccess(touched)
+        return { removed: true }
+      })
+    ),
   audit: ({ input }) => ({ id: input.userId, kind: "user" }),
   publish: ({ exit, input }) => {
     if (exit._tag === "Success") publishAccessPolicyChange([input.userId], true)
@@ -673,6 +713,7 @@ const transferOwnership = operation<
         false,
         relay.id
       )
+      if (result.moved) publishWorkspaceAccess(result.moved)
       return { transferred: result.transferred }
     }),
   audit: ({ input }) => ({
@@ -698,7 +739,7 @@ const transferAppOwnershipSchema = z.object({
 
 const transferApp = operation<z.infer<typeof transferAppOwnershipSchema>>()({
   name: "access.app.transfer",
-  doing: "Changing who owns this App",
+  doing: "Changing who's in charge of this App",
   authorize: ({ input, user }) =>
     signedIn(user).pipe(
       Effect.tap((person) =>
@@ -811,6 +852,13 @@ function isInvitationPending(invitation: InvitationRow): boolean {
 
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex")
+}
+
+// What a change to someone's part here did to workspaces, if anything.
+function publishWorkspaceAccess(
+  touched: Partial<WorkspaceChange> | null
+): void {
+  publishWorkspaceChange({ members: [], people: [], relayIds: [], ...touched })
 }
 
 function publishAccessPolicyChange(

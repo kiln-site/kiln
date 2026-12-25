@@ -4,7 +4,7 @@ import { cn } from "@workspace/ui/lib/utils"
 
 import { UserAvatar } from "@/components/account-avatar"
 import { RedactedText } from "@/components/redacted-text"
-import { useOpenUser } from "@/components/user-dialog-host"
+import { useOpenUser } from "@/components/identity-dialog-host"
 
 // A person as Kiln shows them: their picture (initials without one), name,
 // and email hidden until clicked. For those who may, clicking them opens

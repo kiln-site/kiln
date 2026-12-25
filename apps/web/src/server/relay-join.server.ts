@@ -49,6 +49,12 @@ import type { RowDataPacket } from "mysql2/promise"
 import { z } from "zod"
 
 import { Database } from "@/effect/database"
+import {
+  PermissionDeniedError,
+  ResourceNotFoundError,
+  StateConflictError,
+} from "@/effect/errors"
+import { requireMayPairAgain } from "@/effect/workspaces"
 import { loadedKilnInstallationId } from "@/effect/installation"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { forkAppWorker } from "@/effect/runtime"
@@ -73,7 +79,7 @@ import {
   pairingResponseSchema,
   persistPairedRelayEffect,
   publicKeyFingerprint,
-  publishRelayCollectionChange,
+  publishPairedRelay,
   verifyPairingResponse,
   type PersistedRelay,
 } from "@/lib/relay-registry"
@@ -181,6 +187,8 @@ interface RelayJoinIntent {
   readonly targetInstallationId: string | null
   // Missing from a join confirmed before Kiln asked, which means on.
   readonly uptimeChecks?: boolean
+  // The workspace it goes to; the first with room without one.
+  readonly workspaceId?: string | null
 }
 
 interface ObservedInstallation {
@@ -255,6 +263,7 @@ export interface RelayJoinView {
     readonly installation: "keep" | "use"
     readonly name: string | null
     readonly uptimeChecks: boolean
+    readonly workspaceId: string | null
   } | null
   // The installation the Relay reported after it paired, when it isn't
   // what was reviewed.
@@ -364,6 +373,7 @@ const joinView = Effect.fn("relayJoin.view")(function* (row: RelayJoinRow) {
           installation: intent.installation,
           name: intent.name,
           uptimeChecks: intent.uptimeChecks ?? true,
+          workspaceId: intent.workspaceId ?? null,
         }
       : null,
     observedInstallation:
@@ -867,6 +877,7 @@ export const confirmRelayJoinEffect = Effect.fn("relayJoin.confirm")(
     readonly name: string | null
     readonly uptimeChecks: boolean
     readonly userId: string
+    readonly workspaceId: string | null
   }) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
@@ -914,7 +925,9 @@ export const confirmRelayJoinEffect = Effect.fn("relayJoin.confirm")(
             if (
               intent?.installation !== input.installation ||
               intent.name !== name ||
-              (intent.uptimeChecks ?? true) !== input.uptimeChecks
+              (intent.uptimeChecks ?? true) !== input.uptimeChecks ||
+              // Continuing it needn't say which workspace it's for.
+              (input.workspaceId && intent.workspaceId !== input.workspaceId)
             ) {
               return yield* Effect.fail(
                 new RelayJoinFailure(
@@ -948,15 +961,8 @@ export const confirmRelayJoinEffect = Effect.fn("relayJoin.confirm")(
           const existing = yield* promiseEffect(() =>
             findPersistedRelayRowByFingerprint(envelope.relayFingerprint)
           )
-          if (
-            existing &&
-            !input.canManageAnyRelay &&
-            existing.created_by !== input.userId
-          ) {
-            return yield* Effect.fail(
-              new RelayJoinFailure("You can only manage Relays you created")
-            )
-          }
+          if (existing && !input.canManageAnyRelay)
+            yield* requireMayPairAgain(existing.id, input.userId, transaction)
           const observed =
             row.state === "needs_review"
               ? json(row.observed_installation)
@@ -987,6 +993,7 @@ export const confirmRelayJoinEffect = Effect.fn("relayJoin.confirm")(
             targetInstallationId:
               input.installation === "use" ? hearthInstallationId : null,
             uptimeChecks: input.uptimeChecks,
+            workspaceId: input.workspaceId,
           }
           yield* transaction
             .execute(
@@ -1315,14 +1322,24 @@ const pairJoinedRelay = Effect.fn("relayJoin.pair")(function* (
     sendInstallationId: false,
     uptimeChecks: intent.uptimeChecks,
     useTls: true,
-  })
+    workspaceId: intent.workspaceId ?? null,
+  }).pipe(
+    // Its workspace filled up meanwhile, which is for them to sort out.
+    Effect.mapError((error) =>
+      Schema.is(PermissionDeniedError)(error) ||
+      Schema.is(StateConflictError)(error) ||
+      Schema.is(ResourceNotFoundError)(error)
+        ? new RelayJoinFailure(error.message)
+        : error
+    )
+  )
   if (existing) {
     const { closeRelayConnection } = yield* promiseEffect(
       () => import("@/lib/relay-connection")
     )
     closeRelayConnection(envelope.relayId)
   }
-  publishRelayCollectionChange(envelope.relayId, [intent.createdBy])
+  publishPairedRelay(envelope.relayId)
 })
 
 // Hearth's signed pairing request for a join's Relay, with the join's key.

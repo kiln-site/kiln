@@ -9,7 +9,12 @@ import {
 } from "@/lib/account-claims"
 import { invitationLinkKey } from "@/lib/invitation-link-key"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRows, insertUser, selectRows } from "@/test/seed"
+import {
+  insertRows,
+  insertUser,
+  insertWorkspace,
+  selectRows,
+} from "@/test/seed"
 
 // Better Auth only supplies the password hasher here.
 vi.mock("@/lib/auth", () => ({
@@ -108,6 +113,45 @@ describeMysql("links that set up an account", () => {
         }
         expect(yield* passwords).toEqual([])
       })
+    )
+
+    it.effect(
+      "don't give what others set up to whoever else invited them",
+      () =>
+        Effect.gen(function* () {
+          const others = {
+            invitation: insertRows("invitation", {
+              id: "a-second-invitation",
+              token_hash: "1".repeat(64),
+              email,
+              user_id: "recipient",
+              access_type: "relay_creator",
+              invited_by: "another",
+              expires_at: Date.now() + 60_000,
+              created_at: Date.now(),
+            }),
+            workspace: insertWorkspace([
+              { role: "owner", userId: "recipient" },
+            ]),
+          }
+          for (const [given, set] of Object.entries(others))
+            for (const [invitedBy, purpose, works] of [
+              ["someone", "share", false],
+              ["someone", "email", true],
+              ["admin", "share", false],
+            ] as const) {
+              yield* seedInvitation({ invited_by: invitedBy })
+              yield* insertUser("someone")
+              yield* set
+              yield* Effect.ignore(
+                redeem(invitationLinkKey(invitationId, purpose))
+              )
+              expect(
+                (yield* passwords).length,
+                `${invitedBy} ${purpose}, ${given}`
+              ).toBe(works ? 1 : 0)
+            }
+        })
     )
 
     it.effect("count as proof of the mailbox only when emailed to it", () =>

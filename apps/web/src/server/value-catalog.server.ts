@@ -465,8 +465,8 @@ export const requireOwnerAccess = Effect.fn("SharedValues.ownerAccess")(
               message: editor.sources.some(
                 (s) => s.id === ref.id && s.kind === "personal"
               )
-                ? "Personal variables can only be used by Apps you own."
-                : "The App owner cannot read this source. Check its permissions before saving.",
+                ? "Personal variables can only be used by Apps you're in charge of."
+                : "The person in charge of this App can't read this source. Check their permissions before saving.",
             })
         )
       )

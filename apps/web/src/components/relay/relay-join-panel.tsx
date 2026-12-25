@@ -22,6 +22,11 @@ import {
 } from "@/components/relay/add-relay-dialog"
 import { invalidateRelayRuntimeQueries } from "@/components/relay/relay-actions"
 import { RelayUptimeToggle } from "@/components/relay/relay-uptime-toggle"
+import {
+  RelayRoomNotice,
+  RelayWorkspaceField,
+  useRelayWorkspace,
+} from "@/components/relay/relay-workspace-field"
 import { useCopyFeedback } from "@/components/workspace-header"
 import { queryKeys } from "@/lib/query-options"
 import {
@@ -164,6 +169,7 @@ function JoinCommand({
 
   return (
     <div className="min-w-0 space-y-3">
+      <RelayRoomNotice />
       {expired || !command ? (
         <div className="flex items-center justify-between gap-3 border border-border/70 bg-background/35 px-3 py-2.5">
           <p className="type-meta text-muted-foreground">
@@ -287,6 +293,7 @@ function JoinReview({
   const [uptimeChecks, setUptimeChecks] = React.useState(
     view.intent?.uptimeChecks ?? true
   )
+  const workspace = useRelayWorkspace(view.intent?.workspaceId)
   const reviewed = view.observedInstallation ?? announcement?.installation
   const differs =
     reviewed?.id != null &&
@@ -310,6 +317,7 @@ function JoinReview({
           joinId: view.id,
           name: name.trim() || null,
           uptimeChecks,
+          workspaceId: existing ? undefined : workspace.workspaceId,
         },
       }),
     onSuccess: onConfirmed,
@@ -375,6 +383,9 @@ function JoinReview({
       ) : null}
 
       {existing ? null : (
+        <RelayWorkspaceField disabled={locked} workspace={workspace} />
+      )}
+      {existing ? null : (
         <RelayUptimeToggle
           checked={uptimeChecks}
           disabled={locked}
@@ -438,7 +449,12 @@ function JoinReview({
         ) : null}
         <Button
           type="button"
-          disabled={working || confirm.isPending || holder !== null}
+          disabled={
+            working ||
+            confirm.isPending ||
+            holder !== null ||
+            (!existing && !workspace.ready)
+          }
           onClick={() => confirm.mutate()}
         >
           {confirm.isPending ? (

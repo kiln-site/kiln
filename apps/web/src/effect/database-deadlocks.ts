@@ -32,4 +32,7 @@ export function isDeadlock(error: unknown): boolean {
  * should take its locks in one order, so this is a net, not the way to
  * queue: many at once that keep colliding still run out of tries.
  */
-export const retryDeadlocks = Effect.retry({ times: 3, while: isDeadlock })
+export const retryDeadlocks = <A, E, R>(
+  transaction: Effect.Effect<A, E, R>
+): Effect.Effect<A, E, R> =>
+  Effect.retry(transaction, { times: 3, while: isDeadlock })

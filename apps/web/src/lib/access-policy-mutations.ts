@@ -321,8 +321,8 @@ export function advanceScopeAccessEffect(
 }
 
 export async function publishResourceAccessChange(
-  userIds: Array<string>,
-  relayIds: Array<string>
+  userIds: ReadonlyArray<string>,
+  relayIds: ReadonlyArray<string>
 ) {
   const accessChangedUsers = new Set(userIds)
   publishRealtimeChange({

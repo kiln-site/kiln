@@ -5,7 +5,7 @@ import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
 
 import { PersonalViewRecovery } from "@/components/personal-view-recovery"
 import { AppNotFoundPage } from "@/components/app-error-page"
-import { UserDialogHost } from "@/components/user-dialog-host"
+import { IdentityDialogHost } from "@/components/identity-dialog-host"
 import {
   accessCapabilitiesQueryOptions,
   appDirectoryQueryOptions,
@@ -102,9 +102,9 @@ export const Route = createFileRoute("/_app")({
 function AuthenticatedApp() {
   const { user } = Route.useRouteContext()
   return (
-    <UserDialogHost>
+    <IdentityDialogHost>
       <RememberPage userId={user.id} />
       <Outlet />
-    </UserDialogHost>
+    </IdentityDialogHost>
   )
 }

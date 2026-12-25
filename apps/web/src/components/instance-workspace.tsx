@@ -41,6 +41,7 @@ import {
 import { PageContent } from "@/components/page-content"
 import { ProvisioningProgress } from "@/components/provisioning-progress"
 import { WorkspaceFrame } from "@/components/workspace-frame"
+import { ReadOnlyRelayNotice } from "@/components/workspaces/read-only-relay-notice"
 import {
   WorkspaceCopyValueButton,
   WorkspaceHeader,
@@ -115,8 +116,12 @@ export function InstanceWorkspace({
 
 export const InstanceWorkspaceShell = React.memo(
   function InstanceWorkspaceShell({ children }: { children: React.ReactNode }) {
+    const instance = useRouteWorkspaceInstance()
     return (
-      <WorkspaceFrame header={<InstanceWorkspaceHeader />}>
+      <WorkspaceFrame
+        header={<InstanceWorkspaceHeader />}
+        notice={<ReadOnlyRelayNotice relayId={instance?.relayId} />}
+      >
         <div data-slot="instance-workspace-surface" className="contents">
           {children}
         </div>

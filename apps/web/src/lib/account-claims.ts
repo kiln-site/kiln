@@ -1,9 +1,9 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 
 import { Clock, Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
-import { Database, type DatabaseTransaction } from "@/effect/database"
+import { Database } from "@/effect/database"
 import { isDeadlock } from "@/effect/database-deadlocks"
 import { AccountClaimEmail } from "@/emails/account-claim-email"
 import { sendEmail } from "@/effect/email"
@@ -15,6 +15,13 @@ import {
 } from "@/lib/account-policy"
 import { auth } from "@/lib/auth"
 import { accountReturnPath } from "@/lib/account-return-path"
+import {
+  hasCredentials,
+  insertSetupToken,
+  requireTrustedSetup,
+  setupTokenHash as tokenHash,
+  setupUrl,
+} from "@/lib/account-setup-links"
 import { advanceSubjectAcrossEnabledRelaysEffect } from "@/lib/authorization-revision"
 import { databaseTable } from "@/lib/database-config"
 import { parseDisplayName } from "@/lib/display-name"
@@ -22,6 +29,7 @@ import { emailDeliveryConfig, kilnPublicUrl } from "@/lib/environment"
 import type { InvitationReference } from "@/lib/invitation-auth"
 import { invitationLinkPurpose } from "@/lib/invitation-link-key"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
+import { announceOwnWorkspaceEffect } from "@/lib/workspace-changes.server"
 
 interface ClaimUser extends RowDataPacket {
   id: string
@@ -81,14 +89,16 @@ export async function previewAccountClaim(token: string) {
         [tokenHash(token)]
       )
       const claim = rows[0]
+      if (!claim) return null
+      // Opened again since, it leads to signing in, whoever holds it now and
+      // whatever address the account has.
+      if (claim.hasCredential) return { email: null, ready: true }
       if (
-        !claim ||
         claim.consumed_at ||
-        claim.expires_at <= (yield* Clock.currentTimeMillis) ||
-        claim.hasCredential
+        claim.expires_at <= (yield* Clock.currentTimeMillis)
       )
         return null
-      return { email: claim.email }
+      return { email: claim.email, ready: false }
     })
   )
 }
@@ -147,11 +157,8 @@ async function issueClaim(input: {
   email?: string
   developmentBypass?: boolean
 }) {
-  const token = randomBytes(32).toString("hex")
-  const id = randomUUID()
   const now = Date.now()
-  const expiresAt = now + CLAIM_LIFETIME_MS
-  const subject = await runAppEffect(
+  const issued = await runAppEffect(
     "account.claim.issue",
     Effect.gen(function* () {
       const database = yield* Database
@@ -184,63 +191,40 @@ async function issueClaim(input: {
           const user = users[0]
           if (!user) return null
           if (yield* hasCredentials(transaction, user.id)) return null
+          const emailed = input.method === "email"
+          // Anyone may ask for an emailed one, so it leaves a link someone
+          // was given as it is, and works beside it.
+          const replaces = emailed ? "AND proof_method = 'email'" : ""
           const existing = yield* transaction.queryRows<ClaimRow>(
-            `SELECT * FROM ${databaseTable("account_claim")} WHERE user_id = ? ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+            `SELECT * FROM ${databaseTable("account_claim")} WHERE user_id = ? ${replaces} ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
             [user.id]
           )
-          if (
-            input.method === "email" &&
-            existing[0] &&
-            (existing[0].created_at > now - 60_000 ||
-              (existing[0].proof_method === "manual" &&
-                !existing[0].consumed_at &&
-                existing[0].expires_at > now))
-          )
+          if (emailed && existing[0] && existing[0].created_at > now - 60_000)
             return null
           // Never expose an earlier token again. Reissue invalidates all previous
           // attempts without removing their audit records.
           yield* transaction.execute(
-            `UPDATE ${databaseTable("account_claim")} SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL`,
+            `UPDATE ${databaseTable("account_claim")} SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL ${replaces}`,
             [now, user.id]
           )
-          yield* transaction.execute(
-            `INSERT INTO ${databaseTable("account_claim")} (id, user_id, token_hash, proof_method, created_by, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [
-              id,
-              user.id,
-              tokenHash(token),
-              input.method,
-              input.actorId,
-              expiresAt,
-              now,
-            ]
-          )
-          yield* transaction.execute(
-            `INSERT INTO ${databaseTable("auth_audit")} (user_id, event, metadata, created_at) VALUES (?, 'account.claim.issued', ?, ?)`,
-            [
-              user.id,
-              JSON.stringify({
-                actorId: input.actorId,
-                claimId: id,
-                method: input.method,
-              }),
-              now,
-            ]
-          )
-          return user
+          const link = yield* insertSetupToken(transaction, {
+            actorId: input.actorId,
+            lifetimeMs: CLAIM_LIFETIME_MS,
+            method: input.method,
+            userId: user.id,
+          })
+          return { ...link, email: user.email }
         })
       )
     }).pipe(retryDeadlock)
   )
-  if (!subject) return null
-  const url = new URL("/claim", kilnPublicUrl())
-  url.searchParams.set("token", token)
+  if (!issued) return null
   return {
-    id,
-    token,
-    email: subject.email,
-    claimUrl: url.toString(),
-    expiresAt: new Date(expiresAt).toISOString(),
+    id: issued.id,
+    token: issued.token,
+    email: issued.email,
+    claimUrl: setupUrl(issued.token),
+    expiresAt: new Date(issued.expiresAt).toISOString(),
   }
 }
 
@@ -318,6 +302,12 @@ export async function redeemAccountClaim(input: {
                 new Error("This account claim is invalid or expired")
               )
             }
+            if (claim.proof_method === "manual")
+              yield* requireTrustedSetup(transaction, {
+                invitedBy: claim.created_by,
+                userId: user.id,
+                vouchedBy: claim.created_by,
+              })
             yield* transaction.execute(
               `INSERT INTO ${databaseTable("account")} (id, accountId, providerId, userId, password, createdAt, updatedAt)
          VALUES (?, ?, 'credential', ?, ?, ?, ?)`,
@@ -364,6 +354,11 @@ export async function redeemAccountClaim(input: {
     reauthenticate: true,
     userIds: [result.userId],
   })
+  // Their name is new, and administrators see their workspace from now on.
+  await runAppEffect(
+    "account.announceWorkspace",
+    announceOwnWorkspaceEffect(result.userId)
+  )
   return { email: result.email }
 }
 
@@ -486,6 +481,15 @@ export async function redeemInvitedAccount(input: {
                   "This account is already set up. Sign in to accept the invitation."
                 )
               )
+            if (lookup.proof === "manual")
+              yield* requireTrustedSetup(transaction, {
+                invitedBy: invitation.invited_by,
+                userId: user.id,
+                // Others see the access table's link, so using it says
+                // nothing about who passed it on.
+                vouchedBy:
+                  "token" in input.invitation ? invitation.invited_by : null,
+              })
             const nowDate = new Date(now)
             yield* transaction.execute(
               `INSERT INTO ${databaseTable("account")} (id, accountId, providerId, userId, password, createdAt, updatedAt)
@@ -542,26 +546,10 @@ export async function redeemInvitedAccount(input: {
     reauthenticate: true,
     userIds: [result.userId],
   })
-  return { email: result.email }
-}
-
-// A locking read, so it sees a credential another transaction committed
-// after this one's snapshot was taken, rather than setting up the account
-// twice.
-function hasCredentials(transaction: DatabaseTransaction, userId: string) {
-  return Effect.all([
-    transaction.queryRows<RowDataPacket>(
-      `SELECT id FROM ${databaseTable("account")} WHERE userId = ? LIMIT 1 LOCK IN SHARE MODE`,
-      [userId]
-    ),
-    transaction.queryRows<RowDataPacket>(
-      `SELECT id FROM ${databaseTable("passkey")} WHERE userId = ? LIMIT 1 LOCK IN SHARE MODE`,
-      [userId]
-    ),
-  ]).pipe(
-    Effect.map(([accounts, passkeys]) => accounts.length + passkeys.length > 0)
+  // Their name is new, and administrators see their workspace from now on.
+  await runAppEffect(
+    "account.announceWorkspace",
+    announceOwnWorkspaceEffect(result.userId)
   )
-}
-function tokenHash(token: string) {
-  return createHash("sha256").update(token).digest("hex")
+  return { email: result.email }
 }

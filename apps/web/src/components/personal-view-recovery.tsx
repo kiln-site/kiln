@@ -1,8 +1,9 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { getRouteApi, Link } from "@tanstack/react-router"
 
 import { Button } from "@workspace/ui/components/button"
 import { showToast } from "@workspace/ui/components/sonner"
+import { cn } from "@workspace/ui/lib/utils"
 
 import { useChangeAdminView } from "@/components/admin-view-change"
 import { usePersonalView } from "@/components/use-personal-view"
@@ -51,12 +52,24 @@ export function PersonalViewRecovery() {
   )
 }
 
-export function PersonalActivityNotice() {
+/** Says what Personal view leaves off a page that's still useful in it. */
+export function PersonalViewNotice({
+  children,
+  className,
+}: {
+  children: ReactNode
+  className?: string
+}) {
   const personal = usePersonalView()
   if (!personal) return null
   return (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/45 px-3 py-2 text-sm text-muted-foreground">
-      Personal view shows only activity on resources you own or have access to.
+    <div
+      className={cn(
+        "flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/45 px-3 py-2 text-sm text-muted-foreground",
+        className
+      )}
+    >
+      {children}
       <ShowEverything />
     </div>
   )

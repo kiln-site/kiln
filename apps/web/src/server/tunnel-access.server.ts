@@ -9,14 +9,15 @@ import { isPlatformAdmin, requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import type { AccessPermission } from "@/lib/permissions"
+import { permissionsUnderStatus, type WorkspaceStatus } from "@/lib/workspaces"
 
 // Who may do what to a tunnel and its gateways. A tunnel is one instance:
 // its owner and platform administrators change it and connect to it. A
 // gateway is its tunnel's part on one Relay, which is no instance anyone
 // opens: what every kind of instance has (power, deploying, logs, terminal)
-// it takes as its tunnel's owner may, or as a grant on its Relay reaches
-// everything there. A tunnel can't be shared on its own yet (step 14 of
-// docs/instances.md).
+// it takes as its tunnel's owner may, as far as that Relay's workspace
+// allows, or as a grant on its Relay reaches everything there. A tunnel
+// can't be shared on its own yet (step 14 of docs/instances.md).
 
 /** A tunnel as Hearth keeps it, for deciding who may change it. */
 export interface TunnelRecord {
@@ -28,10 +29,15 @@ export interface TunnelRecord {
 /** A gateway as Hearth keeps it: its tunnel, where it runs, and its owner. */
 export interface GatewayRecord {
   id: string
-  /** Its tunnel's owner. */
+  /**
+   * Its tunnel's owner, while they may reach it there: null once they were
+   * removed from its Relay's workspace, and while that workspace is locked.
+   */
   ownerId: string | null
   relayId: string
   tunnelId: string
+  /** The state of its Relay's workspace. */
+  workspaceStatus: WorkspaceStatus
 }
 
 interface GatewayRow extends RowDataPacket {
@@ -39,19 +45,36 @@ interface GatewayRow extends RowDataPacket {
   owner_id: string | null
   relay_id: string
   tunnel_id: string
+  workspace_status: WorkspaceStatus
 }
 
+// A gateway keeps its tunnel's owner as its own, since a tunnel can reach
+// Relays of several workspaces: someone removed from one keeps the tunnel,
+// and its gateways elsewhere.
 const gatewaySelect = `SELECT gateway.id, gateway.relay_id, gateway.tunnel_id,
-       tunnel.owner_id
+       gateway.owner_id, workspace.status AS workspace_status
   FROM ${databaseTable("tunnel_gateway")} gateway
-  JOIN ${databaseTable("tunnel")} tunnel ON tunnel.id = gateway.tunnel_id`
+  JOIN ${databaseTable("relay")} relay ON relay.id = gateway.relay_id
+  JOIN ${databaseTable("workspace")} workspace
+    ON workspace.id = relay.workspace_id`
 
 const gatewayRecord = (row: GatewayRow): GatewayRecord => ({
   id: row.id,
-  ownerId: row.owner_id,
+  ownerId: row.workspace_status === "locked" ? null : row.owner_id,
   relayId: row.relay_id,
   tunnelId: row.tunnel_id,
+  workspaceStatus: row.workspace_status,
 })
+
+// What owning its tunnel allows on a gateway: everything, less what a
+// read-only workspace takes from everyone.
+const ownerMay = (
+  user: AuthenticatedUser,
+  gateway: GatewayRecord,
+  permission: AccessPermission
+) =>
+  gateway.ownerId === user.id &&
+  permissionsUnderStatus([permission], gateway.workspaceStatus).length > 0
 
 export const loadGatewayEffect = Effect.fn("gateways.load")(function* (
   id: string
@@ -125,8 +148,8 @@ export async function requireTunnelManager(
 
 /**
  * Whoever may do `permission` to a gateway: a platform administrator, its
- * tunnel's owner, or whoever holds it on the gateway's Relay. Returns the
- * gateway.
+ * tunnel's owner (`ownerMay`), or whoever holds it on the gateway's Relay.
+ * Returns the gateway.
  */
 export async function requireGatewayPermission(
   user: AuthenticatedUser,
@@ -138,7 +161,9 @@ export async function requireGatewayPermission(
     loadGatewayEffect(gatewayId)
   )
   if (!gateway) throw notFound("gateway")
-  if (isPlatformAdmin(user) || gateway.ownerId === user.id) return gateway
+  if (isPlatformAdmin(user) || ownerMay(user, gateway, permission)) {
+    return gateway
+  }
   await requireRelayPermission({ permission, relayId: gateway.relayId, user })
   return gateway
 }
@@ -159,7 +184,7 @@ export async function requireTunnelGateways(
   )
   const allowed: Array<GatewayRecord> = []
   for (const gateway of gateways) {
-    if (isPlatformAdmin(user) || gateway.ownerId === user.id) {
+    if (isPlatformAdmin(user) || ownerMay(user, gateway, permission)) {
       allowed.push(gateway)
       continue
     }
@@ -177,13 +202,20 @@ export async function requireTunnelGateways(
     if (held) allowed.push(gateway)
   }
   if (allowed.length === 0) {
-    // One with no gateways yet is its owner's, and no one else's to see.
+    // One with no gateway they reach, or none yet, is still its owner's, and
+    // no one else's to see.
     const tunnel = await runAppEffect(
       "tunnels.loadRecord",
       loadTunnelRecordEffect(tunnelId)
     )
     if (!tunnel || !(isPlatformAdmin(user) || tunnel.ownerId === user.id)) {
       throw notFound("tunnel")
+    }
+    // Changing none of them would otherwise pass for having changed them.
+    if (gateways.length > 0 && !permission.endsWith(".read")) {
+      throw new PermissionDeniedError({
+        message: "You do not have permission to perform this action",
+      })
     }
   }
   return allowed

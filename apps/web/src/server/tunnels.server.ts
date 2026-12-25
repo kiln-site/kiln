@@ -80,6 +80,7 @@ import {
 } from "@/lib/access-control"
 import { effectiveScopePermissions } from "@/lib/resource-permissions"
 import { accessPermissions, type AccessPermission } from "@/lib/permissions"
+import { permissionsUnderStatus } from "@/lib/workspaces"
 import {
   listGatewayRecordsEffect,
   requireTunnelManager,
@@ -1643,12 +1644,39 @@ export async function readTunnels(
       .filter((gateway) => gateway.ownerId === user.id)
       .map(({ relayId }) => relayId)
   )
+  const records = new Map(gateways.map((gateway) => [gateway.id, gateway]))
   const result = await listTunnelsOn(
     relays.filter(({ id }) => owned.has(id) || relayPermissions(id))
   )
   const tunnels = result.tunnels.flatMap((tunnel): Array<TunnelOverview> => {
     if (tunnel.ownerId === user.id) {
-      return [{ ...tunnel, access: { ...tunnel.access, configure: false } }]
+      // As `requireGatewayPermission` allows an owner, which a read-only
+      // workspace leaves less, and anyone else on a gateway that's no longer
+      // theirs.
+      const allowed = Object.entries(tunnel.access.gateways).map(
+        ([id, permissions]) => {
+          const gateway = records.get(id)
+          return [
+            id,
+            gateway && gateway.ownerId !== user.id
+              ? (relayPermissions(gateway.relayId) ?? [])
+              : permissionsUnderStatus(
+                  [...permissions],
+                  gateway?.workspaceStatus ?? "active"
+                ),
+          ]
+        }
+      )
+      return [
+        {
+          ...tunnel,
+          access: {
+            ...tunnel.access,
+            configure: false,
+            gateways: Object.fromEntries(allowed),
+          },
+        },
+      ]
     }
     const permissions: Record<string, ReadonlyArray<AccessPermission>> = {}
     for (const gateway of tunnel.gateways) {

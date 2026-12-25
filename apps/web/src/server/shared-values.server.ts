@@ -300,7 +300,7 @@ export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
         Effect.mapError(
           () =>
             new InvalidRequestError({
-              message: `The App owner cannot read the source for ${link.name}. Check the source and its permissions.`,
+              message: `The person in charge of this App can't read the source for ${link.name}. Check the source and their permissions.`,
             })
         )
       )

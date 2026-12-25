@@ -53,6 +53,7 @@ import {
   UserActionButton,
   UserRowIdentity,
 } from "@/components/user-table-parts"
+import { WorkspaceIdentityCard } from "@/components/workspaces/workspace-identity-card"
 import {
   createDataTableColumnHelper,
   dataTableColumnMeta,
@@ -206,16 +207,17 @@ export const ResourcePeopleTable = memo(function ResourcePeopleTable({
             placeholder: "Search users",
             store: searchStore,
           }}
-          leading={
-            access?.owner ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="max-w-40 truncate text-xs text-muted-foreground">
-                    Owner: {access.owner.name}
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>Owner: {access.owner.name}</TooltipContent>
-              </Tooltip>
+          controls={
+            access?.workspace ? (
+              <>
+                <span className="type-technical-label text-muted-foreground max-sm:sr-only">
+                  Owner
+                </span>
+                <WorkspaceIdentityCard
+                  className="max-w-50 sm:max-w-60"
+                  workspace={access.workspace}
+                />
+              </>
             ) : null
           }
           actions={
@@ -373,10 +375,13 @@ const PersonActions = memo(function PersonActions({
           ) : null}
           {access?.canTransferOwnership &&
           !person.isOwner &&
-          !person.inherited &&
+          (!person.inherited || person.fromWorkspace) &&
           person.state === "active" ? (
             <DropdownMenuItem onSelect={() => onTransfer(person)}>
-              <ArrowRightLeft /> Transfer ownership
+              <ArrowRightLeft />{" "}
+              {movesWithThem(person)
+                ? "Move to their workspace"
+                : "Put in charge"}
             </DropdownMenuItem>
           ) : null}
           {person.invitationId ? (
@@ -418,9 +423,13 @@ function PersonPermissionsDialog({
         <PermissionDialogContent
           title={`${person.name} permissions`}
           description={
-            person.inherited
-              ? "These permissions are inherited from the Relay."
-              : "Effective permissions from this assignment and its linked presets."
+            person.isOwner
+              ? "Being in charge gives them permissions of its own, on top of any access they were given."
+              : person.fromWorkspace
+                ? "These permissions follow their role in this Relay's workspace."
+                : person.inherited
+                  ? "These permissions are inherited from the Relay."
+                  : "Effective permissions from this assignment and its linked presets."
           }
           footer={
             <Button
@@ -704,16 +713,23 @@ const PresetActions = memo(function PresetActions({
     </div>
   )
 })
+
+/** Whether putting them in charge of a Relay takes it to a workspace of theirs. */
+export const movesWithThem = (person: Person) =>
+  person.scope.resourceType === "relay" && !person.fromWorkspace
+
 function personStatus(person: Person) {
   return person.isOwner
-    ? "Owner"
+    ? "In charge"
     : person.state === "pending"
       ? person.invitationId
         ? "Pending invitation"
         : "Invitation ended"
-      : person.inherited
-        ? "From Relay"
-        : "Active"
+      : person.fromWorkspace
+        ? "From workspace"
+        : person.inherited
+          ? "From Relay"
+          : "Active"
 }
 /**
  * A person's own entries. Relay access seen from one of its resources is shown

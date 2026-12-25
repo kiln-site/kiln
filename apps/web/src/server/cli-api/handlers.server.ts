@@ -67,7 +67,6 @@ import { PermissionDeniedError, RelayUnavailableError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import {
   isPlatformAdmin,
-  isRelayCreator,
   requireRelayPermissionEffect,
 } from "@/lib/access-control"
 import type { InstancePort } from "@/lib/instance-verbs/kind.server"
@@ -243,6 +242,7 @@ import {
   changeRelayConnectionOperation,
   changeRelayConnectionSchema,
   confirmRelayJoinOperation,
+  relayCreator,
   relayAdministration,
   renameRelayOperation,
   renameRelaySchema,
@@ -412,16 +412,9 @@ const renameAfterMove = (
 }
 
 // Someone who may add Relays, as joins are only theirs.
-const relayAdder = Effect.flatMap(person, (user) =>
-  isPlatformAdmin(user) || isRelayCreator(user)
-    ? Effect.succeed(user)
-    : Effect.fail(
-        new CliForbidden({
-          message:
-            "Adding a Relay takes Relay creator or platform administrator access.",
-          retryable: false,
-        })
-      )
+const relayAdder = person.pipe(
+  Effect.tap((user) => relayCreator(user)),
+  refusals
 )
 
 // A join's refusals in Hearth's words, as its dialog shows them. One of

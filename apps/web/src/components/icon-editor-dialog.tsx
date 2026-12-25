@@ -104,6 +104,8 @@ export interface IconFileSource {
 export interface IconEditorProps {
   /** The kind's own icon, shown while there's no other. */
   readonly fallback: React.ReactNode
+  /** What that is, when it isn't the kind's own, as "owner's picture". */
+  readonly fallbackLabel?: string
   readonly files?: IconFileSource
   readonly fit: IconFit
   readonly members?: ReadonlyArray<NamedInstanceGroupMember>
@@ -173,6 +175,7 @@ const iconFrameClassName =
 
 function IconEditorDialog({
   fallback,
+  fallbackLabel = "default icon",
   files,
   fit,
   members,
@@ -388,7 +391,7 @@ function IconEditorDialog({
                   ? `Following ${chosenMember.name ?? chosenMember.instanceId}`
                   : members && details.data && !hasCustom
                     ? "Automatic icon"
-                    : currentSourceLabel(details.data, noun)}
+                    : currentSourceLabel(details.data, noun, fallbackLabel)}
             </p>
           </div>
 
@@ -533,7 +536,7 @@ function IconEditorDialog({
                   ? "Use automatic icon"
                   : detectable
                     ? "Use detected icon"
-                    : "Use default icon"}
+                    : `Use ${fallbackLabel}`}
             </Button>
           ) : (
             <span />
@@ -1126,7 +1129,11 @@ function DetectionStatus({
   )
 }
 
-function currentSourceLabel(details: IconDetails | undefined, noun: string) {
+function currentSourceLabel(
+  details: IconDetails | undefined,
+  noun: string,
+  fallbackLabel: string
+) {
   if (!details) return ""
   if (details.custom) {
     const origin = details.custom.origin
@@ -1144,7 +1151,9 @@ function currentSourceLabel(details: IconDetails | undefined, noun: string) {
   if (details.detected?.digest && details.detected.origin) {
     return `Found ${originLabel(details.detected.origin)}`
   }
-  return noun === "picture" ? "No picture yet" : "Default icon"
+  return noun === "picture"
+    ? "No picture yet"
+    : `${fallbackLabel.charAt(0).toUpperCase()}${fallbackLabel.slice(1)}`
 }
 
 function originLabel(origin: IconOrigin): string {

@@ -4,8 +4,6 @@ import { documentRead } from "@/effect/document-reads"
 import type { DatabaseError } from "@/effect/errors"
 
 import { Database } from "@/effect/database"
-import { isPlatformAdmin } from "@/lib/access-control"
-import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { platformAdminIdsEffect } from "@/effect/notifications"
 import { DISPLAY_NAME_MAX_LENGTH, resolveDisplayName } from "@/lib/display-name"
@@ -111,35 +109,4 @@ export const kilnOwnedEffect = Effect.fnUntraced(function* () {
   const admins = new Set(yield* platformAdminIdsEffect())
   return ({ createdBy }: { readonly createdBy: string | null }) =>
     createdBy === null || admins.has(createdBy)
-})
-
-/** Someone who owns something, as a viewer sees them. */
-export interface ViewedOwner {
-  id: string
-  name: string
-}
-
-/**
- * Who owns each of `owned`, in order, as `viewer` may see them: named as a
- * Relay's owner is (`attachRelayOwnersEffect`), and the viewer themself
- * from their session. Null for nobody, or someone Hearth no longer knows.
- */
-export const viewedOwnersEffect = Effect.fn("owners.viewed")(function* (
-  viewer: AuthenticatedUser,
-  owned: ReadonlyArray<{ createdBy: string | null }>
-) {
-  const others = owned.map((row) => ({
-    createdBy: row.createdBy === viewer.id ? null : row.createdBy,
-  }))
-  const named = yield* attachRelayOwnersEffect(others, isPlatformAdmin(viewer))
-  return owned.map((row, index): ViewedOwner | null => {
-    if (row.createdBy === viewer.id) {
-      return {
-        id: viewer.id,
-        name: resolveDisplayName(viewer.name, viewer.email),
-      }
-    }
-    const name = named[index]?.ownerName
-    return row.createdBy && name ? { id: row.createdBy, name } : null
-  })
 })

@@ -48,7 +48,7 @@ import {
 import { InstanceGroupRailCard } from "@/components/instance-groups/group-rail-card"
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
 import { AppUptimeCard } from "@/components/monitoring/app-uptime-card"
-import { OwnerCard } from "@/components/owner-card"
+import { InChargeCard, OwnerCard } from "@/components/owner-card"
 import { RelativeTime } from "@/components/relative-time"
 import {
   InfoRailActivityLink,
@@ -308,7 +308,7 @@ const AppTransferOwnershipDialog = React.lazy(async () => ({
     .AppTransferOwnershipDialog,
 }))
 
-// Shows once the owner loads, so it doesn't stand in for the platform first.
+// Those who may hand the app on also see who's in charge of it.
 const AppOwner = React.memo(function AppOwner({
   appId,
   relayId,
@@ -317,15 +317,15 @@ const AppOwner = React.memo(function AppOwner({
   relayId: string
 }) {
   const { data } = useQuery(appOwnerQueryOptions(relayId, appId))
-  const owner = data?.owner
   const [transferring, setTransferring] = React.useState(false)
   const [transferMounted, setTransferMounted] = React.useState(false)
   if (data === undefined) return null
   return (
     <>
-      <OwnerCard
-        action={
-          data.canTransfer ? (
+      {data.workspace ? <OwnerCard workspace={data.workspace} /> : null}
+      {data.inCharge === undefined ? null : (
+        <InChargeCard
+          action={
             <Button
               size="xs"
               type="button"
@@ -335,14 +335,12 @@ const AppOwner = React.memo(function AppOwner({
                 setTransferring(true)
               }}
             >
-              <ArrowRightLeft /> Transfer
+              <ArrowRightLeft /> Change
             </Button>
-          ) : null
-        }
-        email={owner?.email ?? null}
-        name={owner?.name ?? null}
-        userId={owner?.userId ?? null}
-      />
+          }
+          person={data.inCharge}
+        />
+      )}
       {transferMounted ? (
         <React.Suspense fallback={null}>
           <AppTransferOwnershipDialog

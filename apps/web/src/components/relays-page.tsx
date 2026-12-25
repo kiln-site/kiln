@@ -30,7 +30,6 @@ import {
   Plus,
   Settings2,
   Trash2,
-  UserRound,
 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -115,10 +114,9 @@ import {
   DataTableToolbar,
   DataTableWorkspace,
 } from "@/components/data-table-workspace"
-import { IdentityName } from "@/components/identity-name"
 import { InstanceCard, InstanceStatus } from "@/components/instance-card"
 import { statusColumnWidth } from "@/components/instance-name-presentation"
-import { UserIdentity } from "@/components/user-identity"
+import { WorkspaceIdentityCard } from "@/components/workspaces/workspace-identity-card"
 import { messageFrom } from "@/lib/error-message"
 import { useLiveSuspenseQuery } from "@/lib/db"
 import { relaysCollectionOptions } from "@/lib/collections/relays"
@@ -157,7 +155,6 @@ import type { ManagedRelay } from "@/server/relays"
 
 type RelayRegistryTableItem = Pick<
   ManagedRelay,
-  | "createdBy"
   | "enabled"
   | "hostname"
   | "id"
@@ -165,10 +162,9 @@ type RelayRegistryTableItem = Pick<
   | "name"
   | "nodeArch"
   | "nodePlatform"
-  | "ownerEmail"
-  | "ownerName"
   | "port"
   | "useTls"
+  | "workspace"
 >
 
 type RelayTableItem = InfraInstanceRow<RelayRegistryTableItem>
@@ -185,8 +181,8 @@ const relayTableSearchFields = [
   (relay: RelayTableItem) => relay.hostname,
   (relay: RelayTableItem) => relay.nodeArch,
   (relay: RelayTableItem) => relay.nodePlatform,
-  (relay: RelayTableItem) => relay.ownerEmail,
-  (relay: RelayTableItem) => relay.ownerName,
+  (relay: RelayTableItem) => relay.workspace?.name,
+  (relay: RelayTableItem) => relay.workspace?.id,
   (relay: RelayTableItem) => relay.instanceStatus,
 ] as const
 
@@ -255,9 +251,7 @@ export const RelaysPage = React.memo(function RelaysPage({
 })
 
 type RelayDialogState =
-  | { kind: "add" }
-  | { kind: "closed" }
-  | { kind: "edit"; relayId: string }
+  { kind: "add" } | { kind: "closed" } | { kind: "edit"; relayId: string }
 
 interface RelayDialogStore {
   close: () => void
@@ -426,7 +420,6 @@ const FilteredRelayTable = React.memo(function FilteredRelayTable({
         .orderBy(({ relay }) => relay.name)
         .orderBy(({ relay }) => relay.createdAt)
         .select(({ relay }) => ({
-          createdBy: relay.createdBy,
           enabled: relay.enabled,
           hostname: relay.hostname,
           id: relay.id,
@@ -434,10 +427,9 @@ const FilteredRelayTable = React.memo(function FilteredRelayTable({
           name: relay.name,
           nodeArch: relay.nodeArch,
           nodePlatform: relay.nodePlatform,
-          ownerEmail: relay.ownerEmail,
-          ownerName: relay.ownerName,
           port: relay.port,
           useTls: relay.useTls,
+          workspace: relay.workspace,
         })),
   })
   const source = useInfraTableSource({ rows: data, reference: relayReference })
@@ -633,26 +625,20 @@ function RelayTable({
           }
         ),
       }),
-      relayTableColumnHelper.accessor(
-        (relay) =>
-          `${relay.ownerName ?? "Unassigned"} ${relay.ownerEmail ?? ""}`,
-        {
-          id: "owner",
-          header: "Owner",
-          sortFn: "text",
-          cell: ({ row }) => (
-            <RelayOwnerCell
-              createdBy={row.original.createdBy}
-              ownerEmail={row.original.ownerEmail}
-              ownerName={row.original.ownerName}
-            />
-          ),
-          meta: dataTableColumnMeta({
-            hideBelow: "lg",
-            width: "minmax(0,1fr)",
-          }),
-        }
-      ),
+      relayTableColumnHelper.accessor((relay) => relay.workspace?.name ?? "", {
+        id: "owner",
+        header: "Owner",
+        sortFn: "text",
+        cell: ({ row }) =>
+          row.original.workspace ? (
+            <WorkspaceIdentityCard workspace={row.original.workspace} />
+          ) : null,
+        meta: dataTableColumnMeta({
+          hideBelow: "xl",
+          // Fits the icon and ID; with more room, the whole card.
+          width: "minmax(9.5rem,1.7fr)",
+        }),
+      }),
       relayTableColumnHelper.display({
         id: "actions",
         header: () => <span className="sr-only">Actions</span>,
@@ -880,36 +866,10 @@ const relayPendingCells: PendingInvitationCells = {
       />
     ) : null,
   owner: ({ relay }) =>
-    relay ? (
-      <RelayOwnerCell
-        createdBy={relay.createdBy}
-        ownerEmail={relay.ownerEmail}
-        ownerName={relay.ownerName}
-      />
+    relay?.workspace ? (
+      <WorkspaceIdentityCard workspace={relay.workspace} />
     ) : null,
 }
-
-const RelayOwnerCell = React.memo(function RelayOwnerCell({
-  createdBy,
-  ownerEmail,
-  ownerName,
-}: Pick<RelayTableItem, "createdBy" | "ownerEmail" | "ownerName">) {
-  return ownerName ? (
-    <UserIdentity
-      className="w-full"
-      emailClassName={pendingRowDetailClassName}
-      email={ownerEmail}
-      name={ownerName}
-      userId={createdBy}
-    />
-  ) : (
-    <IdentityName
-      icon={<UserRound className="size-4" aria-hidden="true" />}
-      iconClassName="border-0 bg-transparent"
-      name="Unassigned"
-    />
-  )
-})
 
 function EmptyRelayTable({
   searchActive,
@@ -933,7 +893,7 @@ function EmptyRelayTable({
       }
       description={
         searchActive
-          ? "Try a Relay name, ID, host, architecture, owner, or status."
+          ? "Try a Relay name, ID, host, architecture, workspace, or status."
           : canAddRelay
             ? "Pair the first Relay to start managing game servers from Hearth."
             : "No Relays have been assigned to your account."
@@ -1306,11 +1266,6 @@ function relayProxyMode(value: FormDataEntryValue | null) {
   return "none"
 }
 
-function selectCanAddRelay(capabilities: {
-  isPlatformAdmin: boolean
-  user: { role: string | null }
-}): boolean {
-  return (
-    capabilities.isPlatformAdmin || capabilities.user.role === "relay_creator"
-  )
+function selectCanAddRelay(capabilities: { canAddRelays: boolean }): boolean {
+  return capabilities.canAddRelays
 }

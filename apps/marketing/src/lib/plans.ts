@@ -47,7 +47,6 @@ export const plans: Array<Plan> = [
     features: [
       "Everything in Plus",
       "Up to 20 Relays",
-      "Roles and per-instance permissions",
       "A year of activity history",
       "Priority support",
     ],

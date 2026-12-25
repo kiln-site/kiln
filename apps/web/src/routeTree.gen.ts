@@ -40,6 +40,7 @@ import { Route as AppOperationsRouteImport } from './routes/_app.operations'
 import { Route as AppServersRouteImport } from './routes/_app.servers'
 import { Route as AppSettingsRouteImport } from './routes/_app.settings'
 import { Route as AppVariablesRouteImport } from './routes/_app/variables'
+import { Route as AppWorkspacesRouteImport } from './routes/_app/workspaces'
 import { Route as ApiAccountStatusRouteImport } from './routes/api.account-status'
 import { Route as ApiHealthRouteImport } from './routes/api.health'
 import { Route as ApiRealtimeRouteImport } from './routes/api.realtime'
@@ -155,6 +156,7 @@ import { Route as ApiCliAuthDeviceRouteImport } from './routes/api.cli.auth.devi
 import { Route as ApiCliAuthTokenRouteImport } from './routes/api.cli.auth.token'
 import { Route as ApiCliV1SplatRouteImport } from './routes/api.cli.v1.$'
 import { Route as ApiCliV2SplatRouteImport } from './routes/api.cli.v2.$'
+import { Route as ApiProvisioningV1SplatRouteImport } from './routes/api.provisioning.v1.$'
 import { Route as ApiTelemetryV1SignalRouteImport } from './routes/api.telemetry.v1.$signal'
 import { Route as AppAppAppIdFilesSplatRouteImport } from './routes/_app/app/$appId.files.$'
 import { Route as AppRelayRelayIdFilesSplatRouteImport } from './routes/_app/relay/$relayId.files.$'
@@ -315,6 +317,11 @@ const AppSettingsRoute = AppSettingsRouteImport.update({
 const AppVariablesRoute = AppVariablesRouteImport.update({
   id: '/variables',
   path: '/variables',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppWorkspacesRoute = AppWorkspacesRouteImport.update({
+  id: '/workspaces',
+  path: '/workspaces',
   getParentRoute: () => AppRoute,
 } as any)
 const ApiAccountStatusRoute = ApiAccountStatusRouteImport.update({
@@ -902,6 +909,11 @@ const ApiCliV2SplatRoute = ApiCliV2SplatRouteImport.update({
   path: '/api/cli/v2/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiProvisioningV1SplatRoute = ApiProvisioningV1SplatRouteImport.update({
+  id: '/api/provisioning/v1/$',
+  path: '/api/provisioning/v1/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiTelemetryV1SignalRoute = ApiTelemetryV1SignalRouteImport.update({
   id: '/api/telemetry/v1/$signal',
   path: '/api/telemetry/v1/$signal',
@@ -974,6 +986,7 @@ export interface FileRoutesByFullPath {
   '/servers': typeof AppServersRoute
   '/settings': typeof AppSettingsRouteWithChildren
   '/variables': typeof AppVariablesRoute
+  '/workspaces': typeof AppWorkspacesRoute
   '/api/account-status': typeof ApiAccountStatusRoute
   '/api/health': typeof ApiHealthRoute
   '/api/realtime': typeof ApiRealtimeRoute
@@ -1082,6 +1095,7 @@ export interface FileRoutesByFullPath {
   '/api/cli/auth/token': typeof ApiCliAuthTokenRoute
   '/api/cli/v1/$': typeof ApiCliV1SplatRoute
   '/api/cli/v2/$': typeof ApiCliV2SplatRoute
+  '/api/provisioning/v1/$': typeof ApiProvisioningV1SplatRoute
   '/api/telemetry/v1/$signal': typeof ApiTelemetryV1SignalRoute
   '/app/$appId/': typeof AppAppAppIdIndexRoute
   '/db/$databaseId/': typeof AppDbDatabaseIdIndexRoute
@@ -1122,6 +1136,7 @@ export interface FileRoutesByTo {
   '/operations': typeof AppOperationsRoute
   '/servers': typeof AppServersRoute
   '/variables': typeof AppVariablesRoute
+  '/workspaces': typeof AppWorkspacesRoute
   '/api/account-status': typeof ApiAccountStatusRoute
   '/api/health': typeof ApiHealthRoute
   '/api/realtime': typeof ApiRealtimeRoute
@@ -1225,6 +1240,7 @@ export interface FileRoutesByTo {
   '/api/cli/auth/token': typeof ApiCliAuthTokenRoute
   '/api/cli/v1/$': typeof ApiCliV1SplatRoute
   '/api/cli/v2/$': typeof ApiCliV2SplatRoute
+  '/api/provisioning/v1/$': typeof ApiProvisioningV1SplatRoute
   '/api/telemetry/v1/$signal': typeof ApiTelemetryV1SignalRoute
   '/app/$appId': typeof AppAppAppIdIndexRoute
   '/db/$databaseId': typeof AppDbDatabaseIdIndexRoute
@@ -1273,6 +1289,7 @@ export interface FileRoutesById {
   '/_app/servers': typeof AppServersRoute
   '/_app/settings': typeof AppSettingsRouteWithChildren
   '/_app/variables': typeof AppVariablesRoute
+  '/_app/workspaces': typeof AppWorkspacesRoute
   '/api/account-status': typeof ApiAccountStatusRoute
   '/api/health': typeof ApiHealthRoute
   '/api/realtime': typeof ApiRealtimeRoute
@@ -1381,6 +1398,7 @@ export interface FileRoutesById {
   '/api/cli/auth/token': typeof ApiCliAuthTokenRoute
   '/api/cli/v1/$': typeof ApiCliV1SplatRoute
   '/api/cli/v2/$': typeof ApiCliV2SplatRoute
+  '/api/provisioning/v1/$': typeof ApiProvisioningV1SplatRoute
   '/api/telemetry/v1/$signal': typeof ApiTelemetryV1SignalRoute
   '/_app/app/$appId/': typeof AppAppAppIdIndexRoute
   '/_app/db/$databaseId/': typeof AppDbDatabaseIdIndexRoute
@@ -1429,6 +1447,7 @@ export interface FileRouteTypes {
     | '/servers'
     | '/settings'
     | '/variables'
+    | '/workspaces'
     | '/api/account-status'
     | '/api/health'
     | '/api/realtime'
@@ -1537,6 +1556,7 @@ export interface FileRouteTypes {
     | '/api/cli/auth/token'
     | '/api/cli/v1/$'
     | '/api/cli/v2/$'
+    | '/api/provisioning/v1/$'
     | '/api/telemetry/v1/$signal'
     | '/app/$appId/'
     | '/db/$databaseId/'
@@ -1577,6 +1597,7 @@ export interface FileRouteTypes {
     | '/operations'
     | '/servers'
     | '/variables'
+    | '/workspaces'
     | '/api/account-status'
     | '/api/health'
     | '/api/realtime'
@@ -1680,6 +1701,7 @@ export interface FileRouteTypes {
     | '/api/cli/auth/token'
     | '/api/cli/v1/$'
     | '/api/cli/v2/$'
+    | '/api/provisioning/v1/$'
     | '/api/telemetry/v1/$signal'
     | '/app/$appId'
     | '/db/$databaseId'
@@ -1727,6 +1749,7 @@ export interface FileRouteTypes {
     | '/_app/servers'
     | '/_app/settings'
     | '/_app/variables'
+    | '/_app/workspaces'
     | '/api/account-status'
     | '/api/health'
     | '/api/realtime'
@@ -1835,6 +1858,7 @@ export interface FileRouteTypes {
     | '/api/cli/auth/token'
     | '/api/cli/v1/$'
     | '/api/cli/v2/$'
+    | '/api/provisioning/v1/$'
     | '/api/telemetry/v1/$signal'
     | '/_app/app/$appId/'
     | '/_app/db/$databaseId/'
@@ -1889,6 +1913,7 @@ export interface RootRouteChildren {
   ApiCliAuthTokenRoute: typeof ApiCliAuthTokenRoute
   ApiCliV1SplatRoute: typeof ApiCliV1SplatRoute
   ApiCliV2SplatRoute: typeof ApiCliV2SplatRoute
+  ApiProvisioningV1SplatRoute: typeof ApiProvisioningV1SplatRoute
   ApiTelemetryV1SignalRoute: typeof ApiTelemetryV1SignalRoute
   ApiRelaysRelayIdBrowserSplatRoute: typeof ApiRelaysRelayIdBrowserSplatRoute
   ApiRelaysRelayIdPeerSplatRoute: typeof ApiRelaysRelayIdPeerSplatRoute
@@ -2112,6 +2137,13 @@ declare module '@tanstack/react-router' {
       path: '/variables'
       fullPath: '/variables'
       preLoaderRoute: typeof AppVariablesRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/workspaces': {
+      id: '/_app/workspaces'
+      path: '/workspaces'
+      fullPath: '/workspaces'
+      preLoaderRoute: typeof AppWorkspacesRouteImport
       parentRoute: typeof AppRoute
     }
     '/api/account-status': {
@@ -2919,6 +2951,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCliV2SplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/provisioning/v1/$': {
+      id: '/api/provisioning/v1/$'
+      path: '/api/provisioning/v1/$'
+      fullPath: '/api/provisioning/v1/$'
+      preLoaderRoute: typeof ApiProvisioningV1SplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/telemetry/v1/$signal': {
       id: '/api/telemetry/v1/$signal'
       path: '/api/telemetry/v1/$signal'
@@ -3325,6 +3364,7 @@ interface AppRouteChildren {
   AppServersRoute: typeof AppServersRoute
   AppSettingsRoute: typeof AppSettingsRouteWithChildren
   AppVariablesRoute: typeof AppVariablesRoute
+  AppWorkspacesRoute: typeof AppWorkspacesRoute
   AppAppAppIdRoute: typeof AppAppAppIdRouteWithChildren
   AppDbDatabaseIdRoute: typeof AppDbDatabaseIdRouteWithChildren
   AppKilnInfoRoute: typeof AppKilnInfoRouteWithChildren
@@ -3349,6 +3389,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppServersRoute: AppServersRoute,
   AppSettingsRoute: AppSettingsRouteWithChildren,
   AppVariablesRoute: AppVariablesRoute,
+  AppWorkspacesRoute: AppWorkspacesRoute,
   AppAppAppIdRoute: AppAppAppIdRouteWithChildren,
   AppDbDatabaseIdRoute: AppDbDatabaseIdRouteWithChildren,
   AppKilnInfoRoute: AppKilnInfoRouteWithChildren,
@@ -3398,6 +3439,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCliAuthTokenRoute: ApiCliAuthTokenRoute,
   ApiCliV1SplatRoute: ApiCliV1SplatRoute,
   ApiCliV2SplatRoute: ApiCliV2SplatRoute,
+  ApiProvisioningV1SplatRoute: ApiProvisioningV1SplatRoute,
   ApiTelemetryV1SignalRoute: ApiTelemetryV1SignalRoute,
   ApiRelaysRelayIdBrowserSplatRoute: ApiRelaysRelayIdBrowserSplatRoute,
   ApiRelaysRelayIdPeerSplatRoute: ApiRelaysRelayIdPeerSplatRoute,

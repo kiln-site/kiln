@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 
+import { newInstanceId } from "@workspace/contracts"
 import { Array as Arr, Effect } from "effect"
 import { SqlClient } from "effect/sql"
 
@@ -46,9 +47,14 @@ export const insertUser = (id: string, row: Row = {}) =>
     ...row,
   })
 
-export const insertRelay = (id: string, row: Row = {}) =>
-  insertRows("relay", {
+/** A Relay, in a workspace of nobody's unless `row` names one. */
+export const insertRelay = Effect.fnUntraced(function* (
+  id: string,
+  row: Row = {}
+) {
+  yield* insertRows("relay", {
     id,
+    workspace_id: row.workspace_id ?? (yield* insertWorkspace([])),
     name: id,
     hostname: `${id.toLowerCase()}.relay.test`,
     browser_origin: `https://${id.toLowerCase()}.relay.test`,
@@ -62,6 +68,42 @@ export const insertRelay = (id: string, row: Row = {}) =>
     updated_at: seededAt,
     ...row,
   })
+})
+
+/** A workspace without limits, with its members' roles and states. */
+export const insertWorkspace = Effect.fnUntraced(function* (
+  members: ReadonlyArray<{
+    readonly role: "owner" | "administrator" | "operator" | "observer"
+    readonly state?: "active" | "invited"
+    readonly userId: string
+  }>,
+  row: Row = {}
+) {
+  const id = newInstanceId()
+  yield* insertRows("workspace", {
+    id,
+    name: "Workspace",
+    status_changed_at: seededAt,
+    created_at: seededAt,
+    ...row,
+  })
+  yield* insertRows("workspace_allowance", {
+    id: randomUUID(),
+    workspace_id: id,
+    created_at: seededAt,
+  })
+  yield* insertRows(
+    "workspace_member",
+    members.map(({ role, state = "active", userId }) => ({
+      workspace_id: id,
+      user_id: userId,
+      role,
+      state,
+      created_at: seededAt,
+    }))
+  )
+  return id
+})
 
 export const insertInstance = (
   relayId: string,

@@ -8,6 +8,7 @@ import { databaseTable } from "@/lib/database-config"
 import {
   iconOriginSchema,
   iconSubjectKey,
+  isInstanceIcon,
   type IconDetails,
   type IconOrigin,
   type IconSubject,
@@ -64,15 +65,16 @@ const table = () => databaseTable("icon")
 function subjectKeys(subject: IconSubject): [string, string, string] {
   return [
     subject.kind,
-    subject.kind === "user" || subject.kind === "group" ? "" : subject.relayId,
+    isInstanceIcon(subject) ? subject.relayId : "",
     subject.id,
   ]
 }
 
 function subjectFromRow(row: IconIndexRow): IconSubject {
-  return row.subject_kind === "user" || row.subject_kind === "group"
-    ? { kind: row.subject_kind, id: row.subject_id }
-    : { kind: row.subject_kind, relayId: row.relay_id, id: row.subject_id }
+  const { relay_id: relayId, subject_id: id, subject_kind: kind } = row
+  return kind === "user" || kind === "group" || kind === "workspace"
+    ? { kind, id }
+    : { kind, relayId, id }
 }
 
 function iconDigest(image: Buffer): string {

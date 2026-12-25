@@ -76,6 +76,7 @@ export function RenameButton({
 }
 
 function RenameDialog({
+  fallback,
   id,
   maxLength,
   name: currentName,
@@ -83,6 +84,9 @@ function RenameDialog({
   onOpenChange,
   rename,
 }: {
+  // What it's called without a name of its own, for one that may go without:
+  // left empty, `rename` gets "".
+  fallback?: { hint: string; name: string }
   // Keeps the field's id unique on the page.
   id: string
   maxLength: number
@@ -109,7 +113,7 @@ function RenameDialog({
       ),
   })
   const nextName = name.trim()
-  const unchanged = !nextName || nextName === currentName
+  const unchanged = nextName === currentName || (!nextName && !fallback)
 
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -128,6 +132,7 @@ function RenameDialog({
           <DialogTitle>Rename {noun}</DialogTitle>
           <DialogDescription>
             The name can change without changing the {noun} ID.
+            {fallback ? ` ${fallback.hint}` : null}
           </DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onSubmit={submit}>
@@ -149,7 +154,8 @@ function RenameDialog({
               disabled={mutation.isPending}
               aria-invalid={Boolean(error)}
               autoFocus
-              required
+              placeholder={fallback?.name}
+              required={!fallback}
             />
             {error ? (
               <p className="type-meta text-destructive">{error}</p>

@@ -2,11 +2,11 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
 import { Database } from "@/effect/database"
-import { attachRelayOwnersEffect } from "@/effect/relay-owners"
+import { relayWorkspacesEffect } from "@/effect/workspaces"
 import { databaseTable } from "@/lib/database-config"
+import type { OwningWorkspace } from "@/lib/workspaces"
 
 interface InvitedRelayRow extends RowDataPacket {
-  created_by: string | null
   hostname: string
   id: string
   port: number
@@ -14,31 +14,27 @@ interface InvitedRelayRow extends RowDataPacket {
 }
 
 export interface InvitedRelay {
-  /** The owner's user ID, for their picture. */
-  createdBy: string | null
   hostname: string
   id: string
-  ownerEmail: string | null
-  ownerName: string | null
   port: number
   useTls: boolean
+  /** The one that owns it, to know who they'd be joining. */
+  workspace: OwningWorkspace | null
 }
 
 /**
  * Relays the user is invited to and hasn't answered, with what their Relays
  * table row shows. Every Relay grant includes `relay.read`, so the invitee
- * sees no more of the Relay than accepting would show them. With
- * `includeOwnerDetails`, they also see the owner's email, to know who they'd
- * be joining; without it, owners are named as for every non-admin.
+ * sees no more of the Relay than accepting would show them.
  */
 export const listInvitedRelaysEffect = Effect.fn(
   "ResourceInvitations.invitedRelays"
-)(function* (userId: string, includeOwnerDetails: boolean) {
+)(function* (userId: string) {
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
   const rows = yield* database.queryRows<InvitedRelayRow>(
     "resource_invitations.invited_relays",
-    `SELECT DISTINCT r.id, r.hostname, r.port, r.use_tls, r.created_by
+    `SELECT DISTINCT r.id, r.hostname, r.port, r.use_tls
        FROM ${databaseTable("invitation")} i
        JOIN ${databaseTable("access_grant")} g ON g.id = i.access_id
        JOIN ${databaseTable("relay")} r ON r.id = i.relay_id
@@ -50,23 +46,13 @@ export const listInvitedRelaysEffect = Effect.fn(
         AND r.enabled = TRUE`,
     [userId, now]
   )
-  const relays = yield* attachRelayOwnersEffect(
-    rows.map((row) => ({
-      createdBy: row.created_by,
-      hostname: row.hostname,
-      id: row.id,
-      port: row.port,
-      useTls: Boolean(row.use_tls),
-    })),
-    includeOwnerDetails
-  )
-  return relays.map((relay): InvitedRelay => ({
-    createdBy: relay.createdBy,
-    hostname: relay.hostname,
-    id: relay.id,
-    ownerEmail: relay.ownerEmail,
-    ownerName: relay.ownerName,
-    port: relay.port,
-    useTls: relay.useTls,
+  if (!rows.length) return []
+  const workspaces = yield* relayWorkspacesEffect()
+  return rows.map((row): InvitedRelay => ({
+    hostname: row.hostname,
+    id: row.id,
+    port: row.port,
+    useTls: Boolean(row.use_tls),
+    workspace: workspaces.get(row.id) ?? null,
   }))
 })
