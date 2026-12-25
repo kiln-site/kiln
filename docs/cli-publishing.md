@@ -7,11 +7,14 @@ release tag before consuming the prepared artifacts. Stable releases and manual
 retries build from the existing tag through the same build workflow. Every
 platform compiles once. No app release publishes to npm or waits for npm.
 
-Both macOS binaries build on GitHub's Intel Mac runner, because an Apple Silicon
-one is often not available. Bun cross-compiles the `darwin-arm64` binary
-(`bun run build darwin-arm64`, which works on any Mac). The runner can't start
-it, so the build checks its architecture, signature, entitlements and embedded
-version instead; the native CI check runs one built the same way on Apple Silicon.
+Both macOS binaries build on Linux, because GitHub often has no Mac runner free.
+Bun cross-compiles them (`bun run build darwin-arm64`, which works on a Mac or
+x64 Linux), and [`rcodesign`](https://github.com/indygreg/apple-platform-rs), an
+open-source port of Apple's `codesign`, signs them. `apps/cli/scripts/build.mjs`
+pins its version and checksum. Linux can't start a macOS binary or reliably check
+its signature, so the release build checks only its architecture and embedded
+version. The native CI check verifies the signature and entitlements, and runs
+binaries built the same way, on an Intel and an Apple Silicon Mac.
 
 Release assets include:
 
@@ -36,7 +39,7 @@ SHA-256 digest supplied by GitHub's release API, then check the executable's ver
 
 **Publish CLI release assets** (`publish-cli.yml`) supports retries with an
 existing release tag, replacing GitHub assets that differ. It builds with the tag's
-own source, so it can't add `darwin-arm64` to a release from before
+own source, so it can't add macOS binaries to a release from before
 cross-compiling; re-run that release's failed jobs instead. `NPM_PACKAGE` is not
 required for binary publication. Nightly and stable runs continue to share the
 app release queue; npm has a separate queue and cannot hold it up.
