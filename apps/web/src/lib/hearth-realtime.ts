@@ -251,6 +251,8 @@ function queryScopes(
       prefix(["access-resources"]),
       prefix(["my-resource-invitations"]),
       prefix(["resource-invitation"]),
+      // Inviting someone new adds an account to development's account menu.
+      exact(browserAccountsQueryKey),
     ]
   }
   if (topic === "backup-settings" && scope) {

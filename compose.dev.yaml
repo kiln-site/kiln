@@ -308,12 +308,11 @@ services:
         if [ "$$KILN_DEV_BUILT" = true ]; then
           # Compose sets NODE_ENV for Vite's server; a build needs production's.
           export NODE_ENV=production
-          cd apps/web
-          pnpm exec vp build
-          node scripts/normalize-build-assets.mjs
-          node scripts/compress-build-assets.mjs
+          # With the packages it imports, whose builds a new worktree lacks.
+          pnpm exec vp run --no-cache web#build
           # Built as root here, but the worktree is whoever's started the stack.
-          chown -R "$$(stat -c %u:%g .)" dist
+          chown -R "$$(stat -c %u:%g .)" apps/web/dist packages/*/dist
+          cd apps/web
           exec node --env-file=../../.env scripts/serve.mjs
         fi
         exec pnpm --filter web dev --host 0.0.0.0

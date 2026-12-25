@@ -41,7 +41,7 @@ KILN_DEV_BUILT=true pnpm dev:docker
 ```
 
 Everything else about the stack stays the same, [accounts](#accounts) included,
-but edits don't show until you run `KILN_DEV_BUILT=true pnpm dev:docker refresh`,
+but edits don't show until you run `KILN_DEV_BUILT=true pnpm dev:docker:refresh`,
 which builds again. Start with ordinary `pnpm dev:docker` to go back to Vite.
 
 ### Recovery code
