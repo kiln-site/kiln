@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 
+import { newInstanceId } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
@@ -209,7 +210,11 @@ export const requireRelayRoom = Effect.fnUntraced(function* (
   if (refusal) return yield* new StateConflictError({ message: refusal })
 })
 
-/** A workspace, with an allowance without limits and an owner. */
+/**
+ * A workspace, with its owner and what it may use. Its ID is reserved with
+ * it, for good, as an instance's is (docs/instance-ids.md): one that's taken
+ * fails the change, which picks another when it's asked for again.
+ */
 export const insertWorkspace = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
   input: {
@@ -223,6 +228,11 @@ export const insertWorkspace = Effect.fnUntraced(function* (
   }
 ) {
   const now = yield* Clock.currentTimeMillis
+  yield* tx.execute(
+    `INSERT INTO ${databaseTable("instance_id")} (id, kind, created_at)
+     VALUES (?, 'workspace', ?)`,
+    [input.id, now]
+  )
   yield* tx.execute(
     `INSERT INTO ${workspaceTable()}
        (id, name, status_changed_at, external_ref, created_by, created_at)
@@ -385,7 +395,7 @@ export const workspaceForNewRelay = Effect.fnUntraced(function* (
     return chosen
   }
   if (person.creator && !managed.some(({ role }) => role === "owner")) {
-    const id = randomUUID()
+    const id = newInstanceId()
     yield* insertWorkspace(tx, {
       allowance: { planId: null },
       createdBy: person.id,

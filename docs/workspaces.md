@@ -16,6 +16,9 @@ can't be locked or deleted. While it's the only one, and no plan lets people
 start their own, Kiln's pages don't mention workspaces outside Platform admin
 (`usesWorkspacesEffect`).
 
+A workspace has a 12-character ID from the same directory as
+[instances](instance-ids.md), so it's never given to anything else.
+
 Someone who was only given access to a Relay, a game server or a database
 isn't in a workspace and doesn't need one.
 
@@ -103,11 +106,12 @@ it can repeat any request:
 curl -X PUT https://hearth.example.com/api/provisioning/v1/workspaces/cus_123 \
   -H "Authorization: Bearer $KILN_PROVISIONING_TOKEN" \
   -d '{"email": "sam@example.com", "name": "Sam hosting"}'
-# 201 the first time and 200 after, with the workspace's `id`
+# 201 the first time and 200 after, with the workspace's `id`: a7c39f204bd1
 
 curl -X PUT https://hearth.example.com/api/provisioning/v1/allowances/sub_456 \
   -H "Authorization: Bearer $KILN_PROVISIONING_TOKEN" \
-  -d '{"workspaceId": "…", "plan": "plus", "quantity": 1, "status": "active",
+  -d '{"workspaceId": "a7c39f204bd1", "plan": "plus", "quantity": 1,
+       "status": "active",
        "manageUrl": "https://billing.example.com/sub_456"}'
 ```
 

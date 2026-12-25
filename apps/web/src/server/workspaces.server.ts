@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 
+import { newInstanceId } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import { WorkspaceInvitationEmail } from "@/emails/workspace-invitation-email"
@@ -133,7 +134,7 @@ export const createWorkspace = operation<CreateWorkspace>()({
   doing: "Creating a workspace",
   authorize: ({ input, user }) =>
     (input.provision ? platformAdministrator(user) : signedIn(user)).pipe(
-      Effect.map((person) => ({ id: randomUUID(), person }))
+      Effect.map((person) => ({ id: newInstanceId(), person }))
     ),
   locks: ({ context, input }) => [
     exclusive(
@@ -359,7 +360,7 @@ export const provisionWorkspace = operation<{
   // The one it made before, or a new one's.
   authorize: ({ input }) =>
     workspaceIdByRefEffect(input.ref).pipe(
-      Effect.map((known) => ({ id: known ?? randomUUID() }))
+      Effect.map((known) => ({ id: known ?? newInstanceId() }))
     ),
   locks: ({ input }) => [
     exclusive(`workspace-ref:${input.ref}`),

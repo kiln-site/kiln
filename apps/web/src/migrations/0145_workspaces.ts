@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 
+import { newInstanceId } from "@workspace/contracts"
 import { Clock, Effect } from "effect"
 import { SqlClient } from "effect/sql"
 
@@ -18,14 +19,27 @@ export const workspaces: Migration = {
   run: Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const uuid = "char(36) CHARACTER SET ascii COLLATE ascii_bin"
+    const instanceId = "char(12) CHARACTER SET ascii COLLATE ascii_bin"
+    const directory = databaseTable("instance_id")
     const workspace = databaseTable("workspace")
     const allowance = databaseTable("workspace_allowance")
     const member = databaseTable("workspace_member")
     const plan = databaseTable("workspace_plan")
     const relay = databaseTable("relay")
 
+    // A workspace takes its ID from the directory, as an instance does.
+    const [kind] = yield* sql<{ columnType: string }>`
+      SELECT column_type AS columnType FROM information_schema.columns
+      WHERE table_schema = DATABASE()
+        AND table_name = ${databaseTableName("instance_id")}
+        AND column_name = 'kind'
+    `
+    if (!kind?.columnType.includes("'workspace'"))
+      yield* sql.unsafe(`ALTER TABLE ${directory}
+        MODIFY kind enum('relay','server','app','database','tailscale','group','tunnel','gateway','destination','workspace') NOT NULL`)
+
     yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${workspace} (
-      id ${uuid} NOT NULL,
+      id ${instanceId} NOT NULL,
       name varchar(80) NOT NULL,
       installation tinyint(1) NOT NULL DEFAULT 0,
       status enum('active','read_only','locked') NOT NULL DEFAULT 'active',
@@ -37,7 +51,7 @@ export const workspaces: Migration = {
       UNIQUE KEY kiln_workspace_external_ref_unique (external_ref)
     )`)
     yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${member} (
-      workspace_id ${uuid} NOT NULL,
+      workspace_id ${instanceId} NOT NULL,
       user_id varchar(36) NOT NULL,
       role enum('owner','administrator','operator','observer') NOT NULL,
       state enum('invited','active') NOT NULL,
@@ -63,7 +77,7 @@ export const workspaces: Migration = {
     // One on a plan takes its limits from the plan; its own are ignored.
     yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${allowance} (
       id ${uuid} NOT NULL,
-      workspace_id ${uuid} NOT NULL,
+      workspace_id ${instanceId} NOT NULL,
       external_ref varchar(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
       plan_id ${uuid} NULL,
       quantity int unsigned NOT NULL DEFAULT 1,
@@ -99,7 +113,7 @@ export const workspaces: Migration = {
     `
     if (columns.length === 0)
       yield* sql.unsafe(`ALTER TABLE ${relay}
-        ADD COLUMN workspace_id ${uuid} NULL AFTER created_by,
+        ADD COLUMN workspace_id ${instanceId} NULL AFTER created_by,
         ADD CONSTRAINT kiln_relay_workspace_fk FOREIGN KEY (workspace_id)
           REFERENCES ${workspace} (id) ON DELETE RESTRICT`)
 
@@ -108,11 +122,17 @@ export const workspaces: Migration = {
       name: string,
       ownerId: string | null
     ) {
-      const id = randomUUID()
-      // The workspace last, with what makes it whole, so that one a cut-off
-      // run left behind is never found half made.
+      const id = newInstanceId()
+      // Together, so that one a cut-off run left behind is never found half
+      // made. An ID that's taken stops it here, and the next start picks
+      // another.
       yield* sql.withTransaction(
         Effect.gen(function* () {
+          yield* sql.unsafe(
+            `INSERT INTO ${directory} (id, kind, created_at)
+             VALUES (?, 'workspace', ?)`,
+            [id, now]
+          )
           yield* sql.unsafe(
             `INSERT INTO ${workspace}
                (id, name, installation, status_changed_at, created_by, created_at)

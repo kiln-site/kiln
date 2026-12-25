@@ -3,6 +3,8 @@ import { Effect } from "effect"
 
 import {
   changeMemberEffect,
+  deleteWorkspaceEffect,
+  provisionWorkspaceEffect,
   removeMemberEffect,
 } from "@/effect/workspace-changes"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -15,6 +17,7 @@ import {
   insertRows,
   insertUser,
   insertWorkspace,
+  selectRows,
 } from "@/test/seed"
 
 const person = (id: string) =>
@@ -26,6 +29,34 @@ const person = (id: string) =>
     role: "user",
     status: "enabled",
   }) as AuthenticatedUser
+
+describeMysql("workspace IDs", () => {
+  layer(TestDatabase)((it) => {
+    it.effect("never gives a deleted workspace's to anything else", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* insertUser("owner")
+        const make = (id: string, ref: string) =>
+          provisionWorkspaceEffect(id, { email: "owner@example.test", ref })
+        yield* make("a7c39f204bd1", "cus_1")
+        yield* deleteWorkspaceEffect("a7c39f204bd1", person("owner"))
+
+        assert.strictEqual(
+          (yield* Effect.exit(make("a7c39f204bd1", "cus_2")))._tag,
+          "Failure"
+        )
+        assert.deepStrictEqual(yield* selectRows("workspace"), [])
+        const reserved = yield* selectRows<{ id: string; kind: string }>(
+          "instance_id"
+        )
+        assert.deepStrictEqual(
+          reserved.map(({ id, kind }) => ({ id, kind })),
+          [{ id: "a7c39f204bd1", kind: "workspace" }]
+        )
+      })
+    )
+  })
+})
 
 describeMysql("workspace people", () => {
   layer(TestDatabase)((it) => {

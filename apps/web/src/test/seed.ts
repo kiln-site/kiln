@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 
+import { newInstanceId } from "@workspace/contracts"
 import { Array as Arr, Effect } from "effect"
 import { SqlClient } from "effect/sql"
 
@@ -71,7 +72,7 @@ export const insertWorkspace = Effect.fnUntraced(function* (
     readonly userId: string
   }>
 ) {
-  const id = randomUUID()
+  const id = newInstanceId()
   yield* insertRows("workspace", {
     id,
     name: "Workspace",

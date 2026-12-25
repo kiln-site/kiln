@@ -23,9 +23,9 @@ has one ID: 12 lowercase hexadecimal characters, such as `a7c39f204bd1`.
   refused. `locate` reads what an ID names and where it is, so anything given
   an ID alone, such as the CLI, knows where to look without being told its
   kind or its Relay. A reservation no Relay has been named for yet, a
-  group's and a destination's name no instance there. A tunnel's and a
-  gateway's are found from the moment they are reserved, before anything
-  is made under them.
+  group's, a destination's and a workspace's name no instance there. A
+  tunnel's and a gateway's are found from the moment they are reserved,
+  before anything is made under them.
 - It says what an ID is, not that the instance still exists. IDs outlive
   their instances, so a deleted App's ID still reads as an App on the Relay
   it was on. Whether an instance exists and what state it is in come from
@@ -37,7 +37,9 @@ has one ID: 12 lowercase hexadecimal characters, such as `a7c39f204bd1`.
   (`reserveInstanceIdEffect("destination")`): it is no instance, but a
   Relay's own disk is a destination under the Relay's ID, so no other
   destination may ever share an ID with a Relay. A Relay that turned up
-  with a destination's ID would be refused when it paired.
+  with a destination's ID would be refused when it paired. A
+  [workspace](workspaces.md) takes its ID from the directory too, reserved in
+  the transaction that makes it (`insertWorkspace`).
 - What kind of instance it is comes from the instance, never from the ID.
   Keys that mix kinds name the kind: `app:<id>`, `database:<id>`,
   `relay:<id>` (a Relay's host files), and a game server's bare ID.

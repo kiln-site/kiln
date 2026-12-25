@@ -1,4 +1,5 @@
 import type { AccessPermission } from "@workspace/contracts/access-permissions"
+import { instanceIdSchema } from "@workspace/contracts/instance-id"
 import { z } from "zod"
 
 // Workspaces, as Hearth's pages and server both see them (docs/workspaces.md).
@@ -105,7 +106,9 @@ const limitShape = {
   relays: z.number().int().min(0).max(100_000).nullable(),
 }
 
-export const workspaceIdSchema = z.strictObject({ workspaceId: z.uuid() })
+export const workspaceIdSchema = z.strictObject({
+  workspaceId: instanceIdSchema,
+})
 export const createWorkspaceSchema = z.strictObject({
   name: nameSchema,
   // Someone else's, on a plan or on none, which has no limits: only for

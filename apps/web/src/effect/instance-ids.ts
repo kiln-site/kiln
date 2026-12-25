@@ -14,12 +14,14 @@ import type { DatabaseError } from "./errors"
 
 /**
  * What the directory reserves IDs for: every kind of instance; a group of
- * them, which has an ID of its own that no Relay ever holds; and a backup
+ * them, which has an ID of its own that no Relay ever holds; a backup
  * destination, which is no instance but shares their IDs so that it is
  * never one's, a Relay's least of all: a Relay's own disk is a destination
- * under the Relay's ID.
+ * under the Relay's ID; and a workspace, which reserves its own as it's made
+ * (`insertWorkspace`).
  */
-export type DirectoryKind = InstanceIdKind | "group" | "destination"
+export type DirectoryKind =
+  InstanceIdKind | "group" | "destination" | "workspace"
 
 /** An ID something else chose already belongs to another instance. */
 export class InstanceIdTakenError extends Schema.TaggedError<InstanceIdTakenError>()(
@@ -32,8 +34,8 @@ export class InstanceIdTakenError extends Schema.TaggedError<InstanceIdTakenErro
 }
 
 /**
- * The directory places no instance under this ID: it is unknown, a group's
- * or a destination's, or reserved for a create that hasn't said where it
+ * The directory places no instance under this ID: it is unknown, a group's,
+ * a destination's or a workspace's, or reserved for a create that hasn't said where it
  * is. One deleted since is still found, and is its own kind's to report
  * gone.
  */
@@ -276,8 +278,8 @@ export class InstanceDirectory extends Context.Service<
           `SELECT kind, relay_id FROM ${table} WHERE id = ?`,
           [id]
         )
-        // A group, a destination, or one reserved that no Relay has been
-        // named for yet is no instance to find. A tunnel is on no Relay,
+        // A group, a destination, a workspace, or one reserved that no Relay
+        // has been named for yet is no instance to find. A tunnel is on no Relay,
         // and a gateway's Relay is known from its reservation, so each is
         // found as soon as its ID is reserved.
         return Option.fromNullishOr(rows[0]).pipe(

@@ -1,6 +1,7 @@
 import { relayRoutesSchema } from "@/lib/relay-routes"
 import { Effect } from "effect"
 import {
+  instanceIdSchema,
   relayConnectionSettingsSchema,
   relayIdSchema as relayFingerprintSchema,
   relayJoinIdPattern,
@@ -62,7 +63,7 @@ export const confirmRelayJoinSchema = relayJoinIdSchema.extend({
   // On when left out. A Relay Hearth already has keeps what it has.
   uptimeChecks: z.boolean().optional(),
   // The first of theirs with room when left out.
-  workspaceId: z.uuid().optional(),
+  workspaceId: instanceIdSchema.optional(),
 })
 
 /**

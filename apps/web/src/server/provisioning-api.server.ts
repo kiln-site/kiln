@@ -1,3 +1,4 @@
+import { INSTANCE_ID_PATTERN } from "@workspace/contracts"
 import { Effect, Schema } from "effect"
 import { z } from "zod"
 
@@ -35,6 +36,12 @@ const refSchema = z
     /^[\w.:-]{1,128}$/u,
     "A reference is up to 128 letters, numbers and . _ : -"
   )
+const idSchema = z
+  .string()
+  .regex(
+    INSTANCE_ID_PATTERN,
+    "A workspace's ID is the 12 characters Hearth gave it"
+  )
 const workspaceSchema = z.strictObject({
   email: emailSchema,
   name: nameSchema.optional(),
@@ -48,7 +55,7 @@ const allowanceSchema = z.strictObject({
   plan: z.string().min(1).max(64),
   quantity: quantitySchema.default(1),
   status: z.enum(["active", "ended"]),
-  workspaceId: z.uuid(),
+  workspaceId: idSchema,
 })
 
 const answer = (body: unknown, status = 200, headers = {}) =>
@@ -111,7 +118,7 @@ const route = Effect.fnUntraced(function* (request: Request) {
   if (kind === "workspaces") {
     if (method === "GET")
       return answer(
-        yield* provisionedWorkspaceEffect(yield* parsed(z.uuid(), name))
+        yield* provisionedWorkspaceEffect(yield* parsed(idSchema, name))
       )
     const ref = yield* parsed(refSchema, name)
     const body = yield* bodyOf(request, workspaceSchema)
