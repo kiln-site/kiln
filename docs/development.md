@@ -70,7 +70,8 @@ need care:
 
 Only `KILN_ENVIRONMENT=dev`, which development stacks set, allows any of this.
 Anyone who can open such a Hearth can act as every account on it, so never set it
-on an installation people rely on.
+on an installation people rely on. Changing it later doesn't end the sessions
+already started.
 
 ## Measuring a Hearth page load
 
