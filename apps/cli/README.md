@@ -274,8 +274,10 @@ kiln app env set <app-id> --file - < secrets.env
 kiln app env unset <app-id> OLD_FLAG
 kiln app config <app-id> --image nginx:1.27-alpine
 kiln app config <app-id> --registry-login <login-id>
+kiln app brick <app-id> --variable metric_days=180
 kiln app source <app-id> --repo owner/site --branch main --deploy
 kiln app kiln-file follow <app-id>
+kiln apps create <relay-id> beszel-agent --name agent --variable-file - < agent.env
 kiln databases create <relay-id> postgres --name app-db --variable version=16
 kiln database connections <database-id>
 kiln database connect <database-id> <app-id>
@@ -347,8 +349,10 @@ and `KILN_RELAY_HOST` on the Relay. Once it reports the right target, use
 
 `kiln servers create`, `kiln apps create` and `kiln databases create` make
 an instance on a Relay from a Brick; `kiln bricks list` shows the Bricks you
-can create from and the variables each takes, which `--variable` sets. An
-App whose Brick builds a file takes it from a GitHub repository with
+can create from and the variables each takes, with what each is for.
+`--variable key=value` sets one, and
+`--variable-file` reads `key=value` lines from a file (`-` for standard
+input), which keeps a secret out of shell history. An App whose Brick builds a file takes it from a GitHub repository with
 `--repo` (one a source of yours includes, `kiln sources repos`) or from a
 local file with `--file` (`-` for standard input). Use only one of these flags.
 
@@ -397,7 +401,10 @@ nothing saves nothing. `kiln app config` shows what an App runs, its start
 command, health check and published ports, and changes what it runs
 (`--image`, `--compose`, `--dockerfile`), its start command and health check,
 saying when an App that runs a Compose file doesn't use its start command,
-health check and ports; its ports change with `kiln ports`. `kiln app source` makes a GitHub repository its
+health check and ports; its ports change with `kiln ports`. `kiln app brick`
+shows the answers an App can change of the Brick it was installed from, and
+changes them with `--variable key=value`, or `--variable-file -` for a
+secret, whose value is never shown. `kiln app source` makes a GitHub repository its
 source, and `kiln app kiln-file follow|unfollow` has it follow the Kiln
 file there or stop. Each waits for the App's next deployment (`kiln deploy
 <id>`), except following a Kiln file, which deploys.

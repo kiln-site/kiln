@@ -29,6 +29,7 @@ import {
   appEnvironmentUnreadLine,
   appEnvironmentVariables,
 } from "@workspace/contracts/app-environment"
+import type { BrickInputValue } from "@workspace/contracts/brick-recipe"
 import { sharedValuesKey } from "@/components/value-source"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -81,7 +82,11 @@ import {
 import { saveAppGitHubSource } from "@/server/app-deployments"
 import { deployInstanceAgain } from "@/lib/instance-actions"
 import type { AppMountChange } from "@/lib/app-mount-changes"
-import { updateAppConfig, updateAppMounts } from "@/server/apps"
+import {
+  updateAppBrickSettings,
+  updateAppConfig,
+  updateAppMounts,
+} from "@/server/apps"
 
 // Dialogs that change what an app runs. Each saves only its own fields, then
 // deploys when asked; changes otherwise apply on the next deploy.
@@ -212,17 +217,7 @@ export function useAppMountsSave(
       const result = await updateAppMounts({
         data: { appId: app.id, changes: [...changes], relayId: app.relayId },
       })
-      // Saved either way: a deploy that fails leaves the change saved, so
-      // the dialog closes on what was saved rather than offering a change
-      // made already.
-      const deployed =
-        next === "deploy"
-          ? await recoverPromise(
-              () => deployAgain(app).then(() => null),
-              (error) =>
-                error instanceof Error ? error : new Error(String(error))
-            )
-          : null
+      const deployed = next === "deploy" ? await deployFailure(app) : null
       return {
         deployError: deployed,
         mounts: result.mounts,
@@ -244,8 +239,57 @@ export function useAppMountsSave(
   })
 }
 
+/**
+ * Saves answers of the Brick the app follows, by input, then deploys when
+ * asked.
+ */
+export function useAppBrickSettingsSave(
+  app: Pick<App, "id" | "permissions" | "relayId">
+) {
+  const saved = useAfterAppSave(app)
+  return useMutation({
+    mutationFn: async ({
+      next,
+      settings,
+    }: {
+      next: SaveNext
+      settings: Readonly<Record<string, BrickInputValue>>
+    }) => {
+      const { config } = await updateAppBrickSettings({
+        data: { appId: app.id, relayId: app.relayId, settings },
+      })
+      const deployError = next === "deploy" ? await deployFailure(app) : null
+      return { config, deployError, next: deployError ? "stay" : next } as const
+    },
+    onSuccess: async ({ config, deployError, next }) => {
+      void saved.queryClient.invalidateQueries({
+        queryKey: queryKeys.apps.brickSettings(app.relayId, app.id),
+      })
+      await saved.after({
+        config: () => config,
+        mounts: false,
+        next,
+        quiet: deployError !== null,
+      })
+      if (deployError) {
+        showAppOperationError("Saved, but could not deploy", deployError)
+      }
+    },
+    onError: (error) => showAppOperationError("Could not save", error),
+  })
+}
+
 const deployAgain = (app: Pick<App, "id" | "relayId">) =>
   deployInstanceAgain({ id: app.id, kind: "app", relayId: app.relayId })
+
+// Why the deploy asked for after a save couldn't be, or null. A deploy that
+// fails leaves the change saved, so the dialog closes on what was saved
+// rather than offering a change made already.
+const deployFailure = (app: Pick<App, "id" | "relayId">) =>
+  recoverPromise(
+    () => deployAgain(app).then(() => null),
+    (error) => (error instanceof Error ? error : new Error(String(error)))
+  )
 
 // What every save of the app does once it's saved: what's cached follows
 // it, and a deploy asked for is followed as it happens.

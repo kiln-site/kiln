@@ -2,6 +2,7 @@ import { environmentEditsSchema } from "@/lib/shared-values"
 import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
+  brickInputValuesSchema,
   databaseIdSchema,
   relayIdSchema,
 } from "@workspace/contracts"
@@ -17,8 +18,10 @@ import { appRegistryLoginIdsSchema } from "@/lib/registry-logins"
 import {
   appConfigPatchSchema,
   authorizedAppFor,
+  changeAppBrickSettings,
   changeAppConfig,
   changeAppMounts,
+  getAppBrickSettingsHandler,
   getAppConfigHandler,
   getAppDirectoryHandler,
   getAppOwnerHandler,
@@ -147,6 +150,27 @@ export const updateAppMounts = createServerFn({ method: "POST" })
       user: await requireEligibleResourceUser(),
     })
   )
+
+const appBrickSettingsInputSchema = appInputSchema.extend({
+  settings: brickInputValuesSchema,
+})
+
+// The answers of its Brick the App can change, for those who may.
+export const getAppBrickSettings = createServerFn({ method: "GET" })
+  .validator(appInputSchema)
+  .handler(async ({ data }) =>
+    getAppBrickSettingsHandler(await requireEligibleResourceUser(), data)
+  )
+
+// Changes apply on its next deploy.
+export const updateAppBrickSettings = createServerFn({ method: "POST" })
+  .validator(appBrickSettingsInputSchema)
+  .handler(async ({ data }) => {
+    const { config } = await runOperationPromise(changeAppBrickSettings, data, {
+      user: await requireEligibleResourceUser(),
+    })
+    return { config }
+  })
 
 // Stops the App following its Brick: it stays as it is, every part of it
 // becomes its owner's to change, and it is offered no more of the Brick's

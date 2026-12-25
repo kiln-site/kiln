@@ -181,6 +181,7 @@ import { getTags } from "@/server/tags"
 import { getRepositoryKilnFile } from "@/server/kiln-file"
 import {
   getAppBricks,
+  getAppBrickSettings,
   getAppConfig,
   getAppDirectory,
   getAppOwner,
@@ -332,6 +333,9 @@ export const queryKeys = {
     all: ["apps"] as const,
     config: (relayId: string, appId: string) =>
       ["apps", relayId, appId, "config"] as const,
+    // Under its config, which it is read again with.
+    brickSettings: (relayId: string, appId: string) =>
+      ["apps", relayId, appId, "config", "brick-settings"] as const,
     directory: ["apps", "directory"] as const,
   },
   instanceGroups: {
@@ -889,6 +893,15 @@ export function appConfigQueryOptions(relayId: string, appId: string) {
   return queryOptions({
     queryKey: queryKeys.apps.config(relayId, appId),
     queryFn: () => getAppConfig({ data: { appId, relayId } }),
+    staleTime: 30_000,
+  })
+}
+
+/** The answers of its Brick an App can change while it follows it. */
+export function appBrickSettingsQueryOptions(relayId: string, appId: string) {
+  return queryOptions({
+    queryKey: queryKeys.apps.brickSettings(relayId, appId),
+    queryFn: () => getAppBrickSettings({ data: { appId, relayId } }),
     staleTime: 30_000,
   })
 }

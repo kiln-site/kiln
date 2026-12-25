@@ -30,6 +30,8 @@ import {
   relayFileRootId,
   relaySubject,
   aNoun,
+  brickInputRequired,
+  type BrickInput,
   instanceNouns,
   describeHealthCheck,
   relaySaveFileInputSchema,
@@ -100,9 +102,11 @@ import {
 } from "@/server/app-deployments.server"
 import {
   appConfigPatchSchema,
+  changeAppBrickSettings,
   changeAppConfig,
   changeAppMounts,
   changedAppEnvironment,
+  getAppBrickSettingsHandler,
   getAppConfigHandler,
 } from "@/server/app-access"
 import { createAppInputSchema } from "@/server/app-inputs.server"
@@ -1195,6 +1199,19 @@ const consoleResource = (
   }
 }
 
+const brickInputShown = (input: BrickInput) => ({
+  key: input.key,
+  label: input.label,
+  type: input.type,
+  required: brickInputRequired(input),
+  ...(input.default === undefined ? {} : { default: input.default }),
+  ...(input.options === undefined
+    ? {}
+    : { options: input.options.map(String) }),
+  ...(input.help === undefined ? {} : { help: input.help }),
+  ...(input.warning === undefined ? {} : { warning: input.warning }),
+})
+
 const bricks = HttpApiBuilder.group(CliApi, "bricks", (handlers) =>
   handlers.handle("list", ({ query }) =>
     person.pipe(
@@ -1208,16 +1225,7 @@ const bricks = HttpApiBuilder.group(CliApi, "bricks", (handlers) =>
           kind,
           name: brick.metadata.name,
           description: brick.metadata.summary,
-          inputs: inputs.map((input) => ({
-            key: input.key,
-            label: input.label,
-            type: input.type,
-            required: input.optional !== true,
-            ...(input.default === undefined ? {} : { default: input.default }),
-            ...(input.options === undefined
-              ? {}
-              : { options: input.options.map(String) }),
-          })),
+          inputs: inputs.map(brickInputShown),
         })),
       })),
       refusals
@@ -1466,6 +1474,23 @@ const appEnvironmentAnswer = ({
           })
         ),
       })
+
+const noBrick = (subject: string) =>
+  `${subject} has no install answers of an App's; only an App has them`
+
+// As its page's Configure shows them.
+const appBrickShown = (app: { appId: string; relayId: string }) =>
+  Effect.flatMap(person, (user) =>
+    promiseEffect(() => getAppBrickSettingsHandler(user, app))
+  ).pipe(
+    Effect.map((shown) => ({
+      ...shown,
+      settings: shown.settings.map(({ input, value }) => ({
+        ...brickInputShown(input),
+        ...(value === undefined ? {} : { value }),
+      })),
+    }))
+  )
 
 const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
   handlers
@@ -1755,6 +1780,19 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
           removed: changed?.removed ?? [],
           notSet: changed?.notSet ?? [],
         }
+      }).pipe(refusals)
+    )
+    .handle("brick", ({ params }) =>
+      anApp(params.id, noBrick).pipe(Effect.flatMap(appBrickShown), refusals)
+    )
+    .handle("configureBrick", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const app = yield* anApp(params.id, noBrick)
+        const { variables } = yield* operationFor(changeAppBrickSettings, {
+          ...app,
+          settings: payload.variables,
+        })
+        return { ...(yield* appBrickShown(app)), changed: variables > 0 }
       }).pipe(refusals)
     )
     // As its page's Follow does: the deployment that reads the file is

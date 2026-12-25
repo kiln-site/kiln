@@ -23,7 +23,13 @@ import {
   DialogTitle,
 } from "@workspace/ui/components/dialog"
 import { showToast } from "@workspace/ui/components/sonner"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
 
+import { AppBrickSettingsButton } from "@/components/app/app-brick-settings"
 import {
   AppDocumentDialog,
   AppSourceDialog,
@@ -98,8 +104,10 @@ export function AppProfile({
             {follows === undefined ? (
               <AppBrickConfigureButton app={app} />
             ) : (
-              // What it deploys is its Brick's to say while it follows one.
+              // What it deploys is its Brick's to say while it follows one,
+              // but for the answers the Brick leaves to it.
               <>
+                <AppBrickSettingsButton app={app} brick={follows} />
                 <AppRegistryLoginsButton app={app} />
                 <AppBrickDetachButton app={app} brick={follows} />
               </>
@@ -187,15 +195,20 @@ function AppBrickDetachButton({ app, brick }: { app: App; brick: string }) {
   })
   return (
     <>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        onClick={() => setConfirming(true)}
-      >
-        <Unlink />
-        Detach
-      </Button>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            aria-label={`Detach from ${brick}`}
+            type="button"
+            size="icon-sm"
+            variant="outline"
+            onClick={() => setConfirming(true)}
+          >
+            <Unlink />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">Detach from {brick}</TooltipContent>
+      </Tooltip>
       {confirming ? (
         <Dialog
           open

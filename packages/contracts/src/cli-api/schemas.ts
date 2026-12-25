@@ -1246,7 +1246,10 @@ const without = <const Keys extends ReadonlyArray<string>>(...keys: Keys) =>
     keys.map((key) => [key, Schema.optionalKey(Schema.Never)])
   ) as { readonly [Key in Keys[number]]: Schema.optionalKey<Schema.Never> }
 
-/** What creating from a Brick asks, as its page asks it. */
+/**
+ * What creating from a Brick asks, as its page asks it. `warning` is what
+ * to know before changing the answer once it is installed.
+ */
 export const CliBrickInput = Schema.Struct({
   key: Schema.String,
   label: Schema.String,
@@ -1256,6 +1259,8 @@ export const CliBrickInput = Schema.Struct({
     Schema.Union([Schema.String, Schema.Number, Schema.Boolean])
   ),
   options: Schema.optionalKey(Schema.Array(Schema.String)),
+  help: Schema.optionalKey(Schema.String),
+  warning: Schema.optionalKey(Schema.String),
 })
 
 /** A Brick the caller may create an instance of its kind from. */
@@ -1560,6 +1565,36 @@ export const CliAppEnvironmentRequest = Schema.Struct({
   ).check(Schema.isMaxLength(1_024)),
   unset: Schema.Array(CliAppVariableName).check(Schema.isMaxLength(1_024)),
 })
+
+/**
+ * An answer of its Brick an App can change. A sensitive one has no `value`:
+ * it is replaced unseen.
+ */
+export const CliAppBrickSetting = Schema.Struct({
+  ...CliBrickInput.fields,
+  value: Schema.optionalKey(
+    Schema.Union([Schema.String, Schema.Number, Schema.Boolean])
+  ),
+})
+
+/**
+ * The Brick an App follows, null for none, and the answers it can change;
+ * none while it is `behind` the Brick's newest revision. Only those who may
+ * configure the App are told them.
+ */
+export const CliAppBrick = Schema.Struct({
+  brick: Schema.NullOr(Schema.Struct({ name: Name })),
+  behind: Schema.Boolean,
+  settings: Schema.Array(CliAppBrickSetting),
+})
+
+export const CliAppBrickChanged = Schema.Struct({
+  ...CliAppBrick.fields,
+  // False when every answer already stood as it was given.
+  changed: Schema.Boolean,
+})
+
+export const CliAppBrickRequest = Schema.Struct({ variables: CliVariables })
 
 /**
  * Whether an App follows the Kiln file in its repository, where the file

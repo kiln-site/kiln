@@ -18,7 +18,11 @@ import {
   permissionRelayReach,
   sameHealthCheck,
 } from "@workspace/contracts"
-import type { AppConfig, AppEnvironmentChange } from "@workspace/contracts"
+import type {
+  AppConfig,
+  AppEnvironmentChange,
+  BrickInputValue,
+} from "@workspace/contracts"
 import { Effect } from "effect"
 import { z } from "zod"
 
@@ -82,7 +86,13 @@ import {
 } from "@/server/instance-owners.server"
 import { requiredRelay } from "@/server/managed-database-access"
 import { resourceOperation } from "@/server/resource-operation.server"
-import { exclusive, relayKey, resourceKey, shared } from "@/operations/lanes"
+import {
+  exclusive,
+  lockAs,
+  relayKey,
+  resourceKey,
+  shared,
+} from "@/operations/lanes"
 
 // Server-only helpers for app requests, kept apart from the server functions
 // in apps.ts so their server imports stay out of the client bundle. App
@@ -810,6 +820,52 @@ export const changeAppConfig = resourceOperation({
   summary: ({ summary }) => summary,
   // Variables named as they already stand save nothing, and change nothing.
   changed: ({ changed }) => changed,
+})
+
+/**
+ * The answers of its Brick the App can change, for those who may: they are
+ * part of its environment. A secret's is left out.
+ */
+export async function getAppBrickSettingsHandler(
+  user: AuthenticatedUser,
+  data: { appId: string; relayId: string }
+) {
+  const { app } = await authorizedAppFor(user, data, "app.manage")
+  const { readAppBrickSettings } =
+    await import("@/server/app-brick-settings.server")
+  return {
+    brick: app.brick ? { name: app.brick.name } : null,
+    ...(await readAppBrickSettings(app)),
+  }
+}
+
+// Changes answers of the Brick the App follows, from its page and the CLI
+// alike.
+export const changeAppBrickSettings = resourceOperation({
+  kind: "app",
+  id: (input: {
+    appId: string
+    relayId: string
+    settings: Readonly<Record<string, BrickInputValue>>
+  }) => input.appId,
+  name: "app.brick.configure",
+  lock: { part: "config" },
+  // An answer may be its group's, so it stays in the group it is in.
+  alsoLocks: (input) => [
+    lockAs(resourceKey("app", input.relayId, input.appId), { part: "group" }),
+  ],
+  doing: "Changing this App's Brick settings",
+  permission: () => "app.manage",
+  run: async (user, data, subject) => {
+    const { app, relay } = await authorizedAppFor(user, data, "app.manage")
+    const { saveAppBrickSettings } =
+      await import("@/server/app-brick-settings.server")
+    const saved = await saveAppBrickSettings(app, data.settings, subject)
+    publishAppChange(relay.id, false)
+    return saved
+  },
+  changed: ({ variables }) => variables > 0,
+  summary: ({ variables }) => ({ fields: [], variables }),
 })
 
 // What the App mounts, changed one mount at a time, from its page and the

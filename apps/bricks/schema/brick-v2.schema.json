@@ -259,6 +259,18 @@
               ],
               "additionalProperties": false
             }
+          },
+          "applies": {
+            "type": "string",
+            "enum": [
+              "init",
+              "redeploy"
+            ]
+          },
+          "warning": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 280
           }
         },
         "required": [

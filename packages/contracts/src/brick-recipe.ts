@@ -126,6 +126,14 @@ export const brickInputSchema = z.strictObject({
   /** `secret` only: Kiln makes a strong random value when none is given. */
   generate: z.boolean().optional(),
   suggest: z.array(brickSuggestRuleSchema).min(1).max(16).optional(),
+  /**
+   * When an App uses its answer: `init`, only when it is installed, as
+   * without it; or `redeploy`, each time it deploys, so its owner can change
+   * it later (`checkChangeable`).
+   */
+  applies: z.enum(["init", "redeploy"]).optional(),
+  /** What to know before changing its answer on an installed App. */
+  warning: z.string().min(1).max(280).optional(),
 })
 export type BrickInput = z.infer<typeof brickInputSchema>
 
@@ -767,6 +775,46 @@ function checkTemplates(
   }
 }
 
+/**
+ * An answer changes after install by giving its App its variables again, so
+ * `applies: redeploy` is only for one that is all of a variable, or of
+ * several, of one App. Anything else it filled would keep the old answer.
+ */
+function checkChangeable(
+  inputs: ReadonlyArray<BrickInput>,
+  apps: ReadonlyArray<{
+    connect?: unknown
+    deploy?: BrickDeploy | undefined
+    inputs?: unknown
+  }>,
+  issue: Issue
+): void {
+  inputs.forEach(({ applies, destination, key }, index) => {
+    if (applies !== "redeploy") return
+    const uses = (value: unknown): boolean =>
+      typeof value === "string"
+        ? brickTemplateReferences(value).includes(key)
+        : typeof value === "object" &&
+          value !== null &&
+          Object.values(value).some(uses)
+    const given = apps.filter(({ deploy }) => uses(deploy?.env))
+    const elsewhere = apps.some(
+      ({ connect, deploy, inputs: answers }) =>
+        uses([connect, answers, deploy?.ports]) ||
+        (deploy && "image" in deploy && uses(deploy.image)) ||
+        Object.values(deploy?.env ?? {}).some(
+          (template) => uses(template) && brickTemplateInput(template) !== key
+        )
+    )
+    if (destination || elsewhere || given.length !== 1) {
+      issue(
+        ["inputs", index, "applies"],
+        "Only an answer that is the whole of one App's variables can change after install"
+      )
+    }
+  })
+}
+
 function checkDeploy(
   kind: Exclude<BrickKind, "group">,
   deploy: BrickDeploy,
@@ -902,6 +950,13 @@ function checkRecipe(
 ): void {
   const issue: Issue = (path, message) =>
     context.addIssue({ code: "custom", message, path: [...path] })
+  checkChangeable(
+    recipe.inputs ?? [],
+    recipe.kind === "app"
+      ? [{ deploy: recipe.deploy }]
+      : Object.values(recipe.group?.members ?? {}),
+    issue
+  )
   if (recipe.kind !== "group") {
     if (recipe.group !== undefined) {
       issue(["group"], "Only a group has members")
@@ -1311,6 +1366,25 @@ export function brickInputs(
   recipe: Pick<BrickRecipe, "inputs">
 ): ReadonlyArray<BrickInput> {
   return recipe.inputs ?? []
+}
+
+/**
+ * The answers that can change once an App is installed from this Brick, or
+ * as this member of a group Brick, with the variables each one is.
+ */
+export function changeableBrickInputs(
+  recipe: Pick<BrickRecipe, "deploy" | "group" | "inputs">,
+  member?: string
+): Array<{ input: BrickInput; variables: Array<string> }> {
+  const made = member === undefined ? recipe : recipe.group?.members[member]
+  const env = made && "deploy" in made ? made.deploy?.env : undefined
+  return brickInputs(recipe).flatMap((input) => {
+    if (input.applies !== "redeploy") return []
+    const variables = Object.entries(env ?? {}).flatMap(([name, template]) =>
+      brickTemplateInput(template) === input.key ? [name] : []
+    )
+    return variables.length > 0 ? [{ input, variables }] : []
+  })
 }
 
 /** The game a game server Brick runs: its own name when it names none. */

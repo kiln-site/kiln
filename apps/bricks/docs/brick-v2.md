@@ -187,6 +187,44 @@ templates as `{{ key }}`. A recipe may have as many as it needs.
 | `sensitive` |          | Keeps what it holds out of what Kiln shows of a recipe. A secret always is. |
 | `generate`  | `secret` | Kiln makes a strong random value when none is given.                        |
 | `suggest`   |          | Defaults that follow another answer.                                        |
+| `applies`   | Apps     | `redeploy` lets its answer change after install; otherwise it is locked.    |
+| `warning`   | Apps     | What to know before changing its answer after install.                      |
+
+### Changing an answer after install
+
+An App's answers are locked once it is installed, unless its recipe says
+`applies: redeploy`. **Configure** on the App's Info page then offers that
+one, and a new answer reaches the App on its next deployment. The App keeps
+following its Brick, and updates keep the answer.
+
+```yaml
+inputs:
+  - key: keep_days
+    label: Days to keep
+    type: number
+    min: 1
+    default: 30
+    applies: redeploy
+    warning: Lowering it permanently deletes the data past the new limit.
+deploy:
+  env:
+    KEEP_DAYS: "{{ keep_days }}"
+```
+
+Only an answer that is the whole of one or more variables of a single App
+can be `redeploy`, as above. One that is part of a longer value, an image, a
+port, a `destination` or a connection, or that two members of a group use,
+can't. Use it for what the App reads each time it starts. Leave it out for
+what it reads once, such as the name of the account it makes on its first
+start, and for a secret that saved data depends on. A secret that is safe to
+replace, such as an access token, can have it: Kiln never shows the saved
+one.
+
+`applies: init` says the default, and `warning` is shown when someone changes
+the answer. A number has to be whole. An App has to be at its Brick's newest
+revision to change one.
+Kiln builds from before these fields refuse a recipe that has one, so it
+needs `metadata.minKilnVersion`.
 
 ### App storage
 
