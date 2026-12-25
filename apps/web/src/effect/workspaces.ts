@@ -425,8 +425,8 @@ export const managesAnyWorkspaceEffect = Effect.fn("workspaces.managesAny")(
 
 /**
  * Whether workspaces mean anything to someone: they're in one or invited to
- * it, or a plan lets people start their own. Settings → Workspaces is only
- * there once they do.
+ * it, or a plan lets people start their own. Kiln's Workspaces page is only
+ * in the sidebar once they do, or for whoever runs Kiln.
  */
 export const usesWorkspacesEffect = Effect.fn("workspaces.used")(function* (
   userId: string

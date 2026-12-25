@@ -1,10 +1,8 @@
 import * as React from "react"
-import { useSuspenseQuery } from "@tanstack/react-query"
 import { Link, Outlet } from "@tanstack/react-router"
 
 import { SectionNavigation } from "@/components/section-navigation"
-import { shownSettingsDestinations } from "@/lib/navigation-destinations"
-import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
+import { settingsDestinations } from "@/lib/navigation-destinations"
 
 export const SettingsShell = React.memo(function SettingsShell({
   children,
@@ -31,14 +29,10 @@ export function SettingsRouteOutlet() {
 }
 
 const SettingsNavigation = React.memo(function SettingsNavigation() {
-  const { data: sections } = useSuspenseQuery({
-    ...accessCapabilitiesQueryOptions(),
-    select: shownSettingsDestinations,
-  })
   return (
     <SectionNavigation
       label="Settings sections"
-      sections={sections}
+      sections={settingsDestinations}
       title="Settings"
       renderLink={(tab, props) => <Link to={tab.to} {...props} />}
     />

@@ -1,7 +1,9 @@
 import type { ReactNode } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { ExternalLink } from "lucide-react"
 
 import { Badge } from "@workspace/ui/components/badge"
+import { Button } from "@workspace/ui/components/button"
 import { Progress } from "@workspace/ui/components/progress"
 import {
   Select,
@@ -27,7 +29,7 @@ import {
   type WorkspaceView,
 } from "@/lib/workspaces"
 
-// What the workspace settings and the platform's workspaces share.
+// What someone's own workspaces and the list of every one share.
 
 /** A change to workspaces, with a toast for how it went. */
 export function useWorkspaceChange<Input = void, Output = unknown>(
@@ -142,6 +144,22 @@ const allowanceLimits = (
 export function allowanceDetail(allowance: WorkspaceAllowanceView) {
   const detail = limitsLabel(allowanceLimits(allowance))
   return detail === allowanceName(allowance) ? null : detail
+}
+
+/** Where an allowance a connector keeps is changed or cancelled. */
+export function ManageAllowance({
+  allowance: { manageUrl },
+}: {
+  allowance: WorkspaceAllowanceView
+}) {
+  return manageUrl ? (
+    <Button asChild size="xs" variant="ghost">
+      <a href={manageUrl} rel="noreferrer" target="_blank">
+        Manage
+        <ExternalLink />
+      </a>
+    </Button>
+  ) : null
 }
 
 /** How a backup counts towards a limit, which its stored size doesn't show. */

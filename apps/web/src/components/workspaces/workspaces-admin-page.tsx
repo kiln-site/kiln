@@ -15,6 +15,7 @@ import {
   allowanceName,
   usageLabel,
 } from "@/components/workspaces/workspace-parts"
+import { WorkspaceInvitations } from "@/components/workspaces/workspaces-page"
 import {
   createDataTableColumnHelper,
   dataTableColumnMeta,
@@ -182,7 +183,8 @@ export function WorkspacesAdminPage() {
       ? data?.workspaces.find(({ id }) => id === dialog.id)
       : undefined
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col px-3 pt-3 pb-3 sm:px-5 sm:pb-5">
+    <div className="flex min-h-0 w-full flex-1 flex-col gap-3 px-3 pt-3 pb-3 sm:px-5 sm:pb-5">
+      <WorkspaceInvitations />
       <DataTableWorkspace
         toolbar={
           <DataTableToolbar

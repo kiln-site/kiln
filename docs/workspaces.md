@@ -12,8 +12,12 @@ and limits on what it may use. Three questions stay apart:
 
 Every Relay is in exactly one workspace. The installation has one of its own,
 "Kiln", which holds what platform administrators add. It has no limits, and
-can't be locked or deleted. Settings → Workspaces is only there for people who
-are in one or invited to one, or once a plan lets people start their own
+can't be locked or deleted.
+
+Kiln → Workspaces lists every workspace for platform administrators, and only
+their own for anyone else, or for an administrator in personal view. It's in
+the sidebar for administrators outside personal view, for people who are in
+one or invited to one, and for everyone once a plan lets people start their own
 (`usesWorkspacesEffect`).
 
 A workspace has a 12-character ID from the same directory as
@@ -35,7 +39,7 @@ A role covers every Relay in the workspace, later ones too. It's worked out
 when access is read (`loadResourceGrantsEffect`), so there are no grants to
 keep in step.
 
-Someone invited is in it once they accept, in Settings → Workspaces. Their
+Someone invited is in it once they accept, in Kiln → Workspaces. Their
 invitation's link also sets up a new person's account, for seven days
 (`account-setup-links.ts`): emailed when Kiln can send email, and otherwise
 shown to whoever invited them, to pass on. Once someone else gave an account a
@@ -122,7 +126,7 @@ runs there keeps running.
 
 ## Plans
 
-A plan is a name for limits, kept in Platform admin → Workspaces. Changing one
+A plan is a name for limits, kept in Kiln → Workspaces. Changing one
 changes every workspace on it there and then. One plan can be marked as the
 one anyone can start a workspace on. Each person can start one, and can't start
 another when that plan changes. A workspace set up for them, or made for their
@@ -131,8 +135,8 @@ Relays, doesn't count.
 ## Connectors
 
 Hearth knows nothing of payments. A billing service, or any site of yours,
-sets workspaces up over HTTP with a provisioning token, made in Platform admin
-→ Workspaces. The token opens these routes and nothing else in Hearth:
+sets workspaces up over HTTP with a provisioning token, made in Kiln →
+Workspaces. The token opens these routes and nothing else in Hearth:
 
 | Request                                    | Does                                         |
 | ------------------------------------------ | -------------------------------------------- |

@@ -1,13 +1,7 @@
 import * as React from "react"
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
 import { getRouteApi, useRouteContext } from "@tanstack/react-router"
-import {
-  Building2,
-  ExternalLink,
-  LoaderCircle,
-  Plus,
-  Trash2,
-} from "lucide-react"
+import { Building2, LoaderCircle, Plus, Trash2 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -27,6 +21,7 @@ import {
 
 import { Field } from "@/components/network/fields"
 import { ConfirmDialog } from "@/components/network/network-page"
+import { PersonalViewNotice } from "@/components/personal-view-recovery"
 import { RedactedText } from "@/components/redacted-text"
 import { RenameButton } from "@/components/rename-dialog"
 import {
@@ -40,6 +35,7 @@ import {
 } from "@/components/workspaces/workspace-members"
 import {
   FormError,
+  ManageAllowance,
   WorkspaceStatusBadge,
   WorkspaceUsage,
   allowanceDetail,
@@ -62,44 +58,32 @@ import {
   startWorkspace,
 } from "@/server/workspaces"
 
-const workspacesRoute = getRouteApi("/_app/settings/workspaces")
+const workspacesRoute = getRouteApi("/_app/workspaces")
 
 /** The viewer's workspaces: what each uses, and who is in it. */
-export const WorkspaceSettingsPage = React.memo(
-  function WorkspaceSettingsPage() {
-    const {
-      data: { canCreate, invitations, workspaces },
-    } = useSuspenseQuery(myWorkspacesQueryOptions())
-    // Who may add Relays without being in one.
-    const { data: canAddRelays } = useQuery({
-      ...accessCapabilitiesQueryOptions(),
-      select: (capabilities) => capabilities.canAddRelays,
-    })
-    const [creating, setCreating] = React.useState(false)
-    // The invitation a link was for, which another account may hold. One
-    // that was here to answer isn't missing once it's declined.
-    const asked = workspacesRoute.useSearch({
-      select: ({ invitation }) => invitation,
-    })
-    const missing =
-      asked !== undefined &&
-      ![
-        ...invitations.map(({ workspaceId }) => workspaceId),
-        ...workspaces.map(({ id }) => id),
-      ].includes(asked)
-    const [cameWithout] = React.useState(missing)
-    const create = canCreate ? (
-      <Button size="sm" type="button" onClick={() => setCreating(true)}>
-        <Plus />
-        New workspace
-      </Button>
-    ) : null
-    return (
+export const WorkspacesPage = React.memo(function WorkspacesPage() {
+  const {
+    data: { canCreate, invitations, workspaces },
+  } = useSuspenseQuery(myWorkspacesQueryOptions())
+  // Who may add Relays without being in one.
+  const { data: canAddRelays } = useQuery({
+    ...accessCapabilitiesQueryOptions(),
+    select: (capabilities) => capabilities.canAddRelays,
+  })
+  const [creating, setCreating] = React.useState(false)
+  const create = canCreate ? (
+    <Button size="sm" type="button" onClick={() => setCreating(true)}>
+      <Plus />
+      New workspace
+    </Button>
+  ) : null
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
       <SettingsPage>
-        {missing && cameWithout ? <MissingInvitation /> : null}
-        {invitations.map((invitation) => (
-          <Invitation key={invitation.workspaceId} invitation={invitation} />
-        ))}
+        <PersonalViewNotice>
+          Personal view shows only workspaces you're in.
+        </PersonalViewNotice>
+        <WorkspaceInvitations />
         {workspaces.map((workspace) => (
           <WorkspacePanel key={workspace.id} workspace={workspace} />
         ))}
@@ -121,9 +105,36 @@ export const WorkspaceSettingsPage = React.memo(
           <StartWorkspaceDialog onClose={() => setCreating(false)} />
         ) : null}
       </SettingsPage>
-    )
-  }
-)
+    </div>
+  )
+})
+
+/** The viewer's invitations to answer, and what became of a link's. */
+export function WorkspaceInvitations() {
+  const {
+    data: { invitations, workspaces },
+  } = useSuspenseQuery(myWorkspacesQueryOptions())
+  // The invitation a link was for, which another account may hold. One that
+  // was here to answer isn't missing once it's declined.
+  const asked = workspacesRoute.useSearch({
+    select: ({ invitation }) => invitation,
+  })
+  const missing =
+    asked !== undefined &&
+    ![
+      ...invitations.map(({ workspaceId }) => workspaceId),
+      ...workspaces.map(({ id }) => id),
+    ].includes(asked)
+  const [cameWithout] = React.useState(missing)
+  return (
+    <>
+      {missing && cameWithout ? <MissingInvitation /> : null}
+      {invitations.map((invitation) => (
+        <Invitation key={invitation.workspaceId} invitation={invitation} />
+      ))}
+    </>
+  )
+}
 
 // Says nothing of whom it's for: whoever has the link may be anyone.
 function MissingInvitation() {
@@ -272,14 +283,7 @@ function Plans({ workspace }: { workspace: WorkspaceView }) {
           <span className="min-w-0 flex-1 truncate text-muted-foreground">
             {allowanceDetail(allowance)}
           </span>
-          {allowance.manageUrl ? (
-            <Button asChild size="xs" variant="ghost">
-              <a href={allowance.manageUrl} rel="noreferrer" target="_blank">
-                Manage
-                <ExternalLink />
-              </a>
-            </Button>
-          ) : null}
+          <ManageAllowance allowance={allowance} />
         </li>
       ))}
     </ul>

@@ -297,27 +297,12 @@ export const settingsDestinations = [
     to: "/settings/account",
   },
   {
-    icon: Building2,
-    keywords: ["settings", "team", "members", "plan", "limits"],
-    label: "Workspaces",
-    to: "/settings/workspaces",
-  },
-  {
     icon: CreditCard,
     keywords: ["settings", "plan", "subscription"],
     label: "Billing",
     to: "/settings/billing",
   },
 ] as const satisfies ReadonlyArray<NavigationDestination>
-
-/** Settings, without workspaces for someone they mean nothing to. */
-export function shownSettingsDestinations({
-  usesWorkspaces,
-}: Pick<NavigationAccessCapabilities, "usesWorkspaces">) {
-  return settingsDestinations.filter(
-    ({ to }) => usesWorkspaces || to !== "/settings/workspaces"
-  )
-}
 
 export type ServerDestinationId =
   "console" | "files" | "info" | "logs" | "network" | "startup" | "terminal"
@@ -773,6 +758,20 @@ export const homeDestinations = [
     keywords: ["home", "kiln", "dashboard"],
   },
   {
+    icon: Building2,
+    label: "Workspaces",
+    to: "/workspaces",
+    keywords: [
+      "team",
+      "members",
+      "plans",
+      "limits",
+      "quotas",
+      "provisioning",
+      "customers",
+    ],
+  },
+  {
     icon: HeartPulse,
     label: "Monitoring",
     to: "/monitoring",
@@ -790,8 +789,12 @@ export const homeDestinations = [
 export function accessibleHomeDestinations(
   capabilities: NavigationAccessCapabilities
 ) {
-  return homeDestinations.filter(
-    ({ to }) => to !== "/monitoring" || canAccessMonitoring(capabilities)
+  return homeDestinations.filter(({ to }) =>
+    to === "/monitoring"
+      ? canAccessMonitoring(capabilities)
+      : to !== "/workspaces" ||
+        capabilities.usesWorkspaces ||
+        capabilities.isPlatformAdmin
   )
 }
 
@@ -801,12 +804,6 @@ export const adminPages = [
     label: "Users",
     to: "/kiln/users",
     keywords: ["access", "invitations"],
-  },
-  {
-    icon: Building2,
-    label: "Workspaces",
-    to: "/kiln/workspaces",
-    keywords: ["plans", "limits", "quotas", "provisioning", "customers"],
   },
   {
     icon: ShieldAlert,

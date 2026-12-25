@@ -112,7 +112,7 @@ const welcome = (input: {
   Effect.sync(() => {
     // Names what it's for, so the page can say when it's for someone else.
     // Quoted, as the router reads an ID like 1234567890e1 as a number.
-    const path = `/settings/workspaces?invitation=%22${input.workspaceId}%22`
+    const path = `/workspaces?invitation=%22${input.workspaceId}%22`
     const url = input.setupToken
       ? setupUrl(input.setupToken, path)
       : new URL(path, kilnPublicUrl()).toString()

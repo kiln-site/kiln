@@ -1,5 +1,5 @@
 import * as React from "react"
-import { PersonalActivityNotice } from "@/components/personal-view-recovery"
+import { PersonalViewNotice } from "@/components/personal-view-recovery"
 import {
   focusManager,
   useInfiniteQuery,
@@ -247,7 +247,10 @@ export const ActivityPage = React.memo(function ActivityPage({
   )
   return (
     <div className="mx-auto flex h-full min-h-[34rem] w-full max-w-[90rem] flex-col px-3 pt-3 pb-3 sm:px-5 sm:pt-5 sm:pb-5">
-      <PersonalActivityNotice />
+      <PersonalViewNotice className="mb-3">
+        Personal view shows only activity on resources you own or have access
+        to.
+      </PersonalViewNotice>
       <ActivitySearchBridge
         filterStore={filterStore}
         searchStore={searchStore}

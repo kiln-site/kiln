@@ -74,7 +74,7 @@ WorkspaceInvitationEmail.PreviewProps = {
   inviterName: "Sam Rivera",
   newAccount: true,
   role: "operator",
-  url: "https://hearth.kiln.site/settings/workspaces",
+  url: "https://hearth.kiln.site/workspaces",
   workspaceName: "Rivera Games",
 } satisfies WorkspaceInvitationEmailProps
 

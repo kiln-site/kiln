@@ -45,6 +45,7 @@ import {
 } from "@/components/workspaces/workspace-members"
 import {
   FormError,
+  ManageAllowance,
   WorkspaceStatusBadge,
   WorkspaceUsage,
   allowanceDetail,
@@ -54,7 +55,7 @@ import {
   readEmail,
   useWorkspaceChange,
 } from "@/components/workspaces/workspace-parts"
-import { DeleteWorkspaceDialog } from "@/components/workspaces/workspace-settings-page"
+import { DeleteWorkspaceDialog } from "@/components/workspaces/workspaces-page"
 import { notALoginField } from "@/lib/not-a-login-field"
 import type {
   ProvisioningTokenView,
@@ -558,7 +559,12 @@ function Allowances({ workspace }: { workspace: WorkspaceView }) {
               {allowanceDetail(allowance)}
             </span>
             {allowance.managed ? (
-              <span className="text-muted-foreground">Kept by a connector</span>
+              <>
+                <span className="text-muted-foreground">
+                  Kept by a connector
+                </span>
+                <ManageAllowance allowance={allowance} />
+              </>
             ) : (
               <IconAction
                 label={`Remove ${allowanceName(allowance)}`}
