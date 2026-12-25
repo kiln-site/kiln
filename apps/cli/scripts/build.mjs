@@ -29,13 +29,15 @@ if (
 await rm(dist, { force: true, recursive: true })
 await mkdir(dist, { recursive: true })
 const outfile = join(dist, binaryName)
+const runtime = target === platform ? undefined : await fetchBun(target.name)
 run([
   process.execPath,
   "build",
   join(root, "src", "main.ts"),
   "--target",
-  // Bun downloads its own runtime of the same version for another platform.
-  target === platform ? "bun" : `bun-${target.name}`,
+  ...(runtime
+    ? [`bun-${target.name}`, "--compile-executable-path", runtime]
+    : ["bun"]),
   "--outfile",
   outfile,
   "--external",
@@ -50,6 +52,7 @@ run([
   `process.env.KILN_GIT_REPO=${JSON.stringify(gitRepository)}`,
   "--compile",
 ])
+if (runtime) await rm(runtime)
 
 if (targetOs === "darwin") {
   const entitlements = join(root, "entitlements.plist")
@@ -82,15 +85,57 @@ function run(command) {
   if (!result.success) process.exit(result.exitCode || 1)
 }
 
+/**
+ * Another platform's build of this Bun. Bun would download it by itself, but
+ * without a retry or a check; this is the package the lockfile pins.
+ */
+async function fetchBun(name) {
+  const bun = `bun-${name.replace("arm64", "aarch64")}`
+  const lockfile = await readFile(
+    join(repositoryRoot, "pnpm-lock.yaml"),
+    "utf8"
+  )
+  const integrity = lockfile
+    .split(
+      `'@oven/${bun}@${Bun.version}':\n    resolution: {integrity: sha512-`
+    )[1]
+    ?.split("}")[0]
+  if (!integrity)
+    throw new Error(`pnpm-lock.yaml doesn't pin ${bun}@${Bun.version}`)
+  return fetchExecutable(
+    `https://registry.npmjs.org/@oven/${bun}/-/${bun}-${Bun.version}.tgz`,
+    "sha512",
+    Buffer.from(integrity, "base64").toString("hex"),
+    "package/bin/bun"
+  )
+}
+
 /** Signs as `codesign` does, with a pinned release of an open-source port. */
 async function signOnLinux(executable, entitlements) {
   if (process.arch !== "x64")
     throw new Error("Signing for macOS on Linux needs an x64 machine")
-  const tag = "apple-codesign/0.29.0"
   const name = "apple-codesign-0.29.0-x86_64-unknown-linux-musl"
-  const sha256 =
-    "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002"
-  const archive = join(dist, "rcodesign.tar.gz")
+  const rcodesign = await fetchExecutable(
+    `https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/${name}.tar.gz`,
+    "sha256",
+    "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002",
+    `${name}/rcodesign`
+  )
+  run([
+    rcodesign,
+    "sign",
+    "--binary-identifier",
+    "kiln",
+    "--entitlements-xml-file",
+    entitlements,
+    executable,
+  ])
+  await rm(rcodesign)
+}
+
+/** Extracts one file of a checksummed archive into `dist`. */
+async function fetchExecutable(url, algorithm, checksum, member) {
+  const archive = join(dist, "download.tar.gz")
   run([
     "curl",
     "--fail",
@@ -102,31 +147,23 @@ async function signOnLinux(executable, entitlements) {
     "--retry-all-errors",
     "--output",
     archive,
-    `https://github.com/indygreg/apple-platform-rs/releases/download/${encodeURIComponent(tag)}/${name}.tar.gz`,
+    url,
   ])
-  const digest = createHash("sha256")
+  const digest = createHash(algorithm)
     .update(await readFile(archive))
     .digest("hex")
-  if (digest !== sha256)
-    throw new Error(`Unexpected rcodesign download: ${digest}`)
+  if (digest !== checksum)
+    throw new Error(`${url} has an unexpected checksum: ${digest}`)
+  const path = member.split("/")
   run([
     "tar",
     "-xzf",
     archive,
     "-C",
     dist,
-    "--strip-components=1",
-    `${name}/rcodesign`,
+    `--strip-components=${path.length - 1}`,
+    member,
   ])
-  const rcodesign = join(dist, "rcodesign")
-  run([
-    rcodesign,
-    "sign",
-    "--binary-identifier",
-    "kiln",
-    "--entitlements-xml-file",
-    entitlements,
-    executable,
-  ])
-  await Promise.all([rm(archive), rm(rcodesign)])
+  await rm(archive)
+  return join(dist, path.at(-1))
 }
