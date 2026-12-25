@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
@@ -17,14 +17,18 @@ import {
   insertWorkspace,
   installationWorkspaceId,
   lockWorkspaceRow,
+  memberIds,
   memberTable,
+  merged,
   planTable,
   selfServePlan,
   settleWorkspace,
   startedOwnWorkspace,
+  workspaceNameFor,
   workspaceRelayIds,
   workspaceTable,
   type AccessTouched,
+  type WorkspaceChange,
   type WorkspaceRow,
 } from "@/effect/workspaces"
 import { isPlatformAdmin } from "@/lib/access-control"
@@ -32,6 +36,7 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   hasCredentials,
   insertSetupToken,
+  setupTokenHash as tokenHash,
   type SetupProof,
 } from "@/lib/account-setup-links"
 import { databaseTable } from "@/lib/database-config"
@@ -48,18 +53,7 @@ import {
 // that holds the workspace, and answers whose access it touched, so that open
 // pages and Relays are told once it's saved.
 
-/** What a change to a workspace touched. */
-export interface WorkspaceChange extends AccessTouched {
-  /** Everyone in it, and whoever just left. */
-  readonly members: ReadonlyArray<string>
-}
-
 const untouched: AccessTouched = { people: [], relayIds: [] }
-
-const merged = (...touched: ReadonlyArray<AccessTouched>): AccessTouched => ({
-  people: [...new Set(touched.flatMap(({ people }) => people))],
-  relayIds: [...new Set(touched.flatMap(({ relayIds }) => relayIds))],
-})
 
 const inTransaction = <A, E, R>(
   name: string,
@@ -68,17 +62,6 @@ const inTransaction = <A, E, R>(
   Effect.flatMap(Effect.service(Database), (database) =>
     database.transaction(name, run).pipe(retryDeadlocks)
   )
-
-const memberIds = Effect.fnUntraced(function* (
-  tx: DatabaseTransaction,
-  id: string
-) {
-  const rows = yield* tx.queryRows<RowDataPacket & { user_id: string }>(
-    `SELECT user_id FROM ${memberTable()} WHERE workspace_id = ?`,
-    [id]
-  )
-  return rows.map((row) => row.user_id)
-})
 
 interface MemberRow extends RowDataPacket {
   invited_by: string | null
@@ -139,7 +122,7 @@ const manage = Effect.fnUntraced(function* (
   return { role, workspace }
 })
 
-/** Refuses to leave a workspace with nobody who owns it. */
+/** Refuses to leave a workspace with nobody who owns it and can sign in. */
 const keepAnOwner = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
   workspace: WorkspaceRow,
@@ -148,10 +131,13 @@ const keepAnOwner = Effect.fnUntraced(function* (
   // The installation's is run by whoever administers the platform.
   if (workspace.installation) return
   const others = yield* tx.queryRows(
-    `SELECT 1 FROM ${memberTable()}
-      WHERE workspace_id = ? AND role = 'owner' AND state = 'active'
-        AND user_id <> ? LIMIT 1`,
-    [workspace.id, leaving]
+    `SELECT 1 FROM ${memberTable()} member
+       JOIN ${databaseTable("user")} person ON person.id = member.user_id
+      WHERE member.workspace_id = ? AND member.role = 'owner'
+        AND member.state = 'active' AND member.user_id <> ?
+        AND (person.status <> 'disabled' OR person.statusExpiresAt <= ?)
+      LIMIT 1`,
+    [workspace.id, leaving, new Date(yield* Clock.currentTimeMillis)]
   )
   if (!others.length)
     return yield* new StateConflictError({
@@ -162,8 +148,7 @@ const keepAnOwner = Effect.fnUntraced(function* (
 /** The account at an address, made to be claimed when there's none. */
 const accountAt = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
-  email: string,
-  name?: string
+  email: string
 ) {
   const now = new Date(yield* Clock.currentTimeMillis)
   yield* tx.execute(
@@ -171,11 +156,15 @@ const accountAt = Effect.fnUntraced(function* (
        (id, email, name, emailVerified, role, status, statusChangedAt, createdAt, updatedAt)
      VALUES (?, ?, ?, FALSE, 'user', 'enabled', ?, ?, ?)
      ON DUPLICATE KEY UPDATE id = id`,
-    [randomUUID(), email, name ?? displayNameFromEmail(email), now, now, now]
+    [randomUUID(), email, displayNameFromEmail(email), now, now, now]
   )
   const [row] = yield* tx.queryRows<
     RowDataPacket & { id: string; name: string }
-  >(`SELECT id, name FROM ${databaseTable("user")} WHERE email = ?`, [email])
+  >(
+    `SELECT id, name FROM ${databaseTable("user")} WHERE email = ?
+      LOCK IN SHARE MODE`,
+    [email]
+  )
   if (!row) return yield* Effect.die("The account wasn't made")
   return row
 })
@@ -226,6 +215,7 @@ export const createWorkspaceEffect = Effect.fn("workspaces.create")(
             createdBy: actor.id,
             id,
             name: input.name,
+            origin: "provisioned",
             ownerId: owner.id,
           })
           return {
@@ -253,6 +243,7 @@ export const createWorkspaceEffect = Effect.fn("workspaces.create")(
           createdBy: actor.id,
           id,
           name: input.name,
+          origin: "started",
           ownerId: actor.id,
         })
         return { ...untouched, members: [actor.id], setupToken: null }
@@ -381,6 +372,82 @@ const dropMember = (tx: DatabaseTransaction, id: string, userId: string) =>
     [id, userId]
   )
 
+// Takes back an invitation. The links its sender made to set up that person's
+// account go with the last place they gave them.
+const dropInvitation = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  id: string,
+  userId: string,
+  invitedBy: string | null
+) {
+  yield* dropMember(tx, id, userId)
+  yield* tx.execute(
+    `UPDATE ${databaseTable("account_claim")} SET consumed_at = ?
+      WHERE user_id = ? AND created_by = ? AND consumed_at IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM ${memberTable()}
+           WHERE user_id = ? AND invited_by = ?
+        )`,
+    [
+      yield* Clock.currentTimeMillis,
+      userId,
+      invitedBy ?? "",
+      userId,
+      invitedBy ?? "",
+    ]
+  )
+})
+
+// Someone who may no longer invite people, or make them owners, doesn't leave
+// such invitations behind, which could let them back in under another
+// address. Someone who leaves by themselves does, as they may have invited
+// whoever takes over from them.
+const dropInvitationsFrom = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  id: string,
+  inviter: string,
+  which: "all" | "owners"
+) {
+  const invited = yield* tx.queryRows<RowDataPacket & { user_id: string }>(
+    `SELECT user_id FROM ${memberTable()}
+      WHERE workspace_id = ? AND invited_by = ? AND state = 'invited'
+        ${which === "owners" ? "AND role = 'owner'" : ""} FOR UPDATE`,
+    [id, inviter]
+  )
+  for (const { user_id } of invited)
+    yield* dropInvitation(tx, id, user_id, inviter)
+})
+
+/**
+ * Takes back the invitations someone sent as an administrator of the
+ * platform, which they no longer are, except where they may still send them.
+ */
+export const dropAdministratorInvitations = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  inviter: string
+) {
+  const sent = yield* tx.queryRows<
+    RowDataPacket & { user_id: string; workspace_id: string }
+  >(
+    `SELECT sent.workspace_id, sent.user_id FROM ${memberTable()} sent
+       LEFT JOIN ${memberTable()} own
+         ON own.workspace_id = sent.workspace_id AND own.user_id = ?
+        AND own.state = 'active'
+        AND (own.role = 'owner'
+             OR (own.role = 'administrator' AND sent.role <> 'owner'))
+      WHERE sent.invited_by = ? AND sent.state = 'invited'
+        AND own.user_id IS NULL
+      ORDER BY sent.workspace_id, sent.user_id`,
+    [inviter, inviter]
+  )
+  for (const { user_id, workspace_id } of sent) {
+    yield* lockWorkspaceRow(tx, workspace_id)
+    // They may have accepted it meanwhile.
+    if ((yield* memberRow(tx, workspace_id, user_id))?.state === "invited")
+      yield* dropInvitation(tx, workspace_id, user_id, inviter)
+  }
+})
+
 /**
  * Who takes over what someone leaving a workspace owned there: its
  * longest-standing other owner, or an administrator of the platform for the
@@ -444,6 +511,7 @@ const handOver = Effect.fnUntraced(function* (
   )
   if (!holding.some((rows) => rows.length)) return []
   const heir = yield* heirOf(tx, input.workspaceId, from)
+  if (input.everything) yield* detachApps(tx, from, relayIds)
   yield* Effect.forEach(
     owned,
     ([table, owner, relay, also]) =>
@@ -457,9 +525,36 @@ const handOver = Effect.fnUntraced(function* (
   return [heir]
 })
 
+// Apps passed on stop following their Kiln file, which its writers would
+// otherwise apply as the new owner, who turns it on again if they trust it.
+// They also stop reading the leaver's Personal variables, which nobody else
+// may.
+const detachApps = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  from: string,
+  relayIds: ReadonlyArray<string>
+) {
+  const on = `IN (${relayIds.map(() => "?").join(", ")})`
+  yield* tx.execute(
+    `DELETE link FROM ${databaseTable("value_link")} link
+       JOIN ${databaseTable("app")} app ON app.app_id = link.app_id
+       JOIN ${databaseTable("shared_variable")} source
+         ON source.id = link.source_id
+      WHERE app.owner_id = ? AND app.relay_id ${on}
+        AND source.scope_kind = 'personal' AND source.scope_id = ?`,
+    [from, ...relayIds, from]
+  )
+  yield* tx.execute(
+    `UPDATE ${databaseTable("app")} SET kiln_file = NULL
+      WHERE owner_id = ? AND relay_id ${on}`,
+    [from, ...relayIds]
+  )
+})
+
 /**
  * Changes what someone does in a workspace. Someone who no longer manages it
- * hands over the Relays they added, which they'd otherwise still hold whole.
+ * hands over the Relays they added, which they'd otherwise still hold whole,
+ * and takes back the invitations they sent.
  */
 export const changeMemberEffect = Effect.fn("workspaces.member.change")(
   (
@@ -482,6 +577,25 @@ export const changeMemberEffect = Effect.fn("workspaces.member.change")(
         const active = member.state === "active"
         if (active && member.role === "owner" && input.role !== "owner")
           yield* keepAnOwner(tx, workspace, input.userId)
+        // An owner's invitation is an owner's to send: whoever sent this one
+        // mustn't set up an account that owns this, with the link they hold.
+        if (
+          !active &&
+          input.role === "owner" &&
+          member.role !== "owner" &&
+          member.invited_by !== actor.id
+        ) {
+          if (!(yield* hasCredentials(tx, input.userId)))
+            return yield* new StateConflictError({
+              message:
+                "They haven't set up their account yet. Cancel this invitation and invite them as an owner instead.",
+            })
+          yield* tx.execute(
+            `UPDATE ${memberTable()} SET invited_by = ?
+              WHERE workspace_id = ? AND user_id = ?`,
+            [actor.id, id, input.userId]
+          )
+        }
         yield* tx.execute(
           `UPDATE ${memberTable()} SET role = ?
             WHERE workspace_id = ? AND user_id = ?`,
@@ -489,6 +603,13 @@ export const changeMemberEffect = Effect.fn("workspaces.member.change")(
         )
         const members = yield* memberIds(tx, id)
         if (!active) return { ...untouched, members }
+        if (input.role !== "owner")
+          yield* dropInvitationsFrom(
+            tx,
+            id,
+            input.userId,
+            managesWorkspace(input.role) ? "owners" : "all"
+          )
         const relayIds = yield* workspaceRelayIds(tx, id)
         const heirs = managesWorkspace(input.role)
           ? []
@@ -531,17 +652,12 @@ export const removeMemberEffect = Effect.fn("workspaces.member.remove")(
           })
         const members = yield* memberIds(tx, id)
         if (member.state === "invited") {
-          yield* dropMember(tx, id, userId)
-          // The link that came with it no longer sets up their account.
-          yield* tx.execute(
-            `UPDATE ${databaseTable("account_claim")} SET consumed_at = ?
-              WHERE user_id = ? AND created_by = ? AND consumed_at IS NULL`,
-            [yield* Clock.currentTimeMillis, userId, member.invited_by ?? ""]
-          )
+          yield* dropInvitation(tx, id, userId, member.invited_by)
           return { ...untouched, members }
         }
         if (member.role === "owner") yield* keepAnOwner(tx, workspace, userId)
         yield* dropMember(tx, id, userId)
+        if (!leaving) yield* dropInvitationsFrom(tx, id, userId, "all")
         const relayIds = yield* workspaceRelayIds(tx, id)
         if (!relayIds.length) return { ...untouched, members }
         const on = `relay_id IN (${relayIds.map(() => "?").join(", ")})`
@@ -558,6 +674,13 @@ export const removeMemberEffect = Effect.fn("workspaces.member.remove")(
               SET state = 'revoked', revision = revision + 1, updated_at = ?
             WHERE user_id = ? AND ${on} AND state <> 'revoked'`,
           [now, userId, ...relayIds]
+        )
+        // Their tunnels stay theirs, since those reach other Relays too, but
+        // no longer the gateways here (`requireGatewayPermission`).
+        yield* tx.execute(
+          `UPDATE ${databaseTable("tunnel_gateway")} SET owner_id = NULL
+            WHERE owner_id = ? AND ${on}`,
+          [userId, ...relayIds]
         )
         const heirs = yield* handOver(tx, {
           everything: true,
@@ -779,9 +902,6 @@ export const deletePlanEffect = Effect.fn("workspacePlans.delete")(
     )
 )
 
-const tokenHash = (token: string) =>
-  createHash("sha256").update(token).digest("hex")
-
 /** Makes a token for a connector, which is shown this once. */
 export const createProvisioningTokenEffect = Effect.fn(
   "provisioningTokens.create"
@@ -794,7 +914,7 @@ export const createProvisioningTokenEffect = Effect.fn(
        (id, name, token_hash, created_by, created_at) VALUES (?, ?, ?, ?, ?)`,
     [id, name, tokenHash(token), actorId, yield* Clock.currentTimeMillis]
   )
-  return { token }
+  return { id, token }
 })
 
 export const deleteProvisioningTokenEffect = Effect.fn(
@@ -847,8 +967,9 @@ export const provisionWorkspaceEffect = Effect.fn("workspaces.provision")(
   ) =>
     inTransaction("workspaces.provision", (tx) =>
       Effect.gen(function* () {
+        // Not held: a lock on what isn't there yet blocks others being made.
         const [known] = yield* tx.queryRows<WorkspaceRow>(
-          `SELECT * FROM ${workspaceTable()} WHERE external_ref = ? FOR UPDATE`,
+          `SELECT * FROM ${workspaceTable()} WHERE external_ref = ?`,
           [input.ref]
         )
         // Its people and name are its owner's to change from then on.
@@ -864,7 +985,8 @@ export const provisionWorkspaceEffect = Effect.fn("workspaces.provision")(
           createdBy: null,
           externalRef: input.ref,
           id,
-          name: input.name ?? `${owner.name.slice(0, 60)}'s workspace`,
+          name: input.name ?? workspaceNameFor(owner),
+          origin: "provisioned",
           ownerId: owner.id,
         })
         return { ...untouched, created: true, id, members: [owner.id] }
@@ -884,27 +1006,30 @@ export interface ProvisionedAllowance {
 /**
  * Makes an allowance what the connector says it is now: its plan, how many,
  * whether it still stands, and whose it is. Saying it again changes nothing,
- * so a connector may repeat itself, and a plan someone passes on moves to
- * their workspace.
+ * so a connector may repeat itself, even that one ended after its workspace
+ * or plan was deleted. A plan someone passes on moves to their workspace.
  */
 export const provisionAllowanceEffect = Effect.fn(
   "workspaces.allowance.provision"
 )((input: ProvisionedAllowance) =>
   inTransaction("workspaces.allowance.provision", (tx) =>
     Effect.gen(function* () {
-      const [plan] = yield* tx.queryRows<RowDataPacket & { id: string }>(
-        `SELECT id FROM ${planTable()} WHERE plan_key = ? LOCK IN SHARE MODE`,
-        [input.plan]
-      )
-      if (!plan)
-        return yield* new InvalidRequestError({
-          message: `There is no plan "${input.plan}".`,
-        })
       const [known] = yield* tx.queryRows<
         RowDataPacket & { workspace_id: string }
       >(`SELECT workspace_id FROM ${allowanceTable()} WHERE external_ref = ?`, [
         input.ref,
       ])
+      if (!known && input.status === "ended")
+        return { ...untouched, members: [] } satisfies WorkspaceChange
+      const [plan] = yield* tx.queryRows<RowDataPacket & { id: string }>(
+        `SELECT id FROM ${planTable()} WHERE plan_key = ? LOCK IN SHARE MODE`,
+        [input.plan]
+      )
+      if (!plan)
+        return yield* new ResourceNotFoundError({
+          message: `There is no plan "${input.plan}".`,
+          resource: "workspace-plan",
+        })
       const workspaceIds = [
         ...new Set([input.workspaceId, ...(known ? [known.workspace_id] : [])]),
       ].sort()

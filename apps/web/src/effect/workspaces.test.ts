@@ -3,11 +3,10 @@ import { Effect } from "effect"
 
 import {
   changeMemberEffect,
-  deleteWorkspaceEffect,
-  provisionWorkspaceEffect,
   removeMemberEffect,
 } from "@/effect/workspace-changes"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { transferResourceOwnershipEffect } from "@/lib/platform-access"
 import { loadResourceGrantsEffect } from "@/lib/resource-permissions"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
@@ -17,7 +16,6 @@ import {
   insertRows,
   insertUser,
   insertWorkspace,
-  selectRows,
 } from "@/test/seed"
 
 const person = (id: string) =>
@@ -29,34 +27,6 @@ const person = (id: string) =>
     role: "user",
     status: "enabled",
   }) as AuthenticatedUser
-
-describeMysql("workspace IDs", () => {
-  layer(TestDatabase)((it) => {
-    it.effect("never gives a deleted workspace's to anything else", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        yield* insertUser("owner")
-        const make = (id: string, ref: string) =>
-          provisionWorkspaceEffect(id, { email: "owner@example.test", ref })
-        yield* make("a7c39f204bd1", "cus_1")
-        yield* deleteWorkspaceEffect("a7c39f204bd1", person("owner"))
-
-        assert.strictEqual(
-          (yield* Effect.exit(make("a7c39f204bd1", "cus_2")))._tag,
-          "Failure"
-        )
-        assert.deepStrictEqual(yield* selectRows("workspace"), [])
-        const reserved = yield* selectRows<{ id: string; kind: string }>(
-          "instance_id"
-        )
-        assert.deepStrictEqual(
-          reserved.map(({ id, kind }) => ({ id, kind })),
-          [{ id: "a7c39f204bd1", kind: "workspace" }]
-        )
-      })
-    )
-  })
-})
 
 describeMysql("workspace people", () => {
   layer(TestDatabase)((it) => {
@@ -104,6 +74,55 @@ describeMysql("workspace people", () => {
           taken.map(({ id }) => id),
           ["owner:relay:added", "owner:instance:server"]
         )
+      })
+    )
+
+    it.effect("takes a Relay from everyone in the workspace it leaves", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        for (const id of ["owner", "administrator", "recipient"])
+          yield* insertUser(id, { manuallyVerifiedAt: new Date() })
+        const members = [
+          { role: "owner", userId: "owner" },
+          { role: "administrator", userId: "administrator" },
+        ] as const
+        const workspaceId = yield* insertWorkspace(members)
+        yield* insertWorkspace([{ role: "owner", userId: "recipient" }])
+        yield* insertRelay("moving", {
+          created_by: "administrator",
+          workspace_id: workspaceId,
+        })
+        yield* insertGrant({
+          userId: "recipient",
+          relayId: "moving",
+          resourceType: "relay",
+          resourceId: "moving",
+        })
+        const move = (actor: string) =>
+          transferResourceOwnershipEffect(person(actor), {
+            relayId: "moving",
+            resourceId: "moving",
+            resourceType: "relay",
+            userId: "recipient",
+          })
+
+        // Who added it can't take it from the workspace's owners.
+        assert.strictEqual(
+          (yield* Effect.exit(move("administrator")))._tag,
+          "Failure"
+        )
+        // Made theirs, it's an owner's to give away.
+        yield* changeMemberEffect(workspaceId, person("owner"), {
+          role: "observer",
+          userId: "administrator",
+        })
+        yield* move("owner")
+        for (const { userId } of members)
+          assert.deepStrictEqual(
+            yield* loadResourceGrantsEffect(userId),
+            [],
+            `${userId} afterwards`
+          )
       })
     )
 

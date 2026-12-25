@@ -21,16 +21,19 @@ import {
 
 import { Field } from "@/components/network/fields"
 import { ConfirmDialog } from "@/components/network/network-page"
+import { RedactedText } from "@/components/redacted-text"
 import { UserIdentity } from "@/components/user-identity"
 import { useCopyFeedback } from "@/components/workspace-header"
 import {
   FormError,
   RoleSelect,
+  readEmail,
   useWorkspaceChange,
 } from "@/components/workspaces/workspace-parts"
 import {
   managesWorkspace,
   workspaceRoleLabels,
+  workspaceRoles,
   type WorkspaceMemberView,
   type WorkspaceRole,
   type WorkspaceView,
@@ -101,10 +104,17 @@ const MemberRow = React.memo(function MemberRow({
   workspace: WorkspaceView
   onLeave: (member: WorkspaceMemberView) => void
 }) {
-  const change = useWorkspaceChange((role: WorkspaceRole) =>
-    changeWorkspaceMember({
-      data: { role, userId: member.userId, workspaceId: workspace.id },
-    })
+  // A role that can't simply be chosen back, so it's asked about first.
+  const [asking, setAsking] = React.useState<{
+    readonly handsOver: boolean
+    readonly role: WorkspaceRole
+  } | null>(null)
+  const change = useWorkspaceChange(
+    (role: WorkspaceRole) =>
+      changeWorkspaceMember({
+        data: { role, userId: member.userId, workspaceId: workspace.id },
+      }),
+    { onDone: () => setAsking(null), quiet: asking !== null }
   )
   const canChange =
     workspace.canManage && (member.role !== "owner" || workspace.canOwn)
@@ -114,16 +124,14 @@ const MemberRow = React.memo(function MemberRow({
     <li className="flex min-h-14 items-center gap-3 px-4 py-2">
       <UserIdentity
         className="flex-1"
-        email={invited ? null : member.email}
-        name={member.name}
+        // Someone invited is known only by their address, which stays hidden
+        // like anyone's, and has no picture to say whose it is.
+        email={invited ? member.name : member.email}
+        name={invited ? "Invited" : member.name}
         openable={false}
-        userId={member.userId}
+        userId={invited ? null : member.userId}
         accessory={
-          invited ? (
-            <span className="shrink-0 text-xs text-muted-foreground">
-              Invited
-            </span>
-          ) : self ? (
+          self ? (
             <span className="shrink-0 text-xs text-muted-foreground">You</span>
           ) : null
         }
@@ -134,7 +142,16 @@ const MemberRow = React.memo(function MemberRow({
           label={`Role of ${member.name}`}
           owners={workspace.canOwn}
           value={change.isPending ? change.variables : member.role}
-          onChange={(role) => change.mutate(role)}
+          onChange={(role) => {
+            const handsOver =
+              !invited &&
+              managesWorkspace(member.role) &&
+              !managesWorkspace(role)
+            const lower =
+              workspaceRoles.indexOf(role) > workspaceRoles.indexOf(member.role)
+            if (handsOver || (self && lower)) setAsking({ handsOver, role })
+            else change.mutate(role)
+          }}
         />
       ) : (
         <span className="text-xs text-muted-foreground">
@@ -159,6 +176,25 @@ const MemberRow = React.memo(function MemberRow({
           </TooltipTrigger>
           <TooltipContent>{remove}</TooltipContent>
         </Tooltip>
+      ) : null}
+      {asking ? (
+        <ConfirmDialog
+          action="Change role"
+          error={change.error?.message ?? null}
+          pending={change.isPending}
+          title={`Make ${self ? "yourself" : member.name} an ${workspaceRoleLabels[asking.role].toLowerCase()}?`}
+          onConfirm={() => change.mutate(asking.role)}
+          onOpenChange={(open) => {
+            if (open || change.isPending) return
+            change.reset()
+            setAsking(null)
+          }}
+        >
+          {asking.handsOver
+            ? `Relays ${self ? "you" : "they"} added here pass to another owner, and don't come back with the old role.`
+            : null}{" "}
+          {self ? "You may need someone else to change it back." : null}
+        </ConfirmDialog>
       ) : null}
     </li>
   )
@@ -192,7 +228,7 @@ function RemoveMemberDialog({
         self
           ? `Leave ${workspace.name}?`
           : invited
-            ? `Cancel the invitation for ${member.name}?`
+            ? "Cancel this invitation?"
             : `Remove ${member.name} from ${workspace.name}?`
       }
       onConfirm={() => remove.mutate()}
@@ -200,9 +236,14 @@ function RemoveMemberDialog({
         if (!open && !remove.isPending) onClose()
       }}
     >
-      {invited
-        ? "They can be invited again later."
-        : `${self ? "You" : "They"} lose access to everything on its Relays. What ${self ? "you own" : "they own"} there passes to another owner.`}
+      {invited ? (
+        <>
+          It's for <RedactedText label="email address" value={member.name} />.
+          They can be invited again later.
+        </>
+      ) : (
+        `${self ? "You" : "They"} lose access to everything on its Relays. What ${self ? "you own" : "they own"} there passes to another owner.`
+      )}
     </ConfirmDialog>
   )
 }
@@ -245,9 +286,9 @@ function InviteMemberDialog({
   const [email, setEmail] = React.useState("")
   const [role, setRole] = React.useState<WorkspaceRole>("operator")
   const invite = useWorkspaceChange(
-    () =>
+    async () =>
       inviteWorkspaceMember({
-        data: { email: email.trim(), role, workspaceId: workspace.id },
+        data: { email: readEmail(email), role, workspaceId: workspace.id },
       }),
     {
       onDone: ({ url }) => {

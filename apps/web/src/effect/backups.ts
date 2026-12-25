@@ -58,14 +58,21 @@ import {
   BackupLimitError,
   BackupStorageError,
   CredentialError,
+  StateConflictError,
 } from "@/effect/errors"
 import {
   backupDestinationRefusal,
   backupDestinationUse,
 } from "@/backups/destinations/use"
-import { requireBackupStorageRoom } from "@/effect/workspaces"
+import {
+  relayWorkspaceStatus,
+  requireBackupStorageRoom,
+} from "@/effect/workspaces"
 import { databaseTable } from "@/lib/database-config"
-import { betterAuthSecrets } from "@/lib/environment"
+import { grantsAllowBackup } from "@/lib/backup-target-permissions"
+import { developmentBypassUserId } from "@/lib/development-bypass"
+import { betterAuthSecrets, developmentBypassEnabled } from "@/lib/environment"
+import { loadResourceGrantsEffect } from "@/lib/resource-permissions"
 import {
   backupObjectKey,
   isSafeResticObjectPrefix,
@@ -661,9 +668,11 @@ const reserveBackupCreateIn = Effect.fnUntraced(function* (
       (storageId): storageId is string => storageId !== null
     )
   )
-  // The last backup of something being deleted is always kept.
+  // The last backup of something being deleted is always kept, and Kiln's
+  // own is no workspace's.
   if (
     input.reason !== "final_delete" &&
+    input.targetKind !== "platform" &&
     [...lockedStorage.values()].some(({ owner_user_id }) => !owner_user_id)
   )
     yield* requireBackupStorageRoom(
@@ -944,15 +953,51 @@ export const reserveResourceBackupEffect = Effect.fn("backups.reserveResource")(
     })
 )
 
+// Whether someone may still download a target's backups, as sending them to
+// a destination of their own takes. An account that's turned off for a while
+// keeps its schedules, since nothing says when it's back.
+const mayDownloadBackups = Effect.fnUntraced(function* (
+  transaction: DatabaseTransaction,
+  userId: string,
+  target: { id: string; kind: BackupTargetKind; relayId: string }
+) {
+  const [person] = yield* transaction.queryRows<
+    {
+      role: string | null
+      status: string
+      statusExpiresAt: Date | null
+    } & RowDataPacket
+  >(
+    `SELECT role, status, statusExpiresAt FROM ${databaseTable("user")}
+      WHERE id = ?`,
+    [userId]
+  )
+  if (!person) {
+    return userId === developmentBypassUserId && developmentBypassEnabled()
+  }
+  if (person.status === "disabled" && !person.statusExpiresAt) return false
+  if (person.role === "admin") return true
+  const grants = yield* loadResourceGrantsEffect(
+    userId,
+    target.relayId,
+    transaction
+  )
+  return grantsAllowBackup(grants, target, "backup.download")
+})
+
 /**
  * Whether one target's scheduled backup may run, decided as a manual
  * backup's reservation decides it: not while the target is being deleted,
  * not where backups are turned off for it (a quantity or size ceiling of
  * none), and only to a destination that's enabled, not being deleted, and
- * shared or the schedule owner's. The Relay runs scheduled backups on its
- * own, so Hearth decides this when it sends the schedule, and sends it again
- * when any of it changes (`invalidateScheduleDeploymentsEffect`). Also the most an
- * admitted one may write.
+ * shared or the schedule owner's, while they may download what it backs up.
+ * The Relay runs scheduled backups on its own, so Hearth decides this when it
+ * sends the schedule, and sends it again when any of it changes
+ * (`invalidateScheduleDeploymentsEffect`, and `oweChangedAccess` for the
+ * owner's access). Also the most an admitted one may write. Whether the
+ * Relay's workspace has room isn't decided here: that changes with every
+ * backup, so it's asked as a full one is taken
+ * (`reserveScheduledBucketBackupsEffect`).
  */
 export const scheduledBackupAdmissionEffect = Effect.fn(
   "backups.scheduledAdmission"
@@ -1018,6 +1063,18 @@ export const scheduledBackupAdmissionEffect = Effect.fn(
           ) {
             return refused(
               "its backup destination is someone else's personal one"
+            )
+          }
+          if (
+            storage.owner_user_id !== null &&
+            !(yield* mayDownloadBackups(transaction, storage.owner_user_id, {
+              id: input.targetId,
+              kind: input.targetKind,
+              relayId: input.relayId,
+            }))
+          ) {
+            return refused(
+              "its backup destination belongs to someone who can no longer download its backups"
             )
           }
           if (input.mode === "incremental") {
@@ -1342,6 +1399,21 @@ export const reserveScheduledBucketBackupsEffect = Effect.fn(
         const shared = input.backups.map(({ backupId }, index) =>
           held.has(backupId) ? null : (same[index] ?? null)
         )
+        // Only what this ask makes takes room, so one asked again for a run
+        // it already took isn't refused what it has.
+        if (
+          !storage.owner_user_id &&
+          input.backups.some(
+            ({ backupId, targetKind }, index) =>
+              targetKind !== "platform" && !held.has(backupId) && !shared[index]
+          )
+        ) {
+          yield* requireBackupStorageRoom(
+            transaction,
+            input.relayId,
+            "backup.reserveScheduled"
+          )
+        }
         const made: Array<string> = []
         for (const [index, backup] of input.backups.entries()) {
           if (shared[index]) continue
@@ -4857,6 +4929,8 @@ export const getBackupUsageEffect = Effect.fn("backups.getUsage")(function* (
 
 export const updateBackupExcludesEffect = Effect.fn("backups.updateExcludes")(
   function* (input: {
+    /** A platform administrator may, whatever the workspace's state. */
+    byAdmin: boolean
     exclude: ReadonlyArray<string>
     relayId: string
     targetId: string
@@ -4864,22 +4938,39 @@ export const updateBackupExcludesEffect = Effect.fn("backups.updateExcludes")(
   }) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
-    yield* database.execute(
-      "backup_excludes_update",
-      `INSERT INTO ${databaseTable("backup_policy")}
+    yield* database.transaction("backup_excludes_update", (transaction) =>
+      Effect.gen(function* () {
+        // A read-only workspace still backs up, but what every later backup
+        // takes is a change like any other.
+        if (
+          !input.byAdmin &&
+          (yield* relayWorkspaceStatus(
+            transaction.queryRows,
+            input.relayId
+          )) !== "active"
+        ) {
+          return yield* new StateConflictError({
+            message:
+              "This Relay's workspace is locked or read-only, so what its backups leave out can't change for now",
+          })
+        }
+        yield* transaction.execute(
+          `INSERT INTO ${databaseTable("backup_policy")}
         (relay_id, target_kind, target_id, exclude_patterns, created_at,
          updated_at)
        VALUES (?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE exclude_patterns = VALUES(exclude_patterns),
          updated_at = VALUES(updated_at)`,
-      [
-        input.relayId,
-        input.targetKind,
-        input.targetId,
-        JSON.stringify(input.exclude),
-        now,
-        now,
-      ]
+          [
+            input.relayId,
+            input.targetKind,
+            input.targetId,
+            JSON.stringify(input.exclude),
+            now,
+            now,
+          ]
+        )
+      })
     )
   }
 )

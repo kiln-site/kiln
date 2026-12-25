@@ -47,9 +47,14 @@ export const insertUser = (id: string, row: Row = {}) =>
     ...row,
   })
 
-export const insertRelay = (id: string, row: Row = {}) =>
-  insertRows("relay", {
+/** A Relay, in a workspace of nobody's unless `row` names one. */
+export const insertRelay = Effect.fnUntraced(function* (
+  id: string,
+  row: Row = {}
+) {
+  yield* insertRows("relay", {
     id,
+    workspace_id: row.workspace_id ?? (yield* insertWorkspace([])),
     name: id,
     hostname: `${id.toLowerCase()}.relay.test`,
     browser_origin: `https://${id.toLowerCase()}.relay.test`,
@@ -63,6 +68,7 @@ export const insertRelay = (id: string, row: Row = {}) =>
     updated_at: seededAt,
     ...row,
   })
+})
 
 /** A workspace without limits, with its members' roles and states. */
 export const insertWorkspace = Effect.fnUntraced(function* (

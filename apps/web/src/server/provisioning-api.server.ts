@@ -2,16 +2,13 @@ import { INSTANCE_ID_PATTERN } from "@workspace/contracts"
 import { Effect, Schema } from "effect"
 import { z } from "zod"
 
-import {
-  InvalidRequestError,
-  ResourceNotFoundError,
-  StateConflictError,
-} from "@/effect/errors"
+import { InvalidRequestError, ResourceNotFoundError } from "@/effect/errors"
 import { findProvisioningTokenEffect } from "@/effect/workspace-changes"
 import {
   provisionablePlansEffect,
   provisionedAllowanceEffect,
   provisionedWorkspaceEffect,
+  workspaceIdByRefEffect,
 } from "@/effect/workspaces"
 import { promiseEffect } from "@/effect/promise"
 import { readLimitedText } from "@/lib/request-body"
@@ -63,8 +60,10 @@ const answer = (body: unknown, status = 200, headers = {}) =>
     headers: { "Cache-Control": "no-store", ...headers },
     status,
   })
-const refuse = (status: number, message: string, headers = {}) =>
-  answer({ error: { message } }, status, headers)
+// Connectors go by the code, and whoever set one up by the message.
+const refuse = (status: number, code: string, message: string, headers = {}) =>
+  answer({ error: { code, message } }, status, headers)
+const noSuchRoute = () => refuse(404, "not_found", "Not found")
 
 const invalid = (message: string) => new InvalidRequestError({ message })
 
@@ -93,34 +92,54 @@ const bodyOf = Effect.fnUntraced(function* <A>(
   return yield* parsed(schema, value)
 })
 
-// Whoever set the connector up reads these, so they say what to change.
+const missingCodes: Record<string, string> = {
+  workspace: "workspace_not_found",
+  "workspace-allowance": "allowance_not_found",
+  "workspace-plan": "plan_not_found",
+}
+
 // Anything unexpected is logged and tells them nothing.
 const refusalFor = (error: unknown) => {
-  if (Schema.is(InvalidRequestError)(error)) return refuse(400, error.message)
-  if (Schema.is(ResourceNotFoundError)(error)) return refuse(404, error.message)
-  if (Schema.is(StateConflictError)(error)) return refuse(409, error.message)
+  if (Schema.is(InvalidRequestError)(error))
+    return refuse(400, "invalid_request", error.message)
+  if (Schema.is(ResourceNotFoundError)(error))
+    return refuse(
+      404,
+      missingCodes[error.resource] ?? "not_found",
+      error.message
+    )
   if (Schema.is(OperationBusyError)(error))
-    return refuse(503, error.message, { "Retry-After": "5" })
+    return refuse(503, "busy", error.message, { "Retry-After": "5" })
   return null
 }
 
-const system = { user: null } as const
+// A connector waits on its answer, so it's told Hearth is busy as a person
+// is, rather than waiting as Hearth's own work does.
+const connector = { initiator: "person", user: null } as const
 
 const route = Effect.fnUntraced(function* (request: Request) {
   const path = new URL(request.url).pathname.slice(basePath.length)
-  const [kind, name, ...rest] = path.split("/")
-  if (rest.length) return refuse(404, "Not found")
+  const [kind, encoded, ...rest] = path.split("/")
+  if (rest.length) return noSuchRoute()
+  // A colon arrives encoded from most clients.
+  const name = yield* Effect.try({
+    try: () => encoded && decodeURIComponent(encoded),
+    catch: () => invalid("The reference isn't encoded as a URL's part."),
+  })
   const { method } = request
   if (kind === "plans" && name === undefined && method === "GET")
     return answer({ plans: yield* provisionablePlansEffect() })
   if (name === undefined || (method !== "GET" && method !== "PUT"))
-    return refuse(404, "Not found")
+    return noSuchRoute()
   if (kind === "workspaces") {
+    const ref = yield* parsed(refSchema, name)
+    // By Hearth's ID too, for one the connector didn't make.
     if (method === "GET")
       return answer(
-        yield* provisionedWorkspaceEffect(yield* parsed(idSchema, name))
+        yield* provisionedWorkspaceEffect(
+          (yield* workspaceIdByRefEffect(ref)) ?? ref
+        )
       )
-    const ref = yield* parsed(refSchema, name)
     const body = yield* bodyOf(request, workspaceSchema)
     const { created, id } = yield* runOperation(
       provisionWorkspace,
@@ -129,7 +148,7 @@ const route = Effect.fnUntraced(function* (request: Request) {
         ref,
         ...(body.name === undefined ? {} : { name: body.name }),
       },
-      system
+      connector
     )
     return answer(yield* provisionedWorkspaceEffect(id), created ? 201 : 200)
   }
@@ -137,34 +156,35 @@ const route = Effect.fnUntraced(function* (request: Request) {
     const ref = yield* parsed(refSchema, name)
     if (method === "PUT") {
       const body = yield* bodyOf(request, allowanceSchema)
-      yield* runOperation(provisionAllowance, { ...body, ref }, system)
+      yield* runOperation(provisionAllowance, { ...body, ref }, connector)
+      // One that ended may be gone, with its workspace or plan.
+      if (body.status === "ended") return answer({ ...body, ref })
     }
     return answer(yield* provisionedAllowanceEffect(ref))
   }
-  return refuse(404, "Not found")
+  return noSuchRoute()
 })
 
 /** Answers a connector, once its token says it's one. */
-export const answerProvisioning = Effect.fn("Provisioning.request")(function* (
-  request: Request
-) {
-  const token = /^Bearer (kiln_prov_[\w-]{43})$/u.exec(
-    request.headers.get("authorization") ?? ""
-  )?.[1]
-  const known = token ? yield* findProvisioningTokenEffect(token) : null
-  if (!known)
-    return refuse(401, "This needs a provisioning token.", {
-      "WWW-Authenticate": "Bearer",
-    })
-  yield* Effect.annotateCurrentSpan({ "provisioning.token_id": known.id })
-  return yield* route(request).pipe(
-    Effect.catch((error) => {
-      const refusal = refusalFor(error)
-      return refusal
-        ? Effect.succeed(refusal)
-        : Effect.logError("A provisioning request failed", error).pipe(
-            Effect.as(refuse(500, "Something went wrong in Hearth."))
-          )
-    })
-  )
-})
+export const answerProvisioning = Effect.fn("Provisioning.request")(
+  function* (request: Request) {
+    const token = /^Bearer (kiln_prov_[\w-]{43})$/u.exec(
+      request.headers.get("authorization") ?? ""
+    )?.[1]
+    const known = token ? yield* findProvisioningTokenEffect(token) : null
+    if (!known)
+      return refuse(401, "unauthorized", "This needs a provisioning token.", {
+        "WWW-Authenticate": "Bearer",
+      })
+    yield* Effect.annotateCurrentSpan({ "provisioning.token_id": known.id })
+    return yield* route(request)
+  },
+  Effect.catch((error) => {
+    const refusal = refusalFor(error)
+    return refusal
+      ? Effect.succeed(refusal)
+      : Effect.logError("A provisioning request failed", error).pipe(
+          Effect.as(refuse(500, "internal", "Something went wrong in Hearth."))
+        )
+  })
+)

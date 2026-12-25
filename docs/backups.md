@@ -149,10 +149,10 @@ Two backups are the same when they take the same target, the same way (full or
 incremental, live or stopped) and to the same destinations. One is enough, so
 one waiting is shared rather than made twice:
 
-| The same backup is | Asked for by a person | Due on a schedule |
-| --- | --- | --- |
-| Waiting to start | Given that one | Waits for that one |
-| Running | Asked first: back up after it, or cancel it and start theirs | Waits for that one if it started once the step was due; otherwise takes its own after it |
+| The same backup is | Asked for by a person                                        | Due on a schedule                                                                        |
+| ------------------ | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| Waiting to start   | Given that one                                               | Waits for that one                                                                       |
+| Running            | Asked first: back up after it, or cancel it and start theirs | Waits for that one if it started once the step was due; otherwise takes its own after it |
 
 A different backup of the same target runs after the one running. Nothing
 marks a target as busy: it is while it has a create queued or running, so a
@@ -280,8 +280,8 @@ says what kind of storage it is (`kind`; `s3` is the only kind so far).
 An owner ID of `null` makes a destination platform-wide; otherwise only that
 user can select it (`backupDestinationUse` is the one rule for who may send
 a backup where). What a [workspace](workspaces.md#allowances) keeps on
-platform-wide ones can be limited. Destination removal is blocked while cataloged artifacts
-still depend on it.
+platform-wide ones can be limited; Kiln's own backups never count. Destination
+removal is blocked while cataloged artifacts still depend on it.
 
 A full backup can go to several destinations at once: its task writes the
 primary and copies it to each replica, and the catalog keeps every copy. An
@@ -570,11 +570,14 @@ deleted, not where its backups are turned off (a quantity or size ceiling of
 none), and only to a destination that's enabled, not being deleted, and
 shared or the schedule owner's. Scheduled backups run as the schedule's
 owner whoever last edited it, so saving a schedule refuses a personal
-destination that isn't its owner's. An admitted step carries its size ceiling
-and, for an incremental one, the repository it goes to; a refused one carries
-why, and the Relay records it as not run instead of running it. A
-destination Hearth can't use no longer fails the schedule's deploy, which
-left the Relay running what it had before.
+destination that isn't its owner's. A personal destination hands its owner what
+it's sent, so a backup goes there only while they hold `backup.download` on
+what it backs up, or run the platform: once they lose it, as when they're
+removed from the Relay's workspace or it's locked, those backups aren't run. An
+admitted step carries its size ceiling and, for an incremental one, the
+repository it goes to; a refused one carries why, and the Relay records it as
+not run instead of running it. A destination Hearth can't use no longer fails
+the schedule's deploy, which left the Relay running what it had before.
 
 A full backup to a bucket is Hearth's to take, since only Hearth holds the
 bucket's keys. The schedule tells the Relay that the step goes to a bucket
@@ -583,19 +586,22 @@ asks the Hearths connected to it (`schedule.backup.take`) to take what it
 backs up, naming the schedule, the step, the run, and each thing. Hearth
 reads the rest from its own schedule (`takeScheduledBucketBackups`): the
 step must be one it has for that Relay, each thing one the step backs up
-there, and admitted as it would be if the schedule were sent now. It then
-catalogs each backup, at the object key it chooses, and sends their tasks
-together, as it sends a manual run's, each with a signed upload. From there
-it is a manual backup in all but its reason: it is refreshed after a
-restart, restored and deleted the same way, and leaves out what the
-resource's exclude patterns say. Hearth answers with the IDs it gave each
-backup, and the Relay waits for those tasks. The IDs are keyed with
-Hearth's secret over the Relay, the run and what it backs up: the same on
-every ask of one run, so asking twice, as each target of a batch does,
-takes them once, and none a Relay can work out ahead of Hearth to take
-first. A batch's name is Hearth's too, from the same run and its members.
-(Rotating Hearth's secret mid-run gives a retry new IDs, so one run's
-backup can be taken twice then.)
+there, and admitted as it would be if the schedule were sent now. A backup to a
+shared destination also needs room in the Relay's
+[workspace](workspaces.md#allowances), as a manual one does: with none, the
+step fails and says so, and the next run asks again. Hearth isn't asked before
+an incremental one, so those [aren't refused](workspaces.md#known-limits).
+Hearth then catalogs each full backup, at the object key it chooses, and sends
+their tasks together, as it sends a manual run's, each with a signed upload.
+From there it is a manual backup in all but its reason: it is refreshed after a
+restart, restored and deleted the same way, and leaves out what the resource's
+exclude patterns say. Hearth answers with the IDs it gave each backup, and the
+Relay waits for those tasks. The IDs are keyed with Hearth's secret over the
+Relay, the run and what it backs up: the same on every ask of one run, so
+asking twice, as each target of a batch does, takes them once, and none a Relay
+can work out ahead of Hearth to take first. A batch's name is Hearth's too,
+from the same run and its members. (Rotating Hearth's secret mid-run gives a
+retry new IDs, so one run's backup can be taken twice then.)
 
 What this promises, for full backups, is that the bucket's secret key
 never reaches a Relay, and that a Relay can reach no object in a bucket
@@ -682,8 +688,11 @@ limits, a destination saved or marked for deletion, a deletion starting or
 stopping. The change marks the schedule unsent in its own transaction, so
 work after it that fails, like purging a deleted destination, can't lose the
 resend; it's sent right after, or by the ten-minute sweep if its Relay is
-away. Until it arrives, the Relay runs what it last had, so a change made
-while a Relay is unreachable takes effect when it's back.
+away. A schedule that backs up to someone's own destination is sent again by
+that sweep too, once its owner's access has changed since it last was, and
+once after Hearth restarts (`oweChangedAccess`). Until it arrives, the Relay
+runs what it last had, so a change made while a Relay is unreachable takes
+effect when it's back.
 
 What Hearth sends a Relay for a schedule can change without the schedule's
 revision changing, so each send also carries a generation, counted per

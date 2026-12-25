@@ -12,8 +12,8 @@ and limits on what it may use. Three questions stay apart:
 
 Every Relay is in exactly one workspace. The installation has one of its own,
 "Kiln", which holds what platform administrators add. It has no limits, and
-can't be locked or deleted. While it's the only one, and no plan lets people
-start their own, Kiln's pages don't mention workspaces outside Platform admin
+can't be locked or deleted. Settings → Workspaces is only there for people who
+are in one or invited to one, or once a plan lets people start their own
 (`usesWorkspacesEffect`).
 
 A workspace has a 12-character ID from the same directory as
@@ -38,18 +38,47 @@ keep in step.
 Someone invited is in it once they accept, in Settings → Workspaces. Their
 invitation's link also sets up a new person's account, for seven days
 (`account-setup-links.ts`): emailed when Kiln can send email, and otherwise
-shown to whoever invited them, to pass on. An account that already has a
-workspace can't be set up on another person's word, so inviting an address
-never gives anyone what was set up for its owner.
+shown to whoever invited them, to pass on. Once someone else gave an account a
+workspace, access or a platform role, or invited it to a workspace, only a
+platform administrator's own link or one emailed to its address sets it up. So
+inviting an address never gives anyone what others set up for its owner.
 
 Someone who leaves or is removed keeps nothing there. Access they were given
 on its Relays is revoked, and what they own on them passes to the
-longest-standing other owner. Someone who stops managing the workspace hands
-over the Relays they added, but keeps the rest. A workspace always has an
-owner.
+longest-standing other owner, or to a platform administrator when nobody else
+can sign in as one. Their Apps stop following a Kiln file and lose the leaver's
+Personal variables, which the new owner sets up again if they want them. An App
+that deploys on push still does, so take away push access to its repository
+too.
+
+Someone who stops managing the workspace hands over the Relays they added, but
+keeps the rest. An owner can't leave, be removed or stop being one unless
+another owner's account is enabled. If a platform administrator disables the
+last one, they make someone else an owner.
+
+Invitations to a workspace are cancelled when whoever sent them is removed or
+stops managing it, and invitations to own it when they stop being an owner.
+That goes for a platform administrator's too, once they aren't one.
+Someone who leaves by themselves keeps theirs open, so they can invite whoever
+takes over first. Access people gave others on its Relays stays until it's
+[revoked there](access-control.md#invitations).
 
 Changing a Relay's owner moves it to the new owner's workspace, unless they're
-already in the one it's in.
+already in the one it's in. Only an owner of the workspace it leaves, or a
+platform administrator, can move it out, and the new owner needs a workspace of
+their own with room for it. When a platform administrator moves one, room is
+made for it, unless that workspace is read-only or locked.
+
+Whoever manages the workspace can pair any of its Relays again, whoever added
+it, unless the workspace is read-only or locked.
+
+## Adding Relays
+
+A Relay Creator can always add one. When no workspace they own has room, a new
+one is made for them without a limit on Relays, unless one of theirs is
+locked. If they lose that role, it keeps the Relays it has and can't add more,
+until they have the role again (`followRelayCreator`). Anyone else needs a
+workspace with room that they own or administer.
 
 ## Allowances
 
@@ -63,10 +92,15 @@ allows nothing.
 | Relays         | Relays in the workspace                                            |
 | Backup storage | Its Relays' backups on destinations this Kiln provides to everyone |
 
+Each backup counts at its full size, as it does towards
+[retention limits](backups.md): thirty incremental backups of a 10 GB game
+server count as 300 GB, however little each added to the bucket.
+
 - **At its Relays**, it can't add another.
 - **Over its Relays**, as when a plan is cancelled, it's read-only. Everything
   keeps running, and people can still look, back up, download, and remove a
-  Relay. It's back to normal as soon as it's under its limit.
+  Relay. Pages of what's on its Relays say so. It's back to normal as soon as
+  it's back within its limit.
 - **At its backup storage**, new backups to this Kiln's destinations are
   refused. Backups to someone's own destination or a Relay's disk aren't
   limited, and the last backup of something being deleted is always kept.
@@ -82,7 +116,9 @@ runs there keeps running.
 
 A plan is a name for limits, kept in Platform admin → Workspaces. Changing one
 changes every workspace on it there and then. One plan can be marked as the
-one anyone can start a workspace on; each person can start one.
+one anyone can start a workspace on. Each person can start one, and can't start
+another when that plan changes. A workspace set up for them, or made for their
+Relays, doesn't count.
 
 ## Connectors
 
@@ -94,13 +130,15 @@ sets workspaces up over HTTP with a provisioning token, made in Platform admin
 | ------------------------------------------ | -------------------------------------------- |
 | `GET /api/provisioning/v1/plans`           | Lists plans and their keys                   |
 | `PUT /api/provisioning/v1/workspaces/:ref` | Makes a workspace for an email address, once |
-| `GET /api/provisioning/v1/workspaces/:id`  | A workspace's status, limits and use         |
+| `GET /api/provisioning/v1/workspaces/:ref` | A workspace's status, limits and use         |
 | `PUT /api/provisioning/v1/allowances/:ref` | Says what an allowance is now                |
 | `GET /api/provisioning/v1/allowances/:ref` | What it was last said to be                  |
 
 `:ref` is the connector's own name for something, such as a customer's or a
-subscription's ID. A connector says how things are now, not what happened, so
-it can repeat any request:
+subscription's ID. Every connector shares these names, so with more than one,
+start each one's with something of its own. A workspace the connector didn't
+make is also found by its ID. A connector says how things are now, not what
+happened, so it can repeat any request:
 
 ```sh
 curl -X PUT https://hearth.example.com/api/provisioning/v1/workspaces/cus_123 \
@@ -117,8 +155,19 @@ curl -X PUT https://hearth.example.com/api/provisioning/v1/allowances/sub_456 \
 
 `status` is `active` or `ended`, and an ended allowance gives nothing.
 `manageUrl` is where whoever runs the workspace changes or cancels it.
-Refusals are `{"error": {"message": …}}` with a 400, 401, 404 or 409. A 503
-says when to try again in `Retry-After`.
+
+A refusal is `{"error": {"code": …, "message": …}}`. The code stays the same
+between releases, and the message may not:
+
+| Status | Codes                                                                       |
+| ------ | --------------------------------------------------------------------------- |
+| 400    | `invalid_request`                                                           |
+| 401    | `unauthorized`                                                              |
+| 404    | `workspace_not_found`, `allowance_not_found`, `plan_not_found`, `not_found` |
+| 500    | `internal`                                                                  |
+| 503    | `busy`, with when to try again in `Retry-After`                             |
+
+Repeat a request that got a 500, a 503 or no answer.
 
 Provisioning a workspace doesn't email anyone. A new owner signs up in Hearth
 with the same address, which emails them a link to set up their account, so
@@ -126,6 +175,10 @@ Hearth needs email delivery for this.
 
 ## Known limits
 
+- Incremental backups on a schedule aren't refused once a workspace's backup
+  storage is full, since a Relay makes them without asking Hearth first. They
+  still count towards it, so full ones, and any made by hand, are refused until
+  there's room.
 - Backups of a Relay that was removed don't count towards backup storage.
 - Backups running at once can go a little over the limit together, since a
   backup's size isn't known until it's done.

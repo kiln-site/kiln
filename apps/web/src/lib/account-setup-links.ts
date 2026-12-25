@@ -4,8 +4,10 @@ import { Clock, Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
 import type { DatabaseTransaction } from "@/effect/database"
+import { isAccountEnabled, type AccountPolicy } from "@/lib/account-policy"
 import { databaseTable } from "@/lib/database-config"
-import { kilnPublicUrl } from "@/lib/environment"
+import { developmentBypassUserId } from "@/lib/development-bypass"
+import { developmentBypassEnabled, kilnPublicUrl } from "@/lib/environment"
 
 // Links that set up an account someone else made: once, for whoever holds
 // one, until it expires. `account-claims.ts` redeems them.
@@ -81,29 +83,45 @@ export const insertSetupToken = Effect.fnUntraced(function* (
 })
 
 /**
- * Refuses a link that only a person vouches for when the account already has
- * a workspace: one a connector or an administrator made for whoever reads
- * that mailbox. Anyone may invite an address, and holding their own link to
- * it mustn't give them what was set up for its owner.
+ * Refuses a link that only a person vouches for when someone else gave the
+ * account a workspace, invited it to one, or gave it access or a platform
+ * role, which is for whoever reads that mailbox. Anyone may invite an
+ * address, and holding their own link to it mustn't give them what others
+ * set up for its owner. A platform administrator may vouch for anyone.
  */
 export const requireTrustedSetup = Effect.fnUntraced(function* (
   transaction: DatabaseTransaction,
   input: { readonly userId: string; readonly vouchedBy: string | null }
 ) {
-  const [member] = yield* transaction.queryRows(
-    `SELECT 1 FROM ${databaseTable("workspace_member")}
-      WHERE user_id = ? AND state = 'active' LIMIT 1 LOCK IN SHARE MODE`,
-    [input.userId]
+  if (input.vouchedBy === developmentBypassUserId && developmentBypassEnabled())
+    return
+  // An access grant is only active before then when an administrator accepted
+  // it for them.
+  const [given] = yield* transaction.queryRows(
+    `SELECT 1 FROM ${databaseTable("user")} person
+       LEFT JOIN ${databaseTable("workspace_member")} member
+         ON member.user_id = person.id
+        AND (member.state = 'active' OR NOT (member.invited_by <=> ?))
+       LEFT JOIN ${databaseTable("access_grant")} held
+         ON held.user_id = person.id AND held.state = 'active'
+      WHERE person.id = ?
+        AND (person.role IN ('admin', 'relay_creator')
+             OR member.user_id IS NOT NULL OR held.user_id IS NOT NULL)
+      LIMIT 1 LOCK IN SHARE MODE`,
+    [input.vouchedBy, input.userId]
   )
-  if (!member) return
-  const [administrator] = yield* transaction.queryRows(
-    `SELECT 1 FROM ${databaseTable("user")} WHERE id = ? AND role = 'admin'`,
+  if (!given) return
+  const [administrator] = yield* transaction.queryRows<
+    RowDataPacket & AccountPolicy
+  >(
+    `SELECT status, statusExpiresAt FROM ${databaseTable("user")}
+      WHERE id = ? AND role = 'admin'`,
     [input.vouchedBy ?? ""]
   )
-  if (!administrator)
+  if (!administrator || !isAccountEnabled(administrator))
     return yield* Effect.fail(
       new Error(
-        "This account has a workspace, so set it up from the sign-in page instead: choose Claim an invited account."
+        "Someone else gave this account access too, so set it up from the sign-in page: choose Claim an invited account. If this Kiln can't send email, ask an administrator for a link."
       )
     )
 })

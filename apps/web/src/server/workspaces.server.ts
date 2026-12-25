@@ -24,9 +24,11 @@ import {
   renameWorkspaceEffect,
   savePlanEffect,
   type ProvisionedAllowance,
-  type WorkspaceChange,
 } from "@/effect/workspace-changes"
-import { workspaceIdByRefEffect } from "@/effect/workspaces"
+import {
+  workspaceIdByRefEffect,
+  type WorkspaceChange,
+} from "@/effect/workspaces"
 import { publishResourceAccessChange } from "@/lib/access-policy-mutations"
 import { setupUrl } from "@/lib/account-setup-links"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -60,27 +62,27 @@ const audited = (id: string) => ({ id, kind: "workspace" })
 const audit = ({ input }: { input: InWorkspace }) => audited(input.workspaceId)
 
 /** Tells open pages, and Relays, whose access and workspaces changed. */
-const announce = <A extends WorkspaceChange>(change: A) =>
-  Effect.sync(() => {
-    const { members, people, relayIds } = change
-    if (members.length)
-      publishRealtimeChange({
-        audience: { kind: "users", userIds: [...members] },
-        topics: ["workspaces"],
-        type: "hearth.invalidate",
-      })
-    publishDirectory()
-    if (people.length) void publishResourceAccessChange(people, relayIds)
-  })
+export const publishWorkspaceChange = (change: WorkspaceChange) => {
+  const { members, people, relayIds } = change
+  if (members.length)
+    publishRealtimeChange({
+      audience: { kind: "users", userIds: [...members] },
+      topics: ["workspaces"],
+      type: "hearth.invalidate",
+    })
+  publishWorkspaceDirectory()
+  if (people.length) void publishResourceAccessChange(people, relayIds)
+}
+const announce = (change: WorkspaceChange) =>
+  Effect.sync(() => publishWorkspaceChange(change))
 
-const publishDirectory = () =>
+/** Tells whoever runs Kiln that its workspaces changed. */
+const publishWorkspaceDirectory = () =>
   publishRealtimeChange({
     audience: { kind: "platform-admins" },
     topics: ["workspaces"],
     type: "hearth.invalidate",
   })
-
-const workspacesPath = "/settings/workspaces"
 
 /** How whoever holds a link to set up an account comes to be trusted. */
 const setupProof = () => (emailDeliveryConfig() ? "email" : "manual")
@@ -96,12 +98,16 @@ const welcome = (input: {
   /** Null for a workspace set up for them, which is theirs already. */
   readonly role: WorkspaceRole | null
   readonly setupToken: string | null
+  readonly workspaceId: string
   readonly workspaceName: string
 }) =>
   Effect.sync(() => {
+    // Names what it's for, so the page can say when it's for someone else.
+    // Quoted, as the router reads an ID like 1234567890e1 as a number.
+    const path = `/settings/workspaces?invitation=%22${input.workspaceId}%22`
     const url = input.setupToken
-      ? setupUrl(input.setupToken, workspacesPath)
-      : new URL(workspacesPath, kilnPublicUrl()).toString()
+      ? setupUrl(input.setupToken, path)
+      : new URL(path, kilnPublicUrl()).toString()
     if (!emailDeliveryConfig()) return { url }
     // Not waited on: it's theirs whether or not it arrives.
     forkAppEffect(
@@ -154,6 +160,7 @@ export const createWorkspace = operation<CreateWorkspace>()({
               operationId,
               role: null,
               setupToken,
+              workspaceId: id,
               workspaceName: input.name,
             })
           : Effect.succeed({ url: null })
@@ -209,6 +216,7 @@ export const inviteMember = operation<
           operationId,
           role: input.role,
           setupToken,
+          workspaceId: input.workspaceId,
           workspaceName,
         })
       )
@@ -318,7 +326,7 @@ export const deletePlan = operation<{ id: string }>()({
   locks: () => [exclusive(plansKey)],
   run: ({ input }) => deletePlanEffect(input.id),
   audit: ({ input }) => ({ id: input.id, kind: "workspace-plan" }),
-  publish: publishDirectory,
+  publish: publishWorkspaceDirectory,
 })
 
 const tokensKey = "provisioning-tokens"
@@ -334,7 +342,7 @@ export const createProvisioningToken = operation<{ name: string }>()({
   run: ({ context: { id, person }, input }) =>
     createProvisioningTokenEffect(id, person.id, input.name),
   audit: ({ context }) => ({ id: context.id, kind: "provisioning-token" }),
-  publish: publishDirectory,
+  publish: publishWorkspaceDirectory,
 })
 
 export const deleteProvisioningToken = operation<{ id: string }>()({
@@ -344,7 +352,7 @@ export const deleteProvisioningToken = operation<{ id: string }>()({
   locks: () => [exclusive(tokensKey)],
   run: ({ input }) => deleteProvisioningTokenEffect(input.id),
   audit: ({ input }) => ({ id: input.id, kind: "provisioning-token" }),
-  publish: publishDirectory,
+  publish: publishWorkspaceDirectory,
 })
 
 // What connectors ask for, already authenticated by their token

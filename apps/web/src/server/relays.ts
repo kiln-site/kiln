@@ -152,13 +152,16 @@ const pairRelay = operation<z.infer<typeof createRelaySchema>>()({
         const { previewPairingUri } = await import("@/lib/relay-registry")
         return previewPairingUri(input.pairingUri)
       })
-      if (preview.mode === "repair") {
-        yield* relayAdministration(person, preview.relayFingerprint)
+      if (preview.existingRelayId) {
+        yield* relayAdministration(person, preview.existingRelayId)
       } else {
         // Before the Relay is asked, which it would pair for nothing.
         yield* requireWorkspaceForRelay(person, input.workspaceId)
       }
-      return { relayId: preview.relayFingerprint, user: person }
+      return {
+        relayId: preview.existingRelayId ?? preview.relayFingerprint,
+        user: person,
+      }
     }),
   locks: ({ context }) => [exclusive(relayKey(context.relayId))],
   run: ({ context: { user }, input }) =>
@@ -415,8 +418,8 @@ export const previewRelayPairing = createServerFn({ method: "POST" })
     const { previewPairingUri } = await import("@/lib/relay-registry")
     await requireRelayCreationAccess()
     const preview = await previewPairingUri(data.pairingUri)
-    if (preview.mode === "repair") {
-      await requireRelayAdministrator(preview.relayFingerprint)
+    if (preview.existingRelayId) {
+      await requireRelayAdministrator(preview.existingRelayId)
     }
     return preview
   })

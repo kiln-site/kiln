@@ -7,6 +7,7 @@ import { Clock, Effect } from "effect"
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import {
   BackupStorageError,
+  PermissionDeniedError,
   ResourceNotFoundError,
   StateConflictError,
 } from "@/effect/errors"
@@ -122,21 +123,24 @@ const readRelayCounts = (
     [...ids]
   )
 
-// What's kept on destinations the platform provides. Kiln's own backups are
-// nobody's, and what's on someone's own destination costs the platform
-// nothing.
+// What's kept on destinations the platform provides, each backup at its full
+// size. Kiln's own backups are nobody's, and what's on someone's own
+// destination costs the platform nothing. A backup linked to another instance
+// is the same stored object, so it counts once.
 const readStoredBytes = (read: Read, ids: ReadonlyArray<string>) =>
   read<RowDataPacket & { amount: number | string; workspace_id: string }>(
-    `SELECT relay.workspace_id, SUM(artifact.bytes) AS amount
-       FROM ${databaseTable("relay")} relay
-       JOIN ${databaseTable("backup")} backup
-         ON backup.relay_id = relay.id AND backup.target_kind <> 'platform'
-       JOIN ${databaseTable("backup_artifact")} artifact
-         ON artifact.backup_id = backup.id AND artifact.status = 'available'
-       JOIN ${databaseTable("backup_storage")} storage
-         ON storage.id = artifact.storage_id AND storage.owner_user_id IS NULL
-      WHERE relay.workspace_id IN (${marks(ids)})
-      GROUP BY relay.workspace_id`,
+    `SELECT workspace_id, SUM(bytes) AS amount FROM (
+       SELECT DISTINCT relay.workspace_id, artifact.storage_id, artifact.bytes,
+              COALESCE(backup.linked_from_backup_id, backup.id) AS original_id
+         FROM ${databaseTable("relay")} relay
+         JOIN ${databaseTable("backup")} backup
+           ON backup.relay_id = relay.id AND backup.target_kind <> 'platform'
+         JOIN ${databaseTable("backup_artifact")} artifact
+           ON artifact.backup_id = backup.id AND artifact.status = 'available'
+         JOIN ${databaseTable("backup_storage")} storage
+           ON storage.id = artifact.storage_id AND storage.owner_user_id IS NULL
+        WHERE relay.workspace_id IN (${marks(ids)})
+     ) kept GROUP BY workspace_id`,
     [...ids]
   )
 
@@ -197,17 +201,35 @@ const refusalFor = (
 }
 
 /**
- * Refuses a workspace another Relay when it has no room for one. Holds the
- * workspace, so two added at once can't both take the last place.
+ * Why a workspace can't take another Relay from someone, or null when it can.
+ * Holds the workspace, so two added at once can't both take the last place,
+ * and nobody adds one to a workspace they're being taken out of.
  */
-export const requireRelayRoom = Effect.fnUntraced(function* (
+const refusalToAdd = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
-  id: string
+  id: string,
+  person: Pick<RelayAdder, "admin" | "id">
 ) {
   const row = yield* lockWorkspaceRow(tx, id)
+  const role = yield* activeRole(tx, id, person.id)
+  if (!managesWorkspace(role) && !(person.admin && row.installation))
+    return "You can't add Relays to that workspace."
   const { limit, used } = yield* relayRoom(tx, id)
-  const refusal = refusalFor(row.status, { relays: limit }, used)
-  if (refusal) return yield* new StateConflictError({ message: refusal })
+  return refusalFor(row.status, { relays: limit }, used)
+})
+
+// Someone's role in a workspace the transaction holds.
+const activeRole = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  id: string,
+  userId: string
+) {
+  const [member] = yield* tx.queryRows<RowDataPacket & { role: WorkspaceRole }>(
+    `SELECT role FROM ${memberTable()}
+      WHERE workspace_id = ? AND user_id = ? AND state = 'active' ${latest}`,
+    [id, userId]
+  )
+  return member?.role ?? null
 })
 
 /**
@@ -222,9 +244,18 @@ export const insertWorkspace = Effect.fnUntraced(function* (
     readonly externalRef?: string
     readonly id: string
     readonly name: string
+    /**
+     * How it came about: its creator started it on the plan anyone may, or
+     * needed one for their Relays, or it was set up for someone.
+     */
+    readonly origin: "provisioned" | "relay" | "started"
     readonly ownerId: string
     /** What it may use; left out, nothing until it's given an allowance. */
-    readonly allowance?: { readonly planId: string | null }
+    readonly allowance?: {
+      readonly planId: string | null
+      /** Without a plan: how many Relays, or no limit when left out. */
+      readonly relays?: number
+    }
   }
 ) {
   const now = yield* Clock.currentTimeMillis
@@ -235,9 +266,18 @@ export const insertWorkspace = Effect.fnUntraced(function* (
   )
   yield* tx.execute(
     `INSERT INTO ${workspaceTable()}
-       (id, name, status_changed_at, external_ref, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [input.id, input.name, now, input.externalRef ?? null, input.createdBy, now]
+       (id, name, status_changed_at, external_ref, origin, created_by,
+        created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      input.id,
+      input.name,
+      now,
+      input.externalRef ?? null,
+      input.origin,
+      input.createdBy,
+      now,
+    ]
   )
   yield* tx.execute(
     `INSERT INTO ${memberTable()}
@@ -248,18 +288,26 @@ export const insertWorkspace = Effect.fnUntraced(function* (
   if (input.allowance)
     yield* tx.execute(
       `INSERT INTO ${allowanceTable()}
-         (id, workspace_id, plan_id, created_at) VALUES (?, ?, ?, ?)`,
-      [randomUUID(), input.id, input.allowance.planId, now]
+         (id, workspace_id, plan_id, relays, created_at) VALUES (?, ?, ?, ?, ?)`,
+      [
+        randomUUID(),
+        input.id,
+        input.allowance.planId,
+        input.allowance.relays ?? null,
+        now,
+      ]
     )
 })
 
-export const workspaceNameFor = (person: { readonly name?: string | null }) =>
-  person.name?.trim()
-    ? `${person.name.trim().slice(0, 60)}'s workspace`
-    : "My workspace"
+export const workspaceNameFor = (person: { readonly name?: string | null }) => {
+  // By character, so an emoji isn't cut in half.
+  const name = [...(person.name?.trim() ?? "")].slice(0, 60).join("")
+  return name ? `${name}'s workspace` : "My workspace"
+}
 
 interface ManagedRow extends RowDataPacket {
   id: string
+  installation: number
   name: string
   role: WorkspaceRole | null
   status: WorkspaceStatus
@@ -273,7 +321,8 @@ const readManaged = (
   admin: boolean
 ) =>
   read<ManagedRow>(
-    `SELECT workspace.id, workspace.name, workspace.status, member.role
+    `SELECT workspace.id, workspace.name, workspace.installation,
+            workspace.status, member.role
        FROM ${workspaceTable()} workspace
        LEFT JOIN ${memberTable()} member
          ON member.workspace_id = workspace.id AND member.user_id = ?
@@ -285,20 +334,26 @@ const readManaged = (
     [user.id]
   )
 
+// A Relay Creator gets a workspace of their own once each they own is full,
+// but not to get round one that's locked.
+const mayMakeOwn = (owned: ReadonlyArray<Pick<ManagedRow, "status">>) =>
+  !owned.some(({ status }) => status === "locked")
+
 /** The workspaces someone may add a Relay to, and why one can't take any. */
 export const relayWorkspaceOptionsEffect = Effect.fn("workspaces.relayOptions")(
   function* (user: AuthenticatedUser) {
     const read = yield* reading("workspaces.relayOptions")
     const rows = yield* readManaged(read, user, isPlatformAdmin(user))
-    if (!rows.length) return [] as Array<RelayWorkspaceOption>
     const ids = rows.map(({ id }) => id)
-    const [allowances, counts] = yield* Effect.all(
-      [readAllowances(read, ids), readRelayCounts(read, ids)],
-      { concurrency: 2 }
-    )
+    const [allowances, counts] = ids.length
+      ? yield* Effect.all(
+          [readAllowances(read, ids), readRelayCounts(read, ids)],
+          { concurrency: 2 }
+        )
+      : [[], []]
     const allowed = byWorkspace(allowances)
     const used = byWorkspace(counts)
-    return rows.map((row): RelayWorkspaceOption => ({
+    const options = rows.map((row) => ({
       id: row.id,
       name: row.name,
       refusal: refusalFor(
@@ -306,7 +361,29 @@ export const relayWorkspaceOptionsEffect = Effect.fn("workspaces.relayOptions")(
         limitsOf(allowed.get(row.id) ?? []),
         Number(used.get(row.id)?.[0]?.amount ?? 0)
       ),
+      role: row.role,
+      status: row.status,
     }))
+    const owned = options.filter(({ role }) => role === "owner")
+    const makesOwn =
+      isRelayCreator(user) &&
+      owned.every(({ refusal }) => refusal !== null) &&
+      mayMakeOwn(owned)
+    const own: RelayWorkspaceOption = {
+      id: null,
+      name: "A new workspace of your own",
+      refusal: null,
+      status: "active",
+    }
+    return [
+      ...(makesOwn ? [own] : []),
+      ...options.map(({ id, name, refusal, status }) => ({
+        id,
+        name,
+        refusal,
+        status,
+      })),
+    ] satisfies Array<RelayWorkspaceOption>
   }
 )
 
@@ -321,8 +398,6 @@ export const requireWorkspaceForRelay = Effect.fn("workspaces.relayRoom")(
       ? options.filter(({ id }) => id === chosen)
       : options
     if (candidates.some(({ refusal }) => refusal === null)) return
-    // One is made for a Relay Creator who has none.
-    if (!chosen && isRelayCreator(user)) return
     return yield* new StateConflictError({
       message:
         candidates[0]?.refusal ?? "You need a workspace with room for a Relay.",
@@ -347,73 +422,198 @@ export const managesAnyWorkspaceEffect = Effect.fn("workspaces.managesAny")(
 )
 
 /**
- * Whether this Kiln has workspaces to speak of: any besides its own, or a
- * plan people may start one on. Until then its pages don't mention them.
+ * Whether workspaces mean anything to someone: they're in one or invited to
+ * it, or a plan lets people start their own. Settings → Workspaces is only
+ * there once they do.
  */
-export const usesWorkspacesEffect = Effect.fn("workspaces.used")(function* () {
+export const usesWorkspacesEffect = Effect.fn("workspaces.used")(function* (
+  userId: string
+) {
   const read = yield* reading("workspaces.used")
   const [row] = yield* read<RowDataPacket & { used: number }>(
-    `SELECT EXISTS (SELECT 1 FROM ${workspaceTable()} WHERE installation = 0)
-         OR EXISTS (SELECT 1 FROM ${planTable()} WHERE self_serve = 1) AS used`
+    `SELECT EXISTS (SELECT 1 FROM ${memberTable()} WHERE user_id = ?)
+         OR EXISTS (SELECT 1 FROM ${planTable()} WHERE self_serve = 1) AS used`,
+    [userId]
   )
   return Boolean(row?.used)
 })
 
+/** The Relays of workspaces that are read-only for being over their limit. */
+export const readOnlyRelayIdsEffect = Effect.fn("workspaces.readOnlyRelays")(
+  function* () {
+    const read = yield* reading("workspaces.readOnlyRelays")
+    const rows = yield* read<RowDataPacket & { id: string }>(
+      `SELECT relay.id FROM ${databaseTable("relay")} relay
+         JOIN ${workspaceTable()} workspace ON workspace.id = relay.workspace_id
+        WHERE workspace.status = 'read_only'`
+    )
+    return rows.map(({ id }) => id)
+  }
+)
+
 /** Who is adding a Relay, as pairing one keeps it. */
-export type RelayAdder = Pick<AuthenticatedUser, "id" | "name"> & {
+type RelayAdder = Pick<AuthenticatedUser, "id" | "name"> & {
   /** Administers the platform, so may use the installation's workspace. */
   readonly admin: boolean
   /** May add Relays without a workspace: one is made for them. */
   readonly creator: boolean
 }
 
-export const relayAdderOf = (user: AuthenticatedUser): RelayAdder => ({
-  admin: isPlatformAdmin(user),
-  creator: isRelayCreator(user),
-  id: user.id,
-  name: user.name,
-})
-
 /**
  * The workspace a Relay someone adds goes to, with room held for it: the one
- * they chose, or the first of theirs that has any. A Relay Creator without
- * one of their own gets one, without limits, as their role has none.
+ * they chose, or the first of theirs that has any. A Relay Creator with no
+ * room in one of their own gets one without limits, as their role has none.
  */
 export const workspaceForNewRelay = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
   person: RelayAdder,
-  chosen: string | null
+  chosen: string | null,
+  // Someone else's, which they're given: only a workspace of their own takes
+  // it. One an administrator hands them has a place made for it there, and
+  // for no more than it.
+  how: "added" | "given" | "handed" = "added"
 ) {
-  const managed = yield* readManaged(tx.queryRows, person, person.admin)
   if (chosen) {
-    if (!managed.some(({ id }) => id === chosen))
-      return yield* new ResourceNotFoundError({
-        message: "You can't add Relays to that workspace.",
-        resource: "workspace",
-      })
-    yield* requireRelayRoom(tx, chosen)
+    const refusal = yield* refusalToAdd(tx, chosen, person)
+    if (refusal) return yield* new StateConflictError({ message: refusal })
     return chosen
   }
-  if (person.creator && !managed.some(({ role }) => role === "owner")) {
+  const managed = yield* readManaged(tx.queryRows, person, person.admin)
+  const owned = managed.filter(({ role }) => role === "owner")
+  const shared = managed.filter(
+    ({ installation, role }) =>
+      role === "administrator" && !(person.admin && installation)
+  )
+  let refusal = "You need a workspace with room for a Relay."
+  const withRoom = Effect.fnUntraced(function* (
+    rows: ReadonlyArray<ManagedRow>
+  ) {
+    for (const { id } of rows) {
+      const problem = yield* refusalToAdd(tx, id, person)
+      if (!problem) return id
+      refusal = problem
+    }
+    return null
+  })
+  const theirs = yield* withRoom(managed.filter((row) => !shared.includes(row)))
+  if (theirs) return theirs
+  if (person.creator ? mayMakeOwn(owned) : how === "handed" && !owned.length) {
     const id = newInstanceId()
     yield* insertWorkspace(tx, {
-      allowance: { planId: null },
+      allowance: { planId: null, ...(person.creator ? {} : { relays: 1 }) },
       createdBy: person.id,
       id,
       name: workspaceNameFor(person),
+      origin: "relay",
       ownerId: person.id,
     })
     return id
   }
-  let refusal = "You need a workspace with room for a Relay."
-  for (const { id } of managed) {
-    const { status } = yield* lockWorkspaceRow(tx, id)
-    const { limit, used } = yield* relayRoom(tx, id)
-    const problem = refusalFor(status, { relays: limit }, used)
-    if (!problem) return id
-    refusal = problem
+  const full =
+    how === "handed" && owned.find(({ status }) => status === "active")
+  if (full) {
+    yield* giveRoom(tx, full.id, 1)
+    return full.id
   }
+  const others = how === "added" ? yield* withRoom(shared) : null
+  if (others) return others
   return yield* new StateConflictError({ message: refusal })
+})
+
+// Limits a workspace was given by hand.
+const byHand = "plan_id IS NULL AND external_ref IS NULL AND status = 'active'"
+
+// More Relays than a workspace may have, on the limits it was given by hand
+// if it has any.
+const giveRoom = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  id: string,
+  relays: number
+) {
+  const raised = yield* tx.execute(
+    `UPDATE ${allowanceTable()} SET relays = relays + ?
+      WHERE workspace_id = ? AND ${byHand} AND relays IS NOT NULL
+      ORDER BY created_at, id LIMIT 1`,
+    [relays, id]
+  )
+  if (raised.affectedRows) return
+  yield* tx.execute(
+    `INSERT INTO ${allowanceTable()}
+       (id, workspace_id, relays, backup_storage_bytes, created_at)
+     VALUES (?, ?, ?, 0, ?)`,
+    [randomUUID(), id, relays, yield* Clock.currentTimeMillis]
+  )
+})
+
+/**
+ * Has the workspace made for someone's Relays follow whether they're a Relay
+ * Creator: without a limit while they are, and with room for only what it
+ * has once they aren't, so that taking the role away stops them adding more.
+ */
+export const followRelayCreator = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  userId: string,
+  creator: boolean
+) {
+  const made = yield* tx.queryRows<RowDataPacket & { id: string }>(
+    `SELECT id FROM ${workspaceTable()}
+      WHERE created_by = ? AND origin = 'relay' ORDER BY id`,
+    [userId]
+  )
+  const members: Array<string> = []
+  const touched: Array<AccessTouched> = []
+  for (const { id } of made) {
+    yield* lockWorkspaceRow(tx, id)
+    // One they passed on isn't given more for what they are now.
+    if (creator && (yield* activeRole(tx, id, userId)) !== "owner") continue
+    if (creator)
+      yield* tx.execute(
+        `UPDATE ${allowanceTable()} SET relays = NULL
+          WHERE workspace_id = ? AND ${byHand}
+          ORDER BY created_at, id LIMIT 1`,
+        [id]
+      )
+    else {
+      const ended = yield* tx.execute(
+        `UPDATE ${allowanceTable()} SET relays = 0
+          WHERE workspace_id = ? AND ${byHand} AND relays IS NULL`,
+        [id]
+      )
+      const { limit, used } = yield* relayRoom(tx, id)
+      if (ended.affectedRows && limit !== null && used > limit)
+        yield* giveRoom(tx, id, used - limit)
+    }
+    touched.push(yield* settleWorkspace(tx, id))
+    members.push(...(yield* memberIds(tx, id)))
+  }
+  return { ...merged(...touched), members } satisfies WorkspaceChange
+})
+
+/**
+ * Refuses to pair a Relay Hearth has again for anyone but who added it, or
+ * runs the workspace it's in.
+ */
+export const requireMayPairAgain = Effect.fnUntraced(function* (
+  relayId: string,
+  userId: string,
+  tx?: DatabaseTransaction
+) {
+  const read = tx?.queryRows ?? (yield* reading("relays.mayPairAgain"))
+  const rows = yield* read(
+    `SELECT 1 FROM ${databaseTable("relay")} relay
+       LEFT JOIN ${memberTable()} member
+         ON member.workspace_id = relay.workspace_id AND member.user_id = ?
+        AND member.state = 'active'
+        AND member.role IN ('owner', 'administrator')
+      WHERE relay.id = ?
+        AND (relay.created_by = ? OR member.user_id IS NOT NULL)`,
+    [userId, relayId, userId]
+  )
+  if (!rows.length)
+    return yield* new PermissionDeniedError({
+      message:
+        "You can only pair a Relay again if you added it, or run its workspace.",
+    })
 })
 
 export const installationWorkspaceId = Effect.fnUntraced(function* (
@@ -431,10 +631,22 @@ export const workspaceRelayIds = Effect.fnUntraced(function* (
   id: string
 ) {
   const rows = yield* tx.queryRows<RowDataPacket & { id: string }>(
-    `SELECT id FROM ${databaseTable("relay")} WHERE workspace_id = ? ORDER BY id`,
+    `SELECT id FROM ${databaseTable("relay")}
+      WHERE workspace_id = ? ORDER BY id ${latest}`,
     [id]
   )
   return rows.map((row) => row.id)
+})
+
+export const memberIds = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  id: string
+) {
+  const rows = yield* tx.queryRows<RowDataPacket & { user_id: string }>(
+    `SELECT user_id FROM ${memberTable()} WHERE workspace_id = ?`,
+    [id]
+  )
+  return rows.map((row) => row.user_id)
 })
 
 /** Has Relays ask Hearth again what each of these people may do on them. */
@@ -470,15 +682,10 @@ const holdersOn = Effect.fnUntraced(function* (
      UNION SELECT created_by FROM ${databaseTable("relay")} WHERE id ${on}
      UNION SELECT owner_id FROM ${databaseTable("instance")} WHERE relay_id ${on}
      UNION SELECT owner_id FROM ${databaseTable("database")} WHERE relay_id ${on}
-     UNION SELECT owner_id FROM ${databaseTable("app")} WHERE relay_id ${on}`,
-    [
-      workspaceId,
-      ...relayIds,
-      ...relayIds,
-      ...relayIds,
-      ...relayIds,
-      ...relayIds,
-    ]
+     UNION SELECT owner_id FROM ${databaseTable("app")} WHERE relay_id ${on}
+     UNION SELECT owner_id FROM ${databaseTable("tunnel_gateway")}
+      WHERE relay_id ${on}`,
+    [workspaceId, ...Array.from({ length: 6 }, () => relayIds).flat()]
   )
   return rows.flatMap((row) => (row.user_id ? [row.user_id] : []))
 })
@@ -488,6 +695,19 @@ export interface AccessTouched {
   readonly people: ReadonlyArray<string>
   readonly relayIds: ReadonlyArray<string>
 }
+
+/** What a change to a workspace touched. */
+export interface WorkspaceChange extends AccessTouched {
+  /** Everyone in it, and whoever just left. */
+  readonly members: ReadonlyArray<string>
+}
+
+export const merged = (
+  ...touched: ReadonlyArray<AccessTouched>
+): AccessTouched => ({
+  people: [...new Set(touched.flatMap(({ people }) => people))],
+  relayIds: [...new Set(touched.flatMap(({ relayIds }) => relayIds))],
+})
 
 /**
  * Brings a workspace's status in line with what it uses, after anything that
@@ -521,47 +741,74 @@ export const settleWorkspace = Effect.fnUntraced(function* (
   return { people, relayIds } satisfies AccessTouched
 })
 
+const relayWorkspaceId = Effect.fnUntraced(function* (
+  read: Read,
+  relayId: string,
+  locking: typeof latest | "" = ""
+) {
+  const [relay] = yield* read<RowDataPacket & { workspace_id: string }>(
+    `SELECT workspace_id FROM ${databaseTable("relay")}
+      WHERE id = ? ${locking}`,
+    [relayId]
+  )
+  return relay?.workspace_id
+})
+
+/** The state of the workspace a Relay is in, which limits what's done on it. */
+export const relayWorkspaceStatus = Effect.fnUntraced(function* (
+  read: Read,
+  relayId: string
+) {
+  const [row] = yield* read<RowDataPacket & { status: WorkspaceStatus }>(
+    `SELECT workspace.status FROM ${databaseTable("relay")} relay
+       JOIN ${workspaceTable()} workspace ON workspace.id = relay.workspace_id
+      WHERE relay.id = ? ${latest}`,
+    [relayId]
+  )
+  return row?.status ?? "active"
+})
+
 /**
  * The workspace a Relay goes to with its new owner. It stays where it is
  * when they are in that workspace; otherwise it would leave its old owner,
- * and everyone else there, holding it. Room is held for it.
+ * and everyone else there, holding it. Room is held for it. It takes one of
+ * the workspace's owners to move it out, whoever added it.
  */
 export const workspaceForNewOwner = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
   input: {
-    readonly byAdmin: boolean
+    readonly actor: Pick<RelayAdder, "admin" | "id">
     readonly owner: RelayAdder
     readonly relayId: string
   }
 ) {
-  const [current] = yield* tx.queryRows<
-    RowDataPacket & { member: string | null; workspace_id: string | null }
-  >(
-    `SELECT relay.workspace_id, member.user_id AS member
-       FROM ${databaseTable("relay")} relay
-       LEFT JOIN ${memberTable()} member
-         ON member.workspace_id = relay.workspace_id AND member.user_id = ?
-        AND member.state = 'active'
-      WHERE relay.id = ?`,
-    [input.owner.id, input.relayId]
-  )
-  if (current?.member && current.workspace_id) return current.workspace_id
-  if (input.owner.admin && current?.workspace_id) {
-    // The installation's already, which administrators run.
-    const installation = yield* installationWorkspaceId(tx.queryRows)
-    if (current.workspace_id === installation) return installation
+  const { actor, owner } = input
+  const current = yield* relayWorkspaceId(tx.queryRows, input.relayId, latest)
+  if (current) {
+    const { installation } = yield* lockWorkspaceRow(tx, current)
+    // The installation's is also run by those who administer the platform.
+    if (
+      (owner.admin && installation) ||
+      (yield* activeRole(tx, current, owner.id))
+    )
+      return current
+    if (!actor.admin && (yield* activeRole(tx, current, actor.id)) !== "owner")
+      return yield* new StateConflictError({
+        message:
+          "Only an owner of this Relay's workspace can give it to someone outside it.",
+      })
   }
   return yield* workspaceForNewRelay(
     tx,
-    // An administrator handing someone a Relay gives them a place for it.
-    { ...input.owner, creator: input.owner.creator || input.byAdmin },
-    null
+    owner,
+    null,
+    actor.admin && !owner.admin ? "handed" : "given"
   ).pipe(
     Effect.catchTag("StateConflictError", () =>
       Effect.fail(
         new StateConflictError({
           message:
-            "The new owner needs a workspace with room for this Relay, or a place in the one it's in.",
+            "The new owner needs a workspace of their own with room for this Relay, or a place in the one it's in.",
         })
       )
     )
@@ -577,13 +824,9 @@ export const moveRelay = Effect.fnUntraced(function* (
   relayId: string,
   to: string
 ) {
-  const [relay] = yield* tx.queryRows<
-    RowDataPacket & { workspace_id: string | null }
-  >(`SELECT workspace_id FROM ${databaseTable("relay")} WHERE id = ?`, [
-    relayId,
-  ])
-  const from = relay?.workspace_id ?? null
-  if (from === to) return { people: [], relayIds: [] } satisfies AccessTouched
+  const from = yield* relayWorkspaceId(tx.queryRows, relayId, latest)
+  if (!from || from === to)
+    return { people: [], relayIds: [] } satisfies AccessTouched
   yield* tx.execute(
     `UPDATE ${databaseTable("relay")} SET workspace_id = ? WHERE id = ?`,
     [to, relayId]
@@ -591,14 +834,13 @@ export const moveRelay = Effect.fnUntraced(function* (
   // Whoever holds anything on it, in case either workspace limits it.
   const people = [
     ...(yield* holdersOn(tx, to, [relayId])),
-    ...(from ? yield* holdersOn(tx, from, [relayId]) : []),
+    ...(yield* holdersOn(tx, from, [relayId])),
   ]
   yield* advancePeople(tx, people, [relayId])
-  const settled = from ? yield* settleWorkspace(tx, from) : null
-  return {
-    people: [...new Set([...people, ...(settled?.people ?? [])])],
-    relayIds: [relayId, ...(settled?.relayIds ?? [])],
-  } satisfies AccessTouched
+  return merged(
+    { people, relayIds: [relayId] },
+    yield* settleWorkspace(tx, from)
+  )
 })
 
 /**
@@ -610,12 +852,7 @@ export const requireBackupStorageRoom = Effect.fnUntraced(function* (
   relayId: string,
   operation: string
 ) {
-  const [relay] = yield* tx.queryRows<
-    RowDataPacket & { workspace_id: string | null }
-  >(`SELECT workspace_id FROM ${databaseTable("relay")} WHERE id = ?`, [
-    relayId,
-  ])
-  const id = relay?.workspace_id
+  const id = yield* relayWorkspaceId(tx.queryRows, relayId)
   if (!id) return
   const { backupStorageBytes: limit } = limitsOf(
     yield* readAllowances(tx.queryRows, [id])
@@ -623,13 +860,16 @@ export const requireBackupStorageRoom = Effect.fnUntraced(function* (
   if (limit === null) return
   const [stored] = yield* readStoredBytes(tx.queryRows, [id])
   if (Number(stored?.amount ?? 0) < limit) return
+  // One that's read-only can't delete backups to make room.
+  const mayDelete =
+    (yield* relayWorkspaceStatus(tx.queryRows, relayId)) === "active"
   return yield* BackupStorageError.make({
     code: "workspace_storage_full",
     operation,
     reason:
       limit === 0
-        ? "This workspace's plan includes no backup storage. Back up to a destination of your own."
-        : "This workspace's backup storage is full. Delete a backup, add storage, or back up to a destination of your own.",
+        ? "This workspace has no backup storage on Kiln's destinations. Back up to a destination of your own."
+        : `This workspace's backup storage is full. ${mayDelete ? "Delete a backup, add storage" : "Add storage"}, or back up to a destination of your own.`,
   })
 })
 
@@ -730,17 +970,18 @@ export const selfServePlan = Effect.fnUntraced(function* (read: Read) {
   return plan?.id ?? null
 })
 
-/** Whether someone already has the one workspace they may start themselves. */
+/**
+ * Whether someone already has the one workspace they may start themselves,
+ * whichever plan it's on now. One made for their Relays, or set up for them,
+ * isn't it.
+ */
 export const startedOwnWorkspace = Effect.fnUntraced(function* (
   read: Read,
   userId: string
 ) {
   const rows = yield* read(
-    `SELECT 1 FROM ${workspaceTable()} workspace
-       JOIN ${allowanceTable()} allowance
-         ON allowance.workspace_id = workspace.id AND allowance.status = 'active'
-       JOIN ${planTable()} plan ON plan.id = allowance.plan_id AND plan.self_serve = 1
-      WHERE workspace.created_by = ? LIMIT 1`,
+    `SELECT 1 FROM ${workspaceTable()}
+      WHERE created_by = ? AND origin = 'started' LIMIT 1`,
     [userId]
   )
   return rows.length > 0

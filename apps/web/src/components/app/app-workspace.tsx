@@ -49,6 +49,7 @@ import {
   type ResourceWorkspaceQuery,
 } from "@/components/resource-workspace"
 import { WorkspaceFrame } from "@/components/workspace-frame"
+import { ReadOnlyRelayNotice } from "@/components/workspaces/read-only-relay-notice"
 import { WorkloadResourceMeters } from "@/components/workload-resource-meters"
 import { WorkspacePowerControls } from "@/components/workspace-power-controls"
 import { heldPowerActions, useInstancePower } from "@/lib/use-instance-power"
@@ -74,7 +75,14 @@ export const AppWorkspaceShell = React.memo(function AppWorkspaceShell({
   const workspace = useAppWorkspaceQuery(appId)
 
   return (
-    <WorkspaceFrame header={<AppWorkspaceHeader workspace={workspace} />}>
+    <WorkspaceFrame
+      header={<AppWorkspaceHeader workspace={workspace} />}
+      notice={
+        workspace.status === "found" ? (
+          <ReadOnlyRelayNotice relayId={workspace.value.app.relayId} />
+        ) : null
+      }
+    >
       <div data-slot="app-workspace-surface" className="contents">
         <ResourceWorkspaceBoundary
           context={AppWorkspaceContext}

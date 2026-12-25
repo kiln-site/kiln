@@ -91,7 +91,7 @@ export interface NavigationAccessCapabilities {
   canAdministerKiln: boolean
   isPlatformAdmin: boolean
   canAddRelays: boolean
-  /** Whether this Kiln has any workspace besides its own. */
+  /** Whether they're in a workspace, are invited to one or may start one. */
   usesWorkspaces: boolean
 }
 
@@ -310,7 +310,7 @@ export const settingsDestinations = [
   },
 ] as const satisfies ReadonlyArray<NavigationDestination>
 
-/** Settings, without workspaces while this Kiln has only its own. */
+/** Settings, without workspaces for someone they mean nothing to. */
 export function shownSettingsDestinations({
   usesWorkspaces,
 }: Pick<NavigationAccessCapabilities, "usesWorkspaces">) {
@@ -320,13 +320,7 @@ export function shownSettingsDestinations({
 }
 
 export type ServerDestinationId =
-  | "console"
-  | "files"
-  | "info"
-  | "logs"
-  | "network"
-  | "startup"
-  | "terminal"
+  "console" | "files" | "info" | "logs" | "network" | "startup" | "terminal"
 
 export interface ServerDestination extends NavigationDestination {
   id: ServerDestinationId
@@ -504,11 +498,7 @@ export function tunnelDestinationHref(
 }
 
 export type DatabaseDestinationId =
-  | "info"
-  | "logs"
-  | "network"
-  | "terminal"
-  | "viewer"
+  "info" | "logs" | "network" | "terminal" | "viewer"
 
 export interface DatabaseDestination extends NavigationDestination {
   // Engines the destination applies to; every engine when omitted.
@@ -700,13 +690,7 @@ export function appDestinationHref(
 }
 
 export type RelayDestinationId =
-  | "info"
-  | "connections"
-  | "terminal"
-  | "desktop"
-  | "volumes"
-  | "files"
-  | "logs"
+  "info" | "connections" | "terminal" | "desktop" | "volumes" | "files" | "logs"
 
 export interface RelayDestination extends NavigationDestination {
   id: RelayDestinationId

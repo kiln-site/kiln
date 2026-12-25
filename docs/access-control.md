@@ -68,8 +68,10 @@ accepts the invitation. Either link works:
   carries a separate share key for viewers with `access.invite` there.
   Whoever opens a shared link first sets up that email's Kiln account, with
   any other invitations waiting for it, so it's as sensitive as a password
-  setup link. It doesn't work for an account that already has a
-  [workspace](workspaces.md#people), unless an administrator made it.
+  setup link. It doesn't work once someone else gave the account a
+  [workspace](workspaces.md#people), access or a platform role, or invited it
+  to a workspace, unless it's the token link and a platform administrator made
+  the invitation.
 
 The link sets up the account once. Afterwards the account has a password and
 the link only leads to sign-in. A person whose account already has a password
@@ -83,6 +85,12 @@ issue one and share it by hand. Redeeming a claim sets the password and
 records email or manual verification, depending on which kind it was. Issuing
 a claim invalidates the account's earlier ones. Setting up the account either
 way spends any open claim. Redeeming a claim doesn't accept any invitation.
+
+Whoever runs a [workspace](workspaces.md#people) also makes such a link when
+they invite someone without a password or passkey. It lasts seven days.
+Another workspace's invitation leaves it alone, but issuing a claim, or
+cancelling the invitation, ends it.
+
 With public sign-up off, Better Auth's sign-up endpoint refuses new accounts,
 so invited people use their invitation or a claim instead.
 
@@ -290,7 +298,7 @@ Relay enforces the read-only action list itself.
 
 ## Ownership
 
-Each resource has exactly one owner. A Relay's owner is the person who paired
+Each resource has exactly one owner. A Relay's owner is the person who added
 it (`relay.created_by`). A game server's, database's, or App's owner is its
 creator (`owner_id`). A game server whose creator is unknown is owned
 provisionally by its Relay's owner, until the Relay's audit log names who
@@ -305,28 +313,40 @@ Relay's host, so those still take permissions on the Relay: `app.manage`,
 `instance.terminal`, and file permissions. Its power takes
 `instance.power.*` and deploying it `instance.deploy`, on the Relay too.
 A tunnel's owner is the owner of the network it came from, or whoever made
-it: they may do everything to it. Anyone else needs the `instance.*`
+it: they may do everything to it, on every Relay it reaches, whatever else they
+hold there. The Relay's [workspace](workspaces.md) limits that as it limits
+everyone: a locked one leaves them nothing on its Relays, a read-only one
+leaves only what it leaves others, and someone removed from it keeps the
+tunnel but not its gateways there. Anyone else needs the `instance.*`
 permission on the tunnel's Relay, as for an App: a tunnel can't be shared on
-its own yet (`requireTunnelPermission`). Reading it takes `instance.read`
+its own yet (`requireGatewayPermission`). Reading it takes `instance.read`
 there, which lists it on Infrastructure → Tunnels with what else they may
 do with it; changing its tailnet stays a platform administrator's.
 
 Only the owner or a platform administrator can transfer ownership, to an
-enabled, verified account that already has access there: an active grant on
-the Relay or the resource, ownership of the Relay, or the platform
-administrator role. Transfers other than an App's also take `access.manage`
-on the resource. The owner's own grant on a resource can't be edited until
-ownership moves. The Users page won't remove someone who still owns
-something. Removing a person revokes their grants, cancels their platform
-invitations, and drops their platform role; the account itself stays.
+enabled, verified account that already has access there: an active grant on the
+Relay or the resource, ownership of the Relay, a place in its
+[workspace](workspaces.md), or the platform administrator role. A Relay's new
+owner also needs to be in its workspace or have one of their own with room, and
+only an owner of the workspace may let it leave
+([People](workspaces.md#people)). Transfers other than an App's also take
+`access.manage` on the resource. Nothing on a read-only or locked workspace's
+Relays changes owner, except by a platform administrator. The owner's own grant
+on a resource can't be edited until ownership moves. The Users page won't
+remove someone who still owns something. Removing a person takes them out of
+their workspaces, revokes their grants, cancels their platform invitations, and
+drops their platform role; the account itself stays. It deletes a workspace
+only they are in that has no Relays and nothing a connector provides, and is
+refused while they are the only owner of any other.
 
 ## Platform roles
 
 Platform authority comes from the role, `admin` or `relay_creator`, shown as
 Kiln Admin and Relay Creator. No grant, collection, or preset carries it,
 and a resource's `all` never does. Relay creators can pair Relays and add
-Brick catalogs and custom Bricks. Their first Relay makes them a
-[workspace](workspaces.md) without limits. Anyone else pairs Relays by owning
+Brick catalogs and custom Bricks. When no workspace they own has room, a Relay
+makes them a [workspace](workspaces.md#adding-relays) without a limit on
+Relays, for as long as they have the role. Anyone else pairs Relays by owning
 or administering a workspace with room. Only platform administrators can manage
 accounts (status, verification, claims, platform roles, platform
 invitations), accept invitations for others, update Hearth, reach Kiln's own
@@ -383,6 +403,8 @@ game server or database removes its grants, presets, and open invitations.
   the matching schedule permission and each action's permission on every
   target, so a schedule with any target someone can't reach is hidden from
   them. Schedules keep running in the background whatever their creator's
-  current access, and nothing defines who controls a schedule whose targets
-  only some people can reach.
+  current access, except for backups to the creator's own destination, which
+  stop once they may no longer download what's backed up (see
+  [Scheduled backups](backups.md#scheduled-backups)). Nothing defines who
+  controls a schedule whose targets only some people can reach.
 - Custom presets can't be shared across resources, only copied.

@@ -96,6 +96,7 @@ import { roleLabel, stateLabel } from "@/lib/managed-user"
 import { canAccessActivity } from "@/lib/navigation-destinations"
 import { notificationResourceHref } from "@/lib/notification-links"
 import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
+import { workspaceRoleLabels } from "@/lib/workspaces"
 import { updateResourceAccess } from "@/server/resource-access"
 import {
   getUserProfile,
@@ -105,6 +106,7 @@ import {
   type UserActionAllowance,
   type UserProfile,
   type UserProfileResource,
+  type UserWorkspace,
 } from "@/server/users"
 
 type Nested = "access" | "status" | "remove" | "accept" | "signOut"
@@ -507,6 +509,7 @@ function AccountFacts({
         )}
       </Fact>
       <SignInFact profile={profile} />
+      <WorkspacesFact workspaces={profile.workspaces} />
       {actions.issueClaim === true ||
       actions.verify === true ||
       actions.signOut ? (
@@ -552,6 +555,27 @@ function Fact({
         {children}
       </dd>
     </div>
+  )
+}
+
+/** The workspaces they're in, whose Relays they reach, or invited to. */
+function WorkspacesFact({
+  workspaces,
+}: {
+  workspaces: ReadonlyArray<UserWorkspace>
+}) {
+  if (!workspaces.length) return null
+  const names = workspaces.map(
+    ({ name, role, state }) =>
+      `${name} (${state === "invited" ? "invited as " : ""}${workspaceRoleLabels[role].toLowerCase()})`
+  )
+  return (
+    <Fact
+      label={names.length === 1 ? "Workspace" : "Workspaces"}
+      title={names.join("\n")}
+    >
+      {names.join(", ")}
+    </Fact>
   )
 }
 
@@ -767,6 +791,7 @@ function SignOutButton({
 const holdLabel: Record<UserProfileResource["hold"], string> = {
   owner: "Owner",
   access: "Access",
+  workspace: "Workspace",
   invited: "Invited",
 }
 
@@ -774,12 +799,14 @@ const holdLabel: Record<UserProfileResource["hold"], string> = {
 const holdRank: Record<UserProfileResource["hold"], string> = {
   owner: "0",
   access: "1",
-  invited: "2",
+  workspace: "2",
+  invited: "3",
 }
 
 const holdTone: Record<UserProfileResource["hold"], string> = {
   owner: "border-primary/35 text-primary-ink",
   access: "text-muted-foreground",
+  workspace: "text-muted-foreground",
   invited: "border-amber-500/35 text-amber-700 dark:text-amber-300",
 }
 
@@ -843,7 +870,7 @@ function resourceTable(onRevoke: (resource: UserProfileResource) => void) {
             {holdLabel[row.original.hold]}
           </Badge>
         ),
-        meta: dataTableColumnMeta({ width: "6.5rem" }),
+        meta: dataTableColumnMeta({ width: "7.5rem" }),
       }),
       resourceColumns.display({
         id: "actions",
@@ -868,8 +895,9 @@ function resourceTable(onRevoke: (resource: UserProfileResource) => void) {
 
 /** What they own, reach, or are invited to, each linking to its page. */
 function InstancesTable({ profile }: { profile: UserProfile }) {
-  const { user, resources } = profile
+  const { user, resources, workspaces } = profile
   const admin = user.role === "admin"
+  const inWorkspace = workspaces.some(({ state }) => state === "active")
   const [searchStore] = useState(() => createDataTableSearchStore())
   const [revoking, setRevoking] = useState<UserProfileResource | null>(null)
   const definition = useMemo(() => resourceTable(setRevoking), [])
@@ -929,14 +957,18 @@ function InstancesTable({ profile }: { profile: UserProfile }) {
                   ? "No instances match your search"
                   : admin
                     ? "Owns nothing yet"
-                    : "No access yet"
+                    : inWorkspace
+                      ? "Nothing in their workspaces yet"
+                      : "No access yet"
               }
               description={
                 searchActive
                   ? null
                   : admin
                     ? "As a Kiln Admin, they still reach every instance."
-                    : "Manage access to invite them to a Relay, game server, or database."
+                    : inWorkspace
+                      ? "They reach every Relay added there, with their role."
+                      : "Manage access to invite them to a Relay, game server, or database."
               }
             />
           )}

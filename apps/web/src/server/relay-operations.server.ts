@@ -84,7 +84,8 @@ export const relayCreator = (user: AuthenticatedUser | null) =>
         may
           ? Effect.void
           : new PermissionDeniedError({
-              message: "You need a workspace of your own to add a Relay.",
+              message:
+                "Adding a Relay takes Relay Creator access, or a workspace you own or administer.",
             })
       )
     )

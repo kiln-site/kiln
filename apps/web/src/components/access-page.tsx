@@ -441,6 +441,11 @@ function ResourceAccessPanel({
                   ? "database"
                   : "Relay"}
               . Your remaining access follows your assignments.
+              {scope.resourceType === "relay" &&
+              transferTarget &&
+              !transferTarget.fromWorkspace
+                ? " Unless they're in this Relay's workspace, it moves to theirs, and everyone who has it through this one loses it and what runs on it."
+                : null}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

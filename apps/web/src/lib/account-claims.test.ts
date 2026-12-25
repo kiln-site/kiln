@@ -120,7 +120,7 @@ describeMysql("links that set up an account", () => {
         for (const [invitedBy, purpose, works] of [
           ["someone", "share", false],
           ["someone", "email", true],
-          ["admin", "share", true],
+          ["admin", "share", false],
         ] as const) {
           yield* seedInvitation({ invited_by: invitedBy })
           yield* insertUser("someone")

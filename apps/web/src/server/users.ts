@@ -36,6 +36,7 @@ export type {
   UserActionAllowance,
   UserProfile,
   UserProfileResource,
+  UserWorkspace,
 } from "@/server/users.server"
 interface UserRow extends RowDataPacket {
   id: string

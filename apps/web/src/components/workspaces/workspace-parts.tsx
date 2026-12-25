@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 
 import { Badge } from "@workspace/ui/components/badge"
@@ -12,9 +13,11 @@ import {
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { InfoHint } from "@/components/info-page"
 import { formatBytes } from "@/lib/format-bytes"
 import { queryKeys } from "@/lib/query-options"
 import {
+  emailSchema,
   workspaceRoleLabels,
   workspaceRoles,
   type WorkspaceAllowanceView,
@@ -55,6 +58,17 @@ export function useWorkspaceChange<Input = void, Output = unknown>(
       options.onDone?.(output)
     },
   })
+}
+
+/**
+ * An email as someone typed it, or why it can't be used in words for its
+ * form: a browser's own check takes one without a domain's ending.
+ */
+export function readEmail(value: string): string {
+  const email = emailSchema.safeParse(value.trim())
+  if (!email.success)
+    throw new Error("Enter a full email address, such as sam@example.com.")
+  return email.data
 }
 
 const statusLabels = {
@@ -98,15 +112,22 @@ export const limitsLabel = (limits: WorkspaceLimits) =>
     ? "No limits"
     : `${relaysLabel(limits.relays)}, ${storageLabel(limits.backupStorageBytes)}`
 
-export const allowanceName = ({ plan, quantity }: WorkspaceAllowanceView) =>
+export const allowanceName = ({
+  backupStorageBytes,
+  plan,
+  quantity,
+  relays,
+}: WorkspaceAllowanceView) =>
   plan === null
-    ? "Its own limits"
+    ? relays === null && backupStorageBytes === null
+      ? "No limits"
+      : "Its own limits"
     : quantity > 1
       ? `${plan} × ${quantity}`
       : plan
 
-/** What one allowance gives in all. */
-export const allowanceLimits = (
+// What one allowance gives in all.
+const allowanceLimits = (
   allowance: WorkspaceAllowanceView
 ): WorkspaceLimits => ({
   backupStorageBytes:
@@ -116,6 +137,16 @@ export const allowanceLimits = (
   relays:
     allowance.relays === null ? null : allowance.relays * allowance.quantity,
 })
+
+/** What an allowance gives, unless its name says so already. */
+export function allowanceDetail(allowance: WorkspaceAllowanceView) {
+  const detail = limitsLabel(allowanceLimits(allowance))
+  return detail === allowanceName(allowance) ? null : detail
+}
+
+/** How a backup counts towards a limit, which its stored size doesn't show. */
+export const backupsCountInFull =
+  "Each backup counts at its full size, incremental ones too."
 
 /** "2 of 5"; only what's used when nothing limits it; or that there's none. */
 export const usageLabel = (
@@ -131,11 +162,16 @@ export const usageLabel = (
 
 function UsageMeter({
   format,
+  full,
+  hint,
   label,
   limit,
   used,
 }: {
   format?: (value: number) => string
+  /** What being full means, where that isn't plain from the numbers. */
+  full?: string
+  hint?: ReactNode
   label: string
   limit: number | null
   used: number
@@ -143,15 +179,20 @@ function UsageMeter({
   const share =
     limit === null ? 0 : limit === 0 ? (used ? 100 : 0) : (used / limit) * 100
   return (
-    <div className="grid gap-1.5 px-4 py-3">
+    <div className="grid content-start gap-1.5 px-4 py-3">
       <div className="flex items-baseline justify-between gap-3 text-xs">
-        <span className="font-medium">{label}</span>
+        <span className="flex items-center gap-0.5 font-medium">
+          {label}
+          {/* No taller than the label, so both meters line up. */}
+          {hint ? <span className="-my-1">{hint}</span> : null}
+        </span>
         <span className="text-muted-foreground tabular-nums">
           {usageLabel(used, limit, format)}
           {limit === null ? " · no limit" : null}
         </span>
       </div>
       <Progress
+        aria-hidden={limit === null}
         aria-label={label}
         className={cn(
           limit === null && "opacity-0",
@@ -159,12 +200,15 @@ function UsageMeter({
         )}
         value={Math.min(100, share)}
       />
+      {full && limit !== null && used > 0 && used >= limit ? (
+        <p className="text-xs text-amber-200 light:text-amber-800">{full}</p>
+      ) : null}
     </div>
   )
 }
 
 export function WorkspaceUsage({
-  workspace: { limits, usage },
+  workspace: { limits, status, usage },
 }: {
   workspace: WorkspaceView
 }) {
@@ -173,6 +217,20 @@ export function WorkspaceUsage({
       <UsageMeter label="Relays" limit={limits.relays} used={usage.relays} />
       <UsageMeter
         format={formatBytes}
+        full={`It's full, so new backups to Kiln's destinations are refused.${
+          // A read-only one can't delete backups.
+          status === "active" ? " Delete some, or add storage." : ""
+        }`}
+        hint={
+          <InfoHint
+            align="start"
+            label="About Kiln backup storage"
+            title="Kiln backup storage"
+          >
+            What its Relays' backups take on destinations this Kiln provides to
+            everyone. {backupsCountInFull}
+          </InfoHint>
+        }
         label="Kiln backup storage"
         limit={limits.backupStorageBytes}
         used={usage.backupStorageBytes}

@@ -1299,7 +1299,10 @@ export const getResourceAccess = createServerFn({ method: "GET" })
       },
       permissions: supportedPermissions,
       supportedCapabilities,
-      canTransferOwnership: admin || owners[0]?.id === user.id,
+      // An owner in a read-only workspace keeps it for now.
+      canTransferOwnership:
+        admin ||
+        (owners[0]?.id === user.id && permissions.includes("access.manage")),
       owner: owners[0]?.id
         ? {
             id: owners[0].id,

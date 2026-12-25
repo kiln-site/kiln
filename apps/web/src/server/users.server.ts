@@ -10,6 +10,7 @@ import {
   type AccessGrantScope,
   type ResourceScope,
 } from "@/lib/resource-permissions"
+import type { WorkspaceRole } from "@/lib/workspaces"
 
 // The platform Users table and its Manage dialog. The server functions in
 // ./users authenticate, then hand the user here.
@@ -51,6 +52,8 @@ export interface ManagedUser {
     /** Of those, how many they own; ownership must be transferred first. */
     owned: number
     pending: number
+    /** Those they're in, whose Relays count above. */
+    workspaces: number
   }
 }
 
@@ -74,6 +77,7 @@ interface UserRow extends RowDataPacket {
   hasCredential: number
   lastActiveAt: Date | null
   invitedRole: "platform_admin" | "relay_creator" | null
+  workspaceCount: number
 }
 
 interface HoldingRow extends RowDataPacket {
@@ -95,6 +99,7 @@ const openInvitation = (alias: string) =>
 const hasCredential = `(EXISTS (SELECT 1 FROM ${databaseTable("account")} a WHERE a.userId = u.id)
   OR EXISTS (SELECT 1 FROM ${databaseTable("passkey")} p WHERE p.userId = u.id))`
 const lastActiveAt = `(SELECT MAX(se.updatedAt) FROM ${databaseTable("session")} se WHERE se.userId = u.id)`
+const workspaceCount = `(SELECT COUNT(*) FROM ${databaseTable("workspace_member")} m WHERE m.user_id = u.id AND m.state = 'active')`
 // A row someone was invited with and has nothing left: no sign-in, no role,
 // no open invitation, no access, and nothing they own. Removing a pending
 // person leaves only this, so it isn't listed.
@@ -122,7 +127,7 @@ export async function listManagedUsersHandler(
     values.push(search, search)
   }
   const [rows] = await databasePool.query<Array<UserRow>>(
-    `SELECT u.*, ${hasCredential} AS hasCredential, ${lastActiveAt} AS lastActiveAt,
+    `SELECT u.*, ${hasCredential} AS hasCredential, ${lastActiveAt} AS lastActiveAt, ${workspaceCount} AS workspaceCount,
        (SELECT i.access_type FROM ${databaseTable("invitation")} i
          WHERE i.user_id = u.id AND i.access_type <> 'scoped' AND ${openInvitation("i")}
          ORDER BY i.created_at DESC LIMIT 1) AS invitedRole
@@ -147,8 +152,9 @@ export async function listManagedUsersHandler(
 }
 
 /**
- * What each user holds on enabled Relays: grants not revoked and resources
- * they own, one entry per resource with the strongest hold.
+ * What each user holds on enabled Relays: grants not revoked, their
+ * workspaces' Relays and resources they own, one entry per resource with the
+ * strongest hold.
  */
 async function userHoldings(userIds: ReadonlyArray<string>) {
   const result = new Map<string, Array<HoldingRow>>()
@@ -163,6 +169,11 @@ async function userHoldings(userIds: ReadonlyArray<string>) {
       WHERE g.user_id IN (?) AND (g.state = 'active' OR (g.state = 'pending'
         -- An expired or declined invitation leaves nothing to accept.
         AND EXISTS (SELECT 1 FROM ${databaseTable("invitation")} i WHERE i.access_id = g.id AND ${openInvitation("i")})))
+     UNION ALL
+     SELECT m.user_id, 'relay', r.id, r.id, 'active', r.enabled
+       FROM ${databaseTable("workspace_member")} m
+       JOIN ${databaseTable("relay")} r ON r.workspace_id = m.workspace_id
+      WHERE m.user_id IN (?) AND m.state = 'active'
      UNION ALL
      SELECT s.owner_id, 'instance', s.relay_id, s.instance_id, 'owner', r.enabled
        FROM ${databaseTable("instance")} s
@@ -182,7 +193,7 @@ async function userHoldings(userIds: ReadonlyArray<string>) {
      SELECT r.created_by, 'relay', r.id, r.id, 'owner', r.enabled
        FROM ${databaseTable("relay")} r
       WHERE r.created_by IN (?)`,
-    [userIds, Date.now(), userIds, userIds, userIds, userIds]
+    [userIds, Date.now(), userIds, userIds, userIds, userIds, userIds]
   )
   const strength = { pending: 0, active: 1, owner: 2 } as const
   const strongest = new Map<string, HoldingRow>()
@@ -268,6 +279,7 @@ function serializeUser(
       // they own, which a re-enabled Relay would hand back.
       owned: holdings.filter((holding) => holding.state === "owner").length,
       pending: live.length - held.length,
+      workspaces: Number(row.workspaceCount),
     },
   }
 }
@@ -316,9 +328,62 @@ export interface UserAccess {
     relayName: string
   }>
   /** The workspaces they're in or invited to, which removing them leaves. */
-  workspaceIds: Array<string>
+  workspaces: Array<UserWorkspace>
   /** Unanswered platform invitations, which removing them cancels. */
   platformInvitationIds: Array<string>
+}
+
+/** A workspace someone is in, or invited to. */
+export interface UserWorkspace {
+  id: string
+  name: string
+  role: WorkspaceRole
+  state: "active" | "invited"
+  /**
+   * What removing them from Kiln does here: they leave it; or it goes with
+   * them, since only they are in it and nothing is kept there; or it's
+   * refused, since nobody else owns it.
+   */
+  removal: "leave" | "delete" | "refuse"
+}
+
+interface UserWorkspaceRow extends RowDataPacket {
+  id: string
+  name: string
+  role: WorkspaceRole
+  state: "active" | "invited"
+  only_owner: number
+  in_use: number
+}
+
+// Decided as leaving and deleting one decide it (`keepAnOwner` and
+// `deleteWorkspaceEffect`): an owner whose account is disabled doesn't count,
+// a connector's allowance keeps a workspace, and the installation's needs no
+// owner.
+async function userWorkspaces(userId: string): Promise<Array<UserWorkspace>> {
+  const others = `SELECT 1 FROM ${databaseTable("workspace_member")} o WHERE o.workspace_id = w.id AND o.user_id <> m.user_id`
+  const [rows] = await databasePool.query<Array<UserWorkspaceRow>>(
+    `SELECT w.id, w.name, m.role, m.state,
+            (w.installation = 0 AND m.role = 'owner' AND m.state = 'active'
+              AND NOT EXISTS (${others} AND o.role = 'owner' AND o.state = 'active'
+                AND EXISTS (SELECT 1 FROM ${databaseTable("user")} u WHERE u.id = o.user_id
+                  AND (u.status <> 'disabled' OR u.statusExpiresAt <= ?)))) AS only_owner,
+            (EXISTS (${others})
+              OR EXISTS (SELECT 1 FROM ${databaseTable("relay")} r WHERE r.workspace_id = w.id)
+              OR EXISTS (SELECT 1 FROM ${databaseTable("workspace_allowance")} a
+                WHERE a.workspace_id = w.id AND a.status = 'active' AND a.external_ref IS NOT NULL)) AS in_use
+       FROM ${databaseTable("workspace_member")} m
+       JOIN ${databaseTable("workspace")} w ON w.id = m.workspace_id
+      WHERE m.user_id = ? ORDER BY w.name, w.id`,
+    [new Date(), userId]
+  )
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    role: row.role,
+    state: row.state,
+    removal: !row.only_owner ? "leave" : row.in_use ? "refuse" : "delete",
+  }))
 }
 
 /** Everything a user holds, for the Manage dialog and removal. */
@@ -329,7 +394,7 @@ export async function getUserAccessHandler(
   requirePlatformAdmin(actor)
   const now = Date.now()
   const [users] = await databasePool.query<Array<UserRow>>(
-    `SELECT u.*, ${hasCredential} AS hasCredential, ${lastActiveAt} AS lastActiveAt,
+    `SELECT u.*, ${hasCredential} AS hasCredential, ${lastActiveAt} AS lastActiveAt, ${workspaceCount} AS workspaceCount,
        (SELECT i.access_type FROM ${databaseTable("invitation")} i
          WHERE i.user_id = u.id AND i.access_type <> 'scoped' AND ${openInvitation("i")}
          ORDER BY i.created_at DESC LIMIT 1) AS invitedRole
@@ -422,12 +487,7 @@ export async function getUserAccessHandler(
       WHERE a.owner_id = ?`,
     [userId, userId, userId, userId]
   )
-  const [workspaces] = await databasePool.query<
-    Array<RowDataPacket & { workspace_id: string }>
-  >(
-    `SELECT workspace_id FROM ${databaseTable("workspace_member")} WHERE user_id = ? ORDER BY workspace_id`,
-    [userId]
-  )
+  const workspaces = await userWorkspaces(userId)
   const holdings = await userHoldings([userId])
   return {
     user: serializeUser(row, holdings.get(userId)),
@@ -471,7 +531,7 @@ export async function getUserAccessHandler(
       resourceName: resource.name,
       relayName: resource.relay_name,
     })),
-    workspaceIds: workspaces.map((row) => row.workspace_id),
+    workspaces,
     platformInvitationIds: invitations.flatMap((invitation) =>
       invitation.access_type === "scoped" ? [] : [invitation.id]
     ),
@@ -488,8 +548,11 @@ export interface UserProfileResource {
   scope: ResourceScope
   name: string
   relayName: string
-  /** Their strongest hold: owning it, a grant, or an unanswered invitation. */
-  hold: "owner" | "access" | "invited"
+  /**
+   * Their strongest hold: owning it, a grant, a role in its Relay's
+   * workspace, or an unanswered invitation.
+   */
+  hold: "owner" | "access" | "workspace" | "invited"
   /** The grant behind access or an invitation, to revoke it by. */
   grant: { id: string; revision: number } | null
 }
@@ -503,6 +566,7 @@ export interface UserProfile {
    * everything, so theirs lists only what they own.
    */
   resources: Array<UserProfileResource>
+  workspaces: Array<UserWorkspace>
   actions: {
     manageAccess?: UserActionAllowance
     changeStatus?: UserActionAllowance
@@ -540,9 +604,9 @@ export async function getUserProfileHandler(
   requirePlatformAdmin(actor)
   const now = Date.now()
   const userTable = databaseTable("user")
-  const [[users], [resourceRows], holdings] = await Promise.all([
+  const [[users], [resourceRows], holdings, workspaces] = await Promise.all([
     databasePool.query<Array<ProfileRow>>(
-      `SELECT u.*, ${hasCredential} AS hasCredential, ${lastActiveAt} AS lastActiveAt,
+      `SELECT u.*, ${hasCredential} AS hasCredential, ${lastActiveAt} AS lastActiveAt, ${workspaceCount} AS workspaceCount,
          (SELECT i.access_type FROM ${databaseTable("invitation")} i
            WHERE i.user_id = u.id AND i.access_type <> 'scoped' AND ${openInvitation("i")}
            ORDER BY i.created_at DESC LIMIT 1) AS invitedRole,
@@ -556,8 +620,9 @@ export async function getUserProfileHandler(
          FROM ${userTable} u WHERE u.id = ?`,
       [now, new Date(now), new Date(now), userId]
     ),
-    // What they own and what they were granted on enabled Relays. A pending
-    // grant counts only while its invitation can still be accepted.
+    // What they own, what they were granted and their workspaces' Relays, on
+    // enabled Relays. A pending grant counts only while its invitation can
+    // still be accepted.
     databasePool.query<Array<ProfileResourceRow>>(
       `SELECT r.id AS relay_id, 'relay' AS resource_type, r.id AS resource_id, r.name, r.name AS relay_name, 'owner' AS hold, NULL AS grant_id, NULL AS grant_revision
          FROM ${databaseTable("relay")} r WHERE r.enabled = TRUE AND r.created_by = ?
@@ -574,6 +639,10 @@ export async function getUserProfileHandler(
          FROM ${databaseTable("app")} a JOIN ${databaseTable("relay")} r ON r.id = a.relay_id AND r.enabled = TRUE
         WHERE a.owner_id = ?
        UNION ALL
+       SELECT r.id, 'relay', r.id, r.name, r.name, 'workspace', NULL, NULL
+         FROM ${databaseTable("workspace_member")} m JOIN ${databaseTable("relay")} r ON r.workspace_id = m.workspace_id AND r.enabled = TRUE
+        WHERE m.user_id = ? AND m.state = 'active'
+       UNION ALL
        SELECT g.relay_id, g.resource_type, g.resource_id, COALESCE(
            CASE g.resource_type
              WHEN 'relay' THEN r.name
@@ -585,9 +654,10 @@ export async function getUserProfileHandler(
          JOIN ${databaseTable("relay")} r ON r.id = g.relay_id AND r.enabled = TRUE
         WHERE g.user_id = ? AND (g.state = 'active' OR (g.state = 'pending'
           AND EXISTS (SELECT 1 FROM ${databaseTable("invitation")} i WHERE i.access_id = g.id AND ${openInvitation("i")})))`,
-      [userId, userId, userId, userId, userId, now]
+      [userId, userId, userId, userId, userId, userId, now]
     ),
     userHoldings([userId]),
+    userWorkspaces(userId),
   ])
   const row = users[0]
   if (!row) throw new Error("User not found")
@@ -595,10 +665,12 @@ export async function getUserProfileHandler(
   const user = serializeUser(row, holdings.get(userId), totals)
   const self = actor.id === user.id
   const invitations = user.access.pending + (user.invitedRole ? 1 : 0)
+  const kept = workspaces.find(({ removal }) => removal === "refuse")
   return {
     user,
     statusChangedByName: row.statusChangedByName,
     resources: profileResources(resourceRows),
+    workspaces,
     actions: {
       manageAccess: true,
       changeStatus: self
@@ -622,12 +694,14 @@ export async function getUserProfileHandler(
         ? "You can't remove yourself"
         : user.access.owned
           ? "Transfer what they own first"
-          : true,
+          : kept
+            ? `Give ${kept.name} another owner, or delete it, first`
+            : true,
     },
   }
 }
 
-const holdStrength = { invited: 0, access: 1, owner: 2 } as const
+const holdStrength = { invited: 0, workspace: 1, access: 2, owner: 3 } as const
 const kindOrder = { relay: 0, instance: 1, app: 2, database: 3 } as const
 
 // One entry per resource, its strongest hold; owned first, then by Relay

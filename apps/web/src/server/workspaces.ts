@@ -9,7 +9,9 @@ import {
   listWorkspaceDirectoryEffect,
   relayWorkspaceOptionsEffect,
 } from "@/effect/workspaces"
+import { isPlatformAdmin } from "@/lib/access-control"
 import { databaseTable } from "@/lib/database-config"
+import { assertRequestRateLimit } from "@/lib/request-rate-limit"
 import {
   addAllowanceSchema,
   answerWorkspaceInvitationSchema,
@@ -123,11 +125,17 @@ async function memberActor(workspaceId: string) {
 
 export const inviteWorkspaceMember = createServerFn({ method: "POST" })
   .validator(inviteMemberSchema)
-  .handler(async ({ data }) =>
-    runOperationPromise(inviteMember, data, {
-      user: await memberActor(data.workspaceId),
-    })
-  )
+  .handler(async ({ data }) => {
+    const user = await memberActor(data.workspaceId)
+    // Each sends an email with a name they chose, and anyone may have a
+    // workspace where a plan lets them start one.
+    if (!isPlatformAdmin(user)) {
+      const window = 10 * 60_000
+      assertRequestRateLimit(`workspace.invite:${user.id}`, 20, window)
+      assertRequestRateLimit(`workspace.invite:${data.email}`, 5, window)
+    }
+    return runOperationPromise(inviteMember, data, { user })
+  })
 
 export const answerInvitation = createServerFn({ method: "POST" })
   .validator(answerWorkspaceInvitationSchema)

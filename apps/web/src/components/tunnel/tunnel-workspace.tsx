@@ -25,6 +25,7 @@ import {
   type TunnelWorkspaceValue,
 } from "@/components/tunnel/tunnel-workspace-context"
 import { WorkspaceFrame } from "@/components/workspace-frame"
+import { ReadOnlyRelayNotice } from "@/components/workspaces/read-only-relay-notice"
 import {
   WorkspaceHeader,
   WorkspaceIdCopyButton,
@@ -54,8 +55,15 @@ export const TunnelWorkspaceShell = React.memo(function TunnelWorkspaceShell({
 }) {
   const tunnelId = useWorkspaceRouteParam("tunnelId")
   const workspace = useTunnelWorkspaceQuery(tunnelId)
+  const relayIds =
+    workspace.status === "found"
+      ? workspace.value.tunnel.gateways.map(({ relayId }) => relayId)
+      : []
   return (
-    <WorkspaceFrame header={<TunnelWorkspaceHeader workspace={workspace} />}>
+    <WorkspaceFrame
+      header={<TunnelWorkspaceHeader workspace={workspace} />}
+      notice={<ReadOnlyRelayNotice relayId={relayIds} />}
+    >
       <ResourceWorkspaceBoundary
         context={TunnelWorkspaceContext}
         icon={<TunnelKindIcon />}

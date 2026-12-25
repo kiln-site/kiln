@@ -373,7 +373,7 @@ const PersonActions = memo(function PersonActions({
           ) : null}
           {access?.canTransferOwnership &&
           !person.isOwner &&
-          !person.inherited &&
+          (!person.inherited || person.fromWorkspace) &&
           person.state === "active" ? (
             <DropdownMenuItem onSelect={() => onTransfer(person)}>
               <ArrowRightLeft /> Transfer ownership

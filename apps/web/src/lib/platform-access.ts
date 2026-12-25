@@ -3,8 +3,13 @@ import type { RowDataPacket } from "mysql2/promise"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { starKilnForAdministratorEffect } from "@/effect/instance-favorites"
+import { retryDeadlocks } from "@/effect/database-deadlocks"
+import { dropAdministratorInvitations } from "@/effect/workspace-changes"
 import {
+  followRelayCreator,
+  memberTable,
   moveRelay,
+  relayWorkspaceStatus,
   workspaceForNewOwner,
   type AccessTouched,
 } from "@/effect/workspaces"
@@ -36,6 +41,7 @@ interface OwnerGrantRow extends RowDataPacket {
   user_id: string
 }
 
+/** Gives someone a platform role, and answers what it did to workspaces. */
 export function assignPlatformAccessEffect(input: {
   accessType: "platform_admin" | "relay_creator"
   actingUserId: string
@@ -111,13 +117,16 @@ export function assignPlatformAccessEffect(input: {
               target.role,
               platformRole
             )
-            if (platformRole === "admin") {
-              yield* starKilnForAdministratorEffect(transaction, input.userId)
-            }
+            if (target.role === "admin")
+              yield* dropAdministratorInvitations(transaction, input.userId)
+            if (platformRole === "relay_creator")
+              return yield* followRelayCreator(transaction, input.userId, true)
+            yield* starKilnForAdministratorEffect(transaction, input.userId)
           }
+          return null
         })
     )
-  })
+  }).pipe(retryDeadlocks)
 }
 
 export function removePlatformAccessEffect(input: {
@@ -165,7 +174,7 @@ export function removePlatformAccessEffect(input: {
             !target ||
             (target.role !== "admin" && target.role !== "relay_creator")
           ) {
-            return { removed: true }
+            return null
           }
           if (
             target.role === "admin" &&
@@ -202,10 +211,12 @@ export function removePlatformAccessEffect(input: {
             target.role,
             "user"
           )
-          return { removed: true }
+          if (target.role === "admin")
+            yield* dropAdministratorInvitations(transaction, target.id)
+          return yield* followRelayCreator(transaction, target.id, false)
         })
     )
-  })
+  }).pipe(retryDeadlocks)
 }
 
 function advancePlatformAuthorization(
@@ -275,9 +286,9 @@ export function requireTransferableEffect(
 /**
  * Makes `userId` the owner of a Relay, game server, database or app. Only an
  * administrator or the current owner may, and the new owner needs an active
- * account and access there already: to own the Relay or hold a grant on it
- * or on the resource. Apps have no grants of their own, so their new owner
- * needs Relay access.
+ * account and access there already: to own the Relay, be in its workspace or
+ * hold a grant on it or on the resource. Apps have no grants of their own, so
+ * their new owner needs Relay access.
  */
 export function transferResourceOwnershipEffect(
   user: AuthenticatedUser,
@@ -302,6 +313,19 @@ export function transferResourceOwnershipEffect(
             return yield* Effect.fail(
               new Error(
                 `Only the ${resource.label} owner can transfer ownership`
+              )
+            )
+          }
+          if (
+            !isPlatformAdmin(actor) &&
+            (yield* relayWorkspaceStatus(
+              transaction.queryRows,
+              data.relayId
+            )) !== "active"
+          ) {
+            return yield* Effect.fail(
+              new Error(
+                `This Relay's workspace is locked or read-only, so this ${resource.label} keeps its owner for now`
               )
             )
           }
@@ -338,11 +362,16 @@ export function transferResourceOwnershipEffect(
               ...(resourceGrant ? [data.resourceType, data.resourceId] : []),
             ]
           )
-          const relayOwners = yield* transaction.queryRows<OwnerGrantRow>(
-            `SELECT created_by AS user_id FROM ${databaseTable("relay")} WHERE id = ? AND created_by = ?`,
-            [data.relayId, data.userId]
+          const belongs = yield* transaction.queryRows(
+            `SELECT relay.id FROM ${databaseTable("relay")} relay
+               LEFT JOIN ${memberTable()} member
+                 ON member.workspace_id = relay.workspace_id
+                AND member.user_id = ? AND member.state = 'active'
+              WHERE relay.id = ?
+                AND (relay.created_by = ? OR member.user_id IS NOT NULL)`,
+            [data.userId, data.relayId, data.userId]
           )
-          if (target.role !== "admin" && !targetGrants[0] && !relayOwners[0])
+          if (target.role !== "admin" && !targetGrants[0] && !belongs[0])
             return yield* Effect.fail(
               new Error(
                 data.resourceType === "relay" || data.resourceType === "app"
@@ -374,7 +403,7 @@ export function transferResourceOwnershipEffect(
           let moved: AccessTouched | null = null
           if (data.resourceType === "relay") {
             const workspaceId = yield* workspaceForNewOwner(transaction, {
-              byAdmin: isPlatformAdmin(actor),
+              actor: { admin: isPlatformAdmin(actor), id: actor.id },
               owner: {
                 admin: target.role === "admin",
                 creator: target.role === "relay_creator",
@@ -436,7 +465,7 @@ export function transferResourceOwnershipEffect(
           return { moved, transferred: true, previousOwnerId: ownerId }
         })
     )
-  })
+  }).pipe(retryDeadlocks)
 }
 
 interface PlatformInvitationRow extends RowDataPacket {
@@ -533,12 +562,14 @@ export function acceptPlatformInvitationEffect(
         yield* advanceSubjectAcrossEnabledRelaysEffect(tx, user.id, [
           { kind: "subject_relay" },
         ])
-        if (role === "admin" && subject.role !== "admin") {
+        if (role === "relay_creator")
+          return yield* followRelayCreator(tx, user.id, true)
+        if (subject.role !== "admin")
           yield* starKilnForAdministratorEffect(tx, user.id)
-        }
+        return null
       })
     )
-  })
+  }).pipe(retryDeadlocks)
 }
 export function cancelPlatformInvitationEffect(
   user: AuthenticatedUser,

@@ -81,7 +81,7 @@ const keptWhenReadOnly = new Set<AccessPermission>([
 /** Someone's permissions on a Relay, as its workspace's status leaves them. */
 export function permissionsUnderStatus(
   permissions: Array<AccessPermission>,
-  status: WorkspaceStatus | null
+  status: WorkspaceStatus
 ): Array<AccessPermission> {
   if (status === "locked") return []
   if (status !== "read_only") return permissions
@@ -248,8 +248,10 @@ export interface WorkspaceDirectory {
 
 /** A workspace someone may add a Relay to. */
 export interface RelayWorkspaceOption {
-  readonly id: string
+  /** Null for one of their own, made with the Relay. */
+  readonly id: string | null
   readonly name: string
   /** Null when it has room for another. */
   readonly refusal: string | null
+  readonly status: WorkspaceStatus
 }

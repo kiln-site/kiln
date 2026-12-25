@@ -12,7 +12,8 @@ import { databaseTable, databaseTableName } from "@/lib/database-config"
 // administrators and of nobody, and starts without members, since
 // administrators already reach all of it. Anyone else's Relays go to a
 // workspace of theirs, which gives them what owning those Relays did. Both
-// start without limits, as there were none.
+// start without limits, as there were none, but someone who may not add Relays
+// has room only for those they own.
 export const workspaces: Migration = {
   id: 145,
   name: "workspaces",
@@ -45,6 +46,7 @@ export const workspaces: Migration = {
       status enum('active','read_only','locked') NOT NULL DEFAULT 'active',
       status_changed_at bigint unsigned NOT NULL,
       external_ref varchar(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
+      origin enum('provisioned','relay','started') NOT NULL DEFAULT 'provisioned',
       created_by varchar(36) NULL,
       created_at bigint unsigned NOT NULL,
       PRIMARY KEY (id),
@@ -59,7 +61,7 @@ export const workspaces: Migration = {
       created_at bigint unsigned NOT NULL,
       PRIMARY KEY (workspace_id, user_id),
       KEY kiln_workspace_member_user_idx (user_id, state),
-      CONSTRAINT kiln_workspace_member_workspace_fk FOREIGN KEY (workspace_id)
+      CONSTRAINT ${databaseTableName("workspace_member")}_workspace_fk FOREIGN KEY (workspace_id)
         REFERENCES ${workspace} (id) ON DELETE CASCADE
     )`)
     // Null is no limit, here and on an allowance.
@@ -89,9 +91,9 @@ export const workspaces: Migration = {
       PRIMARY KEY (id),
       UNIQUE KEY kiln_workspace_allowance_external_ref_unique (external_ref),
       KEY kiln_workspace_allowance_workspace_idx (workspace_id, status),
-      CONSTRAINT kiln_workspace_allowance_workspace_fk FOREIGN KEY (workspace_id)
+      CONSTRAINT ${databaseTableName("workspace_allowance")}_workspace_fk FOREIGN KEY (workspace_id)
         REFERENCES ${workspace} (id) ON DELETE CASCADE,
-      CONSTRAINT kiln_workspace_allowance_plan_fk FOREIGN KEY (plan_id)
+      CONSTRAINT ${databaseTableName("workspace_allowance")}_plan_fk FOREIGN KEY (plan_id)
         REFERENCES ${plan} (id) ON DELETE RESTRICT
     )`)
     yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${databaseTable("provisioning_token")} (
@@ -105,22 +107,24 @@ export const workspaces: Migration = {
       UNIQUE KEY kiln_provisioning_token_hash_unique (token_hash)
     )`)
 
-    const columns = yield* sql<{ name: string }>`
-      SELECT column_name AS name FROM information_schema.columns
+    const [column] = yield* sql<{ nullable: string }>`
+      SELECT is_nullable AS nullable FROM information_schema.columns
       WHERE table_schema = DATABASE()
         AND table_name = ${databaseTableName("relay")}
         AND column_name = 'workspace_id'
     `
-    if (columns.length === 0)
+    // Every Relay has one, which the column asks for last: before that, a run
+    // was cut off.
+    if (column?.nullable === "NO") return
+    if (!column)
       yield* sql.unsafe(`ALTER TABLE ${relay}
-        ADD COLUMN workspace_id ${instanceId} NULL AFTER created_by,
-        ADD CONSTRAINT kiln_relay_workspace_fk FOREIGN KEY (workspace_id)
-          REFERENCES ${workspace} (id) ON DELETE RESTRICT`)
+        ADD COLUMN workspace_id ${instanceId} NULL AFTER created_by`)
 
     const now = yield* Clock.currentTimeMillis
     const create = Effect.fnUntraced(function* (
       name: string,
-      ownerId: string | null
+      ownerId: string | null,
+      relays: number | null
     ) {
       const id = newInstanceId()
       // Together, so that one a cut-off run left behind is never found half
@@ -135,14 +139,23 @@ export const workspaces: Migration = {
           )
           yield* sql.unsafe(
             `INSERT INTO ${workspace}
-               (id, name, installation, status_changed_at, created_by, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-            [id, name, ownerId === null ? 1 : 0, now, ownerId, now]
+               (id, name, installation, status_changed_at, origin, created_by,
+                created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+              id,
+              name,
+              ownerId === null ? 1 : 0,
+              now,
+              ownerId === null ? "provisioned" : "relay",
+              ownerId,
+              now,
+            ]
           )
           yield* sql.unsafe(
-            `INSERT INTO ${allowance} (id, workspace_id, created_at)
-             VALUES (?, ?, ?)`,
-            [randomUUID(), id, now]
+            `INSERT INTO ${allowance} (id, workspace_id, relays, created_at)
+             VALUES (?, ?, ?, ?)`,
+            [randomUUID(), id, relays, now]
           )
           if (ownerId !== null)
             yield* sql.unsafe(
@@ -159,26 +172,33 @@ export const workspaces: Migration = {
     const [main] = yield* sql.unsafe<{ id: string }>(
       `SELECT id FROM ${workspace} WHERE installation = 1`
     )
-    const mainId = main?.id ?? (yield* create("Kiln", null))
-    const owners = yield* sql.unsafe<{ id: string; name: string | null }>(
-      `SELECT DISTINCT person.id, person.name
+    const mainId = main?.id ?? (yield* create("Kiln", null, null))
+    const owners = yield* sql.unsafe<{
+      id: string
+      name: string | null
+      relays: number | string
+      role: string | null
+    }>(
+      `SELECT person.id, person.name, person.role, COUNT(*) AS relays
          FROM ${relay} relay
          JOIN ${databaseTable("user")} person ON person.id = relay.created_by
         WHERE relay.workspace_id IS NULL
-          AND COALESCE(person.role, 'user') <> 'admin'`
+          AND COALESCE(person.role, 'user') <> 'admin'
+        GROUP BY person.id, person.name, person.role`
     )
     for (const owner of owners) {
       const [made] = yield* sql.unsafe<{ id: string }>(
         `SELECT id FROM ${workspace} WHERE created_by = ? AND installation = 0`,
         [owner.id]
       )
+      // By character, so an emoji isn't cut in half.
+      const name = [...(owner.name?.trim() ?? "")].slice(0, 60).join("")
       const id =
         made?.id ??
         (yield* create(
-          owner.name?.trim()
-            ? `${owner.name.trim().slice(0, 60)}'s workspace`
-            : "My workspace",
-          owner.id
+          name ? `${name}'s workspace` : "My workspace",
+          owner.id,
+          owner.role === "relay_creator" ? null : Number(owner.relays)
         ))
       yield* sql.unsafe(
         `UPDATE ${relay} SET workspace_id = ?
@@ -190,5 +210,10 @@ export const workspaces: Migration = {
       `UPDATE ${relay} SET workspace_id = ? WHERE workspace_id IS NULL`,
       [mainId]
     )
+    yield* sql.unsafe(`ALTER TABLE ${relay}
+      MODIFY workspace_id ${instanceId} NOT NULL,
+      ADD CONSTRAINT ${databaseTableName("relay")}_workspace_fk
+        FOREIGN KEY (workspace_id) REFERENCES ${workspace} (id)
+        ON DELETE RESTRICT`)
   }),
 }

@@ -46,7 +46,7 @@ interface GrantRow extends RowDataPacket {
   resource_type: PermissionScopeType
   resource_id: string
   engine: string | null
-  workspace_status: WorkspaceStatus | null
+  workspace_status: WorkspaceStatus
 }
 
 interface HeldRow extends GrantRow {
@@ -108,8 +108,8 @@ export const loadResourceGrantsEffect = Effect.fn("access.resolveGrants")(
       `SELECT g.id, g.relay_id, g.resource_type, g.resource_id, d.engine,
               w.status AS workspace_status
          FROM ${databaseTable("access_grant")} g
-         LEFT JOIN ${databaseTable("relay")} r ON r.id = g.relay_id
-         LEFT JOIN ${databaseTable("workspace")} w ON w.id = r.workspace_id
+         JOIN ${databaseTable("relay")} r ON r.id = g.relay_id
+         JOIN ${databaseTable("workspace")} w ON w.id = r.workspace_id
          LEFT JOIN ${databaseTable("database")} d ON g.resource_type = 'database' AND d.relay_id = g.relay_id AND d.database_id = g.resource_id
          WHERE ${filter}`,
       values
@@ -198,8 +198,8 @@ export const loadResourceGrantsEffect = Effect.fn("access.resolveGrants")(
          JOIN ${databaseTable("relay")} relay ON relay.workspace_id = member.workspace_id
         WHERE member.user_id = ? AND member.state = 'active'${selection ? ` AND ${selection.where("relay.id")}` : ""}
        ) held
-       LEFT JOIN ${databaseTable("relay")} r ON r.id = held.relay_id
-       LEFT JOIN ${databaseTable("workspace")} w ON w.id = r.workspace_id`,
+       JOIN ${databaseTable("relay")} r ON r.id = held.relay_id
+       JOIN ${databaseTable("workspace")} w ON w.id = r.workspace_id`,
       [
         userId,
         ...ids,

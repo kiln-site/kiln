@@ -18,6 +18,7 @@ import {
   type ResourceWorkspaceQuery,
 } from "@/components/resource-workspace"
 import { WorkspaceFrame } from "@/components/workspace-frame"
+import { ReadOnlyRelayNotice } from "@/components/workspaces/read-only-relay-notice"
 import {
   WorkspaceCopyValueButton,
   WorkspaceHeader,
@@ -44,7 +45,10 @@ export const RelayWorkspaceShell = React.memo(function RelayWorkspaceShell({
   const workspace = useRelayWorkspaceQuery(relayId)
 
   return (
-    <WorkspaceFrame header={<RelayWorkspaceHeader workspace={workspace} />}>
+    <WorkspaceFrame
+      header={<RelayWorkspaceHeader workspace={workspace} />}
+      notice={<ReadOnlyRelayNotice relayId={relayId} />}
+    >
       <div data-slot="relay-workspace-surface" className="contents">
         <ResourceWorkspaceBoundary
           context={RelayWorkspaceContext}

@@ -34,6 +34,7 @@ import {
   scheduleActionWithoutTargets,
 } from "@workspace/contracts/schedules"
 
+import { retryDeadlocks } from "@/effect/database-deadlocks"
 import { documentRead } from "@/effect/document-reads"
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { loadedKilnInstallationId } from "@/effect/installation"
@@ -73,6 +74,7 @@ import { relayNameForNewPairing } from "@/lib/relay-names"
 import { keepAllInstancesOn } from "@/lib/schedule-all-instances.server"
 import { systemOwner } from "@/lib/system-schedules"
 import { CredentialError, ResourceNotFoundError } from "@/effect/errors"
+import { forkPromise } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
 import { databasePool } from "@/lib/database"
 import { selectRelayIds, type RelaySelection } from "@/lib/relay-selection"
@@ -80,6 +82,7 @@ import { publishResourceAccessChange } from "@/lib/access-policy-mutations"
 import {
   installationWorkspaceId,
   settleWorkspace,
+  requireMayPairAgain,
   workspaceForNewRelay,
 } from "@/effect/workspaces"
 import { databaseTable } from "@/lib/database-config"
@@ -494,6 +497,7 @@ export async function previewPairingUri(pairingUri: string) {
     browserOrigin: envelope.browserOrigin,
     controlEndpoint: envelope.controlEndpoint,
     existingRelayName: existing?.name ?? null,
+    existingRelayId: existing?.id ?? null,
     expiresAt: envelope.expiresAt,
     hearthInstallationId: loadedKilnInstallationId(),
     // Null for an older Relay, which doesn't say.
@@ -837,8 +841,11 @@ async function pairWithEnvelope(
       "The saved Relay identity does not match this pairing invitation"
     )
   }
-  if (creatorUserId && existing && existing.created_by !== creatorUserId) {
-    throw new Error("You can only manage Relays you created")
+  if (creatorUserId && existing) {
+    await runAppEffect(
+      "relay.pairing.again",
+      requireMayPairAgain(existing.id, creatorUserId)
+    )
   }
   if (existing && !allowsControlDial(toPersistedRelay(existing), "hearth")) {
     throw new Error(
@@ -983,10 +990,7 @@ async function pairWithEnvelope(
         )
       }
       const checked = await inspectPersistedRelay(relayId)
-      publishRelayCollectionChange(
-        checked.id,
-        creatorUserId ? [creatorUserId] : []
-      )
+      publishPairedRelay(checked.id)
       return checked
     }).pipe(
       Effect.catch((cause) =>
@@ -1001,8 +1005,9 @@ async function pairWithEnvelope(
   )
 }
 
-interface PairedRelayOwnershipRow extends RowDataPacket {
-  created_by: string | null
+interface RelayAdderRow extends RowDataPacket {
+  name: string
+  role: string | null
 }
 
 // The workspace a Relay being paired goes to, with room held for it. One
@@ -1013,19 +1018,15 @@ const newRelayWorkspace = Effect.fnUntraced(function* (
     readonly createdBy: string | null
     readonly creatorUserId: string | null
     readonly workspaceId: string | null
-  }
+  },
+  person: RelayAdderRow | undefined
 ) {
   if (!input.createdBy)
     return yield* installationWorkspaceId(transaction.queryRows)
-  const [person] = yield* transaction.queryRows<
-    RowDataPacket & { name: string; role: string | null }
-  >(`SELECT name, role FROM ${databaseTable("user")} WHERE id = ?`, [
-    input.createdBy,
-  ])
   return yield* workspaceForNewRelay(
     transaction,
     {
-      // Who may only manage Relays they created is named as their creator.
+      // Who doesn't administer the platform is named as its creator.
       admin: input.creatorUserId === null,
       creator: person?.role === "relay_creator",
       id: input.createdBy,
@@ -1081,28 +1082,26 @@ export function persistPairedRelayEffect(input: {
     const now = yield* Clock.currentTimeMillis
     return yield* database.transaction("relay.pairing.persist", (transaction) =>
       Effect.gen(function* () {
-        const persistedRows =
-          yield* transaction.queryRows<PairedRelayOwnershipRow>(
-            `SELECT created_by
-                 FROM ${databaseTable("relay")}
-                WHERE id = ? LIMIT 1 FOR UPDATE`,
-            [input.id]
-          )
-        const persisted = persistedRows.at(0)
+        // Held first, as a change of their role does, so that one can't slip
+        // in between, and two Relays of theirs saved at once don't each make
+        // a workspace.
+        const [person] = yield* transaction.queryRows<RelayAdderRow>(
+          `SELECT name, role FROM ${databaseTable("user")}
+            WHERE id = ? FOR UPDATE`,
+          [input.createdBy ?? ""]
+        )
+        const [persisted] = yield* transaction.queryRows(
+          `SELECT id FROM ${databaseTable("relay")}
+            WHERE id = ? LIMIT 1 FOR UPDATE`,
+          [input.id]
+        )
         if ((persisted !== undefined) !== input.expectedExisting) {
           return yield* Effect.fail(
             new Error("Relay pairing state changed. Try again.")
           )
         }
-        if (
-          input.creatorUserId &&
-          persisted &&
-          persisted.created_by !== input.creatorUserId
-        ) {
-          return yield* Effect.fail(
-            new Error("You can only manage Relays you created")
-          )
-        }
+        if (input.creatorUserId && persisted)
+          yield* requireMayPairAgain(input.id, input.creatorUserId, transaction)
 
         // Its ID is reserved like any instance's; one another instance
         // holds refuses the pairing. A Relay is where it is, so the
@@ -1162,7 +1161,11 @@ export function persistPairedRelayEffect(input: {
             ]
           )
         } else {
-          const workspaceId = yield* newRelayWorkspace(transaction, input)
+          const workspaceId = yield* newRelayWorkspace(
+            transaction,
+            input,
+            person
+          )
           yield* transaction.execute(
             `INSERT INTO ${databaseTable("relay")} (
                 id, fingerprint, name, hostname, port, use_tls, browser_origin,
@@ -1202,7 +1205,7 @@ export function persistPairedRelayEffect(input: {
         }
       })
     )
-  })
+  }).pipe(retryDeadlocks)
 }
 
 // Each setting not given is left as it was, in the same statement, so two
@@ -1553,7 +1556,7 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
           [id]
         )
         const [owned] = yield* transaction.queryRows<
-          RowDataPacket & { workspace_id: string | null }
+          RowDataPacket & { workspace_id: string }
         >(`SELECT workspace_id FROM ${databaseTable("relay")} WHERE id = ?`, [
           id,
         ])
@@ -1565,13 +1568,13 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
           return yield* Effect.fail(new Error("Relay not found"))
         }
         // One over its limit may be back under it.
-        const touched = owned?.workspace_id
+        const touched = owned
           ? yield* settleWorkspace(transaction, owned.workspace_id)
           : null
         return { changed, touched }
       })
     )
-    const { changed, touched } = yield* remove
+    const { changed, touched } = yield* remove.pipe(retryDeadlocks)
     if (changed) publishPolicyChange()
     if (touched?.people.length)
       yield* Effect.promise(() =>
@@ -1684,7 +1687,31 @@ export async function inspectPersistedRelay(
   return checked
 }
 
-export function publishRelayCollectionChange(
+/**
+ * Tells everyone in a Relay's workspace that Hearth has it now: open pages
+ * otherwise hear only of the Relays they already knew.
+ */
+export function publishPairedRelay(relayId: string): void {
+  // Not waited on: it's paired whether or not they hear at once.
+  forkPromise(async () => {
+    const [members] = await databasePool.query<
+      Array<RowDataPacket & { user_id: string }>
+    >(
+      `SELECT member.user_id FROM ${databaseTable("relay")} relay
+         JOIN ${databaseTable("workspace_member")} member
+           ON member.workspace_id = relay.workspace_id
+          AND member.state = 'active'
+        WHERE relay.id = ?`,
+      [relayId]
+    )
+    publishRelayCollectionChange(
+      relayId,
+      members.map((member) => member.user_id)
+    )
+  })
+}
+
+function publishRelayCollectionChange(
   relayId: string,
   userIds: Array<string> = []
 ): void {

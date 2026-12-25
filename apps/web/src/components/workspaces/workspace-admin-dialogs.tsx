@@ -27,6 +27,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
 
 import { InfoSecretValue } from "@/components/info-page"
 import { Field, Toggle } from "@/components/network/fields"
@@ -42,15 +47,18 @@ import {
   FormError,
   WorkspaceStatusBadge,
   WorkspaceUsage,
-  allowanceLimits,
+  allowanceDetail,
   allowanceName,
+  backupsCountInFull,
   limitsLabel,
+  readEmail,
   useWorkspaceChange,
 } from "@/components/workspaces/workspace-parts"
 import { DeleteWorkspaceDialog } from "@/components/workspaces/workspace-settings-page"
 import { notALoginField } from "@/lib/not-a-login-field"
 import type {
   ProvisioningTokenView,
+  WorkspaceAllowanceView,
   WorkspaceLimits,
   WorkspacePlanView,
   WorkspaceView,
@@ -79,12 +87,13 @@ interface LimitDraft {
   readonly storage: string
 }
 
+// Bytes are whole, so gibibytes typed with decimals come back a hair off.
 const limitDraft = (limits?: WorkspaceLimits): LimitDraft => ({
   relays: limits?.relays?.toString() ?? "",
   storage:
     limits?.backupStorageBytes == null
       ? ""
-      : String(limits.backupStorageBytes / GIB),
+      : String(Number((limits.backupStorageBytes / GIB).toFixed(6))),
 })
 
 const readLimits = ({ relays, storage }: LimitDraft): WorkspaceLimits => ({
@@ -94,15 +103,18 @@ const readLimits = ({ relays, storage }: LimitDraft): WorkspaceLimits => ({
 
 function LimitFields({
   disabled,
+  note,
   value,
   onChange,
 }: {
   disabled: boolean
+  /** What leaving one empty does here, where that needs saying. */
+  note?: string
   value: LimitDraft
   onChange: (value: LimitDraft) => void
 }) {
   return (
-    <div className="grid grid-cols-2 gap-3">
+    <div className="grid grid-cols-2 gap-x-3 gap-y-2">
       <Field label="Relays">
         <Input
           disabled={disabled}
@@ -131,7 +143,56 @@ function LimitFields({
           }
         />
       </Field>
+      <p className="col-span-2 text-xs text-muted-foreground">
+        {note} {backupsCountInFull}
+      </p>
     </div>
+  )
+}
+
+/** An icon button with a tooltip: what it does, or why it's blocked. */
+function IconAction({
+  blocked,
+  children,
+  label,
+  tooltip,
+  onClick,
+}: {
+  /** Why it can't be used, while it can't. */
+  blocked?: string
+  children: React.ReactNode
+  /** For screen readers, with what it acts on. */
+  label: string
+  tooltip: string
+  onClick: () => void
+}) {
+  const button = (
+    <Button
+      aria-label={label}
+      className="text-muted-foreground"
+      disabled={blocked !== undefined}
+      size="icon-sm"
+      type="button"
+      variant="ghost"
+      onClick={onClick}
+    >
+      {children}
+    </Button>
+  )
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        {blocked === undefined ? (
+          button
+        ) : (
+          // A disabled button gets no pointer events, so the tooltip hangs on its wrapper.
+          <span className="inline-flex" tabIndex={0}>
+            {button}
+          </span>
+        )}
+      </TooltipTrigger>
+      <TooltipContent>{blocked ?? tooltip}</TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -154,7 +215,10 @@ function PlanSelect({
     <div className="grid gap-1.5">
       <p className="type-label">Plan</p>
       <Select disabled={disabled} value={value} onValueChange={onChange}>
-        <SelectTrigger aria-label="Plan" className="w-full">
+        <SelectTrigger
+          aria-label="Plan"
+          className="w-full [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate"
+        >
           <SelectValue>{plan?.name ?? none}</SelectValue>
         </SelectTrigger>
         <SelectContent>
@@ -214,12 +278,12 @@ export function CreateWorkspaceDialog({
   const [email, setEmail] = React.useState("")
   const [plan, setPlan] = React.useState(plans[0]?.id ?? NO_PLAN)
   const create = useWorkspaceChange(
-    () =>
+    async () =>
       startWorkspace({
         data: {
           name: name.trim(),
           provision: {
-            ownerEmail: email.trim(),
+            ownerEmail: readEmail(email),
             planId: plan === NO_PLAN ? null : plan,
           },
         },
@@ -309,9 +373,13 @@ export function ManageWorkspaceDialog({
   workspace: WorkspaceView
   onClose: () => void
 }) {
-  const [step, setStep] = React.useState<"delete" | "limits" | null>(null)
-  const rename = useWorkspaceChange((name: string) =>
-    saveWorkspaceName({ data: { name, workspaceId: workspace.id } })
+  const [step, setStep] = React.useState<"delete" | "limits" | "lock" | null>(
+    null
+  )
+  const rename = useWorkspaceChange(
+    (name: string) =>
+      saveWorkspaceName({ data: { name, workspaceId: workspace.id } }),
+    { quiet: true }
   )
   const locked = workspace.status === "locked"
   const lock = useWorkspaceChange(
@@ -319,7 +387,11 @@ export function ManageWorkspaceDialog({
       setWorkspaceLocked({
         data: { locked: !locked, workspaceId: workspace.id },
       }),
-    { message: locked ? "Workspace unlocked" : "Workspace locked" }
+    {
+      message: locked ? "Workspace unlocked" : "Workspace locked",
+      onDone: () => setStep(null),
+      quiet: step === "lock",
+    }
   )
   if (step === "delete")
     return (
@@ -336,6 +408,24 @@ export function ManageWorkspaceDialog({
         workspace={workspace}
         onClose={() => setStep(null)}
       />
+    )
+  if (step === "lock")
+    return (
+      <ConfirmDialog
+        action="Lock workspace"
+        error={lock.error?.message ?? null}
+        pending={lock.isPending}
+        title={`Lock ${workspace.name}?`}
+        onConfirm={() => lock.mutate()}
+        onOpenChange={(open) => {
+          if (open || lock.isPending) return
+          lock.reset()
+          setStep(null)
+        }}
+      >
+        People can't reach its Relays, however they got access, until you unlock
+        it. What runs there keeps running.
+      </ConfirmDialog>
     )
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -405,7 +495,7 @@ export function ManageWorkspaceDialog({
                 disabled={lock.isPending}
                 type="button"
                 variant="outline"
-                onClick={() => lock.mutate()}
+                onClick={() => (locked ? lock.mutate() : setStep("lock"))}
               >
                 {locked ? <LockOpen /> : <Lock />}
                 {locked ? "Unlock" : "Lock"}
@@ -439,10 +529,15 @@ function Section({
 }
 
 function Allowances({ workspace }: { workspace: WorkspaceView }) {
-  const take = useWorkspaceChange((allowanceId: string) =>
-    takeWorkspaceAllowance({
-      data: { allowanceId, workspaceId: workspace.id },
-    })
+  const [removing, setRemoving] = React.useState<WorkspaceAllowanceView | null>(
+    null
+  )
+  const take = useWorkspaceChange(
+    (allowanceId: string) =>
+      takeWorkspaceAllowance({
+        data: { allowanceId, workspaceId: workspace.id },
+      }),
+    { onDone: () => setRemoving(null), quiet: true }
   )
   if (!workspace.allowances.length)
     return (
@@ -451,34 +546,53 @@ function Allowances({ workspace }: { workspace: WorkspaceView }) {
       </p>
     )
   return (
-    <ul className="divide-y">
-      {workspace.allowances.map((allowance) => (
-        <li
-          key={allowance.id}
-          className="flex min-h-11 items-center gap-3 px-4 py-2 text-xs"
+    <>
+      <ul className="divide-y">
+        {workspace.allowances.map((allowance) => (
+          <li
+            key={allowance.id}
+            className="flex min-h-11 items-center gap-3 px-4 py-2 text-xs"
+          >
+            <span className="font-medium">{allowanceName(allowance)}</span>
+            <span className="min-w-0 flex-1 truncate text-muted-foreground">
+              {allowanceDetail(allowance)}
+            </span>
+            {allowance.managed ? (
+              <span className="text-muted-foreground">Kept by a connector</span>
+            ) : (
+              <IconAction
+                label={`Remove ${allowanceName(allowance)}`}
+                tooltip="Remove"
+                onClick={() => setRemoving(allowance)}
+              >
+                <X />
+              </IconAction>
+            )}
+          </li>
+        ))}
+      </ul>
+      {removing ? (
+        <ConfirmDialog
+          action="Remove"
+          error={take.error?.message ?? null}
+          pending={take.isPending}
+          title={
+            removing.plan === null
+              ? "Remove these limits?"
+              : `Remove ${allowanceName(removing)}?`
+          }
+          onConfirm={() => take.mutate(removing.id)}
+          onOpenChange={(open) => {
+            if (open || take.isPending) return
+            take.reset()
+            setRemoving(null)
+          }}
         >
-          <span className="font-medium">{allowanceName(allowance)}</span>
-          <span className="min-w-0 flex-1 truncate text-muted-foreground">
-            {limitsLabel(allowanceLimits(allowance))}
-          </span>
-          {allowance.managed ? (
-            <span className="text-muted-foreground">Kept by a connector</span>
-          ) : (
-            <Button
-              aria-label={`Remove ${allowanceName(allowance)}`}
-              className="text-muted-foreground"
-              disabled={take.isPending}
-              size="icon-sm"
-              type="button"
-              variant="ghost"
-              onClick={() => take.mutate(allowance.id)}
-            >
-              <X />
-            </Button>
-          )}
-        </li>
-      ))}
-    </ul>
+          If that leaves {workspace.name} with more Relays than it may have, it
+          becomes read-only for everyone in it. What runs there keeps running.
+        </ConfirmDialog>
+      ) : null}
+    </>
   )
 }
 
@@ -535,6 +649,7 @@ function AddAllowanceDialog({
           {plan === NO_PLAN ? (
             <LimitFields
               disabled={pending}
+              note="An empty limit is no limit for the whole workspace. Enter 0 to add none."
               value={limits}
               onChange={setLimits}
             />
@@ -571,9 +686,30 @@ export function PlansDialog({
   const [editing, setEditing] = React.useState<
     WorkspacePlanView | "new" | null
   >(null)
-  const remove = useWorkspaceChange((id: string) =>
-    removeWorkspacePlan({ data: { id } })
+  const [deleting, setDeleting] = React.useState<WorkspacePlanView | null>(null)
+  const remove = useWorkspaceChange(
+    (id: string) => removeWorkspacePlan({ data: { id } }),
+    { message: "Plan deleted", onDone: () => setDeleting(null), quiet: true }
   )
+  if (deleting)
+    return (
+      <ConfirmDialog
+        action="Delete plan"
+        error={remove.error?.message ?? null}
+        pending={remove.isPending}
+        title={`Delete ${deleting.name}?`}
+        onConfirm={() => remove.mutate(deleting.id)}
+        onOpenChange={(open) => {
+          if (open || remove.isPending) return
+          remove.reset()
+          setDeleting(null)
+        }}
+      >
+        No workspace is on it. A connector that asks for it by its key,{" "}
+        <code className="font-mono">{deleting.key}</code>, is refused until a
+        plan has that key again.
+      </ConfirmDialog>
+    )
   if (editing)
     return (
       <PlanDialog
@@ -612,28 +748,21 @@ export function PlansDialog({
                       {plan.inUse ? ` · ${plan.inUse} in use` : null}
                     </p>
                   </div>
-                  <Button
-                    aria-label={`Edit ${plan.name}`}
-                    className="text-muted-foreground"
-                    size="icon-sm"
-                    type="button"
-                    variant="ghost"
+                  <IconAction
+                    label={`Edit ${plan.name}`}
+                    tooltip="Edit"
                     onClick={() => setEditing(plan)}
                   >
                     <Pencil />
-                  </Button>
-                  <Button
-                    aria-label={`Delete ${plan.name}`}
-                    className="text-muted-foreground"
-                    disabled={remove.isPending || plan.inUse > 0}
-                    size="icon-sm"
-                    title={plan.inUse > 0 ? "Workspaces are on it" : undefined}
-                    type="button"
-                    variant="ghost"
-                    onClick={() => remove.mutate(plan.id)}
+                  </IconAction>
+                  <IconAction
+                    blocked={plan.inUse ? "Workspaces are on it" : undefined}
+                    label={`Delete ${plan.name}`}
+                    tooltip="Delete"
+                    onClick={() => setDeleting(plan)}
                   >
                     <Trash2 />
-                  </Button>
+                  </IconAction>
                 </li>
               ))}
             </ul>
@@ -697,7 +826,7 @@ function PlanDialog({
           <DialogDescription>
             {plan?.inUse
               ? "Workspaces on it get its new limits right away. One left with too many Relays becomes read-only."
-              : "Leave a limit empty for none."}
+              : "An empty limit is no limit."}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -783,7 +912,11 @@ export function TokensDialog({
     (id: string) => removeProvisioningToken({ data: { id } }),
     {
       message: "Token deleted",
-      onDone: () => setDeleting(null),
+      onDone: () => {
+        // It's no longer one to copy.
+        if (add.data?.id === deleting?.id) add.reset()
+        setDeleting(null)
+      },
       quiet: true,
     }
   )
@@ -851,16 +984,13 @@ export function TokensDialog({
                       )}
                     </p>
                   </div>
-                  <Button
-                    aria-label={`Delete ${token.name}`}
-                    className="text-muted-foreground"
-                    size="icon-sm"
-                    type="button"
-                    variant="ghost"
+                  <IconAction
+                    label={`Delete ${token.name}`}
+                    tooltip="Delete"
                     onClick={() => setDeleting(token)}
                   >
                     <Trash2 />
-                  </Button>
+                  </IconAction>
                 </li>
               ))}
             </ul>

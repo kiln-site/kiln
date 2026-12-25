@@ -1,5 +1,6 @@
 import * as React from "react"
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
+import { getRouteApi, useRouteContext } from "@tanstack/react-router"
 import {
   Building2,
   ExternalLink,
@@ -26,6 +27,7 @@ import {
 
 import { Field } from "@/components/network/fields"
 import { ConfirmDialog } from "@/components/network/network-page"
+import { RedactedText } from "@/components/redacted-text"
 import { RenameButton } from "@/components/rename-dialog"
 import {
   SettingsEmptyState,
@@ -40,9 +42,8 @@ import {
   FormError,
   WorkspaceStatusBadge,
   WorkspaceUsage,
-  allowanceLimits,
+  allowanceDetail,
   allowanceName,
-  limitsLabel,
   useWorkspaceChange,
 } from "@/components/workspaces/workspace-parts"
 import {
@@ -61,6 +62,8 @@ import {
   startWorkspace,
 } from "@/server/workspaces"
 
+const workspacesRoute = getRouteApi("/_app/settings/workspaces")
+
 /** The viewer's workspaces: what each uses, and who is in it. */
 export const WorkspaceSettingsPage = React.memo(
   function WorkspaceSettingsPage() {
@@ -73,6 +76,18 @@ export const WorkspaceSettingsPage = React.memo(
       select: (capabilities) => capabilities.canAddRelays,
     })
     const [creating, setCreating] = React.useState(false)
+    // The invitation a link was for, which another account may hold. One
+    // that was here to answer isn't missing once it's declined.
+    const asked = workspacesRoute.useSearch({
+      select: ({ invitation }) => invitation,
+    })
+    const missing =
+      asked !== undefined &&
+      ![
+        ...invitations.map(({ workspaceId }) => workspaceId),
+        ...workspaces.map(({ id }) => id),
+      ].includes(asked)
+    const [cameWithout] = React.useState(missing)
     const create = canCreate ? (
       <Button size="sm" type="button" onClick={() => setCreating(true)}>
         <Plus />
@@ -81,6 +96,7 @@ export const WorkspaceSettingsPage = React.memo(
     ) : null
     return (
       <SettingsPage>
+        {missing && cameWithout ? <MissingInvitation /> : null}
         {invitations.map((invitation) => (
           <Invitation key={invitation.workspaceId} invitation={invitation} />
         ))}
@@ -108,6 +124,23 @@ export const WorkspaceSettingsPage = React.memo(
     )
   }
 )
+
+// Says nothing of whom it's for: whoever has the link may be anyone.
+function MissingInvitation() {
+  const { user } = useRouteContext({ from: "/_app" })
+  return (
+    <section className="rounded-xl border border-amber-400/25 bg-amber-400/8 px-4 py-3 text-amber-200 light:text-amber-800">
+      <p className="text-sm font-semibold">
+        This invitation isn't open for the account you're signed in as
+      </p>
+      <p className="text-xs">
+        You're {user.name},{" "}
+        <RedactedText label="email address" value={user.email} />. If it was
+        sent to another address, sign in with that one.
+      </p>
+    </section>
+  )
+}
 
 function Invitation({ invitation }: { invitation: WorkspaceInvitationView }) {
   const answer = useWorkspaceChange((accept: boolean) =>
@@ -158,8 +191,10 @@ const WorkspacePanel = React.memo(function WorkspacePanel({
   workspace: WorkspaceView
 }) {
   const [deleting, setDeleting] = React.useState(false)
-  const rename = useWorkspaceChange((name: string) =>
-    saveWorkspaceName({ data: { name, workspaceId: workspace.id } })
+  const rename = useWorkspaceChange(
+    (name: string) =>
+      saveWorkspaceName({ data: { name, workspaceId: workspace.id } }),
+    { quiet: true }
   )
   const { status } = workspace
   return (
@@ -235,7 +270,7 @@ function Plans({ workspace }: { workspace: WorkspaceView }) {
         >
           <span className="font-medium">{allowanceName(allowance)}</span>
           <span className="min-w-0 flex-1 truncate text-muted-foreground">
-            {limitsLabel(allowanceLimits(allowance))}
+            {allowanceDetail(allowance)}
           </span>
           {allowance.manageUrl ? (
             <Button asChild size="xs" variant="ghost">

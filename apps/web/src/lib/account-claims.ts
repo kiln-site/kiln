@@ -479,7 +479,10 @@ export async function redeemInvitedAccount(input: {
             if (lookup.proof === "manual")
               yield* requireTrustedSetup(transaction, {
                 userId: user.id,
-                vouchedBy: invitation.invited_by,
+                // Others see the access table's link, so using it says
+                // nothing about who passed it on.
+                vouchedBy:
+                  "token" in input.invitation ? invitation.invited_by : null,
               })
             const nowDate = new Date(now)
             yield* transaction.execute(

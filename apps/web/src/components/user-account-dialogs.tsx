@@ -20,7 +20,7 @@ import {
   updateResourceAccess,
 } from "@/server/resource-access"
 import { revokeAllSessions } from "@/server/sessions"
-import { removeWorkspaceMember } from "@/server/workspaces"
+import { removeWorkspace, removeWorkspaceMember } from "@/server/workspaces"
 import { getUserAccess, setUserStatus, type ManagedUser } from "@/server/users"
 
 // The confirmations a person's account changes take, from the Users table's
@@ -47,16 +47,25 @@ export function RemoveUserDialog({
     // Every grant is revoked through the same path as the Access page, so
     // each Relay hears about it; then platform access and invitations go.
     mutationFn: async () => {
-      const access = await getUserAccess({ data: { userId: user.id } })
+      let access = await getUserAccess({ data: { userId: user.id } })
       // Ownership can arrive after the table loaded, and removal would leave
       // it in place, so check again before changing anything.
       if (access.user.access.owned)
         throw new Error(
           `${user.name} owns resources now. Transfer them before removing.`
         )
-      // First, since one they alone own refuses.
-      for (const workspaceId of access.workspaceIds)
-        await removeWorkspaceMember({ data: { userId: user.id, workspaceId } })
+      const kept = access.workspaces.find(({ removal }) => removal === "refuse")
+      if (kept)
+        throw new Error(
+          `Only ${user.name} owns ${kept.name}. Give it another owner, or delete it, before removing them.`
+        )
+      for (const { id: workspaceId, removal } of access.workspaces)
+        await (removal === "delete"
+          ? removeWorkspace({ data: { workspaceId } })
+          : removeWorkspaceMember({ data: { userId: user.id, workspaceId } }))
+      // Leaving one takes back what they were given on its Relays.
+      if (access.workspaces.length)
+        access = await getUserAccess({ data: { userId: user.id } })
       for (const grant of access.grants)
         await updateResourceAccess({
           data: {
@@ -99,7 +108,10 @@ export function RemoveUserDialog({
           <DialogDescription>
             {pending
               ? "Their invitations are cancelled and they're taken off this list. You can invite them again later."
-              : "They lose access to every Relay, game server, and database, leave their workspaces, and their platform role and open invitations are removed. Their account stays, so they can still sign in; disable it to stop that."}
+              : "They lose access to every Relay, game server, and database, and their platform role and open invitations are removed. Their account stays, so they can still sign in; disable it to stop that."}
+            {user.access.workspaces
+              ? " They also leave their workspaces, and one that's empty without them is deleted."
+              : null}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

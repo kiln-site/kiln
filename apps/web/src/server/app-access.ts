@@ -672,7 +672,11 @@ interface AppOwnerRow extends RowDataPacket {
 async function readableAppOwner(
   user: AuthenticatedUser,
   data: { appId: string; relayId: string }
-): Promise<{ canReadPeople: boolean; row: AppOwnerRow | undefined }> {
+): Promise<{
+  canReadPeople: boolean
+  canTransfer: boolean
+  row: AppOwnerRow | undefined
+}> {
   const grants = isPlatformAdmin(user)
     ? []
     : await listUserGrants(user.id, data.relayId)
@@ -693,6 +697,12 @@ async function readableAppOwner(
   )
   return {
     canReadPeople: hasAppPermission(user, grants, data, "access.read"),
+    // What every owner may do, except in a read-only workspace, where it
+    // keeps its owner for now.
+    canTransfer:
+      isPlatformAdmin(user) ||
+      (app.owner_id === user.id &&
+        hasAppPermission(user, grants, data, "app.delete")),
     row: rows[0],
   }
 }
@@ -706,9 +716,9 @@ export async function getAppOwnerHandler(
   canTransfer: boolean
   owner: { email: string | null; name: string; userId: string } | null
 }> {
-  const { canReadPeople, row } = await readableAppOwner(user, data)
+  const { canReadPeople, canTransfer, row } = await readableAppOwner(user, data)
   return {
-    canTransfer: isPlatformAdmin(user) || row?.id === user.id,
+    canTransfer,
     owner: row
       ? {
           email: canReadPeople ? row.email : null,

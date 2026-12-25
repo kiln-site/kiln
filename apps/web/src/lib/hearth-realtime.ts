@@ -117,6 +117,9 @@ const hearthRealtimeQueryScopes = {
   ],
   "backup-storage": [exact(queryKeys.backups.storage)],
   backups: [
+    // How much each workspace keeps.
+    exact(queryKeys.workspaces.mine),
+    exact(queryKeys.workspaces.directory),
     prefix(["backups", "usage"]),
     prefix(["backups", "app"]),
     exact(queryKeys.backups.unfinished),
@@ -231,6 +234,8 @@ const hearthRealtimeQueryScopes = {
     prefix(queryKeys.workspaces.all),
     // Who may add Relays follows whose workspace they manage.
     exact(queryKeys.access.capabilities),
+    // The Users page lists whoever is invited to one, and theirs.
+    prefix(["users"]),
   ],
 } satisfies Record<HearthRealtimeTopic, ReadonlyArray<HearthRealtimeQueryScope>>
 
