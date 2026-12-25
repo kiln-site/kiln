@@ -1,7 +1,12 @@
+import { Effect } from "effect"
+
 import { listIconIndexEffect } from "@/effect/icons"
 import { runAppEffect } from "@/effect/runtime"
+import { requireWorkspaceManagerEffect } from "@/effect/workspace-changes"
+import { shownWorkspacesEffect } from "@/effect/workspaces"
 import {
   isPlatformAdmin,
+  listUserGrantsEffect,
   requireRelayPermission,
   resourceTarget,
 } from "@/lib/access-control"
@@ -77,6 +82,23 @@ export async function iconSubjectFor(
     }
     return { relay: null, user, group }
   }
+  // A workspace's, as its name: seen by whoever is shown it, and changed by
+  // whoever manages it.
+  if (subject.kind === "workspace") {
+    if (access === "edit") {
+      await runAppEffect(
+        "icons.workspace",
+        requireWorkspaceManagerEffect(user, subject.id)
+      )
+    } else if (!isPlatformAdmin(user)) {
+      const { workspaceIds } = await runAppEffect(
+        "icons.workspace",
+        shownToEffect(user)
+      )
+      if (!workspaceIds.has(subject.id)) throw new Error("Workspace not found")
+    }
+    return { relay: null, user }
+  }
   const relay = await activeRelay(subject.relayId)
   await requireRelayPermission({
     user,
@@ -101,15 +123,44 @@ export async function requireIconFileAccess(
   })
 }
 
+// What someone may do with each instance, and the workspaces they're shown
+// with their owners, which for a platform administrator is all of them.
+const shownToEffect = Effect.fn("icons.shownTo")(function* (
+  user: AuthenticatedUser
+) {
+  if (isPlatformAdmin(user))
+    return {
+      can: yield* memberAccessEffect(user),
+      ownerIds: new Set<string>(),
+      workspaceIds: new Set<string>(),
+    }
+  const grants = yield* listUserGrantsEffect(user.id)
+  const [can, shown] = yield* Effect.all(
+    [
+      memberAccessEffect(user, grants),
+      shownWorkspacesEffect(
+        user.id,
+        grants.map(({ relayId }) => relayId)
+      ),
+    ],
+    { concurrency: 2 }
+  )
+  return { can, ...shown }
+})
+
 /**
  * The icons `user` may see: the game servers, apps, and databases they can
- * read, the groups any of those are in, their own picture, and, for
- * platform administrators, everyone's.
+ * read, the groups any of those are in, the workspaces they're shown, the
+ * pictures of those workspaces' owners, which they show without an icon, their
+ * own picture, and, for platform administrators, everyone's.
  */
 export async function iconIndexFor(user: AuthenticatedUser) {
   const admin = isPlatformAdmin(user)
   // What reads a group's member reads the instance's own icon too.
-  const can = await runAppEffect("icons.index.access", memberAccessEffect(user))
+  const { can, ownerIds, workspaceIds } = await runAppEffect(
+    "icons.index.access",
+    shownToEffect(user)
+  )
   const readable = (subject: InstanceIconSubject) =>
     can(
       { instanceId: subject.id, kind: subject.kind, relayId: subject.relayId },
@@ -119,7 +170,9 @@ export async function iconIndexFor(user: AuthenticatedUser) {
     "icons.index",
     listIconIndexEffect((subject) => {
       if (admin) return true
-      if (subject.kind === "user") return subject.id === user.id
+      if (subject.kind === "user")
+        return subject.id === user.id || ownerIds.has(subject.id)
+      if (subject.kind === "workspace") return workspaceIds.has(subject.id)
       return readable(subject)
     })
   )

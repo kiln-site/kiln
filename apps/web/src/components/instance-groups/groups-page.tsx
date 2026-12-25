@@ -68,7 +68,8 @@ const groupColumnHelper = createDataTableColumnHelper<GroupRow>()
 const groupSearchFields = [
   (row: GroupRow) => row.name,
   (row: GroupRow) => row.id,
-  (row: GroupRow) => row.workspaces.map(({ name }) => name).join(" "),
+  (row: GroupRow) =>
+    row.workspaces.map(({ id, name }) => `${name} ${id}`).join(" "),
   (row: GroupRow) =>
     row.members.map((member) => member.name ?? member.instanceId).join(" "),
 ] as const
@@ -117,7 +118,7 @@ export function GroupsPage({
               />
             ),
             meta: dataTableColumnMeta(
-              { width: { base: "minmax(0,1fr)", md: "minmax(0,1.4fr)" } },
+              { width: "minmax(0,1fr)" },
               { cellClassName: "px-0" }
             ),
           }),
@@ -136,8 +137,8 @@ export function GroupsPage({
             sortFn: "text",
             cell: ({ row }) => <GroupOwner group={row.original} />,
             meta: dataTableColumnMeta({
-              hideBelow: "md",
-              width: "minmax(0,0.8fr)",
+              hideBelow: "lg",
+              width: "minmax(0,1fr)",
             }),
           }),
           groupColumnHelper.display({
@@ -302,7 +303,7 @@ function GroupOwner({ group: { workspaces } }: { group: GroupRow }) {
       {workspaces.length} workspaces
     </span>
   ) : (
-    <WorkspaceIdentityCard compact workspace={workspace} />
+    <WorkspaceIdentityCard workspace={workspace} />
   )
 }
 

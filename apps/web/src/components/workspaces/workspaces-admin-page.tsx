@@ -82,11 +82,20 @@ export function WorkspacesAdminPage() {
               <WorkspaceIdentityCard
                 // Its button covers the whole row.
                 className="static w-full"
-                meta={ownersOf(workspace)}
                 workspace={workspace}
               />
             ),
-            meta: dataTableColumnMeta({ width: "minmax(0,2fr)" }),
+            meta: dataTableColumnMeta({ width: "minmax(9.5rem,2fr)" }),
+          }),
+          helper.accessor(ownersOf, {
+            id: "owner",
+            header: "Owner",
+            sortFn: "text",
+            cell: ({ getValue }) => <DataTableTextCell value={getValue()} />,
+            meta: dataTableColumnMeta({
+              hideBelow: "xl",
+              width: "minmax(0,1fr)",
+            }),
           }),
           helper.accessor(plansOf, {
             id: "plan",
@@ -133,7 +142,7 @@ export function WorkspacesAdminPage() {
             cell: ({ getValue }) => (
               <DataTableTextCell value={String(getValue())} />
             ),
-            meta: dataTableColumnMeta({ hideBelow: "lg", width: "6rem" }),
+            meta: dataTableColumnMeta({ hideBelow: "xl", width: "6rem" }),
           }),
           helper.accessor("status", {
             header: "Status",

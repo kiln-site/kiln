@@ -9,48 +9,50 @@ import {
 
 export interface WorkspaceInvitationEmailProps {
   hearthUrl: string
+  /** Null for a workspace set up for them, with nothing to accept. */
+  invitation: { role: string; workspaceName: string } | null
   inviterName: string
   /** Whether the link also sets up their account. */
   newAccount: boolean
-  /** Null for a workspace set up for them, with nothing to accept. */
-  role: string | null
   url: string
-  workspaceName: string
 }
 
 export function WorkspaceInvitationEmail({
   hearthUrl,
+  invitation,
   inviterName,
   newAccount,
-  role,
   url,
-  workspaceName,
 }: WorkspaceInvitationEmailProps) {
   return (
     <KilnEmail
       hearthUrl={hearthUrl}
       preview={
-        role
-          ? `${inviterName} invited you to ${workspaceName}`
-          : `${inviterName} set up ${workspaceName} for you`
+        invitation
+          ? `${inviterName} invited you to the workspace ${invitation.workspaceName}`
+          : `${inviterName} set up a workspace for you`
       }
-      title={role ? `Join ${workspaceName}` : `${workspaceName} is ready`}
+      title={
+        invitation
+          ? `Join the workspace ${invitation.workspaceName}`
+          : "Your workspace is ready"
+      }
     >
-      {role ? (
+      {invitation ? (
         <EmailText>
           <EmailStrong>{inviterName}</EmailStrong> invited you to the workspace{" "}
-          <EmailStrong>{workspaceName}</EmailStrong> as an {role}.
+          <EmailStrong>{invitation.workspaceName}</EmailStrong> as an{" "}
+          {invitation.role}.
         </EmailText>
       ) : (
         <EmailText>
-          <EmailStrong>{inviterName}</EmailStrong> set up the workspace{" "}
-          <EmailStrong>{workspaceName}</EmailStrong> for you.
+          <EmailStrong>{inviterName}</EmailStrong> set up a workspace for you.
         </EmailText>
       )}
       <EmailButton href={url}>
         {newAccount
           ? "Set up your account"
-          : role
+          : invitation
             ? "See invitation"
             : "Open workspace"}
       </EmailButton>
@@ -71,11 +73,10 @@ export function WorkspaceInvitationEmail({
 
 WorkspaceInvitationEmail.PreviewProps = {
   hearthUrl: "https://hearth.kiln.site/",
+  invitation: { role: "operator", workspaceName: "Rivera Games" },
   inviterName: "Sam Rivera",
   newAccount: true,
-  role: "operator",
   url: "https://hearth.kiln.site/workspaces",
-  workspaceName: "Rivera Games",
 } satisfies WorkspaceInvitationEmailProps
 
 export default WorkspaceInvitationEmail

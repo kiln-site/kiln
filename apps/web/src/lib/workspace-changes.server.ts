@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 
 import {
-  workspaceNamedAfterEffect,
+  workspacesOfOwnerEffect,
   type WorkspaceChange,
 } from "@/effect/workspaces"
 import { publishResourceAccessChange } from "@/lib/access-policy-mutations"
@@ -25,7 +25,7 @@ export const publishWorkspaceChange = (change: WorkspaceChange) => {
       type: "hearth.invalidate",
     })
   publishWorkspaceDirectory()
-  // Everyone who can see one of its Relays sees what it's called.
+  // Everyone who can see one of its Relays sees what it's called, and whose.
   if (renamed?.length)
     publishRealtimeChange({
       audience: { kind: "relays", relayIds: [...renamed] },
@@ -41,7 +41,7 @@ export const publishWorkspaceChange = (change: WorkspaceChange) => {
  */
 export const announceOwnWorkspaceEffect = Effect.fn("workspaces.announceOwn")(
   function* (userId: string) {
-    publishWorkspaceChange(yield* workspaceNamedAfterEffect(userId))
+    publishWorkspaceChange(yield* workspacesOfOwnerEffect(userId))
   },
   // Their account stands either way.
   Effect.catchCause((cause) =>

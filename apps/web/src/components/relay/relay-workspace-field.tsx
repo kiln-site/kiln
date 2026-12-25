@@ -9,6 +9,7 @@ import {
   SelectValue,
 } from "@workspace/ui/components/select"
 
+import { WorkspaceIdentityCard } from "@/components/workspaces/workspace-identity-card"
 import { relayWorkspacesQueryOptions } from "@/lib/query-options"
 
 /** Which workspace a new Relay goes to, for someone with more than one. */
@@ -63,17 +64,27 @@ export function RelayWorkspaceField({
                 : "Choose a workspace"
             }
           >
-            {current?.name}
+            {current ? (
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="truncate">{current.name}</span>
+                <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                  {current.id}
+                </span>
+              </span>
+            ) : undefined}
           </SelectValue>
         </SelectTrigger>
         <SelectContent>
           {options.map((option) => (
             <SelectItem
               key={option.id}
+              // Lets a long name be cut short.
+              className="[&>span:first-child]:min-w-0"
               disabled={option.refusal !== null}
+              textValue={option.name}
               value={option.id}
             >
-              {option.name}
+              <WorkspaceIdentityCard openable={false} workspace={option} />
             </SelectItem>
           ))}
         </SelectContent>

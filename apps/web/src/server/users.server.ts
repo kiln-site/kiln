@@ -714,7 +714,7 @@ export async function getUserProfileHandler(
         : user.access.owned
           ? "Hand over what they're in charge of first"
           : kept
-            ? `Give ${kept.name} another owner, or empty it, first`
+            ? `Give the workspace ${kept.name} another owner, or empty it, first`
             : true,
     },
   }

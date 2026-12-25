@@ -117,7 +117,8 @@ export const workspaceIdSchema = z.strictObject({
   workspaceId: instanceIdSchema,
 })
 export const createWorkspaceSchema = z.strictObject({
-  name: nameSchema,
+  // Null to call it after its owner.
+  name: nameSchema.nullable(),
   // Someone else's, on a plan or on none, which has no limits: only for
   // administrators. Without it, the caller's own, on the plan everyone's
   // starts on.
@@ -126,7 +127,8 @@ export const createWorkspaceSchema = z.strictObject({
     .optional(),
 })
 export const renameWorkspaceSchema = workspaceIdSchema.extend({
-  name: nameSchema,
+  /** Null to call it after its owner again. */
+  name: nameSchema.nullable(),
 })
 export const inviteMemberSchema = workspaceIdSchema.extend({
   email: emailSchema,
@@ -203,16 +205,16 @@ export interface WorkspaceAllowanceView extends WorkspaceLimits {
   readonly quantity: number
 }
 
-export interface WorkspaceView {
+export interface WorkspaceView extends OwningWorkspace {
   readonly allowances: ReadonlyArray<WorkspaceAllowanceView>
-  /** Whether the viewer may change its people, and rename it. */
+  /** Whether the viewer may change its people, its name and its icon. */
   readonly canManage: boolean
   /** Whether they may also change who owns it, and delete it. */
   readonly canOwn: boolean
-  readonly id: string
+  /** The name it was given, or null while it's called after its owner. */
+  readonly givenName: string | null
   readonly limits: WorkspaceLimits
   readonly members: ReadonlyArray<WorkspaceMemberView>
-  readonly name: string
   /** Whose own it is, if it's anyone's, and their role if it lifts limits. */
   readonly own: {
     readonly role: RoleWithoutLimits | null
@@ -239,9 +241,8 @@ export const canDeleteWorkspace = ({
 /** An invitation the viewer hasn't answered, before they see any more. */
 export interface WorkspaceInvitationView {
   readonly inviter: string | null
-  readonly name: string
   readonly role: WorkspaceRole
-  readonly workspaceId: string
+  readonly workspace: OwningWorkspace
 }
 
 export interface MyWorkspaces {
@@ -280,16 +281,22 @@ export interface WorkspaceDetail {
   readonly workspace: WorkspaceView
 }
 
-/** The workspace that owns something, for whoever may see that thing. */
+/**
+ * A workspace as it's shown wherever it owns something, for whoever may see
+ * that thing.
+ */
 export interface OwningWorkspace {
   readonly id: string
   readonly name: string
+  /**
+   * Whose picture it shows without an icon of its own, and whose name without
+   * one of those. Null for Kiln's own, while it waits for an administrator.
+   */
+  readonly owner: { readonly id: string; readonly name: string } | null
 }
 
 /** A workspace someone may add a Relay to. */
-export interface RelayWorkspaceOption {
-  readonly id: string
-  readonly name: string
+export interface RelayWorkspaceOption extends OwningWorkspace {
   /** Null when it has room for another. */
   readonly refusal: string | null
   readonly status: WorkspaceStatus

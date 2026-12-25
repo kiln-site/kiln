@@ -34,7 +34,8 @@ export function OwnerCard({ workspace }: { workspace: OwningWorkspace }) {
     <RailCard label="Owner">
       <WorkspaceIdentityCard
         className="flex-1"
-        meta="Workspace"
+        iconClassName="size-9"
+        nameClassName="text-[0.8125rem]"
         workspace={workspace}
       />
     </RailCard>

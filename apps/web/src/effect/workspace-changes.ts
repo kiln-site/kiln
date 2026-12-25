@@ -28,6 +28,7 @@ import {
   planTable,
   selfServePlan,
   settleWorkspace,
+  workspaceIdentity,
   workspaceRelayIds,
   workspaceToSetUp,
   workspaceTable,
@@ -140,6 +141,15 @@ const manage = Effect.fnUntraced(function* (
   return { role, workspace }
 })
 
+/** Refuses anyone who may not change a workspace's people, name and icon. */
+export const requireWorkspaceManagerEffect = Effect.fn(
+  "workspaces.requireManager"
+)((actor: AuthenticatedUser, id: string) =>
+  inTransaction("workspaces.requireManager", (tx) =>
+    manage(tx, id, actor).pipe(Effect.asVoid)
+  )
+)
+
 /** Refuses to leave a workspace with nobody who owns it and can sign in. */
 const keepAnOwner = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
@@ -233,10 +243,11 @@ export const createWorkspaceEffect = Effect.fn("workspaces.create")(
           const own = yield* workspaceToSetUp(tx, provision.ownerEmail)
           if (own) {
             yield* lockWorkspaceRow(tx, own)
-            yield* tx.execute(
-              `UPDATE ${workspaceTable()} SET name = ? WHERE id = ?`,
-              [input.name, own]
-            )
+            if (input.name)
+              yield* tx.execute(
+                `UPDATE ${workspaceTable()} SET name = ? WHERE id = ?`,
+                [input.name, own]
+              )
             // As in one made for them, which keeps the link they get here when
             // another invitation of the same person's is taken back.
             yield* tx.execute(
@@ -298,8 +309,9 @@ export const createWorkspaceEffect = Effect.fn("workspaces.create")(
     )
 )
 
+/** Names a workspace, or with null, calls it after its owner again. */
 export const renameWorkspaceEffect = Effect.fn("workspaces.rename")(
-  (id: string, actor: AuthenticatedUser, name: string) =>
+  (id: string, actor: AuthenticatedUser, name: string | null) =>
     inTransaction("workspaces.rename", (tx) =>
       Effect.gen(function* () {
         yield* manage(tx, id, actor)
@@ -346,6 +358,11 @@ export const deleteWorkspaceEffect = Effect.fn("workspaces.delete")(
           })
         const members = yield* memberIds(tx, id)
         yield* tx.execute(`DELETE FROM ${workspaceTable()} WHERE id = ?`, [id])
+        yield* tx.execute(
+          `DELETE FROM ${databaseTable("icon")}
+            WHERE subject_kind = 'workspace' AND relay_id = '' AND subject_id = ?`,
+          [id]
+        )
         yield* ensureWorkspaces(tx, members)
         return { ...untouched, members }
       })
@@ -382,7 +399,7 @@ export const inviteMemberEffect = Effect.fn("workspaces.invite")(
           ...untouched,
           members: yield* memberIds(tx, id),
           setupToken: yield* setupTokenFor(tx, person.id, actor, method),
-          workspaceName: workspace.name,
+          workspaceName: workspaceIdentity(workspace).name,
         }
       })
     )
@@ -413,7 +430,12 @@ export const answerInvitationEffect = Effect.fn("workspaces.answer")(
         )
         const relayIds = yield* workspaceRelayIds(tx, id)
         yield* advancePeople(tx, [actor.id], relayIds)
-        return { members, people: [actor.id], relayIds }
+        return {
+          members,
+          people: [actor.id],
+          relayIds,
+          renamed: member.role === "owner" ? relayIds : [],
+        }
       })
     )
 )
@@ -687,7 +709,14 @@ export const changeMemberEffect = Effect.fn("workspaces.member.change")(
             : []
         const people = [userId, ...heirs]
         yield* advancePeople(tx, people, relayIds)
-        return { ...merged({ people, relayIds }, limits), members }
+        return {
+          ...merged({ people, relayIds }, limits),
+          members,
+          renamed:
+            (member.role === "owner") === (input.role === "owner")
+              ? []
+              : relayIds,
+        }
       })
     )
 )
@@ -768,7 +797,11 @@ export const removeMemberEffect = Effect.fn("workspaces.member.remove")(
         })
         const people = [userId, ...heirs]
         yield* advancePeople(tx, people, relayIds)
-        return { ...merged({ people, relayIds }, limits), members }
+        return {
+          ...merged({ people, relayIds }, limits),
+          members,
+          renamed: member.role === "owner" ? relayIds : [],
+        }
       })
     )
 )

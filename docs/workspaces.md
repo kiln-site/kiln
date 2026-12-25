@@ -16,6 +16,14 @@ Tables and info pages show it as the owner of a Relay and of everything on one
 people in it and for platform administrators. Each of these also has a person
 [in charge](access-control.md#ownership) of it, which is about access.
 
+The card has an icon, a name, and "Workspace: " with its ID, or only the ID
+where there's no room for both. Until its owners or administrators, or a
+platform administrator, choose others, the icon is its owner's picture and the
+name is its owner's, and both follow the owner's (`workspaceNameSql`,
+`WorkspaceFallbackIcon`). Emptying the name or removing the icon goes back to
+that. With several owners, it's the person whose [own](#everyones-own) it is,
+or else the longest-standing one.
+
 Kiln → Workspaces lists every workspace for platform administrators, and only
 their own for anyone else, or for an administrator in personal view. The empty
 one of someone who hasn't set up their account yet isn't listed.
@@ -31,8 +39,7 @@ are given access to something, and when they leave the last one they were in,
 decline its invitation, or it's deleted (`ensureWorkspaces`). Signing in asks
 again, in case that failed.
 
-- **Whose it is** is kept on the workspace (`home_of`). It's named after them,
-  "Sam's workspace", and follows their name until someone renames it.
+- **Whose it is** is kept on the workspace (`home_of`).
 - **What it starts with** is the [plan everyone starts on](#plans), or nothing
   when there isn't one. Each person starts on a plan once (`startedOnPlan`),
   whatever becomes of the workspace they started it with.
@@ -57,12 +64,12 @@ it loses the role, it moves on the same way.
 
 ## People
 
-| Role          | On the workspace's Relays | In the workspace                             |
-| ------------- | ------------------------- | -------------------------------------------- |
-| Owner         | Administrator preset      | Everything, with who owns it and deleting it |
-| Administrator | Administrator preset      | Adds Relays, renames it, and manages people  |
-| Operator      | Operator preset           | Sees who is in it                            |
-| Observer      | Observer preset           | Sees who is in it                            |
+| Role          | On the workspace's Relays | In the workspace                                           |
+| ------------- | ------------------------- | ---------------------------------------------------------- |
+| Owner         | Administrator preset      | Everything, with who owns it and deleting it               |
+| Administrator | Administrator preset      | Adds Relays, changes its name and icon, and manages people |
+| Operator      | Operator preset           | Sees who is in it                                          |
+| Observer      | Observer preset           | Sees who is in it                                          |
 
 A role covers every Relay in the workspace, later ones too. It's worked out
 when access is read (`loadResourceGrantsEffect`), so there are no grants to

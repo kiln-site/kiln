@@ -88,10 +88,12 @@ const welcome = (input: {
   readonly email: string
   readonly operationId: string
   /** Null for a workspace set up for them, which is theirs already. */
-  readonly role: WorkspaceRole | null
+  readonly invitation: {
+    readonly role: WorkspaceRole
+    readonly workspaceName: string
+  } | null
   readonly setupToken: string | null
   readonly workspaceId: string
-  readonly workspaceName: string
 }) =>
   Effect.sync(() => {
     // Names what it's for, so the page can say when it's for someone else.
@@ -108,15 +110,14 @@ const welcome = (input: {
         idempotencyKey: `workspace-invitation/${input.operationId}`,
         react: WorkspaceInvitationEmail({
           hearthUrl: kilnPublicUrl().toString(),
+          invitation: input.invitation,
           inviterName: input.by.name,
           newAccount: input.setupToken !== null,
-          role: input.role,
           url,
-          workspaceName: input.workspaceName,
         }),
-        subject: input.role
-          ? `You've been invited to ${input.workspaceName}`
-          : `${input.workspaceName} is ready on Kiln`,
+        subject: input.invitation
+          ? `You've been invited to the workspace ${input.invitation.workspaceName}`
+          : "Your workspace is ready on Kiln",
         to: input.email,
       }).pipe(
         Effect.catch((error) =>
@@ -155,11 +156,10 @@ export const createWorkspace = operation<CreateWorkspace>()({
           ? welcome({
               by: person,
               email: input.provision.ownerEmail,
+              invitation: null,
               operationId,
-              role: null,
               setupToken,
               workspaceId: made,
-              workspaceName: input.name,
             }).pipe(Effect.map(({ url }) => ({ id: made, url })))
           : Effect.succeed({ id: made, url: null })
       )
@@ -167,7 +167,9 @@ export const createWorkspace = operation<CreateWorkspace>()({
   audit: ({ context }) => audited(context.id),
 })
 
-export const renameWorkspace = operation<InWorkspace & { name: string }>()({
+export const renameWorkspace = operation<
+  InWorkspace & { name: string | null }
+>()({
   name: "workspace.rename",
   doing: "Changing this workspace",
   authorize: ({ user }) => signedIn(user),
@@ -210,11 +212,10 @@ export const inviteMember = operation<
         welcome({
           by: person,
           email: input.email,
+          invitation: { role: input.role, workspaceName },
           operationId,
-          role: input.role,
           setupToken,
           workspaceId: input.workspaceId,
-          workspaceName,
         })
       )
     ),

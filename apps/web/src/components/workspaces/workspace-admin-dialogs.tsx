@@ -208,7 +208,7 @@ export function CreateWorkspaceDialog({
     async () =>
       startWorkspace({
         data: {
-          name: name.trim(),
+          name: name.trim() || null,
           provision: {
             ownerEmail: readEmail(email),
             planId: plan === NO_PLAN ? null : plan,
@@ -228,7 +228,7 @@ export function CreateWorkspaceDialog({
   if (create.data?.url)
     return (
       <WorkspaceLinkDialog
-        title={`Created ${name.trim()}`}
+        title="Workspace created"
         url={create.data.url}
         onClose={onClose}
       />
@@ -253,10 +253,10 @@ export function CreateWorkspaceDialog({
           <Field label="Name">
             <Input
               {...notALoginField}
-              required
               autoFocus
               disabled={pending}
               maxLength={80}
+              placeholder="Its owner's"
               value={name}
               onChange={(event) => setName(event.currentTarget.value)}
             />
@@ -282,7 +282,7 @@ export function CreateWorkspaceDialog({
           <FormFooter
             action="Create"
             pending={pending}
-            ready={Boolean(name.trim() && email.trim())}
+            ready={Boolean(email.trim())}
             onCancel={onClose}
           />
         </form>
@@ -322,7 +322,7 @@ export function AddAllowanceDialog({
     <Dialog open onOpenChange={(open) => !open && !pending && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Add to {workspace.name}</DialogTitle>
+          <DialogTitle>Add to the workspace {workspace.name}</DialogTitle>
           <DialogDescription>
             This adds to what it already has.
           </DialogDescription>

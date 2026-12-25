@@ -39,8 +39,19 @@ export const workspaces: Migration = {
       yield* sql.unsafe(`ALTER TABLE ${directory}
         MODIFY kind enum('relay','server','app','database','tailscale','group','tunnel','gateway','destination','workspace') NOT NULL`)
 
-    // `home_of` is whose own it is. It's named after them until it's given a
-    // name.
+    // It can have an icon of its own too.
+    const [icons] = yield* sql<{ columnType: string }>`
+      SELECT column_type AS columnType FROM information_schema.columns
+      WHERE table_schema = DATABASE()
+        AND table_name = ${databaseTableName("icon")}
+        AND column_name = 'subject_kind'
+    `
+    if (!icons?.columnType.includes("'workspace'"))
+      yield* sql.unsafe(`ALTER TABLE ${databaseTable("icon")}
+        MODIFY subject_kind enum('server','app','database','user','group','workspace') NOT NULL`)
+
+    // `home_of` is whose own it is. Without a name, it's called after its
+    // owner.
     yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${workspace} (
       id ${instanceId} NOT NULL,
       name varchar(80) NULL,

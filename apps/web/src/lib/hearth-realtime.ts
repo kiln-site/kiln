@@ -245,6 +245,8 @@ const hearthRealtimeQueryScopes = {
     prefix(queryKeys.instanceGroups.all),
     prefix(["resource-access"]),
     prefix(["app-owner"]),
+    // It lists the icons of workspaces someone is shown, and their owners'.
+    exact(queryKeys.icons.index),
   ],
 } satisfies Record<HearthRealtimeTopic, ReadonlyArray<HearthRealtimeQueryScope>>
 

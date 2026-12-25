@@ -238,10 +238,10 @@ function RemoveMemberDialog({
       pending={remove.isPending}
       title={
         self
-          ? `Leave ${workspace.name}?`
+          ? `Leave the workspace ${workspace.name}?`
           : invited
             ? "Cancel this invitation?"
-            : `Remove ${member.name} from ${workspace.name}?`
+            : `Remove ${member.name} from the workspace ${workspace.name}?`
       }
       onConfirm={() => remove.mutate()}
       onOpenChange={(open) => {
@@ -327,7 +327,7 @@ function InviteMemberDialog({
     >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Invite to {workspace.name}</DialogTitle>
+          <DialogTitle>Invite to the workspace {workspace.name}</DialogTitle>
           <DialogDescription>
             They get this on every Relay in it, now and later. To share a single
             game server or database, invite them from its Access page.

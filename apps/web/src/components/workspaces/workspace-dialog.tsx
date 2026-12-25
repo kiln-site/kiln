@@ -14,7 +14,11 @@ import {
 
 import { RelayKindIcon } from "@/components/instance-kind-icon"
 import { ConfirmDialog } from "@/components/network/network-page"
-import { RenameButton } from "@/components/rename-dialog"
+import {
+  EditableWorkspaceIcon,
+  RenameWorkspaceButton,
+  WorkspaceIdLine,
+} from "@/components/workspaces/workspace-heading"
 import {
   InviteMemberButton,
   WorkspaceMembers,
@@ -48,11 +52,7 @@ import {
   type WorkspacePlanView,
   type WorkspaceView,
 } from "@/lib/workspaces"
-import {
-  saveWorkspaceName,
-  setWorkspaceLocked,
-  takeWorkspaceAllowance,
-} from "@/server/workspaces"
+import { setWorkspaceLocked, takeWorkspaceAllowance } from "@/server/workspaces"
 
 // Only those who run Kiln change limits.
 const AddAllowanceDialog = React.lazy(async () => ({
@@ -136,11 +136,6 @@ function OpenWorkspace({
   const [step, setStep] = React.useState<"delete" | "limits" | "lock" | null>(
     null
   )
-  const rename = useWorkspaceChange(
-    (name: string) =>
-      saveWorkspaceName({ data: { name, workspaceId: workspace.id } }),
-    { quiet: true }
-  )
   const locked = workspace.status === "locked"
   const lock = useWorkspaceChange(
     () =>
@@ -177,7 +172,7 @@ function OpenWorkspace({
         action="Lock workspace"
         error={lock.error?.message ?? null}
         pending={lock.isPending}
-        title={`Lock ${workspace.name}?`}
+        title={`Lock the workspace ${workspace.name}?`}
         onConfirm={() => lock.mutate()}
         onOpenChange={(open) => {
           if (open || lock.isPending) return
@@ -201,24 +196,18 @@ function OpenWorkspace({
         initialFocus={content}
         tabIndex={-1}
       >
-        <DialogHeader>
-          <DialogTitle className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 truncate">{workspace.name}</span>
-            {workspace.canManage ? (
-              <RenameButton
-                compact
-                id={workspace.id}
-                maxLength={80}
-                name={workspace.name}
-                noun="workspace"
-                rename={rename.mutateAsync}
-              />
-            ) : null}
-            <WorkspaceStatusBadge status={workspace.status} />
-          </DialogTitle>
-          <DialogDescription>
-            <code className="font-mono text-xs">{workspace.id}</code>
-          </DialogDescription>
+        <DialogHeader className="flex-row items-center gap-4">
+          <EditableWorkspaceIcon className="size-14" workspace={workspace} />
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <DialogTitle className="truncate">{workspace.name}</DialogTitle>
+              <RenameWorkspaceButton workspace={workspace} />
+              <WorkspaceStatusBadge status={workspace.status} />
+            </div>
+            <DialogDescription render={<div />}>
+              <WorkspaceIdLine id={workspace.id} />
+            </DialogDescription>
+          </div>
         </DialogHeader>
         <div className={`${sectionClassName} [&>div]:border-b-0`}>
           <WorkspaceUsage workspace={workspace} />
@@ -413,7 +402,7 @@ function Allowances({
             setRemoving(null)
           }}
         >
-          If that leaves {workspace.name} with more Relays than it may have, it
+          If that leaves the workspace with more Relays than it may have, it
           becomes read-only for everyone in it. What runs there keeps running.
         </ConfirmDialog>
       ) : null}

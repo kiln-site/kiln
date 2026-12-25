@@ -57,7 +57,7 @@ export function RemoveUserDialog({
       const kept = access.workspaces.find(({ removal }) => removal === "refuse")
       if (kept)
         throw new Error(
-          `Only ${user.name} owns ${kept.name}. Give it another owner, or empty it, before removing them.`
+          `Only ${user.name} owns the workspace ${kept.name}. Give it another owner, or empty it, before removing them.`
         )
       // Their own workspace follows it, and Kiln's own Relays leave with it.
       if (

@@ -256,6 +256,7 @@ request is answered once.
 | `alert-channels`                    | Adding an alert channel, one at a time                 |
 | `user-settings:<id>#notifications`  | A person's notification settings                       |
 | `workspace:<id>`                    | A workspace: its people, its name, what it may use     |
+| `workspace:<id>#icon`               | Its icon                                               |
 | `workspace-plans`                   | The plans workspaces are on, all together              |
 | `provisioning-tokens`               | Making or deleting a connector's token                 |
 | `workspace-ref:<ref>`               | A connector's workspace, by the connector's name       |

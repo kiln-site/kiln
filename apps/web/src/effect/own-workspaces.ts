@@ -34,7 +34,6 @@ import { roleWithoutLimits } from "@/lib/workspaces"
 
 interface PersonRow extends RowDataPacket {
   id: string
-  name: string | null
   role: string | null
   startedOnPlan: number
 }
@@ -45,7 +44,7 @@ const lockPerson = Effect.fnUntraced(function* (
   userId: string
 ) {
   const [person] = yield* tx.queryRows<PersonRow>(
-    `SELECT id, name, role, startedOnPlan FROM ${databaseTable("user")}
+    `SELECT id, role, startedOnPlan FROM ${databaseTable("user")}
       WHERE id = ? FOR UPDATE`,
     [userId]
   )
@@ -162,7 +161,7 @@ export const insertWorkspace = Effect.fnUntraced(function* (
     readonly id: string
     /** Who set it up for them, if anyone did. */
     readonly invitedBy: string | null
-    /** Left out, it's called after them. */
+    /** Null calls it after its owner. */
     readonly name: string | null
     readonly ownerId: string
   }
@@ -179,11 +178,7 @@ export const insertWorkspace = Effect.fnUntraced(function* (
     externalRef: input.externalRef,
     homeOf: first ? ownerId : null,
     id,
-    name:
-      input.name ??
-      (first || !person.name?.trim()
-        ? null
-        : `${person.name.trim()}'s workspace`),
+    name: input.name,
   })
   yield* addOwner(tx, id, ownerId, input.invitedBy)
   if (allowance)
@@ -403,9 +398,8 @@ export const followRole = Effect.fnUntraced(function* (
 })
 
 /**
- * Has a workspace stop being someone's own once they no longer own it. It
- * keeps its name, and whoever's it is now has what it has, but not what their
- * role gave it.
+ * Has a workspace stop being someone's own once they no longer own it.
+ * Whoever's it is now has what it has, but not what their role gave it.
  */
 export const disown = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
@@ -414,8 +408,8 @@ export const disown = Effect.fnUntraced(function* (
 ) {
   if (workspace.home_of !== userId) return nothing
   yield* tx.execute(
-    `UPDATE ${workspaceTable()} SET home_of = NULL, name = ? WHERE id = ?`,
-    [workspace.name, workspace.id]
+    `UPDATE ${workspaceTable()} SET home_of = NULL WHERE id = ?`,
+    [workspace.id]
   )
   const released = yield* releasePlatformRelays(tx, workspace.id)
   return merged(released, yield* endRoleLimits(tx, workspace.id))
@@ -433,7 +427,7 @@ export const workspaceForNobody = Effect.fnUntraced(function* (
   // Held even while there are none, so one being made now waits, and then
   // finds the workspace this leaves for them.
   const administrators = yield* tx.queryRows<PersonRow>(
-    `SELECT id, name, role, startedOnPlan FROM ${databaseTable("user")}
+    `SELECT id, role, startedOnPlan FROM ${databaseTable("user")}
       WHERE role = 'admin'
       ORDER BY status = 'disabled', createdAt, id FOR UPDATE`
   )

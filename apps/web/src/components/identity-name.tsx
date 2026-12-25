@@ -22,6 +22,8 @@ export interface IdentityNameProps {
   name: string
   nameAccessory?: React.ReactNode
   nameClassName?: string
+  /** Shown on hover, for a name nothing else shows whole. */
+  nameTitle?: string
   status?: IdentityStatusPresentation
   statusClassName?: string
   textClassName?: string
@@ -37,6 +39,7 @@ export const IdentityName = React.memo(function IdentityName({
   name,
   nameAccessory,
   nameClassName,
+  nameTitle,
   status,
   statusClassName,
   textClassName,
@@ -68,7 +71,9 @@ export const IdentityName = React.memo(function IdentityName({
             nameClassName
           )}
         >
-          <span className="truncate">{name}</span>
+          <span className="truncate" title={nameTitle}>
+            {name}
+          </span>
           {nameAccessory}
         </span>
         {meta ? (

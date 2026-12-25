@@ -59,10 +59,8 @@ import {
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
 
-import {
-  RelayKindIcon,
-  WorkspaceKindIcon,
-} from "@/components/instance-kind-icon"
+import { RelayKindIcon } from "@/components/instance-kind-icon"
+import { WorkspaceIcon } from "@/components/workspaces/workspace-icon"
 import {
   cutOffWarning,
   describeWork,
@@ -125,6 +123,7 @@ import {
   systemUpdateSteps,
 } from "@/lib/system-update-progress"
 import type { ReleaseChangeGroup } from "@/lib/release-notes"
+import type { OwningWorkspace } from "@/lib/workspaces"
 import {
   applicationConnectionToastId,
   applicationReconnectedToastId,
@@ -165,7 +164,7 @@ type UpdateTarget = {
   name: string
   // The workspace that owns the Relay; null for the Panel, and Relays in an
   // administrator's own.
-  owner: string | null
+  owner: OwningWorkspace | null
   // Whether the viewer is in that workspace.
   ownedByViewer: boolean
   reachable: boolean
@@ -2200,7 +2199,7 @@ const UpdateTargetRow = React.memo(function UpdateTargetRow({
           <h3 className="type-card-title min-w-0 shrink truncate">
             {target.name}
           </h3>
-          {target.owner ? <UpdateTargetOwner name={target.owner} /> : null}
+          {target.owner ? <UpdateTargetOwner workspace={target.owner} /> : null}
         </div>
         <div
           aria-live="polite"
@@ -2242,16 +2241,18 @@ const UpdateTargetRow = React.memo(function UpdateTargetRow({
   )
 }, areUpdateTargetRowPropsEqual)
 
-function UpdateTargetOwner({ name }: { name: string }) {
+function UpdateTargetOwner({ workspace }: { workspace: OwningWorkspace }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <span className="type-meta flex max-w-44 min-w-0 shrink-0 cursor-default items-center gap-1 text-muted-foreground">
-          <WorkspaceKindIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span className="truncate">{name}</span>
+          <span className="grid size-4 shrink-0 place-items-center overflow-hidden rounded-sm">
+            <WorkspaceIcon workspace={workspace} />
+          </span>
+          <span className="truncate">{workspace.name}</span>
         </span>
       </TooltipTrigger>
-      <TooltipContent>Owned by {name}</TooltipContent>
+      <TooltipContent>Owned by the workspace {workspace.name}</TooltipContent>
     </Tooltip>
   )
 }
@@ -2946,7 +2947,7 @@ function UpdateConfirmationBar({
         ) : targets.length === 1 &&
           targets[0]?.owner &&
           !targets[0].ownedByViewer ? (
-          `Owned by ${targets[0].owner}. Game servers keep running.`
+          `Owned by ${targets[0].owner.name}. Game servers keep running.`
         ) : (
           "Game servers keep running."
         )}
@@ -4069,6 +4070,7 @@ function withDevMockRelays(
   const previousVersions = { ...overview.previousVersions }
   const relays = Array.from({ length: count }, (_, index) => {
     const relayId = `dev-mock-relay-${index + 1}`
+    const owner = ["Notch", "jeb_", "Dinnerbone"][index % 3] ?? ""
     // Most share one nightly; the rest trail behind.
     const current = versionAt(index < count * 0.6 ? 2 : index % 2 ? 5 : 12)
     const previous = versionAt(index % 3 === 0 ? 5 : 20)
@@ -4089,7 +4091,8 @@ function withDevMockRelays(
           ? null
           : {
               id: `dev-mock-workspace-${index % 3}`,
-              name: ["Notch", "jeb_", "Dinnerbone"][index % 3] ?? "",
+              name: owner,
+              owner: { id: `dev-mock-user-${index % 3}`, name: owner },
             },
     }
   })
@@ -4300,7 +4303,7 @@ function updateTargets(
         eligible: inspection?.eligible ?? false,
         key: relayTargetKey(relay.relayId),
         name: relay.name,
-        owner: relay.workspace?.name ?? null,
+        owner: relay.workspace,
         ownedByViewer: relay.ownedByViewer,
         reachable,
         reason:

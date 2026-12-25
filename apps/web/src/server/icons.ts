@@ -26,6 +26,7 @@ import {
   ICON_SOURCE_MAX_BYTES,
   iconOriginSchema,
   iconSubjectSchema,
+  isInstanceIcon,
   type IconSubject,
 } from "@/lib/icons"
 import { validateUploadedIcon } from "@/lib/icon-validation"
@@ -48,7 +49,7 @@ import {
   signedIn,
 } from "@/operations/operation"
 
-// Icons for game servers, apps, databases, and accounts. Browsers prepare
+// Icons for whatever has one (`iconSubjectSchema`). Browsers prepare
 // what people choose (square, small, WebP) and save it here; Hearth checks
 // it again, keeps it, and serves it from /api/icons.
 
@@ -90,16 +91,17 @@ const iconOperation = <
     locks: ({ input }) => [exclusive(iconLaneKey(input.subject))],
     run: ({ context, input }) =>
       promiseEffect(() => definition.run(context, input)),
-    audit: ({ input }) =>
-      input.subject.kind === "user"
-        ? { id: input.subject.id, kind: "user" }
-        : input.subject.kind === "group"
-          ? { id: input.subject.id, kind: "instance-group" }
-          : {
-              id: input.subject.id,
-              kind: scopeType(input.subject.kind),
-              relayId: input.subject.relayId,
-            },
+    audit: ({ input: { subject } }) =>
+      isInstanceIcon(subject)
+        ? {
+            id: subject.id,
+            kind: scopeType(subject.kind),
+            relayId: subject.relayId,
+          }
+        : {
+            id: subject.id,
+            kind: subject.kind === "group" ? "instance-group" : subject.kind,
+          },
   })
 
 /** The shown icon of everything the user may see, as digests by subject. */

@@ -182,6 +182,7 @@ const relayTableSearchFields = [
   (relay: RelayTableItem) => relay.nodeArch,
   (relay: RelayTableItem) => relay.nodePlatform,
   (relay: RelayTableItem) => relay.workspace?.name,
+  (relay: RelayTableItem) => relay.workspace?.id,
   (relay: RelayTableItem) => relay.instanceStatus,
 ] as const
 
@@ -630,11 +631,12 @@ function RelayTable({
         sortFn: "text",
         cell: ({ row }) =>
           row.original.workspace ? (
-            <WorkspaceIdentityCard compact workspace={row.original.workspace} />
+            <WorkspaceIdentityCard workspace={row.original.workspace} />
           ) : null,
         meta: dataTableColumnMeta({
-          hideBelow: "lg",
-          width: "minmax(6.5rem,1fr)",
+          hideBelow: "xl",
+          // Fits the icon and ID; with more room, the whole card.
+          width: "minmax(9.5rem,1.7fr)",
         }),
       }),
       relayTableColumnHelper.display({
@@ -865,7 +867,7 @@ const relayPendingCells: PendingInvitationCells = {
     ) : null,
   owner: ({ relay }) =>
     relay?.workspace ? (
-      <WorkspaceIdentityCard compact workspace={relay.workspace} />
+      <WorkspaceIdentityCard workspace={relay.workspace} />
     ) : null,
 }
 

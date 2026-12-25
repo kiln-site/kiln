@@ -796,6 +796,7 @@ const instanceSearchFields = [
   (row: InstanceRow) => row.relayName,
   (row: InstanceRow) => row.address,
   (row: InstanceRow) => row.workspace?.name,
+  (row: InstanceRow) => row.workspace?.id,
   (row: InstanceRow) => row.tunnelName,
   (row: InstanceRow) => row.group?.name,
   (row: InstanceRow) => row.tags.map((t) => t.name).join(" "),
@@ -985,7 +986,7 @@ function InstanceTable({
           meta: dataTableColumnMeta(
             {
               hideBelow: "sm",
-              width: { sm: "minmax(0,1fr)", xl: "minmax(0,1fr)" },
+              width: { sm: "minmax(0,1fr)", xl: "minmax(6.5rem,1fr)" },
             },
             {
               cellClassName: cn(
@@ -1009,7 +1010,7 @@ function InstanceTable({
           ),
         meta: dataTableColumnMeta({
           hideBelow: "lg",
-          width: "minmax(5rem,0.8fr)",
+          width: "minmax(6rem,0.8fr)",
         }),
       }),
       instanceColumnHelper.accessor((row) => row.workspace?.name ?? "", {
@@ -1018,13 +1019,14 @@ function InstanceTable({
         sortFn: "text",
         cell: ({ row }) =>
           row.original.workspace ? (
-            <WorkspaceIdentityCard compact workspace={row.original.workspace} />
+            <WorkspaceIdentityCard workspace={row.original.workspace} />
           ) : (
             <span className="type-meta text-muted-foreground">—</span>
           ),
         meta: dataTableColumnMeta({
-          hideBelow: "lg",
-          width: "minmax(6.5rem,0.8fr)",
+          hideBelow: "xl",
+          // Fits the icon and ID; with more room, the whole card.
+          width: "minmax(9.5rem,1.7fr)",
         }),
       }),
       instanceColumnHelper.accessor((row) => row.relayName, {

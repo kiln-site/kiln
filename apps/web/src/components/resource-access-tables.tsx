@@ -53,6 +53,7 @@ import {
   UserActionButton,
   UserRowIdentity,
 } from "@/components/user-table-parts"
+import { WorkspaceIdentityCard } from "@/components/workspaces/workspace-identity-card"
 import {
   createDataTableColumnHelper,
   dataTableColumnMeta,
@@ -206,18 +207,17 @@ export const ResourcePeopleTable = memo(function ResourcePeopleTable({
             placeholder: "Search users",
             store: searchStore,
           }}
-          leading={
+          controls={
             access?.workspace ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="max-w-40 truncate text-xs text-muted-foreground">
-                    Owner: {access.workspace.name}
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  The workspace {access.workspace.name} owns it
-                </TooltipContent>
-              </Tooltip>
+              <>
+                <span className="type-technical-label text-muted-foreground max-sm:sr-only">
+                  Owner
+                </span>
+                <WorkspaceIdentityCard
+                  className="max-w-50 sm:max-w-60"
+                  workspace={access.workspace}
+                />
+              </>
             ) : null
           }
           actions={

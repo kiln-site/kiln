@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useSuspenseQuery } from "@tanstack/react-query"
 import { getRouteApi, useRouteContext } from "@tanstack/react-router"
-import { Building2, LoaderCircle, Plus, Trash2 } from "lucide-react"
+import { LoaderCircle, Plus, Trash2 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -23,8 +23,13 @@ import { Field } from "@/components/network/fields"
 import { ConfirmDialog } from "@/components/network/network-page"
 import { PersonalViewNotice } from "@/components/personal-view-recovery"
 import { RedactedText } from "@/components/redacted-text"
-import { RenameButton } from "@/components/rename-dialog"
 import { SettingsPage, SettingsPanel } from "@/components/settings-panel"
+import {
+  EditableWorkspaceIcon,
+  RenameWorkspaceButton,
+  WorkspaceIdLine,
+} from "@/components/workspaces/workspace-heading"
+import { WorkspaceIdentityCard } from "@/components/workspaces/workspace-identity-card"
 import {
   InviteMemberButton,
   WorkspaceMembers,
@@ -50,7 +55,6 @@ import {
 import {
   answerInvitation,
   removeWorkspace,
-  saveWorkspaceName,
   startWorkspace,
 } from "@/server/workspaces"
 
@@ -101,7 +105,7 @@ export function WorkspaceInvitations() {
   const missing =
     asked !== undefined &&
     ![
-      ...invitations.map(({ workspaceId }) => workspaceId),
+      ...invitations.map(({ workspace }) => workspace.id),
       ...workspaces.map(({ id }) => id),
     ].includes(asked)
   const [cameWithout] = React.useState(missing)
@@ -109,7 +113,7 @@ export function WorkspaceInvitations() {
     <>
       {missing && cameWithout ? <MissingInvitation /> : null}
       {invitations.map((invitation) => (
-        <Invitation key={invitation.workspaceId} invitation={invitation} />
+        <Invitation key={invitation.workspace.id} invitation={invitation} />
       ))}
     </>
   )
@@ -132,21 +136,21 @@ function MissingInvitation() {
   )
 }
 
-function Invitation({ invitation }: { invitation: WorkspaceInvitationView }) {
+function Invitation({
+  invitation: { inviter, role, workspace },
+}: {
+  invitation: WorkspaceInvitationView
+}) {
   const answer = useWorkspaceChange((accept: boolean) =>
-    answerInvitation({ data: { accept, workspaceId: invitation.workspaceId } })
+    answerInvitation({ data: { accept, workspaceId: workspace.id } })
   )
   return (
     <section className="flex flex-wrap items-center gap-3 rounded-xl border border-primary/25 bg-primary/[0.045] px-4 py-3">
-      <div className="min-w-0 flex-1 basis-56">
-        <p className="truncate text-sm font-semibold">{invitation.name}</p>
-        <p className="text-xs text-muted-foreground">
-          {invitation.inviter
-            ? `${invitation.inviter} invited you`
-            : "You're invited"}{" "}
-          as {workspaceRoleLabels[invitation.role].toLowerCase()}
-        </p>
-      </div>
+      <WorkspaceIdentityCard openable={false} workspace={workspace} />
+      <p className="min-w-0 flex-1 basis-40 text-xs text-muted-foreground">
+        {inviter ? `${inviter} invited you` : "You're invited"} as{" "}
+        {workspaceRoleLabels[role].toLowerCase()}
+      </p>
       <Button
         disabled={answer.isPending}
         size="sm"
@@ -181,29 +185,20 @@ const WorkspacePanel = React.memo(function WorkspacePanel({
   workspace: WorkspaceView
 }) {
   const [deleting, setDeleting] = React.useState(false)
-  const rename = useWorkspaceChange(
-    (name: string) =>
-      saveWorkspaceName({ data: { name, workspaceId: workspace.id } }),
-    { quiet: true }
-  )
   const { status } = workspace
   return (
     <SettingsPanel
-      icon={<Building2 />}
+      description={<WorkspaceIdLine id={workspace.id} />}
+      icon={<EditableWorkspaceIcon className="size-11" workspace={workspace} />}
       title={workspace.name}
-      action={
-        <div className="flex shrink-0 items-center gap-1.5">
+      titleAction={
+        <>
+          <RenameWorkspaceButton workspace={workspace} />
           <WorkspaceStatusBadge status={status} />
-          {workspace.canManage ? (
-            <RenameButton
-              compact
-              id={workspace.id}
-              maxLength={80}
-              name={workspace.name}
-              noun="workspace"
-              rename={rename.mutateAsync}
-            />
-          ) : null}
+        </>
+      }
+      action={
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           {canDeleteWorkspace(workspace) ? (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -299,7 +294,7 @@ export function DeleteWorkspaceDialog({
       action="Delete workspace"
       error={remove.error?.message ?? null}
       pending={remove.isPending}
-      title={`Delete ${workspace.name}?`}
+      title={`Delete the workspace ${workspace.name}?`}
       onConfirm={() => remove.mutate()}
       onOpenChange={(open) => {
         if (!open && !remove.isPending) onClose()
@@ -312,9 +307,13 @@ export function DeleteWorkspaceDialog({
 }
 
 function StartWorkspaceDialog({ onClose }: { onClose: () => void }) {
+  const viewerName = useRouteContext({
+    from: "/_app",
+    select: ({ user }) => user.name,
+  })
   const [name, setName] = React.useState("")
   const start = useWorkspaceChange(
-    () => startWorkspace({ data: { name: name.trim() } }),
+    () => startWorkspace({ data: { name: name.trim() || null } }),
     { message: "Workspace created", onDone: onClose, quiet: true }
   )
   return (
@@ -339,10 +338,10 @@ function StartWorkspaceDialog({ onClose }: { onClose: () => void }) {
         >
           <Field label="Name">
             <Input
-              required
               autoFocus
               disabled={start.isPending}
               maxLength={80}
+              placeholder={viewerName}
               value={name}
               onChange={(event) => setName(event.currentTarget.value)}
             />
@@ -357,7 +356,7 @@ function StartWorkspaceDialog({ onClose }: { onClose: () => void }) {
             >
               Cancel
             </Button>
-            <Button disabled={start.isPending || !name.trim()} type="submit">
+            <Button disabled={start.isPending} type="submit">
               {start.isPending ? (
                 <LoaderCircle className="animate-spin" />
               ) : null}

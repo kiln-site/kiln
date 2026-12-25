@@ -3,7 +3,6 @@ import type { ComponentType } from "react"
 import {
   Boxes,
   BoxesLinked,
-  Building2,
   Cable,
   Database,
   Globe2,
@@ -45,16 +44,6 @@ export function GroupKindIcon({ className, ...props }: LucideProps) {
   return (
     <Group
       className={cn(className, "text-amber-600 dark:text-amber-300")}
-      {...props}
-    />
-  )
-}
-
-// Nor is the workspace that owns them.
-export function WorkspaceKindIcon({ className, ...props }: LucideProps) {
-  return (
-    <Building2
-      className={cn(className, "text-indigo-600 dark:text-indigo-300")}
       {...props}
     />
   )

@@ -53,26 +53,55 @@ const number = (value: number | string | null) =>
 const marks = (values: ReadonlyArray<unknown>) =>
   values.map(() => "?").join(", ")
 
-export interface WorkspaceRow extends RowDataPacket {
+/** What `identityColumns` reads. */
+interface IdentityRow {
+  given_name: string | null
+  id: string
+  owner_id: string | null
+  owner_name: string | null
+}
+
+export interface WorkspaceRow extends RowDataPacket, IdentityRow {
   external_ref: string | null
   /** Whose own it is, if it's anyone's. */
   home_of: string | null
-  id: string
-  name: string
   status: WorkspaceStatus
   status_changed_at: number | string
 }
 
+// Whose name and picture a workspace shows until it's given its own: whoever's
+// own it is, or else its longest-standing owner.
+const ownerSql = (workspace: string, column: "id" | "name") =>
+  `(SELECT person.${column} FROM ${memberTable()} owner
+      JOIN ${databaseTable("user")} person ON person.id = owner.user_id
+     WHERE owner.workspace_id = ${workspace}.id AND owner.role = 'owner'
+       AND owner.state = 'active'
+     ORDER BY owner.user_id <=> ${workspace}.home_of DESC, owner.created_at,
+              owner.user_id
+     LIMIT 1)`
+
 /**
- * What a workspace is called: the name it was given, or else after whoever's
- * own it is, so that it follows theirs. `workspace` is its alias in the query.
+ * What a workspace is called: the name it was given, or else its owner's, or
+ * Kiln's while it has none. `workspace` is its alias in the query.
  */
 export const workspaceNameSql = (workspace: string) =>
-  `COALESCE(${workspace}.name,
-            (SELECT CONCAT(LEFT(TRIM(named.name), 60), '\'\'s workspace')
-               FROM ${databaseTable("user")} named
-              WHERE named.id = ${workspace}.home_of AND TRIM(named.name) <> ''),
-            IF(${workspace}.home_of IS NULL, 'Kiln', 'My workspace'))`
+  `COALESCE(${workspace}.name, ${ownerSql(workspace, "name")}, 'Kiln')`
+
+// The table is `workspace` in every query that reads these.
+const identityColumns = () =>
+  `workspace.id, workspace.name AS given_name,
+   ${ownerSql("workspace", "id")} AS owner_id,
+   ${ownerSql("workspace", "name")} AS owner_name`
+
+/** A workspace as it's shown, with the name `workspaceNameSql` has. */
+export const workspaceIdentity = (row: IdentityRow): OwningWorkspace => ({
+  id: row.id,
+  name: row.given_name ?? row.owner_name ?? "Kiln",
+  owner:
+    row.owner_id === null || row.owner_name === null
+      ? null
+      : { id: row.owner_id, name: row.owner_name },
+})
 
 /**
  * Whether a workspace holds anything: Relays, people besides whoever's own it
@@ -90,11 +119,9 @@ export const workspaceHoldsSql = (workspace: string) =>
                 WHERE held.workspace_id = ${workspace}.id
                   AND held.status = 'active' AND held.automatic = 0))`
 
-// The table is `workspace` in every query that reads these.
 const workspaceColumns = () =>
-  `workspace.id, workspace.home_of, workspace.status,
-   workspace.status_changed_at, workspace.external_ref,
-   ${workspaceNameSql("workspace")} AS name`
+  `${identityColumns()}, workspace.home_of, workspace.status, workspace.status_changed_at,
+   workspace.external_ref`
 
 interface AllowanceRow extends RowDataPacket {
   automatic: number
@@ -276,9 +303,7 @@ export const activeRole = Effect.fnUntraced(function* (
   return member?.role ?? null
 })
 
-interface ManagedRow extends RowDataPacket {
-  id: string
-  name: string
+interface ManagedRow extends RowDataPacket, IdentityRow {
   role: WorkspaceRole
   status: WorkspaceStatus
 }
@@ -287,8 +312,7 @@ interface ManagedRow extends RowDataPacket {
 // they own.
 const readManaged = (read: Read, userId: string) =>
   read<ManagedRow>(
-    `SELECT workspace.id, workspace.status, member.role,
-            ${workspaceNameSql("workspace")} AS name
+    `SELECT ${identityColumns()}, workspace.status, member.role
        FROM ${workspaceTable()} workspace
        JOIN ${memberTable()} member ON member.workspace_id = workspace.id
       WHERE member.user_id = ? AND member.state = 'active'
@@ -312,15 +336,14 @@ export const relayWorkspaceOptionsEffect = Effect.fn("workspaces.relayOptions")(
       : [[], []]
     const allowed = byWorkspace(allowances)
     const used = byWorkspace(counts)
-    return rows.map(({ id, name, status }): RelayWorkspaceOption => ({
-      id,
-      name,
+    return rows.map((row): RelayWorkspaceOption => ({
+      ...workspaceIdentity(row),
       refusal: refusalFor(
-        status,
-        limitsOf(allowed.get(id) ?? []),
-        Number(used.get(id)?.[0]?.amount ?? 0)
+        row.status,
+        limitsOf(allowed.get(row.id) ?? []),
+        Number(used.get(row.id)?.[0]?.amount ?? 0)
       ),
-      status,
+      status: row.status,
     }))
   }
 )
@@ -371,19 +394,28 @@ export const managesRelayRoomEffect = Effect.fn("workspaces.managesRoom")(
 const relayWorkspaces = documentRead(
   Effect.gen(function* () {
     const read = yield* reading("workspaces.ofRelays")
-    const rows = yield* read<
-      RowDataPacket & { id: string; name: string; relay_id: string }
-    >(
-      `SELECT relay.id AS relay_id, workspace.id,
-              ${workspaceNameSql("workspace")} AS name
-         FROM ${databaseTable("relay")} relay
-         JOIN ${workspaceTable()} workspace ON workspace.id = relay.workspace_id`
+    const [relays, rows] = yield* Effect.all(
+      [
+        read<RowDataPacket & { id: string; workspace_id: string }>(
+          `SELECT id, workspace_id FROM ${databaseTable("relay")}`
+        ),
+        read<RowDataPacket & IdentityRow>(
+          `SELECT ${identityColumns()}
+             FROM ${workspaceTable()} workspace
+            WHERE EXISTS (SELECT 1 FROM ${databaseTable("relay")} relay
+                           WHERE relay.workspace_id = workspace.id)`
+        ),
+      ],
+      { concurrency: 2 }
+    )
+    const workspaces = new Map(
+      rows.map((row) => [row.id, workspaceIdentity(row)])
     )
     return new Map(
-      rows.map(({ id, name, relay_id }) => [
-        relay_id,
-        { id, name } satisfies OwningWorkspace,
-      ])
+      relays.flatMap(({ id, workspace_id }) => {
+        const workspace = workspaces.get(workspace_id)
+        return workspace ? [[id, workspace] as const] : []
+      })
     )
   })
 )
@@ -423,6 +455,47 @@ export const memberWorkspaceIdsEffect = Effect.fn("workspaces.memberOf")(
     return rows.map((row) => row.workspace_id)
   }
 )
+
+/**
+ * The workspaces someone is shown, and their owners: those they're in or
+ * invited to, and those that own a Relay they have, or are offered, anything
+ * on. `relayIds` are the ones they have something on already.
+ */
+export const shownWorkspacesEffect = Effect.fn("workspaces.shownTo")(function* (
+  userId: string,
+  relayIds: ReadonlyArray<string>
+) {
+  const read = yield* reading("workspaces.shownTo")
+  const on = [...new Set(relayIds)]
+  const rows = yield* read<
+    RowDataPacket & { id: string; owner_id: string | null }
+  >(
+    `SELECT workspace.id, ${ownerSql("workspace", "id")} AS owner_id
+         FROM (
+           SELECT workspace_id FROM ${memberTable()} WHERE user_id = ?
+           UNION SELECT relay.workspace_id
+             FROM ${databaseTable("invitation")} offer
+             JOIN ${databaseTable("access_grant")} offered
+               ON offered.id = offer.access_id AND offered.state = 'pending'
+             JOIN ${databaseTable("relay")} relay ON relay.id = offered.relay_id
+            WHERE offer.user_id = ? AND offer.expires_at > ?
+              AND offer.accepted_at IS NULL AND offer.declined_at IS NULL
+              AND offer.revoked_at IS NULL AND offer.cancelled_at IS NULL
+           ${
+             on.length
+               ? `UNION SELECT workspace_id FROM ${databaseTable("relay")}
+                   WHERE id IN (${marks(on)})`
+               : ""
+           }
+         ) shown
+         JOIN ${workspaceTable()} workspace ON workspace.id = shown.workspace_id`,
+    [userId, userId, yield* Clock.currentTimeMillis, ...on]
+  )
+  return {
+    ownerIds: new Set(rows.flatMap((row) => row.owner_id ?? [])),
+    workspaceIds: new Set(rows.map((row) => row.id)),
+  }
+})
 
 /**
  * The Relays of workspaces that are read-only for being over their limit, and
@@ -620,7 +693,7 @@ export interface AccessTouched {
 export interface WorkspaceChange extends AccessTouched {
   /** Everyone in it, and whoever just left. */
   readonly members: ReadonlyArray<string>
-  /** Its Relays, when it's called something else now. */
+  /** Its Relays, when it has another name or owner now. */
   readonly renamed?: ReadonlyArray<string>
 }
 
@@ -792,6 +865,7 @@ const loadViews = Effect.fnUntraced(function* (
       people.find(({ user_id }) => user_id === row.home_of)?.platform_role
     )
     return {
+      ...workspaceIdentity(row),
       allowances: granted.map((allowance) => ({
         backupStorageBytes: number(allowance.backup_storage_bytes),
         id: allowance.id,
@@ -808,8 +882,8 @@ const loadViews = Effect.fnUntraced(function* (
       })),
       canManage,
       canOwn: admin || (role === "owner" && row.status !== "locked"),
-      id: row.id,
       limits: limitsOf(granted),
+      givenName: row.given_name,
       members: people
         .filter(({ state }) => canManage || state === "active")
         .map((person) => ({
@@ -822,7 +896,6 @@ const loadViews = Effect.fnUntraced(function* (
           role: person.role,
           state: person.state,
         })),
-      name: row.name,
       own: row.home_of ? { role: lifted, userId: row.home_of } : null,
       role,
       status: row.status,
@@ -837,11 +910,9 @@ const loadViews = Effect.fnUntraced(function* (
   })
 })
 
-interface InvitedRow extends RowDataPacket {
+interface InvitedRow extends RowDataPacket, IdentityRow {
   inviter: string | null
-  name: string
   role: WorkspaceRole
-  workspace_id: string
 }
 
 /** The plan everyone's own workspace starts on, if there is one. */
@@ -867,13 +938,13 @@ export const listMyWorkspacesEffect = Effect.fn("workspaces.mine")(function* (
         `SELECT ${workspaceColumns()} FROM ${workspaceTable()} workspace
            JOIN ${memberTable()} member ON member.workspace_id = workspace.id
           WHERE member.user_id = ? AND member.state = 'active'
-          ORDER BY workspace.home_of <=> member.user_id DESC, name,
-                   workspace.id`,
+          ORDER BY workspace.home_of <=> member.user_id DESC,
+                   ${workspaceNameSql("workspace")}, workspace.id`,
         [viewer.id]
       ),
       read<InvitedRow>(
-        `SELECT member.workspace_id, member.role, inviter.name AS inviter,
-                ${workspaceNameSql("workspace")} AS name
+        `SELECT ${identityColumns()}, member.role,
+                inviter.name AS inviter
            FROM ${memberTable()} member
            JOIN ${workspaceTable()} workspace ON workspace.id = member.workspace_id
            LEFT JOIN ${databaseTable("user")} inviter ON inviter.id = member.invited_by
@@ -890,9 +961,8 @@ export const listMyWorkspacesEffect = Effect.fn("workspaces.mine")(function* (
       plan !== null && !rows.some(({ home_of }) => home_of === viewer.id),
     invitations: invited.map((row) => ({
       inviter: row.inviter,
-      name: row.name,
       role: row.role,
-      workspaceId: row.workspace_id,
+      workspace: workspaceIdentity(row),
     })),
     workspaces: yield* loadViews(read, rows, viewer),
   } satisfies MyWorkspaces
@@ -900,12 +970,12 @@ export const listMyWorkspacesEffect = Effect.fn("workspaces.mine")(function* (
 
 /**
  * What changes with someone's name: how those in a workspace with them see
- * them, and the workspace called after them, if any, for whoever sees its
- * Relays.
+ * them, and the workspaces they own, which may show it, for whoever sees
+ * their Relays.
  */
-export const workspaceNamedAfterEffect = Effect.fn("workspaces.namedAfter")(
+export const workspacesOfOwnerEffect = Effect.fn("workspaces.ofOwner")(
   function* (userId: string) {
-    const read = yield* reading("workspaces.namedAfter")
+    const read = yield* reading("workspaces.ofOwner")
     const [members, relays] = yield* Effect.all(
       [
         read<RowDataPacket & { user_id: string }>(
@@ -917,9 +987,10 @@ export const workspaceNamedAfterEffect = Effect.fn("workspaces.namedAfter")(
         ),
         read<RowDataPacket & { id: string }>(
           `SELECT relay.id FROM ${databaseTable("relay")} relay
-             JOIN ${workspaceTable()} workspace
-               ON workspace.id = relay.workspace_id
-            WHERE workspace.home_of = ? AND workspace.name IS NULL`,
+             JOIN ${memberTable()} owner
+               ON owner.workspace_id = relay.workspace_id
+            WHERE owner.user_id = ? AND owner.role = 'owner'
+              AND owner.state = 'active'`,
           [userId]
         ),
       ],
@@ -1139,7 +1210,7 @@ export const provisionedWorkspaceEffect = Effect.fn("workspaces.provisioned")(
     return {
       id: row.id,
       limits: limitsOf(allowances),
-      name: row.name,
+      name: workspaceIdentity(row).name,
       ref: row.external_ref,
       status: row.status,
       usage: {
