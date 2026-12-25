@@ -1563,6 +1563,12 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
         const changed = yield* removePolicyReferences(transaction, removedIds)
         yield* removeUptime(transaction, removedIds)
         yield* forgetRelayRegistryLogins(transaction, id)
+        // Only when its workspace is read-only (`requireEmptyVariableScope`).
+        yield* transaction.execute(
+          `DELETE FROM ${databaseTable("shared_variable")}
+            WHERE scope_kind = 'relay' AND scope_id = ?`,
+          [id]
+        )
         // Its instances leave their groups with it.
         yield* removeRelayFromInstanceGroups(transaction, id)
         yield* transaction.execute(

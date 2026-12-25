@@ -174,7 +174,8 @@ see the login. After rotating a password, update pasted copies yourself.
 
 Group and Relay variables are never inherited automatically. Remove them
 from the Apps that use them, then delete the variables before deleting
-the group or Relay. If the last member leaves a group with variables,
+the group or Relay. A read-only workspace can't, so its Relays' variables
+are deleted with them. If the last member leaves a group with variables,
 an administrator can still remove those variables from **Variables**.
 The empty group disappears when its last variable is deleted.
 

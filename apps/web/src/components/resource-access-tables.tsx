@@ -423,11 +423,13 @@ function PersonPermissionsDialog({
         <PermissionDialogContent
           title={`${person.name} permissions`}
           description={
-            person.fromWorkspace
-              ? "These permissions follow their role in this Relay's workspace."
-              : person.inherited
-                ? "These permissions are inherited from the Relay."
-                : "Effective permissions from this assignment and its linked presets."
+            person.isOwner
+              ? "They're in charge of this, so they can do everything with it, whatever access they were given."
+              : person.fromWorkspace
+                ? "These permissions follow their role in this Relay's workspace."
+                : person.inherited
+                  ? "These permissions are inherited from the Relay."
+                  : "Effective permissions from this assignment and its linked presets."
           }
           footer={
             <Button

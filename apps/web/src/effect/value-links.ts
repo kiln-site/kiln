@@ -31,14 +31,18 @@ export interface LinkRow extends LinkMetadata {
 }
 
 // Call under the scope's exclusive operation lane, before retiring a
-// Relay or queuing any of a group's members for deletion.
+// Relay or queuing any of a group's members for deletion. A read-only
+// workspace can't delete its Relay's first, so they go with the Relay.
 export const requireEmptyVariableScope = Effect.fn("SharedValues.checkScope")(
   function* (kind: "group" | "relay", id: string) {
     const db = yield* Database
     const rows = yield* db.queryRows<RowDataPacket>(
       "variable_scope_in_use",
-      `SELECT 1 FROM ${databaseTable("shared_variable")} WHERE scope_kind=? AND scope_id=? LIMIT 1`,
-      [kind, id]
+      `SELECT 1 FROM ${databaseTable("shared_variable")} WHERE scope_kind=? AND scope_id=?
+          AND NOT EXISTS (SELECT 1 FROM ${databaseTable("relay")} r
+                            JOIN ${databaseTable("workspace")} w ON w.id=r.workspace_id
+                           WHERE r.id=? AND w.status='read_only') LIMIT 1`,
+      [kind, id, id]
     )
     if (rows.length)
       return yield* new StateConflictError({
