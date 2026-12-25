@@ -21,6 +21,15 @@ export interface BrowserAccount {
   userId: string
 }
 
+/**
+ * An account the account switcher offers. On a development installation
+ * that's every account, and `sessionId` is null for those this browser isn't
+ * signed in to.
+ */
+export interface SwitcherAccount extends Omit<BrowserAccount, "sessionId"> {
+  sessionId: string | null
+}
+
 export const browserAccountsQueryKey = ["auth", "browser-accounts"] as const
 
 /** Records the account this browser now uses, waking other Kiln tabs. */

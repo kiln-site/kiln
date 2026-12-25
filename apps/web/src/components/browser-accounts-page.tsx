@@ -167,10 +167,13 @@ export function BrowserAccountsPage({
           disabled={pending !== null}
           onClick={() => {
             setPending("sign-out-all")
-            void recoverPromise(signOutAllAccounts, () => {
-              setPending(null)
-              showToast({ type: "error", message: "Could not sign out" })
-            })
+            void recoverPromise(
+              () => signOutAllAccounts(),
+              () => {
+                setPending(null)
+                showToast({ type: "error", message: "Could not sign out" })
+              }
+            )
           }}
         >
           {pending === "sign-out-all" ? (

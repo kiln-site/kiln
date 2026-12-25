@@ -56,7 +56,7 @@ import { AccountAvatar } from "@/components/account-avatar"
 import {
   AccountSwitcherSection,
   signOutAllAccounts,
-  useBrowserAccountsPrefetch,
+  useSwitcherAccountsPrefetch,
 } from "@/components/account-switcher"
 import { HearthMark } from "@/components/hearth-mark"
 import {
@@ -91,7 +91,6 @@ import {
 import { SidebarInstancePicker } from "@/components/deferred-parts"
 import type { InstancePickerItem } from "@/components/instance-picker"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { clearAppearanceCache } from "@/lib/appearance"
 import {
   accessCapabilitiesQueryOptions,
   appDirectoryQueryOptions,
@@ -107,7 +106,6 @@ import {
   usePrefetchInfraUpdates,
 } from "@/components/infra-update-dialog-provider"
 import type { KilnPlatformHost } from "@/server/platform"
-import { disableDevelopmentBypass } from "@/server/auth"
 import {
   kilnPickerKey,
   sidebarPickerKey,
@@ -1942,9 +1940,13 @@ function AccountNavigation({
   )
 }
 
+// On a short screen the accounts scroll and the rest stays in view.
+const accountMenuClassName =
+  "flex max-h-(--radix-popover-content-available-height) w-64 flex-col p-1"
+
 function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
   const [open, setOpen] = React.useState(false)
-  const prefetchAccounts = useBrowserAccountsPrefetch(!user.isDevelopmentBypass)
+  const prefetchAccounts = useSwitcherAccountsPrefetch()
   const closeMenu = React.useCallback(() => setOpen(false), [])
 
   return (
@@ -1969,21 +1971,23 @@ function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
           aria-label="Account menu"
           side="right"
           align="end"
-          className="w-64 p-1"
+          className={accountMenuClassName}
         >
           <AccountSwitcherSection user={user} onNavigate={closeMenu} />
-          <div className="-mx-1 my-1 h-px bg-border" />
-          <NotificationsMenuItem onSelect={closeMenu} />
-          <Link
-            to="/settings/account"
-            preload="intent"
-            className="flex h-9 w-full items-center gap-2 px-2 text-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none"
-            onClick={() => setOpen(false)}
-          >
-            <Settings className="size-4" />
-            <span>Settings</span>
-          </Link>
-          <SignOutMenuItem developmentBypass={user.isDevelopmentBypass} />
+          <div className="shrink-0">
+            <div className="-mx-1 my-1 h-px bg-border" />
+            <NotificationsMenuItem onSelect={closeMenu} />
+            <Link
+              to="/settings/account"
+              preload="intent"
+              className="flex h-9 w-full items-center gap-2 px-2 text-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none"
+              onClick={() => setOpen(false)}
+            >
+              <Settings className="size-4" />
+              <span>Settings</span>
+            </Link>
+            <SignOutMenuItem developmentBypass={user.isDevelopmentBypass} />
+          </div>
         </PopoverContent>
       </Popover>
     </CollapsedNotificationsAnchor>
@@ -1999,7 +2003,7 @@ function ExpandedAccountRow({
 }) {
   const [open, setOpen] = React.useState(false)
   const closeMenu = React.useCallback(() => setOpen(false), [])
-  const prefetchAccounts = useBrowserAccountsPrefetch(!user.isDevelopmentBypass)
+  const prefetchAccounts = useSwitcherAccountsPrefetch()
   return (
     <div className="flex h-11 items-center gap-1 px-2">
       <Popover open={open} onOpenChange={setOpen}>
@@ -2021,11 +2025,13 @@ function ExpandedAccountRow({
           aria-label="Account menu"
           side="top"
           align="start"
-          className="w-64 p-1"
+          className={accountMenuClassName}
         >
           <AccountSwitcherSection user={user} onNavigate={closeMenu} />
-          <div className="-mx-1 my-1 h-px bg-border" />
-          <SignOutMenuItem developmentBypass={user.isDevelopmentBypass} />
+          <div className="shrink-0">
+            <div className="-mx-1 my-1 h-px bg-border" />
+            <SignOutMenuItem developmentBypass={user.isDevelopmentBypass} />
+          </div>
         </PopoverContent>
       </Popover>
       <SettingsIconButton tooltipHidden={isMobile} />
@@ -2074,7 +2080,7 @@ function SignOutMenuItem({
       onClick={() => {
         setSigningOut(true)
         forkPromise(
-          () => signOut(developmentBypass),
+          () => signOutAllAccounts(developmentBypass),
           () => {
             setSigningOut(false)
             showToast({
@@ -2112,13 +2118,6 @@ function AccessNavigationButton() {
       <span>Access</span>
     </SidebarMenuButton>
   )
-}
-
-async function signOut(isDevelopmentBypass: boolean) {
-  if (!isDevelopmentBypass) return signOutAllAccounts()
-  await disableDevelopmentBypass()
-  clearAppearanceCache()
-  window.location.assign("/")
 }
 
 function globalSectionFromPathname(pathname: string): GlobalSection {

@@ -32,6 +32,17 @@ const setDevelopmentBypass = createServerOnlyFn(async (enabled: boolean) => {
   }
 })
 
+/**
+ * Ends the development bypass, if this browser has it, so the session it was
+ * hiding is the one used.
+ */
+export const leaveDevelopmentBypass = createServerOnlyFn(
+  async (headers: Headers) => {
+    const { hasDevelopmentBypass } = await import("@/lib/auth-session")
+    if (hasDevelopmentBypass(headers)) await setDevelopmentBypass(false)
+  }
+)
+
 const readSetupState = createServerOnlyFn(async () => {
   const [{ installationState }, { traceAuthRead }] = await Promise.all([
     import("@/lib/auth-bootstrap"),

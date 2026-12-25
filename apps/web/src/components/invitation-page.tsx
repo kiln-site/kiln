@@ -146,8 +146,13 @@ export function InvitationPage({
   }
 
   async function signOut() {
+    const signedOut = await authClient.signOut()
+    // Leaving the development bypass now would show the account under it.
+    if (signedOut.error) {
+      setError("Could not sign out. Reload the page and try again.")
+      return
+    }
     if (user?.isDevelopmentBypass) await disableDevelopmentBypass()
-    else await authClient.signOut()
     clearAppearanceCache()
     window.location.assign(invitePath)
   }

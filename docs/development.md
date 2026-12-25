@@ -30,9 +30,48 @@ to enable the toolbar and `window.__hearthRenderAudit` for profiling. Restart
 with ordinary `pnpm dev:docker` to disable it again. For a local web process,
 use `VITE_REACT_SCAN=true pnpm --filter web dev`.
 
+### On a phone or a slow link
+
+Vite sends Hearth as several hundred separate files, about 50 MB. Over a slow
+link the page is drawn long before it answers taps, so its buttons, sidebar and
+drawers seem broken. Start the stack with a production build instead:
+
+```sh
+KILN_DEV_BUILT=true pnpm dev:docker
+```
+
+Everything else about the stack stays the same, [accounts](#accounts) included,
+but edits don't show until you run `KILN_DEV_BUILT=true pnpm dev:docker:refresh`,
+which builds again. Start with ordinary `pnpm dev:docker` to go back to Vite.
+
+### Recovery code
+
 Development stacks don't ask you to save their recovery code, which is still on
 Kiln → Platform admin → Security. To work on the reminder itself, start with
 `VITE_RECOVERY_CODE_REMINDER=true pnpm dev:docker`.
+
+## Accounts
+
+**Skip login for development** on the sign-in page opens Hearth as Kiln
+Developer, a platform administrator that isn't a real account. The account menu
+at the bottom of the sidebar then lists every account on the stack. Choose one
+to become it, without its password or two-factor code, and choose Kiln Developer
+to go back.
+
+You get an ordinary session, so everything behaves as it would for that person,
+including deletions that ask for the account's password. Two kinds of account
+need care:
+
+- An account that was invited but never set up is verified when you switch to it,
+  as setting it up would do. It still has no password, and its invitation is
+  still there to accept.
+- A disabled account, or one that signed up and never verified, opens on the page
+  that says so. **Sign out** there, then skip login again to get back.
+
+Only `KILN_ENVIRONMENT=dev`, which development stacks set, allows any of this.
+Anyone who can open such a Hearth can act as every account on it, so never set it
+on an installation people rely on. Changing it later doesn't end the sessions
+already started.
 
 ## Measuring a Hearth page load
 

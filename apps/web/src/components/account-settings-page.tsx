@@ -126,7 +126,7 @@ export function AccountSettingsPage({ user }: { user: AuthenticatedUser }) {
         <div className="grid items-stretch gap-4 lg:grid-cols-2">
           <SettingsPanel icon={<KeyRound />} title="Sign-in">
             <PasswordRow email={user.email} />
-            <TwoFactorRow email={user.email} />
+            <TwoFactorRow email={user.email} enabled={enabled} />
           </SettingsPanel>
           {enabled ? (
             <PasskeysPanel email={user.email} />
@@ -146,7 +146,9 @@ export function AccountSettingsPage({ user }: { user: AuthenticatedUser }) {
 function ProfileCard({ user }: { user: AuthenticatedUser }) {
   const session = authClient.useSession()
   const [displayName, setDisplayName] = React.useState(user.name)
-  const email = session.data?.user.email ?? user.email
+  // The development bypass can have another account's session beneath it.
+  const email =
+    (user.isDevelopmentBypass ? null : session.data?.user.email) ?? user.email
 
   return (
     <section
@@ -675,7 +677,7 @@ function PasswordRow({ email }: { email: string }) {
   )
 }
 
-function TwoFactorRow({ email }: { email: string }) {
+function TwoFactorRow({ email, enabled }: { email: string; enabled: boolean }) {
   const session = authClient.useSession()
   const queryClient = useQueryClient()
   const [form, dispatchForm] = React.useReducer(
@@ -684,9 +686,9 @@ function TwoFactorRow({ email }: { email: string }) {
   )
   const [pending, setPending] = React.useState<string | null>(null)
   const { open, password, setup, totpCode } = form
-  const twoFactorEnabled = Boolean(
-    Reflect.get(session.data?.user ?? {}, "twoFactorEnabled")
-  )
+  const twoFactorEnabled =
+    enabled &&
+    Boolean(Reflect.get(session.data?.user ?? {}, "twoFactorEnabled"))
 
   async function beginTwoFactor(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()

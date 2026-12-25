@@ -11,6 +11,7 @@ import type {
   HearthRealtimeTopic,
 } from "@/lib/hearth-realtime-topics"
 import { instanceInventoryScope } from "@/lib/instance-inventory"
+import { browserAccountsQueryKey } from "@/lib/browser-accounts"
 import { queryKeys } from "@/lib/query-options"
 import { refreshActivity } from "@/lib/activity-cache"
 import {
@@ -84,6 +85,8 @@ const hearthRealtimeQueryScopes = {
     prefix(["resource-invitation"]),
     prefix(["platform-invitations"]),
     prefix(["users"]),
+    // In development the account menu lists everyone.
+    exact(browserAccountsQueryKey),
   ],
   // Its lists read only their newest page again (`refreshActivity`).
   activity: [],
@@ -248,6 +251,8 @@ function queryScopes(
       prefix(["access-resources"]),
       prefix(["my-resource-invitations"]),
       prefix(["resource-invitation"]),
+      // Inviting someone new adds an account to development's account menu.
+      exact(browserAccountsQueryKey),
     ]
   }
   if (topic === "backup-settings" && scope) {
