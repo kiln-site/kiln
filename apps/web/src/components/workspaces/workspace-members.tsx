@@ -73,9 +73,9 @@ export function WorkspaceMembers({ workspace }: { workspace: WorkspaceView }) {
       <ul className="divide-y">
         {workspace.members.map((member) => (
           <MemberRow
-            key={member.userId}
+            key={member.id}
             member={member}
-            self={member.userId === viewerId}
+            self={member.id === viewerId}
             workspace={workspace}
             onLeave={setLeaving}
           />
@@ -84,7 +84,7 @@ export function WorkspaceMembers({ workspace }: { workspace: WorkspaceView }) {
       {leaving ? (
         <RemoveMemberDialog
           member={leaving}
-          self={leaving.userId === viewerId}
+          self={leaving.id === viewerId}
           workspace={workspace}
           onClose={() => setLeaving(null)}
         />
@@ -112,7 +112,7 @@ const MemberRow = React.memo(function MemberRow({
   const change = useWorkspaceChange(
     (role: WorkspaceRole) =>
       changeWorkspaceMember({
-        data: { role, userId: member.userId, workspaceId: workspace.id },
+        data: { member: member.id, role, workspaceId: workspace.id },
       }),
     { onDone: () => setAsking(null), quiet: asking !== null }
   )
@@ -129,7 +129,7 @@ const MemberRow = React.memo(function MemberRow({
         email={invited ? member.name : member.email}
         name={invited ? "Invited" : member.name}
         openable={false}
-        userId={invited ? null : member.userId}
+        userId={invited ? null : member.id}
         accessory={
           self ? (
             <span className="shrink-0 text-xs text-muted-foreground">You</span>
@@ -215,7 +215,7 @@ function RemoveMemberDialog({
   const remove = useWorkspaceChange(
     () =>
       removeWorkspaceMember({
-        data: { userId: member.userId, workspaceId: workspace.id },
+        data: { member: member.id, workspaceId: workspace.id },
       }),
     { onDone: onClose, quiet: true }
   )

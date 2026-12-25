@@ -48,7 +48,7 @@ import {
 } from "@/server/app-access"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
-  readOnlyRelayIdsEffect,
+  readOnlyRelaysEffect,
   usesWorkspacesEffect,
   type WorkspaceChange,
 } from "@/effect/workspaces"
@@ -218,7 +218,7 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
         Effect.all(
           {
             canAddRelays: mayAddRelaysEffect(user),
-            readOnlyRelays: readOnlyRelayIdsEffect(),
+            readOnlyRelays: readOnlyRelaysEffect(user.id),
             usesWorkspaces: usesWorkspacesEffect(user.id),
           },
           { concurrency: 3 }
@@ -268,8 +268,8 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
             grantHasPermission(grant, "relay.read")
         ),
       // Relays they reach that nothing can be changed on, for now.
-      readOnlyRelayIds: readOnlyRelays.filter((id) =>
-        grants.some(({ relayId }) => relayId === id)
+      readOnlyRelayIds: readOnlyRelays.flatMap(({ gateway, id }) =>
+        gateway || grants.some(({ relayId }) => relayId === id) ? [id] : []
       ),
       canUpdateHearth: platformAdmin,
       canUpdateRelays:

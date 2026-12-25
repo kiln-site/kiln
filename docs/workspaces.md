@@ -39,9 +39,11 @@ Someone invited is in it once they accept, in Settings → Workspaces. Their
 invitation's link also sets up a new person's account, for seven days
 (`account-setup-links.ts`): emailed when Kiln can send email, and otherwise
 shown to whoever invited them, to pass on. Once someone else gave an account a
-workspace, access or a platform role, or invited it to a workspace, only a
+workspace, access or a platform role, or invited it to any of these, only a
 platform administrator's own link or one emailed to its address sets it up. So
 inviting an address never gives anyone what others set up for its owner.
+Without email, someone invited by two people needs a platform administrator's
+link.
 
 Someone who leaves or is removed keeps nothing there. Access they were given
 on its Relays is revoked, and what they own on them passes to the
@@ -51,8 +53,8 @@ Personal variables, which the new owner sets up again if they want them. An App
 that deploys on push still does, so take away push access to its repository
 too.
 
-Someone who stops managing the workspace hands over the Relays they added, but
-keeps the rest. An owner can't leave, be removed or stop being one unless
+An owner or administrator who becomes an operator or observer hands over the
+Relays they added, but keeps the rest. An owner can't leave, be removed or stop being one unless
 another owner's account is enabled. If a platform administrator disables the
 last one, they make someone else an owner.
 
@@ -72,12 +74,18 @@ made for it, unless that workspace is read-only or locked.
 Whoever manages the workspace can pair any of its Relays again, whoever added
 it, unless the workspace is read-only or locked.
 
+A Relay that was removed leaves its backups and history with the workspace it
+was in, under its ID (`removed_relay`). So it can only be added back there,
+or to another workspace by an owner of that one or a platform administrator.
+Once that workspace is deleted, the same Relay can be added anywhere.
+
 ## Adding Relays
 
 A Relay Creator can always add one. When no workspace they own has room, a new
 one is made for them without a limit on Relays, unless one of theirs is
 locked. If they lose that role, it keeps the Relays it has and can't add more,
-until they have the role again (`followRelayCreator`). Anyone else needs a
+until they have the role again (`followRelayCreator`). Limits a platform
+administrator gave it stay as they are. Anyone else needs a
 workspace with room that they own or administer.
 
 ## Allowances

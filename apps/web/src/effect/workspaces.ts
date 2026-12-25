@@ -288,12 +288,14 @@ export const insertWorkspace = Effect.fnUntraced(function* (
   if (input.allowance)
     yield* tx.execute(
       `INSERT INTO ${allowanceTable()}
-         (id, workspace_id, plan_id, relays, created_at) VALUES (?, ?, ?, ?, ?)`,
+         (id, workspace_id, plan_id, relays, automatic, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
       [
         randomUUID(),
         input.id,
         input.allowance.planId,
         input.allowance.relays ?? null,
+        input.origin === "relay",
         now,
       ]
     )
@@ -438,16 +440,24 @@ export const usesWorkspacesEffect = Effect.fn("workspaces.used")(function* (
   return Boolean(row?.used)
 })
 
-/** The Relays of workspaces that are read-only for being over their limit. */
-export const readOnlyRelayIdsEffect = Effect.fn("workspaces.readOnlyRelays")(
-  function* () {
+/**
+ * The Relays of workspaces that are read-only for being over their limit, and
+ * whether someone has a tunnel's gateway on each, which no grant says.
+ */
+export const readOnlyRelaysEffect = Effect.fn("workspaces.readOnlyRelays")(
+  function* (userId: string) {
     const read = yield* reading("workspaces.readOnlyRelays")
-    const rows = yield* read<RowDataPacket & { id: string }>(
-      `SELECT relay.id FROM ${databaseTable("relay")} relay
+    const rows = yield* read<RowDataPacket & { gateway: number; id: string }>(
+      `SELECT relay.id,
+              EXISTS (SELECT 1 FROM ${databaseTable("tunnel_gateway")} gateway
+                       WHERE gateway.relay_id = relay.id
+                         AND gateway.owner_id = ?) AS gateway
+         FROM ${databaseTable("relay")} relay
          JOIN ${workspaceTable()} workspace ON workspace.id = relay.workspace_id
-        WHERE workspace.status = 'read_only'`
+        WHERE workspace.status = 'read_only'`,
+      [userId]
     )
-    return rows.map(({ id }) => id)
+    return rows.map(({ gateway, id }) => ({ gateway: Boolean(gateway), id }))
   }
 )
 
@@ -520,11 +530,8 @@ export const workspaceForNewRelay = Effect.fnUntraced(function* (
   return yield* new StateConflictError({ message: refusal })
 })
 
-// Limits a workspace was given by hand.
-const byHand = "plan_id IS NULL AND external_ref IS NULL AND status = 'active'"
-
-// More Relays than a workspace may have, on the limits it was given by hand
-// if it has any.
+// More Relays than a workspace may have, on the limits Hearth keeps for it
+// itself. Those an administrator gave it stay as they are.
 const giveRoom = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
   id: string,
@@ -532,15 +539,15 @@ const giveRoom = Effect.fnUntraced(function* (
 ) {
   const raised = yield* tx.execute(
     `UPDATE ${allowanceTable()} SET relays = relays + ?
-      WHERE workspace_id = ? AND ${byHand} AND relays IS NOT NULL
+      WHERE workspace_id = ? AND automatic = 1 AND relays IS NOT NULL
       ORDER BY created_at, id LIMIT 1`,
     [relays, id]
   )
   if (raised.affectedRows) return
   yield* tx.execute(
     `INSERT INTO ${allowanceTable()}
-       (id, workspace_id, relays, backup_storage_bytes, created_at)
-     VALUES (?, ?, ?, 0, ?)`,
+       (id, workspace_id, relays, backup_storage_bytes, automatic, created_at)
+     VALUES (?, ?, ?, 0, 1, ?)`,
     [randomUUID(), id, relays, yield* Clock.currentTimeMillis]
   )
 })
@@ -549,6 +556,7 @@ const giveRoom = Effect.fnUntraced(function* (
  * Has the workspace made for someone's Relays follow whether they're a Relay
  * Creator: without a limit while they are, and with room for only what it
  * has once they aren't, so that taking the role away stops them adding more.
+ * Limits an administrator gave it stay as they are.
  */
 export const followRelayCreator = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
@@ -569,14 +577,13 @@ export const followRelayCreator = Effect.fnUntraced(function* (
     if (creator)
       yield* tx.execute(
         `UPDATE ${allowanceTable()} SET relays = NULL
-          WHERE workspace_id = ? AND ${byHand}
-          ORDER BY created_at, id LIMIT 1`,
+          WHERE workspace_id = ? AND automatic = 1`,
         [id]
       )
     else {
       const ended = yield* tx.execute(
         `UPDATE ${allowanceTable()} SET relays = 0
-          WHERE workspace_id = ? AND ${byHand} AND relays IS NULL`,
+          WHERE workspace_id = ? AND automatic = 1 AND relays IS NULL`,
         [id]
       )
       const { limit, used } = yield* relayRoom(tx, id)
@@ -613,6 +620,49 @@ export const requireMayPairAgain = Effect.fnUntraced(function* (
     return yield* new PermissionDeniedError({
       message:
         "You can only pair a Relay again if you added it, or run its workspace.",
+    })
+})
+
+/**
+ * Refuses to add a Relay under the ID of one Hearth had, unless it goes back
+ * to the workspace that one was removed from. Backups and history are still
+ * kept under that ID, and a Relay only says which ID is its own. Taking it to
+ * another workspace is for an owner of the one it left, as moving a Relay is.
+ */
+export const requireMayReturn = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  person: RelayAdder,
+  relay: {
+    readonly fingerprint: string
+    readonly id: string
+    readonly to: string
+  }
+) {
+  if (person.admin) return
+  const [removed] = yield* tx.queryRows<
+    RowDataPacket & {
+      fingerprint: string | null
+      left_id: string
+      stands: number
+    }
+  >(
+    `SELECT removed.fingerprint, removed.workspace_id AS left_id,
+            EXISTS (SELECT 1 FROM ${workspaceTable()} workspace
+                     WHERE workspace.id = removed.workspace_id) AS stands
+       FROM ${databaseTable("removed_relay")} removed WHERE removed.id = ?`,
+    [relay.id]
+  )
+  const may = !removed
+    ? // Removed before Hearth kept where from, when only they added Relays.
+      person.creator
+    : removed.stands
+      ? removed.left_id === relay.to ||
+        (yield* activeRole(tx, removed.left_id, person.id)) === "owner"
+      : removed.fingerprint === relay.fingerprint
+  if (!may)
+    return yield* new PermissionDeniedError({
+      message:
+        "This Relay was removed from another workspace, which its backups and history stay with. Add it back there, or ask an owner of that workspace or a platform administrator to add it.",
     })
 })
 
@@ -935,10 +985,11 @@ const loadViews = Effect.fnUntraced(function* (
           email: canManage ? person.email : null,
           // Whether an address has an account, and whose, isn't said until
           // its owner accepts.
-          name: person.state === "invited" ? person.email : person.name,
+          ...(person.state === "invited"
+            ? { id: person.email, name: person.email }
+            : { id: person.user_id, name: person.name }),
           role: person.role,
           state: person.state,
-          userId: person.user_id,
         })),
       name: row.name,
       role,

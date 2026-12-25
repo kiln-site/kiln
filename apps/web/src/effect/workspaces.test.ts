@@ -7,6 +7,10 @@ import {
 } from "@/effect/workspace-changes"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { transferResourceOwnershipEffect } from "@/lib/platform-access"
+import {
+  deletePersistedRelayEffect,
+  persistPairedRelayEffect,
+} from "@/lib/relay-registry"
 import { loadResourceGrantsEffect } from "@/lib/resource-permissions"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
@@ -113,8 +117,8 @@ describeMysql("workspace people", () => {
         )
         // Made theirs, it's an owner's to give away.
         yield* changeMemberEffect(workspaceId, person("owner"), {
+          member: "administrator",
           role: "observer",
-          userId: "administrator",
         })
         yield* move("owner")
         for (const { userId } of members)
@@ -122,6 +126,60 @@ describeMysql("workspace people", () => {
             yield* loadResourceGrantsEffect(userId),
             [],
             `${userId} afterwards`
+          )
+      })
+    )
+
+    it.effect("keeps a removed Relay's backups from other workspaces", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        for (const id of ["owner", "administrator"]) yield* insertUser(id)
+        const left = yield* insertWorkspace([
+          { role: "owner", userId: "owner" },
+          { role: "administrator", userId: "administrator" },
+        ])
+        const elsewhere = yield* insertWorkspace([
+          { role: "owner", userId: "administrator" },
+        ])
+        yield* insertRows("instance_id", {
+          id: "gone",
+          kind: "relay",
+          created_at: 0,
+        })
+        yield* insertRelay("gone", { workspace_id: left })
+        yield* deletePersistedRelayEffect("gone")
+        // What it kept is found by its ID, which any Relay may say is its own.
+        const add = (userId: string, workspaceId: string) =>
+          Effect.exit(
+            persistPairedRelayEffect({
+              browserOrigin: "https://gone.example.test",
+              clientActions: "[]",
+              clientId: "client",
+              clientPrivateKeyCiphertext: "key",
+              clientPublicKey: "key",
+              clientRole: "full_access",
+              createdBy: userId,
+              creatorUserId: userId,
+              expectedExisting: false,
+              fingerprint: "f".repeat(43),
+              hostname: "gone.example.test",
+              id: "gone",
+              name: "Gone",
+              port: 4100,
+              relayCaCertificate: null,
+              relayPublicKey: "key",
+              useTls: true,
+              workspaceId,
+            })
+          )
+        for (const [userId, workspaceId, added] of [
+          ["administrator", elsewhere, "Failure"],
+          ["administrator", left, "Success"],
+        ] as const)
+          assert.strictEqual(
+            (yield* add(userId, workspaceId))._tag,
+            added,
+            workspaceId === left ? "back where it was" : "elsewhere"
           )
       })
     )
@@ -141,7 +199,10 @@ describeMysql("workspace people", () => {
           role: "observer" | "owner"
         ) =>
           Effect.exit(
-            changeMemberEffect(workspaceId, person(actor), { role, userId })
+            changeMemberEffect(workspaceId, person(actor), {
+              member: userId,
+              role,
+            })
           )
         for (const [actor, userId, role] of [
           ["administrator", "administrator", "owner"],

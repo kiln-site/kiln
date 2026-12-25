@@ -115,22 +115,43 @@ describeMysql("links that set up an account", () => {
       })
     )
 
-    it.effect("don't give a workspace to whoever else invited its owner", () =>
-      Effect.gen(function* () {
-        for (const [invitedBy, purpose, works] of [
-          ["someone", "share", false],
-          ["someone", "email", true],
-          ["admin", "share", false],
-        ] as const) {
-          yield* seedInvitation({ invited_by: invitedBy })
-          yield* insertUser("someone")
-          yield* insertWorkspace([{ role: "owner", userId: "recipient" }])
-          yield* Effect.ignore(redeem(invitationLinkKey(invitationId, purpose)))
-          expect((yield* passwords).length, `${invitedBy} ${purpose}`).toBe(
-            works ? 1 : 0
-          )
-        }
-      })
+    it.effect(
+      "don't give what others set up to whoever else invited them",
+      () =>
+        Effect.gen(function* () {
+          const others = {
+            invitation: insertRows("invitation", {
+              id: "a-second-invitation",
+              token_hash: "1".repeat(64),
+              email,
+              user_id: "recipient",
+              access_type: "relay_creator",
+              invited_by: "another",
+              expires_at: Date.now() + 60_000,
+              created_at: Date.now(),
+            }),
+            workspace: insertWorkspace([
+              { role: "owner", userId: "recipient" },
+            ]),
+          }
+          for (const [given, set] of Object.entries(others))
+            for (const [invitedBy, purpose, works] of [
+              ["someone", "share", false],
+              ["someone", "email", true],
+              ["admin", "share", false],
+            ] as const) {
+              yield* seedInvitation({ invited_by: invitedBy })
+              yield* insertUser("someone")
+              yield* set
+              yield* Effect.ignore(
+                redeem(invitationLinkKey(invitationId, purpose))
+              )
+              expect(
+                (yield* passwords).length,
+                `${invitedBy} ${purpose}, ${given}`
+              ).toBe(works ? 1 : 0)
+            }
+        })
     )
 
     it.effect("count as proof of the mailbox only when emailed to it", () =>

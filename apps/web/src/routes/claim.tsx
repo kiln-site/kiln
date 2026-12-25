@@ -25,10 +25,7 @@ export const Route = createFileRoute("/claim")({
     if (claim?.ready)
       throw redirect({
         to: "/",
-        search: {
-          email: claim.email,
-          redirect: accountReturnPath(deps.redirectPath),
-        },
+        search: { redirect: accountReturnPath(deps.redirectPath) },
       })
     return claim
   },
@@ -48,7 +45,7 @@ function ClaimRoute() {
     <AccountClaimPage
       key={search.token}
       token={search.token}
-      email={claim?.email}
+      email={claim?.email ?? undefined}
       redirectPath={search.redirect}
     />
   )

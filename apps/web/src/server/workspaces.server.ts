@@ -76,6 +76,14 @@ export const publishWorkspaceChange = (change: WorkspaceChange) => {
 const announce = (change: WorkspaceChange) =>
   Effect.sync(() => publishWorkspaceChange(change))
 
+// A plan anyone may start a workspace on is offered to everyone.
+const publishPlans = () =>
+  publishRealtimeChange({
+    audience: { kind: "authenticated" },
+    topics: ["workspaces"],
+    type: "hearth.invalidate",
+  })
+
 /** Tells whoever runs Kiln that its workspaces changed. */
 const publishWorkspaceDirectory = () =>
   publishRealtimeChange({
@@ -240,7 +248,7 @@ export const answerWorkspaceInvitation = operation<
 })
 
 export const changeMember = operation<
-  InWorkspace & { role: WorkspaceRole; userId: string }
+  InWorkspace & { member: string; role: WorkspaceRole }
 >()({
   name: "workspace.member.change",
   doing: "Changing who is in this workspace",
@@ -254,13 +262,13 @@ export const changeMember = operation<
   audit,
 })
 
-export const removeMember = operation<InWorkspace & { userId: string }>()({
+export const removeMember = operation<InWorkspace & { member: string }>()({
   name: "workspace.member.remove",
   doing: "Changing who is in this workspace",
   authorize: ({ user }) => signedIn(user),
   locks,
   run: ({ context: person, input }) =>
-    removeMemberEffect(input.workspaceId, person, input.userId).pipe(
+    removeMemberEffect(input.workspaceId, person, input.member).pipe(
       Effect.tap(announce),
       Effect.asVoid
     ),
@@ -317,6 +325,7 @@ export const savePlan = operation<SavePlan>()({
   run: ({ context: { id }, input }) =>
     savePlanEffect(id, input).pipe(Effect.tap(announce), Effect.as({ id })),
   audit: ({ context }) => ({ id: context.id, kind: "workspace-plan" }),
+  publish: publishPlans,
 })
 
 export const deletePlan = operation<{ id: string }>()({
@@ -326,7 +335,7 @@ export const deletePlan = operation<{ id: string }>()({
   locks: () => [exclusive(plansKey)],
   run: ({ input }) => deletePlanEffect(input.id),
   audit: ({ input }) => ({ id: input.id, kind: "workspace-plan" }),
-  publish: publishWorkspaceDirectory,
+  publish: publishPlans,
 })
 
 const tokensKey = "provisioning-tokens"

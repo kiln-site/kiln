@@ -76,7 +76,8 @@ export const workspaces: Migration = {
       PRIMARY KEY (id),
       UNIQUE KEY kiln_workspace_plan_key_unique (plan_key)
     )`)
-    // One on a plan takes its limits from the plan; its own are ignored.
+    // One on a plan takes its limits from the plan; its own are ignored. An
+    // automatic one is Hearth's to change, as its owner's platform role does.
     yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${allowance} (
       id ${uuid} NOT NULL,
       workspace_id ${instanceId} NOT NULL,
@@ -85,6 +86,7 @@ export const workspaces: Migration = {
       quantity int unsigned NOT NULL DEFAULT 1,
       relays int unsigned NULL,
       backup_storage_bytes bigint unsigned NULL,
+      automatic tinyint(1) NOT NULL DEFAULT 0,
       status enum('active','ended') NOT NULL DEFAULT 'active',
       manage_url varchar(2048) NULL,
       created_at bigint unsigned NOT NULL,
@@ -105,6 +107,15 @@ export const workspaces: Migration = {
       last_used_at bigint unsigned NULL,
       PRIMARY KEY (id),
       UNIQUE KEY kiln_provisioning_token_hash_unique (token_hash)
+    )`)
+
+    // Where a Relay that's gone was, since backups are kept under its ID.
+    yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS ${databaseTable("removed_relay")} (
+      id ${instanceId} NOT NULL,
+      fingerprint char(43) CHARACTER SET ascii COLLATE ascii_bin NULL,
+      workspace_id ${instanceId} NOT NULL,
+      removed_at bigint unsigned NOT NULL,
+      PRIMARY KEY (id)
     )`)
 
     const [column] = yield* sql<{ nullable: string }>`
@@ -153,9 +164,10 @@ export const workspaces: Migration = {
             ]
           )
           yield* sql.unsafe(
-            `INSERT INTO ${allowance} (id, workspace_id, relays, created_at)
-             VALUES (?, ?, ?, ?)`,
-            [randomUUID(), id, relays, now]
+            `INSERT INTO ${allowance}
+               (id, workspace_id, relays, automatic, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+            [randomUUID(), id, relays, ownerId !== null, now]
           )
           if (ownerId !== null)
             yield* sql.unsafe(

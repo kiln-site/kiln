@@ -67,11 +67,11 @@ accepts the invitation. Either link works:
   the invitation is made, or the access table's **Invitation Link**, which
   carries a separate share key for viewers with `access.invite` there.
   Whoever opens a shared link first sets up that email's Kiln account, with
-  any other invitations waiting for it, so it's as sensitive as a password
-  setup link. It doesn't work once someone else gave the account a
-  [workspace](workspaces.md#people), access or a platform role, or invited it
-  to a workspace, unless it's the token link and a platform administrator made
-  the invitation.
+  anything else the same person invited it to, so it's as sensitive as a
+  password setup link. It doesn't work once someone else gave the account a
+  [workspace](workspaces.md#people), access or a platform role, or has an open
+  invitation to any of these for it, unless it's the token link and a platform
+  administrator made the invitation.
 
 The link sets up the account once. Afterwards the account has a password and
 the link only leads to sign-in. A person whose account already has a password
@@ -82,9 +82,11 @@ single-use link that expires after 30 minutes. The person can request one by
 email while email delivery is configured, at most once a minute, from **Claim
 an invited account** on the sign-in page. A platform administrator can also
 issue one and share it by hand. Redeeming a claim sets the password and
-records email or manual verification, depending on which kind it was. Issuing
-a claim invalidates the account's earlier ones. Setting up the account either
-way spends any open claim. Redeeming a claim doesn't accept any invitation.
+records email or manual verification, depending on which kind it was. One
+issued by hand invalidates the account's earlier ones, and an emailed one only
+earlier emailed ones, since anyone can ask for it. Setting up the account
+either way spends any open claim. Redeeming a claim doesn't accept any
+invitation.
 
 Whoever runs a [workspace](workspaces.md#people) also makes such a link when
 they invite someone without a password or passkey. It lasts seven days.

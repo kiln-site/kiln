@@ -117,10 +117,8 @@ export function assignPlatformAccessEffect(input: {
               target.role,
               platformRole
             )
-            if (target.role === "admin")
-              yield* dropAdministratorInvitations(transaction, input.userId)
             if (platformRole === "relay_creator")
-              return yield* followRelayCreator(transaction, input.userId, true)
+              return yield* followRole(transaction, target, true)
             yield* starKilnForAdministratorEffect(transaction, input.userId)
           }
           return null
@@ -211,13 +209,25 @@ export function removePlatformAccessEffect(input: {
             target.role,
             "user"
           )
-          if (target.role === "admin")
-            yield* dropAdministratorInvitations(transaction, target.id)
-          return yield* followRelayCreator(transaction, target.id, false)
+          return yield* followRole(transaction, target, false)
         })
     )
   }).pipe(retryDeadlocks)
 }
+
+// What someone's new part in running Kiln does to workspaces.
+const followRole = Effect.fnUntraced(function* (
+  transaction: DatabaseTransaction,
+  before: { readonly id: string; readonly role: string | null },
+  creator: boolean
+) {
+  const told =
+    before.role === "admin"
+      ? yield* dropAdministratorInvitations(transaction, before.id)
+      : []
+  const change = yield* followRelayCreator(transaction, before.id, creator)
+  return { ...change, members: [...new Set([...told, ...change.members])] }
+})
 
 function advancePlatformAuthorization(
   transaction: DatabaseTransaction,

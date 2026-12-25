@@ -126,7 +126,8 @@ export const inviteMemberSchema = workspaceIdSchema.extend({
   role: workspaceRoleSchema,
 })
 export const memberSchema = workspaceIdSchema.extend({
-  userId: z.string().min(1).max(36),
+  /** Their ID there (`WorkspaceMemberView`). */
+  member: z.string().min(1).max(320),
 })
 export const changeMemberSchema = memberSchema.extend({
   role: workspaceRoleSchema,
@@ -174,10 +175,11 @@ export type SavePlan = z.infer<typeof savePlanSchema>
 export interface WorkspaceMemberView {
   /** Only for those who manage the workspace. */
   readonly email: string | null
+  /** Their account's, or their address until they accept. */
+  readonly id: string
   readonly name: string
   readonly role: WorkspaceRole
   readonly state: "active" | "invited"
-  readonly userId: string
 }
 
 export interface WorkspaceAllowanceView extends WorkspaceLimits {

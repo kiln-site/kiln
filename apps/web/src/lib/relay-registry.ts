@@ -83,6 +83,7 @@ import {
   installationWorkspaceId,
   settleWorkspace,
   requireMayPairAgain,
+  requireMayReturn,
   workspaceForNewRelay,
 } from "@/effect/workspaces"
 import { databaseTable } from "@/lib/database-config"
@@ -1017,23 +1018,36 @@ const newRelayWorkspace = Effect.fnUntraced(function* (
   input: {
     readonly createdBy: string | null
     readonly creatorUserId: string | null
+    readonly fingerprint: string
+    readonly id: string
     readonly workspaceId: string | null
   },
-  person: RelayAdderRow | undefined
+  person: RelayAdderRow | undefined,
+  // Whether Hearth had a Relay with its ID before.
+  known: boolean
 ) {
   if (!input.createdBy)
     return yield* installationWorkspaceId(transaction.queryRows)
-  return yield* workspaceForNewRelay(
+  const adder = {
+    // Who doesn't administer the platform is named as its creator, unless
+    // they came to since.
+    admin: input.creatorUserId === null || person?.role === "admin",
+    creator: person?.role === "relay_creator",
+    id: input.createdBy,
+    name: person?.name ?? "",
+  }
+  const workspaceId = yield* workspaceForNewRelay(
     transaction,
-    {
-      // Who doesn't administer the platform is named as its creator.
-      admin: input.creatorUserId === null,
-      creator: person?.role === "relay_creator",
-      id: input.createdBy,
-      name: person?.name ?? "",
-    },
+    adder,
     input.workspaceId
   )
+  if (known)
+    yield* requireMayReturn(transaction, adder, {
+      fingerprint: input.fingerprint,
+      id: input.id,
+      to: workspaceId,
+    })
+  return workspaceId
 })
 
 export function persistPairedRelayEffect(input: {
@@ -1106,7 +1120,7 @@ export function persistPairedRelayEffect(input: {
         // Its ID is reserved like any instance's; one another instance
         // holds refuses the pairing. A Relay is where it is, so the
         // directory finds it as it finds what runs on it.
-        yield* transaction.execute(
+        const reserved = yield* transaction.execute(
           `INSERT IGNORE INTO ${databaseTable("instance_id")}
              (id, kind, relay_id, request_key, created_at)
            VALUES (?, 'relay', ?, NULL, ?)`,
@@ -1164,7 +1178,8 @@ export function persistPairedRelayEffect(input: {
           const workspaceId = yield* newRelayWorkspace(
             transaction,
             input,
-            person
+            person,
+            reserved.affectedRows === 0
           )
           yield* transaction.execute(
             `INSERT INTO ${databaseTable("relay")} (
@@ -1560,6 +1575,15 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
         >(`SELECT workspace_id FROM ${databaseTable("relay")} WHERE id = ?`, [
           id,
         ])
+        // Whose the backups and history kept under its ID are
+        // (`requireMayReturn`).
+        yield* transaction.execute(
+          `REPLACE INTO ${databaseTable("removed_relay")}
+             (id, fingerprint, workspace_id, removed_at)
+           SELECT id, fingerprint, workspace_id, ?
+             FROM ${databaseTable("relay")} WHERE id = ?`,
+          [now, id]
+        )
         const result = yield* transaction.execute(
           `DELETE FROM ${databaseTable("relay")} WHERE id = ?`,
           [id]

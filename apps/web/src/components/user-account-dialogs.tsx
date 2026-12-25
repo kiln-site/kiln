@@ -62,7 +62,7 @@ export function RemoveUserDialog({
       for (const { id: workspaceId, removal } of access.workspaces)
         await (removal === "delete"
           ? removeWorkspace({ data: { workspaceId } })
-          : removeWorkspaceMember({ data: { userId: user.id, workspaceId } }))
+          : removeWorkspaceMember({ data: { member: user.id, workspaceId } }))
       // Leaving one takes back what they were given on its Relays.
       if (access.workspaces.length)
         access = await getUserAccess({ data: { userId: user.id } })

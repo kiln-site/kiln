@@ -89,8 +89,9 @@ export async function previewAccountClaim(token: string) {
       )
       const claim = rows[0]
       if (!claim) return null
-      // Opened again since, it leads to signing in.
-      if (claim.hasCredential) return { email: claim.email, ready: true }
+      // Opened again since, it leads to signing in, whoever holds it now and
+      // whatever address the account has.
+      if (claim.hasCredential) return { email: null, ready: true }
       if (
         claim.consumed_at ||
         claim.expires_at <= (yield* Clock.currentTimeMillis)
@@ -189,23 +190,20 @@ async function issueClaim(input: {
           const user = users[0]
           if (!user) return null
           if (yield* hasCredentials(transaction, user.id)) return null
+          const emailed = input.method === "email"
+          // Anyone may ask for an emailed one, so it leaves a link someone
+          // was given as it is, and works beside it.
+          const replaces = emailed ? "AND proof_method = 'email'" : ""
           const existing = yield* transaction.queryRows<ClaimRow>(
-            `SELECT * FROM ${databaseTable("account_claim")} WHERE user_id = ? ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+            `SELECT * FROM ${databaseTable("account_claim")} WHERE user_id = ? ${replaces} ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
             [user.id]
           )
-          if (
-            input.method === "email" &&
-            existing[0] &&
-            (existing[0].created_at > now - 60_000 ||
-              (existing[0].proof_method === "manual" &&
-                !existing[0].consumed_at &&
-                existing[0].expires_at > now))
-          )
+          if (emailed && existing[0] && existing[0].created_at > now - 60_000)
             return null
           // Never expose an earlier token again. Reissue invalidates all previous
           // attempts without removing their audit records.
           yield* transaction.execute(
-            `UPDATE ${databaseTable("account_claim")} SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL`,
+            `UPDATE ${databaseTable("account_claim")} SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL ${replaces}`,
             [now, user.id]
           )
           const link = yield* insertSetupToken(transaction, {
@@ -305,6 +303,7 @@ export async function redeemAccountClaim(input: {
             }
             if (claim.proof_method === "manual")
               yield* requireTrustedSetup(transaction, {
+                invitedBy: claim.created_by,
                 userId: user.id,
                 vouchedBy: claim.created_by,
               })
@@ -478,6 +477,7 @@ export async function redeemInvitedAccount(input: {
               )
             if (lookup.proof === "manual")
               yield* requireTrustedSetup(transaction, {
+                invitedBy: invitation.invited_by,
                 userId: user.id,
                 // Others see the access table's link, so using it says
                 // nothing about who passed it on.

@@ -84,33 +84,60 @@ export const insertSetupToken = Effect.fnUntraced(function* (
 
 /**
  * Refuses a link that only a person vouches for when someone else gave the
- * account a workspace, invited it to one, or gave it access or a platform
- * role, which is for whoever reads that mailbox. Anyone may invite an
- * address, and holding their own link to it mustn't give them what others
- * set up for its owner. A platform administrator may vouch for anyone.
+ * account a workspace, access or a platform role, or invited it to any, which
+ * is for whoever reads that mailbox. Anyone may invite an address, and holding
+ * their own link to it mustn't give them what others set up for its owner. A
+ * platform administrator may vouch for anyone.
  */
 export const requireTrustedSetup = Effect.fnUntraced(function* (
   transaction: DatabaseTransaction,
-  input: { readonly userId: string; readonly vouchedBy: string | null }
+  input: {
+    /** Who made the link. */
+    readonly invitedBy: string | null
+    readonly userId: string
+    /** Them too, when nobody else could have passed it on. */
+    readonly vouchedBy: string | null
+  }
 ) {
   if (input.vouchedBy === developmentBypassUserId && developmentBypassEnabled())
     return
   // An access grant is only active before then when an administrator accepted
   // it for them.
-  const [given] = yield* transaction.queryRows(
+  const [held] = yield* transaction.queryRows(
     `SELECT 1 FROM ${databaseTable("user")} person
        LEFT JOIN ${databaseTable("workspace_member")} member
          ON member.user_id = person.id
         AND (member.state = 'active' OR NOT (member.invited_by <=> ?))
-       LEFT JOIN ${databaseTable("access_grant")} held
-         ON held.user_id = person.id AND held.state = 'active'
+       LEFT JOIN ${databaseTable("access_grant")} access
+         ON access.user_id = person.id AND access.state = 'active'
+       LEFT JOIN ${databaseTable("invitation")} invitation
+         ON invitation.user_id = person.id
+        AND NOT (invitation.invited_by <=> ?)
+        AND invitation.accepted_at IS NULL AND invitation.revoked_at IS NULL
+        AND invitation.declined_at IS NULL AND invitation.cancelled_at IS NULL
+        AND invitation.expires_at > ?
       WHERE person.id = ?
         AND (person.role IN ('admin', 'relay_creator')
-             OR member.user_id IS NOT NULL OR held.user_id IS NOT NULL)
+             OR member.user_id IS NOT NULL OR access.user_id IS NOT NULL
+             OR invitation.user_id IS NOT NULL)
       LIMIT 1 LOCK IN SHARE MODE`,
-    [input.vouchedBy, input.userId]
+    [
+      input.vouchedBy,
+      input.invitedBy,
+      yield* Clock.currentTimeMillis,
+      input.userId,
+    ]
   )
-  if (!given) return
+  // What it was given to own stays its own after the access that came with it.
+  const [owned] = yield* transaction.queryRows(
+    `SELECT 1 FROM ${databaseTable("relay")} WHERE created_by = ?
+     UNION ALL SELECT 1 FROM ${databaseTable("instance")} WHERE owner_id = ?
+     UNION ALL SELECT 1 FROM ${databaseTable("database")} WHERE owner_id = ?
+     UNION ALL SELECT 1 FROM ${databaseTable("app")} WHERE owner_id = ?
+     LIMIT 1`,
+    Array.from({ length: 4 }, () => input.userId)
+  )
+  if (!held && !owned) return
   const [administrator] = yield* transaction.queryRows<
     RowDataPacket & AccountPolicy
   >(

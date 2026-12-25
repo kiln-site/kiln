@@ -83,6 +83,20 @@ const memberRow = Effect.fnUntraced(function* (
   return row ?? null
 })
 
+/** Someone in a workspace, by their ID there (`WorkspaceMemberView`). */
+const memberNamed = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  id: string,
+  named: string
+) {
+  if (!named.includes("@")) return yield* memberRow(tx, id, named)
+  const [account] = yield* tx.queryRows<RowDataPacket & { id: string }>(
+    `SELECT id FROM ${databaseTable("user")} WHERE email = ?`,
+    [named]
+  )
+  return account ? yield* memberRow(tx, id, account.id) : null
+})
+
 const noSuchMember = () =>
   new ResourceNotFoundError({
     message: "They aren't in this workspace.",
@@ -421,6 +435,7 @@ const dropInvitationsFrom = Effect.fnUntraced(function* (
 /**
  * Takes back the invitations someone sent as an administrator of the
  * platform, which they no longer are, except where they may still send them.
+ * Answers everyone in those workspaces, who see it go.
  */
 export const dropAdministratorInvitations = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
@@ -440,12 +455,16 @@ export const dropAdministratorInvitations = Effect.fnUntraced(function* (
       ORDER BY sent.workspace_id, sent.user_id`,
     [inviter, inviter]
   )
+  const members: Array<string> = []
   for (const { user_id, workspace_id } of sent) {
     yield* lockWorkspaceRow(tx, workspace_id)
     // They may have accepted it meanwhile.
-    if ((yield* memberRow(tx, workspace_id, user_id))?.state === "invited")
-      yield* dropInvitation(tx, workspace_id, user_id, inviter)
+    if ((yield* memberRow(tx, workspace_id, user_id))?.state !== "invited")
+      continue
+    members.push(...(yield* memberIds(tx, workspace_id)))
+    yield* dropInvitation(tx, workspace_id, user_id, inviter)
   }
+  return members
 })
 
 /**
@@ -560,13 +579,14 @@ export const changeMemberEffect = Effect.fn("workspaces.member.change")(
   (
     id: string,
     actor: AuthenticatedUser,
-    input: { readonly role: WorkspaceRole; readonly userId: string }
+    input: { readonly member: string; readonly role: WorkspaceRole }
   ) =>
     inTransaction("workspaces.member.change", (tx) =>
       Effect.gen(function* () {
         const { role, workspace } = yield* manage(tx, id, actor)
-        const member = yield* memberRow(tx, id, input.userId)
+        const member = yield* memberNamed(tx, id, input.member)
         if (!member) return yield* noSuchMember()
+        const userId = member.user_id
         if (
           (member.role === "owner" || input.role === "owner") &&
           !canChangeOwners(actor, role)
@@ -576,7 +596,7 @@ export const changeMemberEffect = Effect.fn("workspaces.member.change")(
           })
         const active = member.state === "active"
         if (active && member.role === "owner" && input.role !== "owner")
-          yield* keepAnOwner(tx, workspace, input.userId)
+          yield* keepAnOwner(tx, workspace, userId)
         // An owner's invitation is an owner's to send: whoever sent this one
         // mustn't set up an account that owns this, with the link they hold.
         if (
@@ -585,7 +605,7 @@ export const changeMemberEffect = Effect.fn("workspaces.member.change")(
           member.role !== "owner" &&
           member.invited_by !== actor.id
         ) {
-          if (!(yield* hasCredentials(tx, input.userId)))
+          if (!(yield* hasCredentials(tx, userId)))
             return yield* new StateConflictError({
               message:
                 "They haven't set up their account yet. Cancel this invitation and invite them as an owner instead.",
@@ -593,13 +613,13 @@ export const changeMemberEffect = Effect.fn("workspaces.member.change")(
           yield* tx.execute(
             `UPDATE ${memberTable()} SET invited_by = ?
               WHERE workspace_id = ? AND user_id = ?`,
-            [actor.id, id, input.userId]
+            [actor.id, id, userId]
           )
         }
         yield* tx.execute(
           `UPDATE ${memberTable()} SET role = ?
             WHERE workspace_id = ? AND user_id = ?`,
-          [input.role, id, input.userId]
+          [input.role, id, userId]
         )
         const members = yield* memberIds(tx, id)
         if (!active) return { ...untouched, members }
@@ -607,19 +627,20 @@ export const changeMemberEffect = Effect.fn("workspaces.member.change")(
           yield* dropInvitationsFrom(
             tx,
             id,
-            input.userId,
+            userId,
             managesWorkspace(input.role) ? "owners" : "all"
           )
         const relayIds = yield* workspaceRelayIds(tx, id)
-        const heirs = managesWorkspace(input.role)
-          ? []
-          : yield* handOver(tx, {
-              everything: false,
-              from: input.userId,
-              relayIds,
-              workspaceId: id,
-            })
-        const people = [input.userId, ...heirs]
+        const heirs =
+          managesWorkspace(member.role) && !managesWorkspace(input.role)
+            ? yield* handOver(tx, {
+                everything: false,
+                from: userId,
+                relayIds,
+                workspaceId: id,
+              })
+            : []
+        const people = [userId, ...heirs]
         yield* advancePeople(tx, people, relayIds)
         return { members, people, relayIds }
       })
@@ -632,16 +653,17 @@ export const changeMemberEffect = Effect.fn("workspaces.member.change")(
  * on them passes to an owner.
  */
 export const removeMemberEffect = Effect.fn("workspaces.member.remove")(
-  (id: string, actor: AuthenticatedUser, userId: string) =>
+  (id: string, actor: AuthenticatedUser, named: string) =>
     inTransaction("workspaces.member.remove", (tx) =>
       Effect.gen(function* () {
-        const leaving = actor.id === userId
+        const leaving = actor.id === named
         // Anyone may leave, whatever they may do here.
         const { role, workspace } = leaving
           ? { role: null, workspace: yield* lockWorkspaceRow(tx, id) }
           : yield* manage(tx, id, actor)
-        const member = yield* memberRow(tx, id, userId)
+        const member = yield* memberNamed(tx, id, named)
         if (!member) return yield* noSuchMember()
+        const userId = member.user_id
         if (
           member.role === "owner" &&
           !leaving &&
