@@ -449,7 +449,12 @@ function JoinReview({
         ) : null}
         <Button
           type="button"
-          disabled={working || confirm.isPending || holder !== null}
+          disabled={
+            working ||
+            confirm.isPending ||
+            holder !== null ||
+            (!existing && !workspace.ready)
+          }
           onClick={() => confirm.mutate()}
         >
           {confirm.isPending ? (

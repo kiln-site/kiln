@@ -263,7 +263,10 @@ function PairingLinkForm({ onDone }: { onDone: () => void }) {
       ) : null}
 
       <DialogFooter>
-        <Button type="submit" disabled={pending}>
+        <Button
+          type="submit"
+          disabled={pending || (preview?.mode === "add" && !workspace.ready)}
+        >
           {pending ? <LoaderCircle className="animate-spin" /> : <Check />}
           {preview?.mode === "repair"
             ? "Repair connection"

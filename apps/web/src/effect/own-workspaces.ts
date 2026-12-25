@@ -205,7 +205,7 @@ const waitingWorkspaceId = Effect.fnUntraced(function* ({
 })
 
 // Gives someone's own workspace what their role does: no limits, and for an
-// administrator, no lock.
+// administrator, no lock. Limits it already had wait for the role to end.
 const liftLimits = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
   id: string,
@@ -213,7 +213,8 @@ const liftLimits = Effect.fnUntraced(function* (
 ) {
   yield* tx.execute(
     `DELETE FROM ${allowanceTable()}
-      WHERE workspace_id = ? AND automatic = 1 AND plan_id IS NULL`,
+      WHERE workspace_id = ? AND automatic = 1 AND plan_id IS NULL
+        AND relays IS NULL`,
     [id]
   )
   yield* insertAllowance(tx, id, { automatic: true })

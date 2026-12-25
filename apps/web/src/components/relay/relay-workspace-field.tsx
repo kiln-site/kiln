@@ -14,7 +14,7 @@ import { relayWorkspacesQueryOptions } from "@/lib/query-options"
 
 /** Which workspace a new Relay goes to, for someone with more than one. */
 export function useRelayWorkspace(saved?: string | null) {
-  const { data: options } = useQuery(relayWorkspacesQueryOptions())
+  const { data: options, isError } = useQuery(relayWorkspacesQueryOptions())
   const [chosen, setChosen] = React.useState(saved)
   const current =
     options?.find(({ id }) => id === chosen) ??
@@ -24,7 +24,10 @@ export function useRelayWorkspace(saved?: string | null) {
       : (options?.find(({ refusal }) => refusal === null) ?? options?.[0]))
   return {
     current,
+    failed: isError && !options,
     options,
+    /** Until then, nobody has seen which one it would go to. */
+    ready: options !== undefined,
     setChosen,
     workspaceId: chosen ?? current?.id,
   }
@@ -32,12 +35,18 @@ export function useRelayWorkspace(saved?: string | null) {
 
 export function RelayWorkspaceField({
   disabled,
-  workspace: { current, options, setChosen },
+  workspace: { current, failed, options, setChosen },
 }: {
   disabled: boolean
   workspace: ReturnType<typeof useRelayWorkspace>
 }) {
   const id = React.useId()
+  if (failed)
+    return (
+      <p className="text-xs text-destructive">
+        Your workspaces couldn&apos;t be loaded. Close this and try again.
+      </p>
+    )
   if (!options?.length) return null
   const only = options.length === 1 && current !== undefined
   // One that can take it needs no choosing, or mentioning.

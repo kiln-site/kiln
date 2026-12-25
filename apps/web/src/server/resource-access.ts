@@ -1179,6 +1179,39 @@ function memberPerson(
   }
 }
 
+// Whoever's in charge of a resource, as its people are listed, when that's
+// all that gives them access. It ends by putting someone else in charge.
+function inChargePerson(
+  owner: Pick<UserRow, "email" | "id" | "name">,
+  scope: AccessGrantScope,
+  grants: Parameters<typeof effectiveScopePermissions>[0]
+) {
+  const permissions = [...effectiveScopePermissions(grants, scope)]
+  return {
+    ...owner,
+    id: `owner:${owner.id}`,
+    userId: owner.id,
+    isOwner: true,
+    state: "active" as GrantRow["state"],
+    revision: 0,
+    scope,
+    fromWorkspace: false,
+    inherited: false,
+    selections: permissions.map((key): PermissionSelection => ({
+      kind: "permission",
+      key,
+    })),
+    presetIds: [],
+    builtinKeys: [],
+    permissions,
+    invitationId: null,
+    invitationUrl: null,
+    invitationExpiresAt: null,
+    createdAt: "",
+    updatedAt: "",
+  }
+}
+
 export const getResourceAccess = createServerFn({ method: "GET" })
   .validator(
     resourceScopeSchema.extend({
@@ -1210,8 +1243,8 @@ export const getResourceAccess = createServerFn({ method: "GET" })
     if (!supportedPermissions.length) throw new Error("Resource not found")
     const ownerQuery = resourceOwnerQuery(data)
     const [[owners], workspaces] = await Promise.all([
-      databasePool.query<Array<RowDataPacket & { id?: string }>>(
-        `SELECT u.id FROM (${ownerQuery.sql}) r LEFT JOIN ${databaseTable("user")} u ON u.id = r.user_id`,
+      databasePool.query<Array<Partial<UserRow> & RowDataPacket>>(
+        `SELECT u.id, u.email, u.name FROM (${ownerQuery.sql}) r LEFT JOIN ${databaseTable("user")} u ON u.id = r.user_id`,
         ownerQuery.values
       ),
       runAppEffect("access.workspace", relayWorkspacesEffect()),
@@ -1253,6 +1286,28 @@ export const getResourceAccess = createServerFn({ method: "GET" })
             ]
           )
         : [[]]
+    // Whoever's in charge has it all without being in the workspace or given
+    // access, so nothing above lists them.
+    const { id: ownerId, email = "", name = "" } = owners[0] ?? {}
+    const inCharge =
+      canReadPeople &&
+      data.includePeople &&
+      data.offset === 0 &&
+      ownerId &&
+      `${email}\n${name}`.toLowerCase().includes(data.search.toLowerCase()) &&
+      !members.some((member) => member.id === ownerId) &&
+      !people.some((person) => person.user_id === ownerId)
+        ? [
+            inChargePerson(
+              { id: ownerId, email, name },
+              data,
+              await runAppEffect(
+                "access.inCharge",
+                loadResourceGrantsEffect(ownerId, data.relayId, undefined, data)
+              )
+            ),
+          ]
+        : []
     const ownAccess = grants.flatMap((grant) =>
       grant.source === "access" &&
       grant.resourceType === data.resourceType &&
@@ -1326,8 +1381,9 @@ export const getResourceAccess = createServerFn({ method: "GET" })
       isPlatformAdmin: admin,
       hasMore: people.length > 100,
       people: members
-        .map((member) => memberPerson(member, data.relayId, owners[0]?.id))
+        .map((member) => memberPerson(member, data.relayId, ownerId))
         .concat(
+          inCharge,
           people.slice(0, 100).map((person) => {
             const selections: Array<PermissionSelection> = selected.flatMap(
               (s) =>
