@@ -19,8 +19,8 @@ Under **Settings → Secrets and variables → Actions → Variables**, configur
 | `INITIAL_RELEASE_LINE` | Optional starting version before the first stable promotion; defaults to `0.1.0`.                           | Leave unset                        |
 | `NPM_PACKAGE`          | npm bootstrap package you own. Used only by Publish npm CLI bootstrap; binary releases are always attached. | `kiln-cli`                         |
 | `CLI_DEFAULT_URL`      | Optional default panel URL embedded in the CLI. Fork builds without this require a URL or saved profile.    | `https://kiln.site`                |
-| `BUILD_RUNNER_AMD64`   | Optional Linux x64 runner label for push-triggered image builds and all native CLI checks/builds.           | `blacksmith-4vcpu-ubuntu-2404`     |
-| `BUILD_RUNNER_ARM64`   | Optional Linux ARM64 runner label for push-triggered image builds and all native CLI checks/builds.         | `blacksmith-4vcpu-ubuntu-2404-arm` |
+| `BUILD_RUNNER_AMD64`   | Optional Linux x64 runner label for push-triggered image builds.                                            | `blacksmith-4vcpu-ubuntu-2404`     |
+| `BUILD_RUNNER_ARM64`   | Optional Linux ARM64 runner label for push-triggered image builds.                                          | `blacksmith-4vcpu-ubuntu-2404-arm` |
 | `OTEL_*`               | Optional OpenTelemetry defaults baked into published images. See below.                                     | Kiln's telemetry backend           |
 
 Published images bake in defaults for these OpenTelemetry variables, read from
@@ -41,9 +41,9 @@ Grafana dashboard and resource attributes a backend needs.
 
 Normal GitHub `ubuntu-24.04` / `ubuntu-24.04-arm` runners are the default.
 Image PRs, manual image runs, and scheduled image builds retain GitHub runners.
-Linux native CLI checks and release builds use the configured runners for every
-trigger, including PRs and manual retries. macOS and Windows CLI jobs retain their
-platform-specific GitHub runners. npm publishing uses a GitHub-hosted runner.
+CLI checks and CLI release builds always use GitHub runners. The release builds need
+only Linux and Windows ones; the native checks on PRs also use Macs. npm publishing
+uses a GitHub-hosted runner.
 
 Workflows request `contents: write`, `packages: write`, and, for npm, `id-token:
 write` where needed. Organization policies must permit those permissions.

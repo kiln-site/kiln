@@ -56,10 +56,9 @@ jobs:
     name: Upload CLI release assets
     needs: [release, binaries]
     # Nightlies supply assets from the parallel build; stable/manual runs build here.
-    if: >-
-      ${{ !cancelled() && needs.release.result == 'success'
-          && (needs.binaries.result == 'success'
-              || (inputs.prepared_sha != '' && needs.binaries.result == 'skipped')) }}
+    # Upload the platforms that built, even when another one failed or never got
+    # a runner. That one's job still fails the run, and re-running it uploads it.
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -80,7 +79,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release.outputs.tag }}
-        run: gh release upload "$RELEASE_TAG" apps/cli/dist/assets/* --clobber
+        # Replacing an asset deletes it first, so a re-run that adds a platform
+        # leaves the ones already there alone.
+        run: |
+          published="$(gh release view "$RELEASE_TAG" --json assets \
+            --jq '.assets[] | select(.state == "uploaded") | "\(.digest) \(.name)"')"
+          assets=()
+          for file in apps/cli/dist/assets/*; do
+            digest="$(sha256sum "$file" | cut -d ' ' -f 1)"
+            if ! grep -qxF "sha256:$digest ${file##*/}" <<< "$published"; then
+              assets+=("$file")
+            fi
+          done
+          if [ "${#assets[@]}" -gt 0 ]; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          fi
 
   binaries:
     if: inputs.prepared_sha == ''

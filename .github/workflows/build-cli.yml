@@ -33,12 +33,13 @@ jobs:
             runner: ubuntu-24.04-arm
             binary: kiln
             archive: tar.gz
+          # Cross-compiled: GitHub often has no Mac runner free.
           - platform: darwin-x64
-            runner: macos-15-intel
+            runner: ubuntu-24.04
             binary: kiln
             archive: tar.gz
           - platform: darwin-arm64
-            runner: macos-15
+            runner: ubuntu-24.04
             binary: kiln
             archive: tar.gz
           - platform: windows-x64
@@ -74,9 +75,27 @@ jobs:
           KILN_CLI_PACKAGE: ${{ vars.NPM_PACKAGE }}
           KILN_CLI_DEFAULT_URL: ${{ vars.CLI_DEFAULT_URL }}
         # Execute the CLI script without loading configs for uninstalled workspaces.
-        run: vp exec -F kiln-cli -- bun run build
+        run: vp exec -F kiln-cli -- bun run build ${{ matrix.platform }}
+
+      # Linux can't run it or check its signature. cli-native.yml does both on
+      # Macs, with binaries built this way.
+      - name: Verify macOS CLI binary
+        if: startsWith(matrix.platform, 'darwin-')
+        env:
+          ARCHITECTURE: ${{ matrix.platform == 'darwin-arm64' && 'arm64' || 'x86_64' }}
+        run: |
+          binary="apps/cli/dist/$BINARY"
+          # Release tags older than cross-compiling build for Linux instead.
+          kind="$(file --brief "$binary")"
+          if [[ "$kind" != "Mach-O 64-bit $ARCHITECTURE executable"* ]]; then
+            echo "::error::Built $kind instead of a macOS $ARCHITECTURE executable"
+            exit 1
+          fi
+          # As apps/cli/src/distribution.ts reads it: Bun has versions of its own.
+          grep --text --quiet --fixed-strings "\"$KILN_VERSION\"?.trim()" "$binary"
 
       - name: Verify CLI binary
+        if: ${{ !startsWith(matrix.platform, 'darwin-') }}
         run: |
           test "$("./apps/cli/dist/$BINARY" --version)" = "kiln $KILN_VERSION"
           "./apps/cli/dist/$BINARY" --help

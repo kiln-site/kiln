@@ -29,15 +29,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner:
-          [
-            ubuntu-24.04,
-            ubuntu-24.04-arm,
-            macos-15,
-            macos-15-intel,
-            windows-2025,
-          ]
-    steps:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    steps: &native
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
         with:
@@ -46,11 +39,32 @@ jobs:
           run-install: |
             - cwd: .
               args: ["--frozen-lockfile", "--filter", "kiln-cli..."]
-      - name: Build and exercise native installs and updates
+      - name: Build
+        if: github.job == 'native'
+        shell: bash
+        # Execute package scripts without loading configs for uninstalled workspaces.
+        run: vp exec -F kiln-cli -- bun run build
+      - name: Download the cross-compiled binary
+        if: github.job == 'macos'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-native-${{ env.PLATFORM }}
+          path: apps/cli/dist
+      # The release build can't check this on Linux.
+      - name: Verify the signature
+        if: github.job == 'macos'
         shell: bash
         run: |
-          # Execute package scripts without loading configs for uninstalled workspaces.
-          vp exec -F kiln-cli -- bun run build
+          codesign --verify --strict --verbose=2 apps/cli/dist/kiln
+          codesign --display --entitlements - --xml apps/cli/dist/kiln |
+            plutil -convert xml1 -o "$RUNNER_TEMP/signed.plist" -
+          plutil -convert xml1 -o "$RUNNER_TEMP/expected.plist" apps/cli/entitlements.plist
+          diff "$RUNNER_TEMP/expected.plist" "$RUNNER_TEMP/signed.plist"
+      - name: Exercise native installs and updates
+        shell: bash
+        run: |
+          # Artifacts don't keep the executable bit.
+          if [ "$RUNNER_OS" != "Windows" ]; then chmod +x apps/cli/dist/kiln; fi
           vp exec -F kiln-cli -- bun run test:native
       # The only check against the real Keychain / Credential Manager. Linux has
       # no native credential manager, so the CLI uses its file fallback there.
@@ -80,3 +94,47 @@ jobs:
         run: |
           security default-keychain -d user -s login.keychain || true
           security delete-keychain kiln-cli-e2e.keychain || true
+
+  # Releases cross-compile the macOS binaries on Linux (build-cli.yml), so the
+  # checks on Macs run ones built that way.
+  cross:
+    name: Cross-compile (${{ matrix.platform }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [darwin-x64, darwin-arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
+        with:
+          cache: true
+          node-version-file: .node-version
+          run-install: |
+            - cwd: .
+              args: ["--frozen-lockfile", "--filter", "kiln-cli..."]
+      - run: vp exec -F kiln-cli -- bun run build ${{ matrix.platform }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cli-native-${{ matrix.platform }}
+          path: apps/cli/dist/kiln
+          if-no-files-found: error
+          # Long enough to re-run the jobs below, which may not get a runner.
+          retention-days: 7
+          compression-level: 0
+
+  macos:
+    name: Native CLI (${{ matrix.runner }})
+    needs: cross
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            platform: darwin-x64
+          - runner: macos-15
+            platform: darwin-arm64
+    env:
+      PLATFORM: ${{ matrix.platform }}
+    steps: *native

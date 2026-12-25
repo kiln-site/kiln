@@ -128,6 +128,8 @@ jobs:
     permissions:
       contents: write
     needs: [release, cli_build]
+    # A platform that didn't build must not hold back the others.
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     uses: ./.github/workflows/publish-cli.yml
     with:
       tag: ${{ needs.release.outputs.tag }}
