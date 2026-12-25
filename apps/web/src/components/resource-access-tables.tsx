@@ -424,7 +424,7 @@ function PersonPermissionsDialog({
           title={`${person.name} permissions`}
           description={
             person.isOwner
-              ? "They're in charge of this, so they can do everything with it, whatever access they were given."
+              ? "Being in charge gives them permissions of its own, on top of any access they were given."
               : person.fromWorkspace
                 ? "These permissions follow their role in this Relay's workspace."
                 : person.inherited

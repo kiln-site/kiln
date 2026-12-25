@@ -175,9 +175,10 @@ see the login. After rotating a password, update pasted copies yourself.
 Group and Relay variables are never inherited automatically. Remove them
 from the Apps that use them, then delete the variables before deleting
 the group or Relay. A read-only workspace can't, so its Relays' variables
-are deleted with them. If the last member leaves a group with variables,
-an administrator can still remove those variables from **Variables**.
-The empty group disappears when its last variable is deleted.
+are deleted with them, unless an App on another Relay uses one. If the last
+member leaves a group with variables, an administrator can still remove those
+variables from **Variables**. The empty group disappears when its last
+variable is deleted.
 
 Hearth encrypts saved variables with its keyring. Browsing returns names
 and field descriptions. Reveal, copy and paste read the requested value through

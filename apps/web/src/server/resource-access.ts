@@ -501,7 +501,7 @@ export const getMyInvitations = createServerFn({ method: "GET" }).handler(
   async () => {
     const user = await requireEligibleResourceUser()
     const [rows] = await databasePool.query<Array<InvitationRow>>(
-      `${invitationSelect} WHERE i.user_id = ? AND i.access_type = 'scoped' AND ${currentAttemptFor("i.")} AND g.state = 'pending' AND r.enabled = TRUE ORDER BY i.created_at DESC LIMIT 500`,
+      `${invitationSelect} WHERE i.user_id = ? AND i.access_type = 'scoped' AND ${currentAttemptFor("i.")} AND g.state = 'pending' AND r.enabled = TRUE AND r.workspace_id IN (SELECT id FROM ${databaseTable("workspace")} WHERE status <> 'locked') ORDER BY i.created_at DESC LIMIT 500`,
       [user.id, Date.now()]
     )
     const invitations = rows.map(invitationView)

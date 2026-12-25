@@ -32,17 +32,21 @@ export interface LinkRow extends LinkMetadata {
 
 // Call under the scope's exclusive operation lane, before retiring a
 // Relay or queuing any of a group's members for deletion. A read-only
-// workspace can't delete its Relay's first, so they go with the Relay.
+// workspace can't delete its Relay's first, so they go with the Relay, unless
+// an App on another uses one.
 export const requireEmptyVariableScope = Effect.fn("SharedValues.checkScope")(
   function* (kind: "group" | "relay", id: string) {
     const db = yield* Database
     const rows = yield* db.queryRows<RowDataPacket>(
       "variable_scope_in_use",
-      `SELECT 1 FROM ${databaseTable("shared_variable")} WHERE scope_kind=? AND scope_id=?
-          AND NOT EXISTS (SELECT 1 FROM ${databaseTable("relay")} r
-                            JOIN ${databaseTable("workspace")} w ON w.id=r.workspace_id
-                           WHERE r.id=? AND w.status='read_only') LIMIT 1`,
-      [kind, id, id]
+      `SELECT 1 FROM ${databaseTable("shared_variable")} v WHERE scope_kind=? AND scope_id=?
+          AND (NOT EXISTS (SELECT 1 FROM ${databaseTable("relay")} r
+                             JOIN ${databaseTable("workspace")} w ON w.id=r.workspace_id
+                            WHERE r.id=? AND w.status='read_only')
+            OR EXISTS (SELECT 1 FROM ${databaseTable("value_link")} l
+                         JOIN ${databaseTable("app")} a ON a.app_id=l.app_id
+                        WHERE l.source_id=v.id AND a.relay_id<>?)) LIMIT 1`,
+      [kind, id, id, id]
     )
     if (rows.length)
       return yield* new StateConflictError({

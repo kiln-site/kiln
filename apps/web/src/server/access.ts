@@ -188,6 +188,7 @@ async function pendingScopesForUser(userId: string) {
            FROM ${databaseTable("access_grant")} g
            JOIN ${databaseTable("invitation")} i ON i.access_id = g.id AND i.user_id = g.user_id
            JOIN ${databaseTable("relay")} r ON r.id = g.relay_id AND r.enabled = TRUE
+           JOIN ${databaseTable("workspace")} w ON w.id = r.workspace_id AND w.status <> 'locked'
           WHERE g.user_id = ? AND g.state = 'pending' AND i.access_type = 'scoped'
             AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.declined_at IS NULL
             AND i.cancelled_at IS NULL AND i.expires_at > ?`,
