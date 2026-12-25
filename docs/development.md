@@ -30,6 +30,22 @@ to enable the toolbar and `window.__hearthRenderAudit` for profiling. Restart
 with ordinary `pnpm dev:docker` to disable it again. For a local web process,
 use `VITE_REACT_SCAN=true pnpm --filter web dev`.
 
+### On a phone or a slow link
+
+Vite sends Hearth as several hundred separate files, about 50 MB. Over a slow
+link the page is drawn long before it answers taps, so its buttons, sidebar and
+drawers seem broken. Start the stack with a production build instead:
+
+```sh
+KILN_DEV_BUILT=true pnpm dev:docker
+```
+
+Everything else about the stack stays the same, [accounts](#accounts) included,
+but edits don't show until you run `KILN_DEV_BUILT=true pnpm dev:docker refresh`,
+which builds again. Start with ordinary `pnpm dev:docker` to go back to Vite.
+
+### Recovery code
+
 Development stacks don't ask you to save their recovery code, which is still on
 Kiln → Platform admin → Security. To work on the reminder itself, start with
 `VITE_RECOVERY_CODE_REMINDER=true pnpm dev:docker`.

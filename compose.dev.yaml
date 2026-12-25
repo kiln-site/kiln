@@ -228,6 +228,9 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       DB_TABLE_PREFIX: ${DB_TABLE_PREFIX:-}
       KILN_ENVIRONMENT: dev
+      # Serves a production build in place of Vite's modules, which phones and
+      # slow links wait too long for. See docs/development.md.
+      KILN_DEV_BUILT: ${KILN_DEV_BUILT:-false}
       VITE_REACT_SCAN: ${VITE_REACT_SCAN:-false}
       VITE_RECOVERY_CODE_REMINDER: ${VITE_RECOVERY_CODE_REMINDER:-false}
       KILN_GIT_REPO: ${KILN_GIT_REPO:-}
@@ -301,6 +304,17 @@ services:
         pnpm rebuild esbuild
         if [ ! -f packages/contracts/dist/index.js ] || [ packages/contracts/src/index.ts -nt packages/contracts/dist/index.js ]; then
           pnpm --filter @workspace/contracts exec vp pack
+        fi
+        if [ "$$KILN_DEV_BUILT" = true ]; then
+          # Compose sets NODE_ENV for Vite's server; a build needs production's.
+          export NODE_ENV=production
+          cd apps/web
+          pnpm exec vp build
+          node scripts/normalize-build-assets.mjs
+          node scripts/compress-build-assets.mjs
+          # Built as root here, but the worktree is whoever's started the stack.
+          chown -R "$$(stat -c %u:%g .)" dist
+          exec node --env-file=../../.env scripts/serve.mjs
         fi
         exec pnpm --filter web dev --host 0.0.0.0
     healthcheck:

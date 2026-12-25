@@ -26,10 +26,11 @@ import type { AppearancePreferences } from "@/lib/appearance"
 import { uiPreferencesQueryOptions } from "@/lib/query-options"
 import type { UiPreferences } from "@/lib/query-options"
 
-// A development stack's data is disposable, so only builds ask for its
-// recovery code to be saved, unless the reminder itself is being worked on.
-const remindsOfRecoveryCode =
-  !import.meta.env.DEV || import.meta.env.VITE_RECOVERY_CODE_REMINDER === "true"
+// A development stack's data is disposable, so it doesn't ask for its recovery
+// code to be saved, built or not, unless the reminder itself is being worked on.
+const remindsOfRecoveryCode = import.meta.env.VITE_RECOVERY_CODE_REMINDER
+  ? import.meta.env.VITE_RECOVERY_CODE_REMINDER === "true"
+  : !import.meta.env.DEV
 
 function selectAppFramePreferences(preferences: UiPreferences) {
   return {
