@@ -106,7 +106,7 @@ async function fetchBun(name) {
     `https://registry.npmjs.org/@oven/${bun}/-/${bun}-${Bun.version}.tgz`,
     "sha512",
     Buffer.from(integrity, "base64").toString("hex"),
-    "package/bin/bun"
+    `package/bin/${binaryName.replace("kiln", "bun")}`
   )
 }
 
