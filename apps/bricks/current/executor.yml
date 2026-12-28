@@ -14,12 +14,16 @@ metadata:
     homepage: "https://executor.sh"
     source: "https://github.com/UsefulSoftwareCo/executor"
     docs: "https://executor.sh/docs/run/self-host"
-# MCP clients connect at /mcp. A private MCP server is allowed separately, by
-# its origin, in EXECUTOR_URL_ALLOW_HTTP_ORIGINS on the App.
+# MCP clients connect at /mcp. What isn't asked here is set on the App, whose
+# own variables a new revision keeps: single sign-on takes SSO_DISCOVERY_URL,
+# SSO_CLIENT_ID, SSO_CLIENT_SECRET and SSO_ALLOWED_DOMAINS, all four together.
+# Don't start setting one here: an App with its own would be refused the revision.
 inputs:
   - key: private_network
     label: Let tools reach private addresses
-    help: Lets code in Executor's apps call services on your own network, not only public ones.
+    # Executor checks an MCP server's address against its own list when it is
+    # added, and this switch when its tools run, so a private one needs both.
+    help: 'Lets code in Executor''s apps call services on your own network, not only public ones. To add an MCP server there, also set EXECUTOR_URL_ALLOW_HTTP_ORIGINS on the App to its address, like ["http://192.168.1.10:8000"], and redeploy.'
     type: boolean
     default: false
     applies: redeploy
