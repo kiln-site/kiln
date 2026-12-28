@@ -5,25 +5,42 @@ metadata:
   id: executor
   name: Executor
   revision: 1
-  summary: >-
-    MCP gateway for AI agents. Use a primary HTTPS route at / and connect clients at /mcp.
-    Restrict all routes, including vanity domains, to yourself until you create the first owner account.
-    Run one replica per volume and back up the database and keys together.
+  summary: Give AI agents one MCP address for all your tools. The first person to open it becomes its owner, so set it up right after installing.
   author: Kiln
   icon: ../icons/executor.svg
   color: "#928982"
-  keywords: [ai, mcp, automation, gateway]
+  keywords: [ai, mcp, gateway, agents, automation]
   links:
     homepage: "https://executor.sh"
     source: "https://github.com/UsefulSoftwareCo/executor"
     docs: "https://executor.sh/docs/run/self-host"
+# MCP clients connect at /mcp. What isn't asked here is set on the App, whose
+# own variables a new revision keeps: single sign-on takes SSO_DISCOVERY_URL,
+# SSO_CLIENT_ID, SSO_CLIENT_SECRET and SSO_ALLOWED_DOMAINS, all four together.
+# Don't start setting one here: an App with its own would be refused the revision.
+inputs:
+  - key: private_network
+    label: Private network access
+    # Executor checks an MCP server's address against its own list when it is
+    # added, and this switch when its tools run, so a private one needs both.
+    help: Lets tools reach your local network. Private MCP servers also need EXECUTOR_URL_ALLOW_HTTP_ORIGINS.
+    type: boolean
+    default: false
+    applies: redeploy
 deploy:
   type: image
-  # Keep the image's executor-host health probe for /health and its startup grace period.
-  image: ghcr.io/usefulsoftwareco/executor-selfhost:2.0.0-beta.90
+  # Its own health check allows for a slow first start, so there is no `ready`.
+  # `latest` is Executor 1.x, which has another port and data folder.
+  image: ghcr.io/usefulsoftwareco/executor-selfhost:2.0.0-beta.114
   env:
+    # An origin with no path, so its primary route has to be at /.
     BETTER_AUTH_URL: "{{ self.url }}"
-  # One replica per volume. Back up the embedded PGlite database and its keys together.
+    EXECUTOR_APPS_ALLOW_PRIVATE_FETCH: "{{ private_network }}"
+    DO_NOT_TRACK: "1"
+    # Kiln offers a newer Executor as a revision of this Brick.
+    EXECUTOR_NO_UPDATE_CHECK: "1"
+  # Holds its database and the keys that encrypt it. Back them up together,
+  # with the App stopped, and run one copy per volume.
   volumes: [/app/data]
   ports:
     - { name: web, port: 4400, expose: http }

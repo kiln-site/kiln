@@ -16,11 +16,8 @@ import {
 } from "@workspace/ui/components/select"
 import { cn } from "@workspace/ui/lib/utils"
 
-import {
-  Field,
-  RepositoryPicker,
-  SwitchRow,
-} from "@/components/github-sync-dialogs"
+import { Field, RepositoryPicker } from "@/components/github-sync-dialogs"
+import { SwitchRow } from "@/components/switch-row"
 import { SourceAccount } from "@/components/source-account"
 import {
   githubBranchesQueryOptions,

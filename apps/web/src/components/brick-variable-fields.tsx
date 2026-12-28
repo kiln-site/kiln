@@ -16,6 +16,7 @@ import {
 } from "@workspace/ui/components/select"
 import { Textarea } from "@workspace/ui/components/textarea"
 
+import { SwitchRow } from "@/components/switch-row"
 import {
   isTextBrickField,
   usesLongStringBrickField,
@@ -52,21 +53,13 @@ export const BrickVariableField = React.memo(function BrickVariableField({
   if (definition.destination) return null
   if (definition.type === "boolean") {
     return (
-      <label className="flex cursor-pointer items-center justify-between rounded-lg border border-border/75 bg-background/45 px-3 py-2.5 text-xs">
-        <span>
-          <span className="block font-medium">{definition.label}</span>
-          <span className="type-meta mt-0.5 block text-muted-foreground">
-            {fieldDescription}
-          </span>
-        </span>
-        <input
-          disabled={disabled}
-          type="checkbox"
-          checked={value === true}
-          onChange={(event) => onChange(event.target.checked)}
-          className="accent-primary"
-        />
-      </label>
+      <SwitchRow
+        checked={value === true}
+        disabled={disabled}
+        info={fieldDescription}
+        label={definition.label}
+        onCheckedChange={onChange}
+      />
     )
   }
 

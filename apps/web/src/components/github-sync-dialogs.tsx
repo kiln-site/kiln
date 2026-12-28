@@ -4,7 +4,6 @@ import {
   Check,
   ChevronDown,
   Folder,
-  Info,
   FolderRoot,
   LoaderCircle,
   Lock,
@@ -43,13 +42,7 @@ import {
 } from "@workspace/ui/components/select"
 import { showToast } from "@workspace/ui/components/sonner"
 import { Separator } from "@workspace/ui/components/separator"
-import { Switch } from "@workspace/ui/components/switch"
 import { Textarea } from "@workspace/ui/components/textarea"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { GitHubAppUpdateButton } from "@/components/github-app-update-button"
@@ -60,6 +53,7 @@ import {
   ServerKindIcon,
 } from "@/components/instance-kind-icon"
 import { SourceAccount } from "@/components/source-account"
+import { SwitchRow } from "@/components/switch-row"
 import {
   DrawerPopover,
   DrawerPopoverContent,
@@ -742,43 +736,6 @@ export function DeleteSyncDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  )
-}
-
-export function SwitchRow({
-  checked,
-  info,
-  label,
-  onCheckedChange,
-}: {
-  checked: boolean
-  info: string
-  label: string
-  onCheckedChange: (checked: boolean) => void
-}) {
-  return (
-    <label className="flex items-center justify-between gap-3 rounded-lg border p-3">
-      <span className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate text-xs font-medium">{label}</span>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={`About ${label.toLowerCase()}`}
-              className="shrink-0 text-muted-foreground hover:text-foreground"
-              // Inside the label, a click would flip the switch.
-              onClick={(event) => event.preventDefault()}
-            >
-              <Info className="size-3.5" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="top" className="max-w-60">
-            {info}
-          </TooltipContent>
-        </Tooltip>
-      </span>
-      <Switch checked={checked} onCheckedChange={onCheckedChange} />
-    </label>
   )
 }
 
