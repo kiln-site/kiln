@@ -9,7 +9,7 @@ metadata:
   author: Kiln
   icon: ../icons/executor.svg
   color: "#928982"
-  keywords: [ai, mcp, agents, automation]
+  keywords: [ai, mcp, gateway, agents, automation]
   links:
     homepage: "https://executor.sh"
     source: "https://github.com/UsefulSoftwareCo/executor"
